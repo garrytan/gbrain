@@ -319,6 +319,23 @@ async function handleLine(line: string): Promise<void> {
     return;
   }
 
+  if (text === 'STEADY_TURN') {
+    inSlowTurn = true;
+    let step = 0;
+    const tick = () => {
+      if (!inSlowTurn) return;
+      if (++step > 12) {
+        inSlowTurn = false;
+        emit({ type: 'result', subtype: 'end_turn', session_id: sessionId });
+        return;
+      }
+      emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'step' + step + ' ' } } });
+      slowTimer = setTimeout(tick, 150);
+    };
+    tick();
+    return;
+  }
+
   if (text === 'SYSTEM_ONLY_ACK') {
     emit({ type: 'system', subtype: 'status', session_id: sessionId });
     setTimeout(() => {
@@ -579,6 +596,18 @@ async function handleRpc(line: string): Promise<void> {
     if (text === 'HOLD_OPEN') {
       send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: 'holding-turn' } });
       activeTimer = setTimeout(() => completeTurn(tid), 30_000);
+      return;
+    }
+
+    if (text === 'STEADY_TURN') {
+      let step = 0;
+      const tick = () => {
+        if (activeTurnId !== tid) return;
+        if (++step > 12) { completeTurn(tid); return; }
+        send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: 'step' + step + ' ' } });
+        activeTimer = setTimeout(tick, 150);
+      };
+      tick();
       return;
     }
 
@@ -1049,6 +1078,33 @@ describe('Relay v2 PR 4 — Zero-Dep ClaudeCliDriver & ClaudeHookUdsBridge', () 
     ).rejects.toThrow(/does not support resumeSession/);
   });
 
+  test('a Claude turn that keeps reporting runs past the turn limit; a silent one is still interrupted (#13496)', async () => {
+    const root = makeTmpDir('gbrain-rv2-claude-steady-');
+    const ws = join(root, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const events: RelayV2DriverEmittedEvent[] = [];
+    const session = await startClaudeCliSession({
+      sessionId: 'ses_claude_steady',
+      cwd: ws,
+      configBaseDir: root,
+      env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, ANTHROPIC_API_KEY: 'test', [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${writeFakeClaudeScript(root)}` },
+      onEvent: (ev) => events.push(ev),
+    });
+    cleanups.push(async () => { await session.stopGraceful(500); });
+    await session.waitForInit();
+
+    const startedAt = Date.now();
+    const done = await session.sendPromptTurn('STEADY_TURN', { timeoutMs: 900 });
+    expect(done.stopReason).toBe('end_turn');
+    expect(Date.now() - startedAt).toBeGreaterThan(900);
+    expect(events.filter((e) => e.kind === 'error')).toEqual([]);
+    expect(String(events.find((e) => e.kind === 'message.complete')?.payload.text)).toContain('step12');
+
+    await expect(session.sendPromptTurn('SLOW_TURN', { timeoutMs: 900 })).rejects.toThrow('Claude CLI turn timeout after 900ms without output');
+    expect(events.some((e) => e.kind === 'error' && e.payload.code === 'turn_timeout')).toBe(true);
+    await waitFor(() => !session.isRunningTurn);
+  });
+
   test('claude/channel notification bridge round-trips clean content and blocks secret payloads', () => {
     const ok = buildClaudeChannelNotification('Run unit tests in src/auth.ts', { source: 'relay-v2', turn: '1' });
     expect(ok.ok).toBe(true);
@@ -1291,6 +1347,35 @@ describe('Relay v2 PR 4 — Flag-Gated CodexAppServerDriver', () => {
     // 7. Clean SIGTERM teardown
     const stopRes = await session.stopGraceful(2_000);
     expect(stopRes.stopped).toBe(true);
+  });
+
+  test('a Codex turn that keeps reporting runs past the turn limit, as first prompt and as follow-up (#13496)', async () => {
+    const root = makeTmpDir('gbrain-rv2-codex-steady-');
+    const ws = join(root, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, [CODEX_APP_SERVER_BIN_ENV_VAR]: `${process.execPath} ${writeFakeCodexScript(root)}` };
+    const schema = probeCodexAppServerSchema({ binary: resolveCodexAppServerBinary({ env }), env });
+    const events: RelayV2DriverEmittedEvent[] = [];
+    const session = await startCodexAppServerSession({
+      sessionId: 'ses_codex_steady',
+      cwd: ws,
+      enabled: true,
+      pinnedSchemaHashes: [schema.schemaHash!],
+      env,
+      onEvent: (ev) => events.push(ev),
+    });
+    cleanups.push(async () => { await session.stopGraceful(500); });
+    const completed = () => events.filter((e) => e.kind === 'message.complete').map((e) => String(e.payload.text));
+
+    await session.startInitialPrompt('STEADY_TURN', { timeoutMs: 900 });
+    await waitFor(() => !session.isRunningTurn);
+    expect(completed()).toHaveLength(1);
+    expect(completed()[0]).toContain('step12');
+
+    const done = await session.sendPromptTurn('STEADY_TURN', { timeoutMs: 900 });
+    expect(done.stopReason).toBe('completed');
+    expect(completed()[1]).toContain('step12');
+    expect(events.filter((e) => e.kind === 'error')).toEqual([]);
   });
 });
 

@@ -45,6 +45,7 @@ import {
 import {
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
   RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
+  RELAY_V2_TURN_SILENCE_LIMIT_MS,
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
@@ -418,6 +419,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
   }
 
   private handleStdoutLine(line: string): void {
+    if (this.activeTurn && !this.activeTurn.timedOut) this.activeTurn.timer.refresh();
     let msg: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line);
@@ -731,15 +733,15 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     completionPromise.catch(() => { // silent-read-ok: pre-attach rejection observer on returned promise
     });
 
-    const timeoutMs = opts.timeoutMs ?? 600_000;
+    const timeoutMs = opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS;
     const timer = setTimeout(() => {
       if (this.activeTurn?.turnId !== turnId) return;
       this.activeTurn.timedOut = true;
       this.hookBridge?.cancelAllPending('turn_timeout');
       try { this.child.kill('SIGINT'); } catch { // silent-read-ok: child may have already exited
       }
-      this.emitSafe('error', { code: 'turn_timeout', message: `Claude CLI turn timeout after ${timeoutMs}ms` }, turnId);
-      rejectTurn(new Error(`Claude CLI turn timeout after ${timeoutMs}ms`));
+      this.emitSafe('error', { code: 'turn_timeout', message: `Claude CLI turn timeout after ${timeoutMs}ms without output` }, turnId);
+      rejectTurn(new Error(`Claude CLI turn timeout after ${timeoutMs}ms without output`));
     }, timeoutMs);
     timer.unref?.();
 

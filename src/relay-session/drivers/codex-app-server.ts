@@ -54,6 +54,7 @@ import {
   RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
   RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
+  RELAY_V2_TURN_SILENCE_LIMIT_MS,
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
@@ -416,6 +417,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   }
 
   private handleRpcLine(line: string): void {
+    this.activeTurnWaiter?.timer.refresh();
     let msg: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line);
@@ -765,10 +767,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   async startInitialPrompt(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<void> {
     if (!this.isAlive || !this.nativeSessionId) throw new Error('Codex app-server session is not running');
     if (this.activeTurnId !== null) throw new Error('Codex app-server turn already in flight');
-    const turnTimeout = opts.timeoutMs ?? 600_000;
+    const turnTimeout = opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS;
     const waitPromise = new Promise<{ stopReason: string; turnId: string }>((resolveWait, rejectWait) => {
       const timer = setTimeout(() => {
-        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms`)); }
+        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms without output`)); }
       }, turnTimeout);
       timer.unref?.();
       this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };
@@ -799,10 +801,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   async sendPromptTurn(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<{ stopReason: string; turnId: string }> {
     if (!this.isAlive || !this.nativeSessionId) throw new Error('Codex app-server session is not running');
     if (this.activeTurnId !== null) throw new Error('Codex app-server turn already in flight');
-    const turnTimeout = opts.timeoutMs ?? 600_000;
+    const turnTimeout = opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS;
     const waitPromise = new Promise<{ stopReason: string; turnId: string }>((resolveWait, rejectWait) => {
       const timer = setTimeout(() => {
-        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms`)); }
+        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms without output`)); }
       }, turnTimeout);
       timer.unref?.();
       this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };

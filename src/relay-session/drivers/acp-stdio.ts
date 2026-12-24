@@ -34,6 +34,7 @@ import {
 import {
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
   RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
+  RELAY_V2_TURN_SILENCE_LIMIT_MS,
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
@@ -679,7 +680,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
           sessionId: this.nativeSessionId,
           prompt: [{ type: 'text', text }],
         },
-        opts.timeoutMs ?? 600_000,
+        opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS,
       )) as Record<string, unknown> | null;
 
       const flushed = this.stdoutSanitizer.finish();
@@ -1016,6 +1017,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
   }
 
   private handleStdoutLine(line: string): void {
+    if (this.activePromptRpcId !== null) this.pendingRpc.get(this.activePromptRpcId)?.timer.refresh();
     let msg: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line);

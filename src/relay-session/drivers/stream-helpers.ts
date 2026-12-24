@@ -20,6 +20,8 @@ export const RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES = 384 * 1024;
 export const RELAY_V2_MAX_SINGLE_EVENT_JSON_BYTES = 640 * 1024;
 export const RELAY_V2_DEFAULT_PAYLOAD_MAX_DEPTH = 16;
 export const RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS = 300_000;
+/** How long a running turn may stay silent before it counts as hung. Every line the harness writes starts it again. */
+export const RELAY_V2_TURN_SILENCE_LIMIT_MS = 1_800_000;
 
 export interface RelayV2DriverEmittedEvent {
   event_id: string;

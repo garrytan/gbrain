@@ -322,6 +322,22 @@ rl.on('line', (raw) => {
       return;
     }
 
+    if (promptText === 'STEADY_TURN') {
+      let step = 0;
+      const tick = () => {
+        if (activePromptId !== id) return;
+        if (++step > 12) {
+          activePromptId = null;
+          send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+          return;
+        }
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step' + step + ' ' } } } });
+        activePromptTimer = setTimeout(tick, 150);
+      };
+      tick();
+      return;
+    }
+
     if (promptText === 'STREAM_FOREVER') {
       let tick = 0;
       const iv = setInterval(() => {
@@ -537,6 +553,34 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
       await slowPromise;
     } finally {
       await v2.stopGraceful();
+    }
+  });
+
+  test('an ACP turn that keeps reporting runs past the turn limit; a silent one is still cancelled (#13496)', async () => {
+    const dir = makeTmpDir();
+    const events: AcpEmittedEvent[] = [];
+    const session = await startAcpStdioSession({
+      sessionId: 'sess_steady_turn',
+      harnessId: 'codex',
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir },
+      overrideBin: process.execPath,
+      overrideArgs: [writeFakeAcpScript(dir)],
+      onEvent: (e) => events.push(e),
+    });
+    try {
+      const startedAt = Date.now();
+      const done = await session.sendPromptTurn('STEADY_TURN', { timeoutMs: 900 });
+      expect(done.stopReason).toBe('end_turn');
+      expect(Date.now() - startedAt).toBeGreaterThan(900);
+      expect(events.filter((e) => e.kind === 'error')).toEqual([]);
+      expect(String(events.find((e) => e.kind === 'message.complete')?.payload.text)).toContain('step12');
+
+      await expect(session.sendPromptTurn('SLOW_TURN:30000', { timeoutMs: 900 })).rejects.toThrow('ACP RPC timeout after 900ms');
+      expect(events.some((e) => e.kind === 'error' && e.payload.error_code === 'prompt_timeout')).toBe(true);
+      await waitFor(() => !session.isRunningTurn);
+    } finally {
+      await session.stopGraceful();
     }
   });
 
