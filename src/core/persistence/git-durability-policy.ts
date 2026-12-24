@@ -87,8 +87,10 @@ export interface GitDurabilityCatchUpEffect { id: string; request_id: string; so
  * The Git effects of this worktree that completed as skipped because durability
  * was off and that nothing has caught up since. The setting belongs to the
  * worktree, so every source bound to it is covered (its current incarnation),
- * whichever one was named (#14194). A page written several times needs one
- * commit of its current file, so a file counts once, by its newest effect: an
+ * whichever one was named (#14194). A source that is archived or a read-only
+ * mirror is left out: its effects stay skipped until it is restored or
+ * writable again. A page written several times needs one commit of its
+ * current file, so a file counts once, by its newest effect: an
  * earlier skipped effect is left completed, and a file whose newest effect ran
  * is not listed again. A skill bundle or a write that changed several pages
  * (`targets`) names no single path and counts by itself. Source scans and
@@ -106,6 +108,7 @@ export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<
              e.state='committed' AND e.outcome->>'reason'=$2 AND e.recovery IS NULL AND e.execution_token IS NULL AS skipped
         FROM persistence_effects e
         JOIN persistence_source_bindings b ON b.source_id=e.source_id AND b.source_incarnation=e.source_incarnation AND b.worktree_id=e.worktree_id
+        JOIN sources s ON s.id=e.source_id AND s.incarnation=e.source_incarnation AND s.archived IS NOT TRUE AND COALESCE(s.config->>'mirror_read_only','false')<>'true'
        WHERE e.worktree_id=$1::uuid AND e.kind='git'
          AND COALESCE((e.data->>'source_scan')::boolean,false)=false
          AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true OR jsonb_typeof(e.data->'targets')='array')
@@ -127,7 +130,8 @@ export async function requeueGitDurabilityCatchUp(tx: SqlEngine & Pick<BrainEngi
     UPDATE persistence_effects e SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=NULL,outcome=NULL,
            next_attempt_at=now(),updated_at=now(),data=(data-'deleted_target_done')||jsonb_build_object('durability_catch_up',COALESCE((data->>'durability_catch_up')::int,0)+1)
      WHERE id=ANY($1::text[]::bigint[]) AND kind='git' AND state='committed' AND outcome->>'reason'=$3 AND worktree_id=$2::uuid
-       AND EXISTS (SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=e.source_id AND b.source_incarnation=e.source_incarnation AND b.worktree_id=e.worktree_id)
+       AND EXISTS (SELECT 1 FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation AND s.archived IS NOT TRUE AND COALESCE(s.config->>'mirror_read_only','false')<>'true'
+         WHERE b.source_id=e.source_id AND b.source_incarnation=e.source_incarnation AND b.worktree_id=e.worktree_id)
        AND recovery IS NULL AND execution_token IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}
      RETURNING id::text AS id`, [[...ids], binding.worktree_id, DURABILITY_NOT_ENABLED_REASON]);
   return rows.map(row => row.id);
@@ -149,7 +153,9 @@ export async function catchUpEnabledWorktrees(engine: BrainEngine, hostId: strin
     const plan = await planGitDurabilityCatchUp(engine, binding);
     if (!plan.length) continue;
     queued += await engine.transaction(async tx => {
-      const [on] = await tx.executeRaw(`SELECT 1 FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid AND git_durability='enabled' FOR SHARE`,
+      await declarePersistenceProtocol(tx); // the brain row before the binding, as the administration commands lock them
+      const [on] = await tx.executeRaw(`SELECT 1 FROM persistence_worktrees w JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=w.owner_host_id
+        WHERE w.id=$1::uuid AND w.owner_host_id=$2::uuid AND w.state='active' AND h.git_durability='enabled' FOR SHARE`,
         [binding.worktree_id, hostId]);
       return on ? (await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id))).length : 0;
     });
