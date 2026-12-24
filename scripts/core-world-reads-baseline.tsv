@@ -341,6 +341,7 @@ src/core/cycle/decide-datasets.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/cycle/derived-write-through.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/derived-write-through.ts	process_env	1	W7: the commit-lock marker a parent git commit-push exports to its child (COMMIT_LOCK_ENV) is process state; it moves with the filesystem boundary
 src/core/cycle/derived-write-through.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/cycle/duplicate-pages.ts	process_env	1	W6: settings plane out of the core
 src/core/cycle/dream-visibility.ts	fs_import	1	W7: filesystem boundary moves to the local app (a transcript's own header)
 src/core/cycle/edge-contradictions.ts	process_env	1	W6: settings plane out of the core
 src/core/cycle/extract-atoms-generation.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -351,8 +352,6 @@ src/core/cycle/filing-rules.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/cycle/nightly-probe-adapters.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/nightly-quality-probe.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/pack-phase-gate.ts	load_config	1	W6: settings plane out of the core
-src/core/cycle/phantom-redirect.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/cycle/phantom-redirect.ts	process_env	1	W6: settings plane out of the core
 src/core/cycle/synthesize-child-verify.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/synthesize-postprocess.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cycle/synthesize-postprocess.ts	load_config	1	W6: settings plane out of the core

@@ -144,8 +144,9 @@ Identity changes are explicit events:
   slugs and link reads take endpoint slugs from the renamed page
   (`page-state/rename-alias.ts:54-57`, `engine-sql/links.ts:260-267`), and
   neither moves a key.
-- **Merge** (phantom redirect). Not a rename: the managed merge is two
-  requests (`cycle/phantom-redirect-managed.ts:4-12`), and both pages exist
+- **Merge** (phantom redirect; removed in #13156, so only older ledgers hold
+  these events). Not a rename: the managed merge was two
+  requests, and both pages existed
   between them. The first transaction appends `page.published` for the
   canonical page and one `*.transferred` event per moved assertion, each
   naming the phantom's lifetime as `from_lifetime`. The second transaction,

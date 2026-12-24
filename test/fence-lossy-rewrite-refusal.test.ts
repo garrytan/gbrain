@@ -71,8 +71,6 @@ import { mergeHiddenFactRows } from '../src/core/import-hidden-rows.ts';
 import { incrementalFactsFenceView, segmentedFactsFenceView } from '../src/core/page-body/segment-facts.ts';
 import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
 import { withdrawnFact } from '../src/core/facts/withdrawal-overlay.ts';
-import { mergePhantomFenceRows, phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
-import { redirectManagedPhantom } from '../src/core/cycle/phantom-redirect-managed.ts';
 import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
 import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
 import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
@@ -358,7 +356,7 @@ describe('facts-fence non-table line lossy rewrite guards', () => {
     }
   });
 
-  test('upsertFactRow, factsFenceEditor, strikeFactRowInPage, strikeFenceRow, restoreHiddenFactRows, mergePhantomFenceRows, and mergeSplitFacts all fail closed', () => {
+  test('upsertFactRow, factsFenceEditor, strikeFactRowInPage, strikeFenceRow, restoreHiddenFactRows, and mergeSplitFacts all fail closed', () => {
     expect(() => upsertFactRow(lossyFactsBody, newFact)).toThrow(FenceRewriteRefusal);
     expect(() => upsertFactRow(proseOnlyFactsBody, newFact)).toThrow(FenceRewriteRefusal);
 
@@ -368,9 +366,6 @@ describe('facts-fence non-table line lossy rewrite guards', () => {
 
     expect(() => strikeFactRowInPage({ compiled_truth: lossyFactsBody, timeline: '' }, 1, 2)).toThrow(FenceRewriteRefusal);
     expect(strikeFenceRow(lossyFactsBody, 1, f => withdrawnFact(f, '2026-03-01', 'forgotten'))).toBeNull();
-
-    const phantom = parseFactsFence(factsFence(FH10, FS10, '| 1 | Phantom fact | fact | 1.0 | world | medium | 2026-01-03 |  | chat |  |')).facts;
-    expect(() => mergePhantomFenceRows(lossyFactsBody, phantom, 0)).toThrow(FenceRewriteRefusal);
 
     // restoreHiddenFactRows refuses to merge when either side has non-table lines.
     const existingPrivate = parseFactsFence(factsFence(
@@ -1123,28 +1118,6 @@ for (const backend of testBackends()) {
       await expect(prepareReconcileResult(engine, lossyFileState, [{ path: '/compiled_truth', action: 'take_file' }])).rejects.toMatchObject({
         code: 'invalid_params',
       });
-
-      // Managed and tryRedirectPhantom hold redirect as drift when canonical or phantom facts fence has a non-table line.
-      const cleanCanonBody = `# Phantom Target\n\n${factsFence(FH10, FS10, '| 1 | Canonical fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}`;
-      const lossyCanonBody = `# Phantom Target\n\n${factsFence(`> Canon note ${CANARY}`, FH10, FS10, '| 1 | Canonical fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |')}`;
-      const cleanPhantomBody = factsFence(FH10, FS10, '| 1 | Phantom fact | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |');
-      const lossyPhantomBody = factsFence(`> Phantom note ${CANARY}`, FH10, FS10, '| 1 | Phantom fact | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |');
-      for (const [pSlug, cBody, pBody] of [
-        ['lossycanon', lossyCanonBody, cleanPhantomBody],
-        ['lossyphantom', cleanCanonBody, lossyPhantomBody],
-      ] as const) {
-        const cSlug = `people/${pSlug}-example`;
-        await operationsByName.put_page!.handler(ctx, { slug: cSlug, content: `---\ntitle: ${pSlug}\ntype: person\n---\n\n${cBody}`, request_id: randomUUID() });
-        await engine.transaction((tx) => withCoordinatedWrite(tx, ['default'], () => tx.putPage(pSlug, {
-          type: 'person', title: pSlug, compiled_truth: pBody, timeline: '', frontmatter: {},
-        }), TEST_WRITE_ATTRIBUTION));
-        const phantomRow = (await engine.getPage(pSlug, { sourceId: 'default' }))!;
-        expect(await phantomHasResidue(engine, phantomRow)).toBe(false);
-        expect(await redirectManagedPhantom(engine, phantomRow, cSlug, 'default')).toEqual({ outcome: 'drift', canonical: cSlug });
-        expect((await tryRedirectPhantom(engine, phantomRow, 'default', '', false)).outcome).toBe('drift');
-        expect((await engine.getPage(cSlug, { sourceId: 'default' }))!.compiled_truth).toContain(cBody.trim());
-        expect((await engine.getPage(pSlug, { sourceId: 'default' }))!.compiled_truth).toBe(pBody);
-      }
 
       // Remote takes_add and edit_page on unrelated prose succeed on a page with a lossy facts fence and preserve the note verbatim.
       const mixedSlug = 'companies/mixed-lossy-facts-clean-takes-example';

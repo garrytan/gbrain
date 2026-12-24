@@ -1,11 +1,11 @@
 /**
- * Phantom redirect hardening: a phantom that declares an entity type only
- * merges into that type's directory, and short / repetitive names skip the
- * fuzzy tier (name-entropy gate).
+ * Likely duplicates: a page that declares an entity type is only listed next to
+ * a page in that type's directory, and short / repetitive names skip the fuzzy
+ * tier (name-entropy gate).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { hasNameSignal, resolvePhantomCanonical } from '../src/core/entities/resolve.ts';
+import { findLikelyDuplicates, hasNameSignal } from '../src/core/entities/resolve.ts';
 
 let engine: PGLiteEngine;
 beforeAll(async () => {
@@ -15,15 +15,17 @@ beforeAll(async () => {
 });
 afterAll(async () => { await engine.disconnect(); });
 
-describe('resolvePhantomCanonical hardening', () => {
-  test('a company phantom never merges into a person page', async () => {
-    expect(await resolvePhantomCanonical(engine, 'default', 'mercury', { type: 'company' })).toBeNull();
-    expect(await resolvePhantomCanonical(engine, 'default', 'mercury', { type: 'person' })).toBe('people/mercury-example');
-    expect(await resolvePhantomCanonical(engine, 'default', 'mercury')).toBe('people/mercury-example');
+const likely = async (slug: string, type?: string) => (await findLikelyDuplicates(engine, 'default', slug, type)).map(d => d.slug);
+
+describe('findLikelyDuplicates', () => {
+  test('a company page is never listed as a duplicate of a person page', async () => {
+    expect(await likely('mercury', 'company')).toEqual([]);
+    expect(await likely('mercury', 'person')).toEqual(['people/mercury-example']);
+    expect(await likely('mercury')).toEqual(['people/mercury-example']);
   });
-  test('a person phantom never merges into a company page', async () => {
-    expect(await resolvePhantomCanonical(engine, 'default', 'acme', { type: 'person' })).toBeNull();
-    expect(await resolvePhantomCanonical(engine, 'default', 'acme', { type: 'company' })).toBe('companies/acme-example');
+  test('a person page is never listed as a duplicate of a company page', async () => {
+    expect(await likely('acme', 'person')).toEqual([]);
+    expect(await likely('acme', 'company')).toEqual(['companies/acme-example']);
   });
   test('name-entropy gate', () => {
     expect(hasNameSignal('ai')).toBe(false);
