@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { truncateCascade } from './helpers/reset-pglite.ts';
 import { configureGateway, getEmbeddingModel, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
@@ -905,6 +906,7 @@ for (const kind of testBackends()) {
     }, 60_000);
     test.skipIf(kind !== 'postgres')('file publication holds the lease against a second PostgreSQL owner through the real publisher', async () => {
       const other = new PostgresEngine();
+      assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
       await other.connect({ database_url: process.env.DATABASE_URL! });
       const home = mkdtempSync(join(tmpdir(), 'migration-publication-'));
       mkdirSync(join(home, '.gbrain'));

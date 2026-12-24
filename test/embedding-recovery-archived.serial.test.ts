@@ -7,6 +7,7 @@ import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { truncateCascade } from './helpers/reset-pglite.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
@@ -293,6 +294,7 @@ for (const kind of backends) {
         await engine.executeRaw('UPDATE sources SET archived=false WHERE id=$1', [sourceId]);
         const before = await snapshot();
         const other = new PostgresEngine();
+        assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
         await other.connect({ database_url: process.env.DATABASE_URL! });
         const original = engine.executeRaw;
         const started = Promise.withResolvers<number>();
