@@ -17,6 +17,7 @@ import type { SyncResult } from '../sync.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
+import { leavesBehind } from '../../core/page-state/rename-alias.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
@@ -31,7 +32,8 @@ import {
   addRecovered, buildHoldReport, clearGitHold, clearGitHoldRetryPaths, gitHoldItem, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds,
   readSyncHoldPolicy, recoveredReport, writeGitHold, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type GitHoldReason, type SyncHoldPolicy,
 } from '../../core/persistence/sync-holds.ts';
-import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
+import { validateSlug } from '../../core/utils.ts';
+import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
 import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
@@ -75,7 +77,8 @@ export interface LegacyHolds {
   readonly fences: ReturnType<typeof importFenceTally>;
 }
 
-export type HoldScreen = { refusal: ContentRefusal | null; upstreamVersion: string | null };
+/** `slug`: the one a Markdown file's `slug:` line or path gives it. */
+export type HoldScreen = { refusal: ContentRefusal | null; upstreamVersion: string | null; slug?: string };
 
 /** The run's hold state, or null when holds do not apply (company-brain source, no source row). */
 export async function openLegacyHolds(engine: BrainEngine, sourceId: string | undefined): Promise<LegacyHolds | null> {
@@ -208,7 +211,21 @@ export function screenLegacyFile(filePath: string, relPath: string, activePack?:
   const parsed = parseMarkdown(read.content, relPath, { validate: true, ...(activePack ? { activePack } : {}) });
   const refusal = classifyImportHold(parsed, { expectedSlug: slugifyPath(relPath) || null, createsPage: true, slugConflictMessage: (_found, expected) => slugConflictHoldMessage(relPath, expected) })
     ?? noncanonicalPrivateHold(read.content, parsed.frontmatter) ?? noncanonicalReadersHold(read.content, parsed.frontmatter);
-  return { refusal, upstreamVersion: read.upstreamVersion };
+  return { refusal, upstreamVersion: read.upstreamVersion, slug: parsed.slug };
+}
+
+/**
+ * The slug the file at `path` imports under now: its `slug:` line where that spells the path's slug or the path gives none, else
+ * the path's. `imports` is false for a file sync would hold as it is.
+ */
+export function importTarget(root: string, path: string): { slug: string; imports: boolean } {
+  const byPath = resolveSlugForPath(path);
+  const filePath = fileUnderRoot(root, path);
+  if (!filePath) return { slug: byPath, imports: false };
+  if (!isMarkdownFilePath(path)) return { slug: byPath, imports: true };
+  const { refusal, upstreamVersion, slug } = screenLegacyFile(filePath, path);
+  if (refusal || !upstreamVersion || !slug) return { slug: byPath, imports: !refusal && !!upstreamVersion };
+  try { return { slug: validateSlug(slug), imports: true }; } catch { return { slug: byPath, imports: true }; } // silent-read-ok: the import refuses a slug this rejects
 }
 
 /**
@@ -363,6 +380,36 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
 /** The rename the hold on `path` still owes its page, unless it is undone. */
 const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
 
+/**
+ * True when the rename a hold owes for this move may meet another page by now: a file is back at the old path, the ids differ,
+ * or, without ids, the title changed or lines of the page are gone. The page still moves, as the hold says, but its purge records
+ * stay at the old name. New lines are no doubt: a file keeps what was purged from its page.
+ */
+export async function heldRenameInDoubt(engine: BrainEngine, holds: LegacyHolds | null, root: string, move: { from: string; to: string }): Promise<boolean> {
+  const origin = holds && [move.to, ...holds.existing.keys()].map(path => ({ path, owed: owedRename(holds, path) }))
+    .find(({ path, owed }) => owed && (path === move.to || path === move.from || owed.sourcePath === move.from))?.owed;
+  if (!origin) return false;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a repo-relative hold path; only its existence is read
+  if (existsSync(join(root, origin.sourcePath)) || classifyClassicFile(root, origin.sourcePath)) return true;
+  const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+  if (!page || page.id !== origin.pageId) return page !== null;
+  const now = pageFacts(root, move.to);
+  if (!now) return true;
+  const ids = [page.frontmatter?.id ?? '', now.id ?? ''];
+  if (!ids.every(id => typeof id === 'string' || typeof id === 'number')) return true;
+  if (ids.some(id => String(id).trim() !== '')) return ids[0] !== ids[1];
+  if (page.body_storage === 'segmented' || now.title !== page.title) return true;
+  const lines = (body: string) => body.split('\n').map(line => line.trim()).filter(Boolean);
+  const kept = new Set(lines(now.text));
+  return lines(`${page.compiled_truth}\n${page.timeline ?? ''}`).some(line => !kept.has(line));
+}
+
+/** The renames held files still owe, each with the old page its hold recorded; not one this run holds again. */
+export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.keys() ?? [])].flatMap(to => {
+  const origin = holds!.heldPaths.includes(to) ? undefined : owedRename(holds!, to);
+  return origin ? [{ from: origin.sourcePath, to, slug: origin.slug }] : [];
+});
+
 /** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
 function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
   const filePath = fileUnderRoot(root, path);
@@ -510,11 +557,10 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  */
 export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string, gitRoot: string = root): Promise<void> {
   if (!holds?.active) return;
-  await markUndoneRenames(engine, holds, root);
   for (const record of holds.existing.values()) {
     const origin = owedRename(holds, record.path);
     const filePath = fileUnderRoot(root, record.path);
-    if (!origin || !filePath) continue;
+    if (!origin || !filePath || holds.heldPaths.includes(record.path)) continue;
     if (classifyClassicFile(root, record.path, gitRoot)) continue;
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;
@@ -526,11 +572,16 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
     }
     try {
       const slug = resolveSlugForPath(record.path);
+      const inDoubt = await heldRenameInDoubt(engine, holds, root, { from: origin.sourcePath, to: record.path });
       await maintenanceBeliefTransaction(engine, { sourceId: holds.sourceId, slugs: [origin.slug, slug], op: 'sync_rename' }, async tx => {
-        if (await tx.updateSlug(origin.slug, slug, { sourceId: holds.sourceId }) === 0) return;
+        if (await tx.updateSlug(origin.slug, slug, { sourceId: holds.sourceId, inDoubt }) === 0) return;
         await bindOrigin(tx, { sourceId: holds.sourceId, pageId: origin.pageId, sourcePath: record.path });
       });
-    } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
+    } catch (error) {
+      // Any other failure: the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone.
+      if (!leavesBehind(error)) continue;
+      await recordLegacyHold(engine, holds, { path: record.path, upstreamVersion: screen.upstreamVersion, renameFrom: origin, refusal: { code: 'rename_held', message: error instanceof Error ? error.message : String(error) } });
+    }
   }
 }
 

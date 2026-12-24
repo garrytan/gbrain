@@ -11,7 +11,7 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { leavesBehind, movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
@@ -29,10 +29,9 @@ import {
   renameReconcileErrorMessage,
 } from '../../core/sync.ts';
 import type { SyncResult } from '../sync.ts';
-import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
-import type { TrackedSlugIndex } from './rename-reconcile.ts';
+import { activeSlugsBySourcePath, slugLivenessOf } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, heldRenameInDoubt, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -80,39 +79,7 @@ export async function runRenamesPhase(
     // either sweep them all OR violate (source_id, slug) UNIQUE).
     const renameOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
 
-    // #3583 review: lazily-built (at most once per run) tracked-file slug
-    // index for the live-row filter in the reconcile below. A throw from the
-    // index build surfaces inside the reconcile's own try/catch, where it
-    // records the `<rename:…>` sentinel — fail-closed, never a guessed delete.
-    // Liveness = tracked in the git index, deliberately NOT "present on
-    // disk": sync's ground truth is git, and in a sparse/partial checkout a
-    // tracked file is intentionally absent from the working tree — an
-    // on-disk check would misclassify its live page as stale and delete it,
-    // the same failure shape this filter exists to prevent.
-    // Three-way verdict, not boolean: when the index is incomplete (an
-    // unreadable fallback-regime file — see trackedSlugIndex), an index miss
-    // proves nothing, so the row is spared as 'unknown' rather than deleted.
-    let treeSlugIndex: TrackedSlugIndex | undefined;
-    const slugLiveness = (s: string, from: string): 'live' | 'stale' | 'unknown' => {
-      // lastCommit = the commit the brain reflects; its blob is one of the
-      // consulted content states (see fallbackSlugsForFile). Anchor paths
-      // are keyed through modePath so they compare against `from` under
-      // #4342 source-root mode too.
-      treeSlugIndex ??= trackedSlugIndex(gitContextRoot, lastCommit, modePath);
-      if (treeSlugIndex.slugs.has(s)) {
-        // #4597: when the ONLY liveness proof is the anchor blob at THIS
-        // rename's own from-path, that proof is the pre-rename state of the
-        // file just re-imported at `to` (the reconcile only runs once the
-        // destination materialized) — the exact duplicate it exists to
-        // remove. Sparing it checkpointed the rename as converged, so the
-        // duplicate never re-entered an incremental diff. Any current-tree
-        // hit, or anchor proof from a DIFFERENT path (the #3583 data-loss
-        // shapes), still spares the row.
-        const onlyAt = treeSlugIndex.anchorOnlyPaths.get(s);
-        if (!onlyAt || ![...onlyAt].every(p => p === from)) return 'live';
-      }
-      return treeSlugIndex.complete ? 'stale' : 'unknown';
-    };
+    const slugLiveness = slugLivenessOf(gitContextRoot, lastCommit, modePath);
 
     // #3583 review (GATE6): the old slug of EVERY rename in this diff. A
     // row can be CARRIED by a different rename in the same diff whose
@@ -281,16 +248,15 @@ async function applyRename(
   // updateSlug uses: no sourceId means the DEFAULT source, never every
   // source (gate 14).
   let renameApplied = false;
-  if (oldSlug !== undefined) {
-    try {
-      renameApplied = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}` });
-      serr(`  [sync] rename ${sanitizePathForDisplay(from)} -> ${sanitizePathForDisplay(to)} failed: ${msg}`);
-      progress.tick(1, newSlug);
-      return undefined;
-    }
+  const inDoubt = await heldRenameInDoubt(engine, holds, syncImportRoot, { from, to });
+  try {
+    renameApplied = oldSlug !== undefined && await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to, inDoubt }) === 'renamed';
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}`, ...(leavesBehind(e) && { code: 'facts_left_behind' }) });
+    serr(`  [sync] rename ${sanitizePathForDisplay(from)} -> ${sanitizePathForDisplay(to)} failed: ${msg}`);
+    progress.tick(1, newSlug);
+    return undefined;
   }
   // Reimport at new path (picks up content changes). Wrapped to match the
   // deletes/adds loops: a malformed renamed file is recorded to failedFiles
@@ -349,7 +315,7 @@ async function applyRename(
     }
     if (!importErrored && importResult) await clearLegacyHold(engine, holds, to);
   }
-  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult);
+  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult, inDoubt);
   // Converged (cheap rename, clean reconcile, or nothing to reconcile):
   // clear any `<rename:…>` sentinel a previous failing run recorded.
   // A run that spared an UNPROVABLE row reaches here too — that is the
@@ -377,7 +343,7 @@ async function applyRename(
  * aliases) move, and page-id-keyed rows (edges, timeline, versions) move with
  * duplicates on their unique keys dropped from the stale side.
  */
-export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<void> {
+export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string, inDoubt = false): Promise<void> {
   const rows = await engine.executeRaw<{ slug: string; id: number | string }>(
     'SELECT slug, id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [staleSlug, newSlug]]);
   const from = rows.find(r => r.slug === staleSlug), to = rows.find(r => r.slug === newSlug);
@@ -386,7 +352,7 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
     await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
-      await moveSlugBindings(tx, sourceId, staleSlug, newSlug);
+      await moveSlugBindings(tx, sourceId, staleSlug, newSlug, inDoubt);
       await movePageIdReferences(tx, Number(from.id), Number(to.id));
     });
   });
@@ -432,6 +398,7 @@ async function reconcileRenameFallback(
   newSlug: string,
   renameApplied: boolean,
   importResult: Awaited<ReturnType<typeof importFile>> | undefined,
+  inDoubt: boolean,
 ): Promise<boolean> {
   const { engine, failedFiles, deletedSlugs } = run;
   const { opts } = plan;
@@ -567,7 +534,7 @@ async function reconcileRenameFallback(
             // edges, timeline and versions move to the row that materialized
             // at the destination (deduplicated on the links key) before the
             // row itself is soft-deleted.
-            await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
+            await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug, inDoubt);
             // #4587: soft-delete the stale claimant (72h recovery) —
             // candidates come from activeSlugsBySourcePath, so every s
             // is an ACTIVE row and the flip always applies. Same scope

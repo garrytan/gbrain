@@ -1,7 +1,10 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { opError } from '../ops/contract.ts';
+import { readsCompleteSql } from '../access/reads-complete-sql.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
+import { carryGuards } from '../repair/slug-spelling-guards.ts';
 import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql/rename-derived-bindings.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
@@ -78,7 +81,8 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * Move the slug-keyed rows that belong to a renamed page (#5431): facts about
  * it (`entity_slug`), facts read from its `## Facts` fence
  * (`source_markdown_slug`), its free-text search aliases (`page_aliases`), and
- * its fact withdrawals (a forgotten claim stays forgotten), and the places the
+ * its fact withdrawals (a forgotten claim stays forgotten), a copy of its purge
+ * tombstones (a purged claim stays out; the old slug keeps its own), and the places the
  * secret store redactor recorded on it (GST-2988: the purge cascade and a backup
  * restore find a page's originals by slug). Runs inside the
  * caller's rename transaction. The new slug is free (the page UPDATE
@@ -94,18 +98,22 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * savepoint.
  * #10003: the move re-keys facts and authors no text, so every fact it moves keeps its stored trust tier (the tier
  * trigger counts entity_slug and source_markdown_slug as content), whoever calls it.
+ * The facts extracted from the page and filed on no page keep the old slug as the head of `context`; the rename record keeps
+ * them out of reach of a purge of the next page at that slug (extractedFromPageSql).
+ * `inDoubt`: the page at the new slug may be another one, so the purge tombstones stay at the old slug.
  */
 export async function moveSlugBindings(
   tx: Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   sourceId: string,
   oldSlug: string,
   newSlug: string,
+  inDoubt = false,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug));
+  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, inDoubt));
 }
 
-async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, inDoubt: boolean): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
@@ -116,6 +124,12 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
+    async savepoint => {
+      const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'], '$1::text')} AS readable,
+        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2)) AS behind`, [sourceId, oldSlug]);
+      if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
+    },
+    async savepoint => { if (!inDoubt) await carryPurgeRecords(savepoint, sourceId, [[oldSlug, newSlug]]); },
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),
     sql(`UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2`),
@@ -135,6 +149,59 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     }
   }
 }
+
+const PURGE_LEDGERS = ['fact_purges', 'take_purges', 'page_purges'];
+
+type SlugMove = readonly [oldSlug: string, newSlug: string];
+
+/**
+ * The old slugs of `moves` something was purged from; refused when this login cannot see every purge record. A schema from
+ * before the ledgers has none of them and nothing to copy; one with only some of them is damaged, and is refused.
+ */
+export async function purgedSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, moves: readonly SlugMove[]): Promise<Set<string>> {
+  const [oldSlug, newSlug] = moves[0]!;
+  try {
+    const [ledgers] = await tx.executeRaw<{ absent: boolean; readable: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['${PURGE_LEDGERS.join("','")}']::text[]) AS t(rel)
+      WHERE pg_catalog.to_regclass('public.' || t.rel) IS NOT NULL) AS absent, ${readsCompleteSql(PURGE_LEDGERS, '$1::text')} AS readable`, [sourceId]);
+    if (ledgers?.absent) return new Set();
+    if (ledgers?.readable === false) throw purgesStayBehind(sourceId, oldSlug, newSlug);
+    return new Set((await tx.executeRaw<{ subject: string }>(`SELECT subject FROM fact_purges WHERE source_id = $1 AND subject = ANY($2::text[])
+      UNION SELECT subject FROM take_purges WHERE source_id = $1 AND subject = ANY($2::text[])`, [sourceId, moves.map(([slug]) => slug)])).map(row => row.subject));
+  } catch (error) {
+    throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
+  }
+}
+
+/** Copies the purge records of each old slug to its new one; refused when this login cannot see or copy every one, or the database drops a copy. */
+export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, moves: readonly SlugMove[]): Promise<void> {
+  const purged = await purgedSlugs(tx, sourceId, moves);
+  let [oldSlug, newSlug] = moves[0]!;
+  try {
+    for ([oldSlug, newSlug] of moves) if (purged.has(oldSlug)) {
+      await carryGuards(tx, sourceId, oldSlug, newSlug);
+      const [lost] = await tx.executeRaw(`SELECT 1 FROM fact_purges o WHERE o.source_id = $1 AND o.subject = $2 AND NOT EXISTS (SELECT 1 FROM fact_purges n
+          WHERE n.source_id = $1 AND n.subject = $3 AND n.visibility = o.visibility AND n.fact_hash = o.fact_hash)
+        UNION ALL SELECT 1 FROM take_purges o WHERE o.source_id = $1 AND o.subject = $2 AND NOT EXISTS (SELECT 1 FROM take_purges n
+          WHERE n.source_id = $1 AND n.subject = $3 AND n.claim_hash = o.claim_hash) LIMIT 1`, [sourceId, oldSlug, newSlug]);
+      if (lost) throw purgesStayBehind(sourceId, oldSlug, newSlug);
+    }
+  } catch (error) {
+    throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
+  }
+}
+
+/** A purge record this login cannot see would stay on the old slug, and the purged text could be saved again under the new one. */
+const purgesStayBehind = (sourceId: string, oldSlug: string, newSlug: string) => opError('facts_left_behind',
+  `The purge records of ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because a table that holds them is missing, or this database login cannot read and copy all of them. Nothing was renamed. Run the same command as the owner of the database tables.`,
+  'Run the same command again with a database login that owns the brain\'s tables.');
+
+/** The rename failed because of this login's rights or a missing table: it has to be retried, never replaced by an import at the new name. */
+export const leavesBehind = (error: unknown): boolean => ['facts_left_behind', '42501', '42P01'].includes((error as { code?: string } | null)?.code ?? '');
+
+/** A row that names the page by slug has to follow it to its new slug. */
+export const factsStayBehind = (sourceId: string, oldSlug: string, newSlug: string) => opError('facts_left_behind',
+  `What was derived from ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because this database login cannot read and change every fact. Nothing was renamed. Run the same command as the owner of the database tables.`,
+  'Run the same command again with a database login that owns the brain\'s tables.');
 
 /**
  * Move the page-id-keyed rows of a page whose rename fell back to add

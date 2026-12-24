@@ -26,7 +26,7 @@ import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, 
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
-import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRenameIdentities, needsRenameConfirmation, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
   isWithinRoot,
@@ -1059,8 +1059,10 @@ async function resolveWorkingTreeScope(
     scoped && p.startsWith(syncScopeRelPath + '/') ? p.slice(syncScopeRelPath.length + 1) : p;
   // #6729: an imported dirty tree's inexact renames are confirmed (base HEAD, target the working tree) before any
   // filter reads them; a manifest only counted as drift decomposes its renames anyway.
+  const [pin, lastCommit] = commits;
+  const committed = importWorkingTree && pin && lastCommit && pin !== lastCommit && needsRenameConfirmation(workingTreeManifest) ? await computeLosslessSyncDelta(gitContextRoot, lastCommit, pin) : null;
   if (importWorkingTree) workingTreeManifest = await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, workingTreeManifest,
-    { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable });
+    { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable, movedFrom: new Map(committed?.status === 'ok' ? committed.manifest.renamed.map(rename => [rename.to, rename.from]) : []) });
   const includedPaths = company ? new Set(company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => entry.path)) : null;
   const storedPaths = company ? new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND source_path IS NOT NULL', [opts.sourceId!])).map(page => page.source_path)) : null;
   const isSelectedForRun = (path: string, options?: Parameters<typeof isSyncable>[1]): boolean => company

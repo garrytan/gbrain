@@ -34,6 +34,7 @@ import { autoConcurrency } from '../../core/sync-concurrency.ts';
 import { slog, serr } from '../../core/console-prefix.ts';
 import { newestCommitMs } from '../../core/source-health.ts';
 import { gitRelativePath } from '../../core/sync-git.ts';
+import { redecideHeldRename } from '../../core/sync-rename-identity.ts';
 import {
   readSyncAnchor,
   writeSyncAnchor,
@@ -58,7 +59,8 @@ import { countMovedPages, readDeleteBaseline, type DeleteBaseline } from '../../
 import { formatUncheckableWarning, isIgnoredUnreadablePath, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
-import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { carryPurgesBeforeFullSync } from './moved-purges.ts';
+import { heldRenameOrigins, holdClassicFile, holdRefusedImport, markUndoneRenames, moveHeldRenames, noteScreenedImport, redecideUnreadableRenames, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { followRenames, unclearRenameMessage, type FollowedRenames } from './full-renames.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncActivePack } from './sync-run.ts';
@@ -129,6 +131,18 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
+  if (holds?.active) await markUndoneRenames(engine, holds, holdRoot);
+  const walkedPaths = (exclude: string[] = []) => new Set(collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored,
+    includeHidden: opts.includeHidden, metafilePages }).filter(abs => !exclude.length || !matchesAnyGlob(relative(syncScopeRoot, abs), exclude)).map(abs => {
+    const rel = relative(holdRoot, abs);
+    return sep === '\\' ? rel.replace(/\\/g, '/') : rel;
+  }));
+  if (holds?.active) {
+    const gitPrefix = gitRelativePath(gitContextRoot, holdRoot);
+    await redecideUnreadableRenames(engine, holds, holdRoot, { added: [...holds.existing.keys()], modified: [], deleted: [] }, pair => redecideHeldRename(engine, gitContextRoot, headCommit,
+      { ...pair, gitTo: gitPrefix ? `${gitPrefix}/${pair.to}` : pair.to }, { sourceId: holds.sourceId }));
+  }
+  if (!company) await carryPurgesBeforeFullSync(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, pathRoot: holdRoot, from: previousCommit, to: headCommit, holds, walked: () => walkedPaths(opts.exclude) });
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   const rules = fullSyncRules(opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
   const followed: FollowedRenames = company ? { renamed: 0, failedFiles: [], unclear: [] } : await followRenames(engine, {
@@ -136,11 +150,11 @@ export async function performFullSync(
     pagePath: path => slugRoot || !rules.scopeGitPath ? (path.startsWith(rules.scopePrefix) ? path : null) : path.startsWith(`${rules.scopeGitPath}/`) ? path.slice(rules.scopeGitPath.length + 1) : null,
     selected: path => path.startsWith(rules.scopePrefix) && isSyncable(path, rules.syncOpts) && !(opts.exclude?.length && matchesAnyGlob(rules.scopeRel(path), opts.exclude)),
     pages: () => livePagesWithFile(engine, opts.sourceId ?? DEFAULT_SOURCE_ID),
-    walked: () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
-      .map(abs => sep === '\\' ? relative(holdRoot, abs).replace(/\\/g, '/') : relative(holdRoot, abs)),
+    walked: () => [...walkedPaths()],
   });
   if (followed.done) return followed.done;
   if (followed.unclear.length) serr(unclearRenameMessage(followed.unclear));
+  const leftBehind = followed.failedFiles.filter(file => file.code === 'facts_left_behind').map(file => file.path);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -166,7 +180,7 @@ export async function performFullSync(
       noExtract: true,
       noticeRun: 'sync',
       // #5988: a held rename destination whose old page changed is held, never imported as a new page.
-      heldPaths: new Set([...holds?.heldPaths ?? [], ...followed.unclear.flatMap(({ files }) => files)]),
+      heldPaths: new Set([...holds?.heldPaths ?? [], ...leftBehind, ...followed.unclear.flatMap(({ files }) => files)]),
       // #5988: content refusals are held, not failed (never gating the bookmark).
       onFileResult: async (path, filePath, fileResult) => {
         noteScreenedImport(holds, path, fileResult);
@@ -207,12 +221,7 @@ export async function performFullSync(
     ? importUnreadable.map(u => ({ ...u, path: `${holdScopePrefix}/${u.path}` }))
     : importUnreadable;
   if (holds?.existing.size || holds?.retryPaths.size) {
-    const walked = new Set(collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored,
-      includeHidden: opts.includeHidden, metafilePages }).map(abs => {
-      const rel = relative(holdRoot, abs);
-      return sep === '\\' ? rel.replace(/\\/g, '/') : rel;
-    }));
-    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: new Set([...fullFailureSet, ...followed.unclear.flatMap(({ files }) => files)]), unreadableDirs: holdUnreadable });
+    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked: walkedPaths(), failed: new Set([...fullFailureSet, ...followed.unclear.flatMap(({ files }) => files)]), unreadableDirs: holdUnreadable });
   }
   const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
   const isUnreadableImportPath = (p: string): boolean =>

@@ -294,6 +294,7 @@
     "facts_backstop_skipped",
     "facts_drain_deferred",
     "facts_drain_job_failed",
+    "facts_left_behind",
     "facts_payload_expired",
     "feed_author_mismatch",
     "feedback_disabled",

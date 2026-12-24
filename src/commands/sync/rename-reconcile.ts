@@ -629,3 +629,41 @@ async function verifyOrRestoreClearedSentinels(
     );
   }
 }
+
+export type SlugLiveness = (slug: string, from: string) => 'live' | 'stale' | 'unknown';
+
+// #3583 review: lazily-built (at most once per run) tracked-file slug
+// index for the live-row filter in the reconcile below. A throw from the
+// index build surfaces inside the reconcile's own try/catch, where it
+// records the `<rename:…>` sentinel — fail-closed, never a guessed delete.
+// Liveness = tracked in the git index, deliberately NOT "present on
+// disk": sync's ground truth is git, and in a sparse/partial checkout a
+// tracked file is intentionally absent from the working tree — an
+// on-disk check would misclassify its live page as stale and delete it,
+// the same failure shape this filter exists to prevent.
+// Three-way verdict, not boolean: when the index is incomplete (an
+// unreadable fallback-regime file — see trackedSlugIndex), an index miss
+// proves nothing, so the row is spared as 'unknown' rather than deleted.
+export function slugLivenessOf(gitContextRoot: string, lastCommit: string | undefined, modePath: (path: string) => string): SlugLiveness {
+  let treeSlugIndex: TrackedSlugIndex | undefined;
+  return (s, from) => {
+    // lastCommit = the commit the brain reflects; its blob is one of the
+    // consulted content states (see fallbackSlugsForFile). Anchor paths
+    // are keyed through modePath so they compare against `from` under
+    // #4342 source-root mode too.
+    treeSlugIndex ??= trackedSlugIndex(gitContextRoot, lastCommit, modePath);
+    if (treeSlugIndex.slugs.has(s)) {
+      // #4597: when the ONLY liveness proof is the anchor blob at THIS
+      // rename's own from-path, that proof is the pre-rename state of the
+      // file just re-imported at `to` (the reconcile only runs once the
+      // destination materialized) — the exact duplicate it exists to
+      // remove. Sparing it checkpointed the rename as converged, so the
+      // duplicate never re-entered an incremental diff. Any current-tree
+      // hit, or anchor proof from a DIFFERENT path (the #3583 data-loss
+      // shapes), still spares the row.
+      const onlyAt = treeSlugIndex.anchorOnlyPaths.get(s);
+      if (!onlyAt || ![...onlyAt].every(p => p === from)) return 'live';
+    }
+    return treeSlugIndex.complete ? 'stale' : 'unknown';
+  };
+}

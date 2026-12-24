@@ -76,7 +76,7 @@ export const SLUG_COLUMNS_MOVED: readonly string[] = [
   'pages.slug', 'facts.entity_slug', 'facts.source_markdown_slug', 'fact_withdrawals.subject', 'page_aliases.slug', 'secret_store_occurrence.slug',
   'slug_aliases.alias_slug', 'slug_aliases.canonical_slug', 'slug_rename_history.old_slug', 'slug_rename_history.new_slug', 'files.page_slug',
   'chronicle_page_state.slug',
-  // Active guards the repair carries to the normal slug itself (`carryGuards`): purge tombstones are copied (the old rows stay).
+  // Purge tombstones are copied (`carryGuards`): the old rows stay.
   'fact_purges.subject', 'take_purges.subject',
 ];
 
@@ -479,12 +479,13 @@ async function movePageUnderStoredSlug(engine: BrainEngine, sourceId: string, pa
     await lockedBeliefBatch(tx, { sourceId, slugs: [page.slug, page.normal], publicationId, op: 'slug_spelling', remote: false, report }, async () => {
       // The page's attachments (bound to it, or naming the old spelling with no page id), counted first for the report.
       const [own] = await tx.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM files WHERE source_id = $1 AND page_slug = $2 AND (page_id = $3 OR page_id IS NULL)', [sourceId, page.slug, page.page_id]);
+      // Copied here for the report's counts; updateSlug's own copy then finds them in place.
+      guards = await carryGuards(tx, sourceId, page.slug, page.normal);
       // updateSlug moves the bound ones (moveSlugBindings); the rows with no page id stay there, but the older spelling
       // names exactly this one page under the page locks, so this repair moves those itself.
       if (await tx.updateSlug(page.slug, page.normal, { sourceId }) !== 1) throw changedSincePreview(sourceId, page.slug, `page ${page.slug} could not move to ${page.normal}`);
       await tx.executeRaw('UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2 AND page_id IS NULL', [sourceId, page.slug, page.normal]);
       attachments = Number(own?.n ?? 0);
-      guards = await carryGuards(tx, sourceId, page.slug, page.normal);
     });
     return { applied: true, outcome: 'moved', detail: { page_id: page.page_id, from: page.slug, to: page.normal, attachments_moved: attachments, kept_source_path: page.source_path, guards_carried: guards } } satisfies RepairItemOutcome;
   });

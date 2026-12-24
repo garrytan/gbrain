@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
+import { leftByRenameSql } from '../src/core/facts/gone-page-facts.ts';
 import * as factsTrust from '../src/core/engine-sql/facts-trust.ts';
 import * as versionReasons from '../src/core/engine-sql/version-reasons.ts';
 import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
@@ -85,7 +86,7 @@ test('expireFactsOfGonePages runs the four master updates in order on the paired
   FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.source_markdown_slug = g.slug AND f.expired_at IS NULL AND f.dimension IS NOT NULL AND f.row_num IS NOT NULL AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
   expect(calls[2]).toEqual({ text: `UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug)
   WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import')
-    AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug)`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
+    AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug AND NOT ${leftByRenameSql('f', 'g.slug')})`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });
   expect(calls[3]).toEqual({ text: `UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug)
   WHERE f.source_id = g.source_id AND f.entity_slug = g.slug AND f.expired_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> g.slug)`, params: [['s1', 's2'], ['notes/a', 'notes/b']] });

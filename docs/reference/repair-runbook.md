@@ -2887,14 +2887,15 @@ Before #8859 was fixed, purging a page (`gbrain delete --purge`, or the
 retention purge of a page deleted more than 72 hours ago) left behind the
 facts extracted from that page that were filed on no page: their context
 named the page, but nothing tied them to it. They stayed active, so recall
-kept returning claims from a page you had removed. Purges now take them;
+kept returning claims from a page you had removed. Purges now take them, except
+facts written before another page was renamed away from that name;
 `gbrain repair purged-page-facts` retires the ones older purges left.
 
 ```bash
 gbrain doctor                                   # purged_page_facts
 gbrain repair purged-page-facts                 # preview: every candidate with its class
 gbrain repair purged-page-facts --apply --expect <hash> --yes
-gbrain repair purged-page-facts --include-ambiguous   # also rows of pages gone with no purge record
+gbrain repair purged-page-facts --include-ambiguous   # also rows of pages gone with no purge record, and rows a renamed page may own
 ```
 
 A candidate is an active fact written by page extraction, filed on no page,
@@ -2904,10 +2905,11 @@ slug with no `/` counts only when the purge ledger records it.
 
 - **evidenced**: the purge ledger records a purge of that page after the fact
   was written. Retired by default.
-- **ambiguous**: the page is gone with no purge record. A retention purge
-  leaves none, and neither does a rename that did not carry its facts, so
-  these are retired only with `--include-ambiguous` on both the preview and
-  the apply.
+- **ambiguous**: the page is gone with no purge record (a retention purge
+  leaves none, and neither does a rename), or another page was renamed away
+  from that name after the fact was written, so the fact may belong to the
+  renamed page. These are retired only with `--include-ambiguous` on both
+  the preview and the apply.
 - **excluded** (listed, never retired): the claim was withdrawn, the row is
   superseded, or another fact or an open loop references it.
 

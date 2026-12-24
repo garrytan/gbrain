@@ -212,8 +212,11 @@ export function resolveAutoSkipThreshold(): number {
  * message. Order matters: DB-layer errors are checked BEFORE YAML-layer
  * ones so Postgres `duplicate key` isn't mislabeled as a YAML duplicate-key.
  */
-/** GST-2520: refusals caused by the source's or brain's mode, never the file: no edit to the file clears them, so a skip strands its page. */
-const MODE_REFUSAL_CODES = new Set(['strict_requires_managed', 'writer_coordinator_required']);
+/**
+ * GST-2520: refusals caused by the source's or brain's mode, never the file: no edit to the file clears them, so a skip strands
+ * its page. `facts_left_behind`: a skipped rename is never retried, and purged text could then come back under the new name.
+ */
+const MODE_REFUSAL_CODES = new Set(['strict_requires_managed', 'writer_coordinator_required', 'facts_left_behind']);
 
 /** Errno codes of a file the importer could not read: the file's own state, never a provider's. */
 const FILE_ERRNO_CODES: Record<string, string> = {
@@ -1085,7 +1088,8 @@ export async function applySyncFailureGate(input: SyncGateInput): Promise<SyncGa
 
   if (decision.action === 'hard_block' || decision.action === 'block') {
     const mode = codes.find(f => MODE_REFUSAL_CODES.has(f.code));
-    if (mode) console.error(`  Not skipped${input.skipFailed ? ' (--skip-failed)' : ''}: ${mode.code} comes from how source ${input.sourceId} is set up, not from its files, so skipping them would leave their pages out for good. `
+    if (mode?.code === 'facts_left_behind') console.error(`  Not skipped${input.skipFailed ? ' (--skip-failed)' : ''}: ${mode.path} was renamed, and facts or purge records of its page could not follow. Do what the message for that file says; the next sync then moves the page.`);
+    else if (mode) console.error(`  Not skipped${input.skipFailed ? ' (--skip-failed)' : ''}: ${mode.code} comes from how source ${input.sourceId} is set up, not from its files, so skipping them would leave their pages out for good. `
       + (mode.code === 'strict_requires_managed' ? 'Turn on managed persistence for this brain, or remove canonical: git from the source; the next sync then imports them.' : 'Fix the setup the refusal names; the next sync then imports them.'));
     return {
       advanced: false,

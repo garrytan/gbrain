@@ -202,6 +202,8 @@ export interface RenameIdentityInputs {
   live: LiveIdentityHolder[];
   /** Maps a Git path to its source-relative form; a page recording either form belongs to the range. */
   sourcePathOf?: (gitPath: string) => string;
+  /** See `ConfirmRenameOpts.movedFrom`. */
+  movedFrom?: ReadonlyMap<string, string>;
   /** Where the target side was read (the base side is always a committed blob); defaults to `commit`. */
   targetSource?: RenameSideSource;
 }
@@ -241,7 +243,14 @@ export function decideRenameIdentities(manifest: SyncManifest, inputs: RenameIde
   const competitors = inputs.live.filter(page => page.source_path !== null ? !rangeOrigins.has(page.source_path) : !rangeSlugs.has(page.slug));
   const liveIds = new Set(competitors.flatMap(page => page.fm_id ? [page.fm_id] : []));
   const liveTitles = new Set(competitors.flatMap(page => page.title ? [page.title] : []));
-  const uniqueId = (id: string) => baseCount(`id\0${id}`) === 1 && targetCount(`id\0${id}`) === 1 && !liveIds.has(id);
+  /** Another live page carries the value; the page of the file at `from`, still recorded where that file was before, does not count. */
+  const taken = (values: Set<string>, value: string, from: string, of: (page: LiveIdentityHolder) => string | null) => {
+    const origin = inputs.movedFrom?.get(from);
+    if (origin === undefined || !values.has(value)) return values.has(value);
+    const own = [origin, sourcePathOf(origin)], slug = resolveSlugForPath(sourcePathOf(origin));
+    return competitors.some(page => of(page) === value && !(page.source_path !== null ? own.includes(page.source_path) : page.slug === slug));
+  };
+  const uniqueId = (id: string, from: string) => baseCount(`id\0${id}`) === 1 && targetCount(`id\0${id}`) === 1 && !taken(liveIds, id, from, page => page.fm_id);
 
   const confirmed: SyncManifest['renamed'] = [];
   const downgraded: DowngradedRename[] = [];
@@ -255,7 +264,7 @@ export function decideRenameIdentities(manifest: SyncManifest, inputs: RenameIde
     if (sameSlug && !explicitIdVeto(after.id, before.id)) { confirmed.push(rename); continue; }
     if (before.id && after.id) {
       if (explicitIdVeto(after.id, before.id)) downgrade('id_conflict');
-      else if (uniqueId(before.id)) confirmed.push(rename);
+      else if (uniqueId(before.id, rename.from)) confirmed.push(rename);
       else downgrade('id_shared');
       continue;
     }
@@ -263,7 +272,7 @@ export function decideRenameIdentities(manifest: SyncManifest, inputs: RenameIde
     const unique = (kind: 'slug' | 'title', value: string) => baseCount(`${kind}\0${value}`) === 1 && targetCount(`${kind}\0${value}`) === 1;
     if (before.slug && before.slug === after.slug && unique('slug', before.slug)) { confirmed.push(rename); continue; }
     if (before.title && before.title === after.title) {
-      if (unique('title', before.title) && !liveTitles.has(before.title)) confirmed.push(rename);
+      if (unique('title', before.title) && !taken(liveTitles, before.title, rename.from, page => page.title)) confirmed.push(rename);
       else downgrade('title_not_unique');
       continue;
     }
@@ -288,7 +297,7 @@ export function decideRenameIdentities(manifest: SyncManifest, inputs: RenameIde
   for (const path of added) {
     const id = isMarkdownFilePath(path) ? inputs.target(path).id : null;
     const from = id ? deletedById.get(id) : undefined;
-    if (!id || from?.length !== 1 || !uniqueId(id) || !continuous(from[0]!, path)) continue;
+    if (!id || from?.length !== 1 || !uniqueId(id, from[0]!) || !continuous(from[0]!, path)) continue;
     promoted.push({ from: from[0]!, to: path });
   }
   const promotedFrom = new Set(promoted.map(pair => pair.from)), promotedTo = new Set(promoted.map(pair => pair.to));
@@ -313,6 +322,8 @@ export interface ConfirmRenameOpts {
   sourcePathOf?: (gitPath: string) => string;
   /** The caller holds `heldRenames`; without it a pair the database refused to read still throws its error. */
   holdUnreadable?: boolean;
+  /** Where an earlier part of the same run moved a file from (Git path after that move → before it): its page is still recorded there, and competes with every other pair but its own. */
+  movedFrom?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -380,7 +391,7 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
   const decided: ConfirmedManifest = decideRenameIdentities({ ...manifest, renamed: pairs }, {
     base: path => baseIdentity.get(path) ?? NO_IDENTITY,
     target: path => targetIdentity.get(path) ?? NO_IDENTITY,
-    live, sourcePathOf: opts.sourcePathOf, targetSource: target === null ? 'working_tree' : 'commit',
+    live, sourcePathOf: opts.sourcePathOf, movedFrom: opts.movedFrom, targetSource: target === null ? 'working_tree' : 'commit',
   });
   if (held.length && !opts.holdUnreadable) throw held[0]!.cause;
   if (held.length) decided.heldRenames = held;

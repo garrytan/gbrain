@@ -25,7 +25,7 @@ import { probeUncheckablePath } from './uncheckable.ts';
 
 /** A page whose file is gone and whose text several new files have (or several such pages and one file). */
 export interface UnclearRename { slug: string; path: string; files: string[] }
-export interface FollowedRenames { done?: SyncResult; renamed: number; failedFiles: Array<{ path: string; error: string }>; unclear: UnclearRename[] }
+export interface FollowedRenames { done?: SyncResult; renamed: number; failedFiles: Array<{ path: string; error: string; code?: string }>; unclear: UnclearRename[] }
 
 export interface FullSyncPaths {
   /** The directory page paths are relative to. */
