@@ -14,6 +14,7 @@ Brings confirmed saves into a source's Git repository, and says what Git has tha
 **What a person notices:**
 - What he has staged or edited is never committed for him and never overwritten. Saves to such a file wait.
 - `git add` and `git commit` work while a pass runs. Git's index is locked only for the swap, and a lock of his own is waited for.
+- While he writes a commit's message, saves wait. Git would refuse his commit if the branch had moved meanwhile. If he gives up, nobody can tell, so they wait for up to ten minutes. They are confirmed and readable all that time.
 - New files that the repository ignores wait until he commits them, and so do files with a filter in `.gitattributes`.
 - A save is in Git only if Git's own merge finds nothing of it that is still missing. If it can't be told, the save is held and nothing is dropped.
 - Hooks for commits don't run (`Repo::skipped_hooks` names them). `pre-push` does, and can refuse.

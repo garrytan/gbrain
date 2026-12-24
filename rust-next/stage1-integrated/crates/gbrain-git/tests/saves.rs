@@ -887,3 +887,59 @@ fn a_file_that_git_decrypts_is_left_to_the_person() {
         Pushed::Done(_) | Pushed::Nothing
     ));
 }
+
+/// Git leaves the index free meanwhile, and refuses the commit if the branch has moved when he's done.
+#[test]
+fn somebody_who_writes_a_commit_message_can_finish_it() {
+    for commits in ["done", "given up"] {
+        let (d, repo) = brain(&format!("message-{}", &commits[..4]));
+        put(&repo.join(BOB), "by hand\n");
+        git(&repo, &["add", BOB]);
+        let (begun, go) = (d.0.join("begun"), d.0.join("go"));
+        let editor = d.0.join("editor");
+        let text = if commits == "done" { "his words" } else { "" };
+        put(
+            &editor,
+            &format!(
+                "touch {}; while [ ! -e {} ]; do sleep 0.02; done; echo {text} > \"$1\"\n",
+                begun.display(),
+                go.display()
+            ),
+        );
+        let mut his = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=person", "-c", "user.email=p@example.com"])
+            .args(["-c", &format!("core.editor=sh {}", editor.display())])
+            .arg("commit")
+            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while !begun.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut q = Queue::open(&d.0, no_step());
+        q.save(&change("s1", ALICE, A, "one\n"));
+        let held = q.pass();
+        assert!(held[0].for_now, "{held:?}");
+        assert_eq!(held[0].why, "somebody is writing the message of a commit");
+        put(&go, "");
+        assert_eq!(his.wait().unwrap().success(), commits == "done");
+        let message = repo.join(".git/COMMIT_EDITMSG");
+        if commits == "given up" {
+            // For a while nobody can tell.
+            assert!(q.pass()[0].for_now);
+            let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(601);
+            let f = fs::File::options().write(true).open(&message).unwrap();
+            f.set_modified(long_ago).unwrap();
+        }
+        assert_eq!(q.pass(), []);
+        let log = git(&repo, &["log", "--format=%s"]);
+        let has = log.lines().filter(|l| *l == "his words").count();
+        assert_eq!(has, usize::from(commits == "done"), "{log}");
+        assert_eq!(text_of(&repo, ALICE), "one\n");
+    }
+}
+fn text_of(repo: &std::path::Path, path: &str) -> String {
+    git(repo, &["show", &format!("main:{path}")])
+}

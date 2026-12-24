@@ -18,6 +18,8 @@ pub(crate) const SAVE: &str = "Gbrain-Save";
 const OURS: &str = "gbrain <gbrain@localhost>";
 /// Holds a pass's commits until the branch has them. What is in `refs/worktree` belongs to one checkout only.
 const NEXT: &str = "refs/worktree/gbrain/next";
+/// So long a commit's message is waited for.
+const MESSAGE: Duration = Duration::from_secs(600);
 /// Git holds a lock on a branch for milliseconds. One this old is from a Git that was killed.
 const OLD_LOCK: Duration = Duration::from_secs(60);
 /// After this, a system has written a file to the disk by itself, with a lot to spare.
@@ -345,10 +347,27 @@ impl Repo {
             ("CHERRY_PICK_HEAD", "a cherry-pick isn't finished"),
             ("REVERT_HEAD", "a revert isn't finished"),
         ];
+        if self.writes_a_message() {
+            return Ok(Some("somebody is writing the message of a commit"));
+        }
         Ok(all
             .iter()
             .find(|(f, _)| at(f).exists())
             .map(|(_, why)| *why))
+    }
+    /// `git commit` leaves the index free while somebody writes the message, and gives up if the branch has moved when he's done. It writes the
+    /// message's file before that, and the branch afterwards. Whoever gives up leaves it that way, so it counts only for a while.
+    fn writes_a_message(&self) -> bool {
+        let at = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let moved = [
+            self.own.join("logs/HEAD"),
+            self.shared.join(&self.branch),
+            self.shared.join("packed-refs"),
+        ];
+        let moved = moved.into_iter().filter_map(at).max();
+        at(self.own.join("COMMIT_EDITMSG")).is_some_and(|m| {
+            moved.is_none_or(|moved| m > moved) && m.elapsed().is_ok_and(|t| t < MESSAGE)
+        })
     }
 
     /// Both changes in one text, or `None` if they touch the same lines.
@@ -697,6 +716,9 @@ impl Repo {
             if as_it_is() != before {
                 continue;
             }
+            if self.writes_a_message() {
+                continue;
+            }
             if self.in_the_middle()?.is_some() {
                 return Err(Error::Moved("the checkout".into()));
             }
@@ -735,11 +757,15 @@ impl Repo {
     /// Waits a moment for somebody else's Git. `git commit -a` keeps the index locked until its message is written, so a file that is changed in that
     /// time could still get into that commit.
     pub(crate) fn wait_for_others(&self) -> Result<()> {
+        let is_locked = || self.own.join("index.lock").exists();
         for _ in 0..100 {
-            if !self.own.join("index.lock").exists() {
+            if !is_locked() && !self.writes_a_message() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+        if !is_locked() {
+            return Err(Error::Moved("the checkout".into()));
         }
         Err(Error::Git(
             "another program keeps Git's index locked".into(),
@@ -1285,6 +1311,7 @@ impl Repo {
     /// Merges a commit into the branch and the checkout.
     fn take_in(&self, head: &str, there: &str, name: &str) -> Result<Option<Pushed>> {
         let _one = self.alone()?;
+        let _ = self.wait_for_others();
         if self.head()?.as_deref() != Some(head) {
             return Err(Error::Moved(self.branch.clone()));
         }

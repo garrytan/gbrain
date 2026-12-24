@@ -111,6 +111,8 @@ impl Repo {
         if open.is_empty() && all_cut_short.is_empty() {
             return Ok(Some(pass(Vec::new(), head, Vec::new())));
         }
+        // A commit that is on its way is waited for. One whose message somebody is writing takes longer.
+        let free = self.wait_for_others();
         if let Some(why) = self.in_the_middle()? {
             let held = open.iter().map(|s| Held {
                 id: s.id.clone(),
@@ -120,7 +122,10 @@ impl Repo {
             });
             return Ok(Some(pass(held.collect(), head, Vec::new())));
         }
-        self.wait_for_others()?;
+        free?;
+        if self.head()?.as_deref() != head {
+            return Ok(None);
+        }
         let plan = self.plan(open, head, check, &cut_short)?;
         // Saves can be gone since, with the page they were for.
         let ours = |p: &String| {
