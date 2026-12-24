@@ -1431,6 +1431,7 @@ export default {
     on('after_compaction', onCompaction);
     on('before_reset', onReset);
     on('skill_changed', onSkillChanged);
+    on('subagent_spawned', onSubagentSpawned);
     // Warm the worker only for the gateway's own load: OpenClaw also registers plugins for discovery from a temporary
     // copy it deletes at once (tool-discovery at startup), and its contract says such loads start no workers.
     try {

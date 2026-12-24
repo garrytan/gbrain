@@ -598,23 +598,26 @@ block, if it had one). It gets no suggestions and no brief. The log line says
 `kept: "owner"` or `kept: "conversation"`. If you change a rule or a pin in
 between, the new text applies at once.
 
-A turn keeps that text only when it belongs to the same person as the last user
-turn:
+A turn keeps that text only when OpenClaw shows that it is work of the same person
+as the last user turn, and when its answer goes to no outside chat other than the
+one that person wrote from:
 
-- **OpenClaw names the run that started a finished command.** That run must have
-  been that person's. On a session the owner shares, a command somebody else
-  started never gets the owner's rule or pins, even when the owner wrote last.
-- **OpenClaw names no run** (a subagent's result, for example). Then nobody else
-  may have written in that chat since the gateway started, and the answer must go
-  to the chat the person wrote from.
-- **Scheduled jobs, heartbeats and outside events** are the owner's own. They
-  keep the owner's text after the owner's turn and get nothing after somebody
-  else's.
-- **A message from another session** (`sessions_send`) gets nothing.
+- **A finished background command** names the runs that started it. All of them
+  must have been that person's. On a session the owner shares, a command somebody
+  else started never gets the owner's rule or pins, even when the owner wrote last.
+- **A subagent's result** counts for the person whose turn started that subagent.
+- **The next step of a goal or a plan** counts for the person whose turn it
+  follows.
+- **Scheduled jobs, heartbeats and outside events** (`/hooks`) are the owner's own.
+  They keep the owner's text after the owner's turn, until somebody else has
+  written in that chat.
 
-A turn also gets nothing in a chat with no user turn since the gateway started,
-or when `--owner-sender` or `--require-owner-sender` changed since that user
-turn. Where a turn gets nothing, Claude can lose its earlier thinking once.
+Every other turn that no message started gets nothing: a button click or a form, a message from
+another session (`sessions_send`), a generated image or video, and anything the
+plugin doesn't know. A follow-up also gets nothing before the first user turn after
+a gateway restart, for work started before that restart, and when
+`--owner-sender` or `--require-owner-sender` changed since the last user turn.
+Where a turn gets nothing, Claude can lose its earlier thinking once.
 
 ### Shared group sessions
 
