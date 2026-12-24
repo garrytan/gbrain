@@ -300,6 +300,9 @@ export function hasExplicitSendSignal(text: string): boolean {
 export function matchesScopedIdentifier(text: string, identifier: string): boolean {
   const clean = text.trim();
   if (!clean) return false;
+  // A name outside a-z is matched as written: such scripts often leave no space around it.
+  const written = clean.toLowerCase().normalize('NFC');
+  if (identifier.toLowerCase().normalize('NFC').split(/[^\p{L}\p{N}]+/u).some((t) => t.length >= 2 && /[^\x00-\x7f]/.test(t) && written.includes(t))) return true;
   const textTokens = new Set(
     clean
       .toLowerCase()

@@ -242,8 +242,8 @@ gbrain correct --scoped "Prepare the weekly update as a draft only, never send i
   anything else to cancel.
 - **Which prompts show it.** Prompts that use two of its distinctive words. With `--entity <slug>`, prompts that name that
   person, company or project. A correction with fewer than two distinctive words, or in another script than Latin, shows with
-  every prompt. For something that always applies, such as the language to answer in, save a standing rule with plain
-  `gbrain correct`.
+  every prompt. A prompt shows at most 12, those with `--sends` first, and says how many it left out. For something that
+  always applies, such as the language to answer in, save a standing rule with plain `gbrain correct`.
 - **Where it applies.** Without `--source` it shows in your sessions in every source. Saved with `--source <id>`, only
   sessions that use that source show it. A source that keeps its pages as files also keeps this one as a file, so don't
   save a private correction in a repository other people read.

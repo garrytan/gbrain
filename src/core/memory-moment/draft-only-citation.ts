@@ -104,7 +104,8 @@ export async function resolveDraftOnlyCorrectionLines(
     } else {
       resolved = await resolvePromise;
     }
-    const items = resolved.flatMap(r => r.wire.outcome === 'items' ? r.wire.items : []);
+    const items = resolved.flatMap(r => r.wire.outcome === 'items' ? r.wire.items : [])
+      .sort((a, b) => Number(b.action_class !== 'guidance') - Number(a.action_class !== 'guidance'));
     if (items.length === 0) return [];
     const explicitProject = Boolean(opts.project?.trim());
     const promptHasSendSignal = hasExplicitSendSignal(prompt);
@@ -113,7 +114,7 @@ export async function resolveDraftOnlyCorrectionLines(
         if (item.entity_slug && !matchesScopedIdentifier(prompt, item.entity_slug)) return false;
         if (item.project_id && !explicitProject && !matchesScopedIdentifier(prompt, item.project_id)) return false;
         const when = whenShown(item).kind;
-        if (when === 'every' || (when === 'page' && item.action_class === 'guidance') || matchRuleRelevanceForShadow(prompt, item)) return true;
+        if (when !== 'words' || matchRuleRelevanceForShadow(prompt, item)) return true;
         if (promptHasSendSignal && (item.action_class === 'send' || item.action_class === '*')) {
           const hasScopedSendMatch =
             (Boolean(item.entity_slug) || Boolean(item.project_id)) &&
@@ -121,8 +122,7 @@ export async function resolveDraftOnlyCorrectionLines(
           return isBlanketSendRule(item) || hasScopedSendMatch || matchesSingleTargetSendRule(prompt, item);
         }
         return false;
-      })
-      .slice(0, MAX_DRAFT_ONLY_CORRECTION_LINES);
+      });
     return matched.map(
       (item) =>
         `- ${item.action_class === 'guidance' ? '' : `[${item.disposition}] `}${neutralizeForPrompt(item.claim).text} — source: ${neutralizeForPrompt(item.provenance_display).text}`,
@@ -138,12 +138,18 @@ export async function resolveDraftOnlyCorrectionLines(
 function fitCorrectionBlock(lines: readonly string[], maxBlockBytes: number): { block: string; fitted: number } {
   if (lines.length === 0 || maxBlockBytes <= 0) return { block: '', fitted: 0 };
   const kept: string[] = [];
-  for (const line of lines) {
+  for (const line of lines.slice(0, MAX_DRAFT_ONLY_CORRECTION_LINES)) {
     const candidate = [CORRECTIONS_HEADER, ...kept, line].join('\n');
     if (byteLen(candidate) <= maxBlockBytes) kept.push(line);
     else break;
   }
   if (kept.length === 0) return { block: '', fitted: 0 };
+  if (kept.length < lines.length) {
+    for (const n of kept.length > 1 ? [kept.length, kept.length - 1] : [1]) {
+      const block = [CORRECTIONS_HEADER, ...kept.slice(0, n), `- ${lines.length - n} more apply to this prompt; gbrain correct explain lists them.`].join('\n');
+      if (byteLen(block) <= maxBlockBytes) return { block, fitted: n };
+    }
+  }
   return { block: [CORRECTIONS_HEADER, ...kept].join('\n'), fitted: kept.length };
 }
 

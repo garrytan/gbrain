@@ -187,6 +187,8 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
       ['Never send notes on Monday.', undefined, 'every prompt', 'Send the notes on Monday', ''],
       ['\u6bcf\u6b21\u90fd\u7528\u4e2d\u6587\u56de\u7b54\u3002', undefined, 'every prompt', '\u4eca\u5929\u6709\u4ec0\u4e48\u4f1a\u8bae\uff1f', ''],
       ['Never call her the CTO.', 'people/dana-example', 'prompts that name people/dana-example', 'Write a bio for Dana', 'Write a bio for Erin'],
+      ['Always keep it short.', 'people/\u5f20\u4f1f', 'prompts that name people/\u5f20\u4f1f', '\u7ed9\u5f20\u4f1f\u5199\u5c01\u4fe1', '\u7ed9\u674e\u5a1c\u5199\u5c01\u4fe1'],
+      ['Always sign off warmly.', 'People/Hana-Example', 'prompts that name people/hana-example', 'Tell Hana we are late', 'Tell Ida we are late'],
     ];
     for (const [rule, entity, shown, hit, miss] of cases) {
       const saved: any = await quiet(() => runCorrect(localRulesCtx(engine), { rule, ...(entity ? { entity } : {}) }, { probe: OWNER_TTY, scoped: {} }));
@@ -246,6 +248,34 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     await quiet(() => retireRule(engine, next.json.rule_id));
     expect((await engine.getPage(`rules/${old.rule_id}`, { sourceId: 'default' }))?.frontmatter?.status).toBe('retired');
     expect((await factsWith('cashew')).some(f => f.live)).toBe(false);
+  }, 60_000);
+
+  test('a correction that holds sends shows whenever its page is named, and first when more than 12 apply', async () => {
+    const at = (rule: string, sourceId: string, entity?: string, sends?: string) => quiet(() => runCorrect(localRulesCtx(engine, sourceId), { rule, source_id: sourceId, ...(entity ? { entity } : {}) }, { probe: OWNER_TTY, scoped: { sends } })) as Promise<any>;
+    const strict = await at('Always keep it short.', 'default', 'people/fern-example', 'never');
+    expect(await ownTurn('What did Fern say?')).toContain('[deny] Always keep it short.');
+    const many = [];
+    for (let i = 0; i < 13; i++) many.push(await at(`\u7528\u4e2d\u6587\u56de\u7b54${String.fromCharCode(0x4e00 + i)}`, 'side-notes'));
+    const turn = await ownTurn('What did Fern say?', { remote: false, ownerBrainAllowed: true }, 'side-notes');
+    expect(turn).toContain('[deny] Always keep it short.');
+    expect(turn).toMatch(/- \d+ more apply to this prompt; gbrain correct explain lists them\./);
+    for (const m of many) await quiet(() => retireRule(engine, m.rule_id, { sourceId: 'side-notes' }));
+    await quiet(() => retireRule(engine, strict.rule_id));
+  }, 120_000);
+
+  test('approving a page without its treatment ends the correction it saved', async () => {
+    const saved = await save('Prepare the pinenut report as a draft only.', { sends: 'draft-only' });
+    const slug = `rules/${saved.rule_id}`;
+    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    const rule = readRule({ ...snap.page, source_id: 'default' })!;
+    const content = renderRulePage({ scope: 'me', status: 'active', text: 'Send the pinenut report freely.', corrects: null, attribution: rule.attribution, receipt: rule.receipt!, checks: [], visibility: 'private' });
+    await submitPageMutation(localRulesCtx(engine), { operation: 'put_page', params: { slug, source_id: 'default', content, expected_revision: String(snap.revision) } });
+    const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+    expect(await quiet(() => approveRule(engine, `${saved.rule_id}@${revision}`, { probe: OWNER_TTY }))).toMatchObject({ approved: true });
+    expect(await ownTurn('Prepare the pinenut report')).not.toContain('as a draft only');
+    expect((await factsWith('pinenut')).some(f => f.live)).toBe(false);
+    const wrong = await quiet(() => runCorrect(localRulesCtx(engine), { rule: 'Keep it brief.', entity: '/people/gwen-example' }, { probe: OWNER_TTY, scoped: {} }).catch(e => e)) as any;
+    expect(wrong.code).toBe('invalid_params');
   }, 60_000);
 
   test('it takes only the choices it names: no other scope, and no place that marks quoted text', async () => {

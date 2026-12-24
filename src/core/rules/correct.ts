@@ -43,6 +43,7 @@ import { withRemoteCaller } from '../remote-caller.ts';
 import type { Principal } from '../persistence/model.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
+import { validateSlug } from '../utils.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
 import { confirmWhileEnforced } from '../policy/saved-rules.ts';
@@ -804,6 +805,10 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
   if (opts.scoped && UNTRUSTED_PROVENANCE_PREFIX_RE.test(input.provenance)) {
     throw opError('invalid_params', `provenance "${oneLine(input.provenance).slice(0, 60)}" marks text the user didn't say himself, so nothing was written.`, 'Say where the user said it, for example "Monday 1:1".');
   }
+  if (opts.scoped && input.entity) {
+    try { input.entity = validateSlug(input.entity); }
+    catch (e) { throw opError('invalid_params', `entity is not a page slug, so nothing was written. ${e instanceof Error ? e.message : String(e)}`, 'Pass the page the correction is about, for example people/alice-example.'); }
+  }
   const scoped: ScopedTreatment | undefined = opts.scoped
     ? { ...scopedChoices(opts.scoped), provenance: typeof p.provenance === 'string' && p.provenance.trim() ? oneLine(p.provenance).slice(0, 200) : `your correction, saved by ${author.client}` }
     : undefined;
@@ -1011,11 +1016,13 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
   if (rule.scoped) await assertCorrectionEligible(engine);
   const plan = rule.scoped ? await planScopedCorrection(engine, scopedRule(rule, sourceId)) : null;
   const argv = ['gbrain', 'rules', 'approve', `${rule.id}@${revision}`];
+  const ended = rule.scoped ? null : await findActiveScopedCorrection(engine, sourceId, rule.id);
   const bound = approvalDigest(digest, fact);
   const proof = opts.proof ? opts.proof(bound) : await confirmOnTerminal({ argv, digest: bound, probe: opts.probe, subject: 'standing rule',
     summary: [`Rule ${rule.id} (${rule.scope}, ${rule.status}): ${oneLine(rule.text)}`, `Saved: ${oneLine(rule.attribution) || 'outside gbrain correct'}`,
       `Applies to: ${shown.scope === 'team' ? 'every agent in this brain' : shown.readable_by?.length ? `the agents of member ${shown.readable_by.map(oneLine).join(', ')}` : 'your own agents'}`,
       ...(rule.scoped ? scopedSummary({ ...rule, scoped: rule.scoped }, sourceId, plan!).slice(1) : rule.corrects ? [`Corrects: ${oneLine(rule.corrects)}`] : []),
+      ...(ended ? [`Prompts stop showing the correction this page saved (fact #${ended.fact_id}): ${oneLine(ended.claim)}`] : []),
       ...(fact ? [`Approving also changes a fact. ${factLine(fact)} (${!target ? 'the fact is not found' : target.entity_slug ? `on ${target.entity_slug}` : 'on no entity page'})`] : []),
       ...(fact?.action === 'replace' && receipt?.fact.entity ? [`The new fact is saved on: ${oneLine(receipt.fact.entity)}`] : [])] });
   if (proof.digest !== bound) throw confirmRequiredError(argv, { reason: 'declined' });
@@ -1035,6 +1042,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
         const approval: PendingApproval = { revision, rule_digest: digest, proof, payload: payloadOf(receipt!), ...await earlierApproval(engine, held) };
         const done = await runApproval(ctx, held, approval);
         if (done.state !== 'committed') return { approved: false, rule_id: rule.id, receipt: receiptView(done, false) };
+        if (ended) await withdrawScopedFactsByRuleRef(engine, [rule.id, slug], sourceId, false);
         return { approved: true, rule_id: rule.id, revision: done.steps.activate?.revision ?? null, confirmed: done.confirmed, receipt: receiptView(done, false) };
       }
       const page = renderRulePage({ scope: rule.scope, status: 'active', text: rule.text, corrects: rule.corrects, attribution: rule.attribution, receipt: rule.receipt ?? '', checks: rule.checks,
@@ -1043,6 +1051,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
       finalRevision = (await pageRevision(engine, slug, sourceId)) ?? revision;
     }
     if (rule.scoped) await commitScoped(engine, rule, sourceId);
+    else if (ended) await withdrawScopedFactsByRuleRef(engine, [rule.id, slug], sourceId, false);
     await saveConfirmation(engine, { source_id: sourceId, slug, revision: finalRevision, digest, proof });
     const settled = rule.receipt ? await readReceipt(engine, rule.receipt) : null;
     if (settled && settled.rule.slug === slug && settled.state === 'committed' && !settled.confirmed && settled.steps.activate?.revision === finalRevision) {
