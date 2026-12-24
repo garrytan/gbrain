@@ -21,9 +21,9 @@ const MAX_QUERIES = 200_000;
 const OTHER_MERCHANT = 'merchant-no-rule-names';
 const OTHER_CURRENCY = 'ZZZ';
 
-/** How strict `rules` answer one query; null rules is no policy at all (decision none). */
+/** How strict `rules` answer one query; null rules is no policy at all, read as enforced mode answers it: a preset stays in force when the owner turns that mode on. */
 export function answerStrictness(rules: readonly PolicyRule[] | null, q: PolicyQuery, mode: EnforcementMode): number {
-  if (!rules) return strictness('none', requiresApproval({ decision: 'none', verb: q.verb, mode }));
+  if (!rules) return strictness('none', requiresApproval({ decision: 'none', verb: q.verb, mode: 'enforced' }));
   const verdict = evaluatePolicy(rules, q);
   const rule = verdict.rule_id ? rules.find(r => r.id === verdict.rule_id) : null;
   return strictness(verdict.decision, requiresApproval({ decision: verdict.decision, verb: q.verb, mode, rule }));
