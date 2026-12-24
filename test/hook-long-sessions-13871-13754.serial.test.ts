@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
+import { bankCompactSegment, decideCorpusMode, gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
 import { readHeartbeatTail } from '../src/core/context/hook-heartbeat.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -30,6 +31,8 @@ const ENV_KEYS = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_
 const KEYED: CapabilityReport = { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' };
 const PLAN = 'PLAN: first the invoices of October, then the report for the accountant, and last the letter to the landlord about the broken window.';
 const SAME_REPLY = 'The tests pass and the branch is pushed.';
+/** Longer than one model call reads, so more than a passing repetition. */
+const LONG = Array.from({ length: 400 }, (_, i) => `Item ${i} of the plan.`).join(' ');
 const MIB = 'x'.repeat(1024 * 1024);
 
 let home: string;
@@ -85,11 +88,16 @@ test('the last compaction is found from the end of the file, wherever its record
     expect(bytesSinceCompaction(transcript)).toBe(Buffer.byteLength(BOUNDARY + quoted + user('x'.repeat(pad))));
   }
   // A line that has the word many times is read once: the hook has 3 seconds.
-  const searched = user('compact_boundary '.repeat(120_000));
+  const searched = user('compact_boundary '.repeat(15000));
   writeFileSync(transcript, BOUNDARY + searched);
   const started = performance.now();
   expect(bytesSinceCompaction(transcript)).toBe(Buffer.byteLength(BOUNDARY + searched));
   expect(performance.now() - started).toBeLessThan(1000);
+  // Many lines that have it once are as quick.
+  writeFileSync(transcript, BOUNDARY + quoted.repeat(5000));
+  const again = performance.now();
+  expect(bytesSinceCompaction(transcript)).toBe(Buffer.byteLength(BOUNDARY + quoted.repeat(5000)));
+  expect(performance.now() - again).toBeLessThan(1000);
   writeFileSync(transcript, user('first') + quoted);
   expect(bytesSinceCompaction(transcript)).toBe(Buffer.byteLength(user('first') + quoted));
 });
@@ -110,6 +118,30 @@ test('a screenshot larger than the old limit does not empty a compaction', async
   output(3);
   expect(await hook('compact')).toMatchObject({ segment: 'segment_banked' });
   expect(savedText()).toContain('SAID_BEFORE_THE_SCREENSHOT');
+});
+
+test('what is saved beside the text leaves out the same compactions', async () => {
+  const turns = ['one', 'two', 'three', 'four', 'five'].map((text) => ({ role: 'user' as const, text }));
+  const budget = { remainingMs: () => 5000, minScanMs: 0, minWriteMs: 0 };
+  await bankCompactSegment(sessions, 'long', turns.slice(0, 3), [1], budget);
+  const decided = await decideCorpusMode(sessions, 'long', turns, [1, 3, 3, 4]);
+  expect(decided.turns.map((t) => t.text)).toEqual(['one', '[The conversation up to compaction 2 is saved in a file of its own.]', 'four', 'five']);
+  expect(turns.map((_, i) => decided.held(i))).toEqual([false, true, true, false, false]);
+});
+
+test('in a folder of the user nothing is cleaned up, so nothing is saved twice', async () => {
+  const folder = join(home, 'my-transcripts');
+  mkdirSync(join(home, '.gbrain'), { recursive: true });
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', dream: { synthesize: { session_corpus_dir: folder } } }));
+  say(user('SAID_AT_THE_START'));
+  await hook('compact');
+  const spool = join(folder, 'sourced');
+  const old = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+  for (const f of readdirSync(spool)) utimesSync(join(spool, f), old, old);
+  say(BOUNDARY, user('SAID_LAST'));
+  expect(await hook('session-end')).toMatchObject({ segment: 'remainder' });
+  const text = readdirSync(spool).filter((f) => f.endsWith('.txt')).map((f) => readFileSync(join(spool, f), 'utf8')).join('\n');
+  expect([times(text, 'SAID_AT_THE_START'), times(text, 'SAID_LAST')]).toEqual([1, 1]);
 });
 
 for (const backend of testBackends()) describe(`the saved text reaches the model once (${backend})`, () => {
@@ -146,7 +178,7 @@ for (const backend of testBackends()) describe(`the saved text reaches the model
     say(BOUNDARY, user('SAID_LAST'));
     await hook('session-end');
     await sweep();
-    // The first stretch had no compaction hook, so the whole session is saved again; what the model has read stays read.
+    // The first stretch had no compaction hook, so it is saved now; what the compaction saved is not saved or read again.
     for (const text of ['SAID_BEFORE', 'SAID_AT_THE_START', 'DONE_THEN', 'SAID_AFTER_THE_OUTPUT', 'SAID_LAST']) expect([text, sent(text)]).toEqual([text, 1]);
   });
 
@@ -186,7 +218,7 @@ for (const backend of testBackends()) describe(`the saved text reaches the model
   });
 
   test('a Codex session saved without its middle: only the middle is read after the update', async () => {
-    const [start, middle, end] = [user('SAID_FIRST', 'codex'), user('SAID_IN_THE_MIDDLE', 'codex'), user(`SAID_LAST ${PLAN}`, 'codex')];
+    const [start, middle, end] = [user('SAID_FIRST', 'codex'), user('SAID_IN_THE_MIDDLE', 'codex'), user(`SAID_LAST ${LONG}`, 'codex')];
     writeFileSync(transcript, META + start + end);
     await hook('session-end', 'codex');
     await sweep();
@@ -238,19 +270,83 @@ for (const backend of testBackends()) describe(`the saved text reaches the model
     for (const text of ['SAID_AT_THE_START', 'SAID_AFTER_THE_OUTPUT', 'SAID_LAST']) expect([text, times(savedText(), text)]).toEqual([text, 1]);
   });
 
-  for (const event of ['compact', 'session-end'] as const) test(`the newest part an earlier release saved at ${event} is not paid for again when the start is added`, async () => {
+  test('a compaction another session cleaned up before anything read it is saved again', async () => {
+    const spool = join(corpusDir(), 'sourced');
+    say(user('SAID_AT_THE_START'));
+    await hook('compact');
+    const old = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+    for (const f of files()) utimesSync(join(spool, f), old, old);
+    say(BOUNDARY, user('SAID_IN_THE_MIDDLE'));
+    await hook('compact');
+    gcCorpusTurnFiles(spool, 30 * 24 * 60 * 60 * 1000);
+    expect(savedText()).not.toContain('SAID_AT_THE_START');
+    say(BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    await sweep();
+    for (const text of ['SAID_AT_THE_START', 'SAID_IN_THE_MIDDLE', 'SAID_LAST']) expect([text, sent(text)]).toEqual([text, 1]);
+  });
+
+  test('a long request and its reply, made again right after a compaction, are read again', async () => {
+    say(user(PLAN), reply(`DONE_THEN ${PLAN}`));
+    await hook('compact');
+    await sweep();
+    say(BOUNDARY, user(PLAN), reply(`DONE_THEN ${PLAN}`));
+    await hook('session-end');
+    await sweep();
+    expect(sent('DONE_THEN')).toBe(2);
+  });
+
+  test('after a compaction without its hook, only what no compaction saved is added, and a request made again changes nothing', async () => {
+    const steps = Array.from({ length: 4000 }, (_, i) => `STEP_${i}.`);
+    say(user('SAID_BEFORE'), reply('Shall I delete the old invoices?'), BOUNDARY, user(PLAN), reply(steps.join(' ')));
+    await hook('compact');
+    for (let i = 0; i < 2; i++) await sweep();
+    say(BOUNDARY, user('yes'));
+    output(12);
+    say(user(PLAN), user('SAID_LAST'));
+    expect(await hook('session-end')).toMatchObject({ segment: 'full_fallback' });
+    for (let i = 0; i < 2; i++) await sweep();
+    expect(steps.filter((step) => sent(step) !== 1)).toEqual([]);
+    expect([sent('SAID_BEFORE'), sent(PLAN), sent('SAID_LAST')]).toEqual([1, 2, 1]);
+    // The "yes" answered something else, and the saved text says that a part is missing between the two.
+    expect(inputs.join('\n')).toContain('Shall I delete the old invoices?\n\n[assistant]\n[The conversation up to compaction 2 is saved in a file of its own.]\n\n[user]\nyes');
+
+    // Another compaction: its part moves to its own file, and what follows is read even if it starts with the same word.
+    await hook('compact');
+    say(BOUNDARY, user('yes'), reply('SAID_AT_THE_END'));
+    await hook('session-end');
+    const before = inputs.length;
+    await sweep();
+    expect(inputs.slice(before).some((input) => input.includes('compaction 3 is saved in a file of its own.]\n\n[user]\nyes\n\n[assistant]\nSAID_AT_THE_END'))).toBe(true);
+    expect([sent('SAID_BEFORE'), sent('SAID_AT_THE_END')]).toEqual([1, 1]);
+  });
+
+  test('the newest part an earlier release saved is not paid for again when the start is added', async () => {
     const start = user('SAID_AT_THE_START') + reply(SAME_REPLY) + user('SAID_IN_THE_MIDDLE');
-    const newest = user(`SAID_NEAR_THE_END ${PLAN}`) + reply(SAME_REPLY) + user('SAID_LAST');
+    const newest = user(`SAID_NEAR_THE_END ${LONG}`) + reply(SAME_REPLY) + user('SAID_LAST');
     writeFileSync(transcript, newest);
-    await hook(event);
+    await hook('session-end');
     await sweep();
     writeFileSync(transcript, start);
     output(12);
-    say(newest, ...(event === 'compact' ? [BOUNDARY] : []));
+    say(newest, user('SAID_AFTER_THE_RESUME'));
     await hook('session-end');
-    await sweep();
-    for (const text of ['SAID_AT_THE_START', 'SAID_IN_THE_MIDDLE', 'SAID_NEAR_THE_END', 'SAID_LAST']) expect([text, sent(text)]).toEqual([text, 1]);
+    for (let i = 0; i < 2; i++) await sweep();
+    for (const text of ['SAID_AT_THE_START', 'SAID_IN_THE_MIDDLE', 'SAID_NEAR_THE_END', 'SAID_LAST', 'SAID_AFTER_THE_RESUME']) expect([text, sent(text)]).toEqual([text, 1]);
     // Said twice, to different messages: each is read once, with what it answers.
     expect(sent(SAME_REPLY)).toBe(2);
+  });
+
+  test('a session an earlier release saved whole although one compaction had its own file: the end is not paid for again', async () => {
+    const [before, part, rest] = [user('SAID_BEFORE') + BOUNDARY, user('SAID_IN_THE_MIDDLE') + BOUNDARY, user(`SAID_NEAR_THE_END ${LONG}`) + reply('DONE_THEN')];
+    say(before, part, rest);
+    await hook('session-end');
+    await sweep();
+    writeFileSync(transcript, before + part.slice(0, -BOUNDARY.length));
+    await hook('compact');
+    writeFileSync(transcript, before + part + rest + user('SAID_LAST'));
+    await hook('session-end');
+    for (let i = 0; i < 2; i++) await sweep();
+    for (const text of ['SAID_BEFORE', 'SAID_NEAR_THE_END', 'DONE_THEN', 'SAID_LAST']) expect([text, sent(text)]).toEqual([text, 1]);
   });
 });

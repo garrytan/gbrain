@@ -1853,12 +1853,11 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // #4618: the seat is recorded BEFORE any corpus file of this session
         // is renamed into place, so a sweep never sees one without its seat.
         if (speaker.bank === true) deferredReasons.push(...captureSeat(io, dir, sessionId, conf.path));
-        // Cathedral 5 dedup contract: when EVERY non-empty boundary window's
-        // redacted hash is banked in the segment ledger (exact-set), write
-        // only the post-last-boundary REMAINDER; any mismatch ⇒ full
-        // transcript exactly as before (at-least-once).
+        // Cathedral 5 dedup contract: a boundary window whose redacted hash is
+        // banked in the segment ledger is not written again; everything else
+        // is, the whole transcript when nothing was banked (at-least-once).
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
-        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes, retentionMs);
+        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes, ownFolder ? retentionMs : Infinity);
         const corpusTurns = decided.turns;
         if (decided.mode !== 'full' && speaker.bank === true) segmentMode = decided.mode;
         if (segmentMode !== 'skip_covered' && speaker.bank === true) {
@@ -1882,7 +1881,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             if (memorableAllowed) {
               // Same span as the corpus, highEntropy always on — see the
               // shared helper's doc for why.
-              toolCallsJson = await redactedToolCallsJson(parsed.toolCalls, parsed.toolCallTurnIndexes, decided.startTurnIndex);
+              toolCallsJson = await redactedToolCallsJson(parsed.toolCalls, parsed.toolCallTurnIndexes.map((at) => decided.held(at) ? -1 : at), decided.startTurnIndex);
             }
           } catch {
             degrade('scan_unavailable');

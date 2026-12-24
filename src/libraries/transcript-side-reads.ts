@@ -55,7 +55,8 @@ export function lastLineWith(path: string, size: number, word: string, accept: (
       const read = chunk.subarray(0, readSync(fd, chunk, 0, Math.min(end + word.length - 1, size) - start, start)); // a word can lie across two pieces
       for (let at = read.lastIndexOf(word); at !== -1;) {
         const lineStart = lastNewline(fd, start + at) + 1;
-        const [line] = jsonlLines(path, lineStart, size);
+        const newline = read.indexOf(NEWLINE, at);
+        const [line] = jsonlLines(path, lineStart, newline === -1 ? size : start + newline);
         if (accept(line!)) return lineStart;
         end = lineStart; // each line is read once, however often it has the word
         at = end > start ? read.lastIndexOf(word, end - start - 1) : -1;

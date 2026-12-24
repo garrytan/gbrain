@@ -293,6 +293,14 @@ export function appendSegmentLedger(dir: string, sessionId: string, hash: string
   return entries.length;
 }
 
+/** Take a segment out of its session's ledger, so session-end saves that window again. */
+function dropFromSegmentLedger(dir: string, sessionId: string, hash: string): void {
+  const p = join(dir, ledgerFileName(sessionId));
+  const entries = readSegmentLedger(dir, sessionId);
+  const kept = entries.filter((e) => e.hash !== hash);
+  if (kept.length < entries.length && isOwnMark(p)) replaceFile(p, JSON.stringify(kept) + '\n');
+}
+
 /**
  * Atomically write a content-addressed segment. Same content ⇒ same name ⇒
  * `existed: true` and NO rewrite (sidecar lifecycle stays untouched by
@@ -312,37 +320,37 @@ export function writeSegment(
 }
 
 /**
- * Exact-set coverage: TRUE iff every NON-EMPTY boundary window's recomputed
- * redacted hash is present in the ledger (empty windows were skipped at
- * compact time by design — covered by construction). A segment nothing has
- * read and retention removes now covers nothing. Scanner unavailable or
- * no boundaries-with-ledger-mismatch ⇒ FALSE (caller falls back to the
- * full-transcript write; at-least-once, never loss).
+ * Which boundary windows a segment of their own holds: the window's recomputed
+ * redacted hash is in the ledger (empty windows were skipped at compact time
+ * by design, so there is nothing to hold). A segment nothing has read and
+ * retention removes now holds nothing. Scanner unavailable ⇒ not held
+ * (session-end writes that window; at-least-once, never loss).
  */
+async function heldWindows(dir: string, sessionId: string, windows: WindowTurn[][], retentionMs: number): Promise<boolean[]> {
+  const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
+  if (!ledger.size) return windows.map(() => false);
+  const session = safeIdComponent(sessionId);
+  for (const name of Number.isFinite(retentionMs) ? readdirSync(dir) : []) {
+    const segment = parseSegmentFileName(name);
+    if (segment?.sessionId === session && corpusTurnFileExpired(join(dir, name), name, retentionMs, Date.now()) === 'unread') ledger.delete(segment.hash);
+  }
+  const held: boolean[] = [];
+  for (const win of windows) {
+    const rendered = await renderSegmentText(win);
+    held.push(!!rendered && (!rendered.text.trim() || ledger.has(segmentHash(rendered.text))));
+  }
+  return held;
+}
+
+/** Exact-set coverage: TRUE iff a segment holds every boundary window (heldWindows). */
 export async function coverageComplete(
   dir: string,
   sessionId: string,
   turns: WindowTurn[],
   boundaryTurnIndexes: number[],
-  retentionMs = Infinity,
 ): Promise<boolean> {
   if (!boundaryTurnIndexes.length) return false;
-  const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
-  if (!ledger.size) return false;
-  const session = safeIdComponent(sessionId);
-  for (const name of Number.isFinite(retentionMs) ? readdirSync(dir) : []) {
-    const segment = parseSegmentFileName(name);
-    if (segment?.sessionId === session && corpusTurnFileExpired(join(dir, name), name, retentionMs, Date.now()) === 'unread') return false;
-  }
-  const { windows } = splitByBoundaries(turns, boundaryTurnIndexes);
-  for (const win of windows) {
-    if (!win.length) continue;
-    const rendered = await renderSegmentText(win);
-    if (!rendered) return false;
-    if (!rendered.text.trim()) continue;
-    if (!ledger.has(segmentHash(rendered.text))) return false;
-  }
-  return true;
+  return (await heldWindows(dir, sessionId, splitByBoundaries(turns, boundaryTurnIndexes).windows, Infinity)).every(Boolean);
 }
 
 /**
@@ -625,36 +633,49 @@ export async function bankCompactSegment(
 }
 
 /**
- * Session-end corpus-mode decision (cathedral 5 dedup contract): when every
- * non-empty boundary window is ledger-covered, only the post-last-boundary
- * remainder needs the corpus write; an EMPTY remainder means everything is
- * already segment-banked (skip the write). Any mismatch ⇒ full fallback.
+ * Session-end corpus-mode decision (cathedral 5 dedup contract): only what no
+ * segment holds needs the corpus write. Every boundary window held ⇒ the
+ * post-last-boundary remainder; an EMPTY remainder means everything is
+ * already segment-banked (skip the write). Otherwise `full_fallback`: the
+ * windows no segment holds and the remainder, which is everything when
+ * nothing was banked. A note stands where held windows are left out, so a
+ * reply is never read as the answer to what came before them; it names the
+ * last of them, so what follows it is new once another compaction was banked.
  * Never throws.
+ *
+ * Callers that derive anything else from the transcript (tool calls, hashes)
+ * must leave out what is before `startTurnIndex` or `held`, or their
+ * artifacts describe a different span than the corpus.
  */
 export async function decideCorpusMode(
   dir: string,
   sessionId: string,
   turns: WindowTurn[],
   boundaryTurnIndexes: number[],
-  retentionMs?: number,
-): Promise<{ mode: 'full' | 'full_fallback' | 'remainder' | 'skip_covered'; turns: WindowTurn[]; startTurnIndex: number }> {
-  if (!boundaryTurnIndexes.length) return { mode: 'full', turns, startTurnIndex: 0 };
+  retentionMs = Infinity,
+): Promise<{ mode: 'full' | 'full_fallback' | 'remainder' | 'skip_covered'; turns: WindowTurn[]; startTurnIndex: number; held: (turnIndex: number) => boolean }> {
+  const nothingHeld = () => false;
+  if (!boundaryTurnIndexes.length) return { mode: 'full', turns, startTurnIndex: 0, held: nothingHeld };
   try {
-    if (await coverageComplete(dir, sessionId, turns, boundaryTurnIndexes, retentionMs)) {
-      const remainder = splitByBoundaries(turns, boundaryTurnIndexes).remainder;
-      // splitByBoundaries takes the remainder from the LAST boundary, so that
-      // index is where the written span begins. Callers that derive anything
-      // else from the transcript (tool calls, hashes) must use the same
-      // origin, or their artifacts describe a different span than the corpus.
-      const startTurnIndex = boundaryTurnIndexes[boundaryTurnIndexes.length - 1] ?? 0;
-      return remainder.length === 0
-        ? { mode: 'skip_covered', turns: remainder, startTurnIndex }
-        : { mode: 'remainder', turns: remainder, startTurnIndex };
+    const { windows, remainder } = splitByBoundaries(turns, boundaryTurnIndexes);
+    const held = await heldWindows(dir, sessionId, windows, retentionMs);
+    if (held.every(Boolean)) {
+      const startTurnIndex = boundaryTurnIndexes[boundaryTurnIndexes.length - 1]!;
+      return { mode: remainder.length ? 'remainder' : 'skip_covered', turns: remainder, startTurnIndex, held: (i) => i < startTurnIndex };
     }
+    const written: WindowTurn[] = [];
+    let leftOut = 0;
+    for (const [i, win] of [...windows, remainder].entries()) {
+      if (!win.length) continue;
+      if (held[i]) { leftOut = i + 1; continue; }
+      if (leftOut) written.push({ role: 'assistant', text: `[The conversation up to compaction ${leftOut} is saved in a file of its own.]` });
+      written.push(...win);
+      leftOut = 0;
+    }
+    return { mode: 'full_fallback', turns: written, startTurnIndex: 0, held: (at) => held[boundaryTurnIndexes.findIndex((end) => at < end)] ?? false };
   } catch {
-    /* fall through to full_fallback */
+    return { mode: 'full_fallback', turns, startTurnIndex: 0, held: nothingHeld };
   }
-  return { mode: 'full_fallback', turns, startTurnIndex: 0 };
 }
 
 /**
@@ -955,7 +976,7 @@ function corpusTurnFileExpired(p: string, name: string, retentionMs: number, now
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). A segment nothing read leaves its session's ledger first. Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -963,7 +984,10 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
-        if (corpusTurnFileExpired(p, name, retentionMs, now)) rmSync(p, { force: true });
+        const expired = corpusTurnFileExpired(p, name, retentionMs, now);
+        const segment = expired === 'unread' ? parseSegmentFileName(name) : null;
+        if (segment) dropFromSegmentLedger(dir, segment.sessionId, segment.hash);
+        if (expired) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

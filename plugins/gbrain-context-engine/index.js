@@ -25554,6 +25554,14 @@ function appendSegmentLedger(dir, sessionId, hash) {
 `);
   return entries.length;
 }
+function dropFromSegmentLedger(dir, sessionId, hash) {
+  const p = join20(dir, ledgerFileName(sessionId));
+  const entries = readSegmentLedger(dir, sessionId);
+  const kept = entries.filter((e) => e.hash !== hash);
+  if (kept.length < entries.length && isOwnMark(p))
+    replaceFile(p, JSON.stringify(kept) + `
+`);
+}
 function writeSegment(dir, sessionId, text, stamp) {
   const hash = segmentHash(text);
   const file = join20(dir, segmentFileName(sessionId, hash, stamp));
@@ -25562,31 +25570,27 @@ function writeSegment(dir, sessionId, text, stamp) {
   replaceFile(file, text);
   return { file, hash, existed: false };
 }
-async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes, retentionMs = Infinity) {
-  if (!boundaryTurnIndexes.length)
-    return false;
+async function heldWindows(dir, sessionId, windows, retentionMs) {
   const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
   if (!ledger.size)
-    return false;
+    return windows.map(() => false);
   const session = safeIdComponent(sessionId);
   for (const name of Number.isFinite(retentionMs) ? readdirSync4(dir) : []) {
     const segment = parseSegmentFileName(name);
     if (segment?.sessionId === session && corpusTurnFileExpired(join20(dir, name), name, retentionMs, Date.now()) === "unread")
-      return false;
+      ledger.delete(segment.hash);
   }
-  const { windows } = splitByBoundaries(turns, boundaryTurnIndexes);
+  const held = [];
   for (const win of windows) {
-    if (!win.length)
-      continue;
     const rendered = await renderSegmentText(win);
-    if (!rendered)
-      return false;
-    if (!rendered.text.trim())
-      continue;
-    if (!ledger.has(segmentHash(rendered.text)))
-      return false;
+    held.push(!!rendered && (!rendered.text.trim() || ledger.has(segmentHash(rendered.text))));
   }
-  return true;
+  return held;
+}
+async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes) {
+  if (!boundaryTurnIndexes.length)
+    return false;
+  return (await heldWindows(dir, sessionId, splitByBoundaries(turns, boundaryTurnIndexes).windows, Infinity)).every(Boolean);
 }
 function readOpenclawBoundaryTail(path, opts = {}) {
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? 2097152));
@@ -25780,17 +25784,35 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
     return { segment: `segment_${name.toLowerCase()}` };
   }
 }
-async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes, retentionMs) {
+async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes, retentionMs = Infinity) {
+  const nothingHeld = () => false;
   if (!boundaryTurnIndexes.length)
-    return { mode: "full", turns, startTurnIndex: 0 };
+    return { mode: "full", turns, startTurnIndex: 0, held: nothingHeld };
   try {
-    if (await coverageComplete(dir, sessionId, turns, boundaryTurnIndexes, retentionMs)) {
-      const remainder = splitByBoundaries(turns, boundaryTurnIndexes).remainder;
-      const startTurnIndex = boundaryTurnIndexes[boundaryTurnIndexes.length - 1] ?? 0;
-      return remainder.length === 0 ? { mode: "skip_covered", turns: remainder, startTurnIndex } : { mode: "remainder", turns: remainder, startTurnIndex };
+    const { windows, remainder } = splitByBoundaries(turns, boundaryTurnIndexes);
+    const held = await heldWindows(dir, sessionId, windows, retentionMs);
+    if (held.every(Boolean)) {
+      const startTurnIndex = boundaryTurnIndexes[boundaryTurnIndexes.length - 1];
+      return { mode: remainder.length ? "remainder" : "skip_covered", turns: remainder, startTurnIndex, held: (i) => i < startTurnIndex };
     }
-  } catch {}
-  return { mode: "full_fallback", turns, startTurnIndex: 0 };
+    const written = [];
+    let leftOut = 0;
+    for (const [i, win] of [...windows, remainder].entries()) {
+      if (!win.length)
+        continue;
+      if (held[i]) {
+        leftOut = i + 1;
+        continue;
+      }
+      if (leftOut)
+        written.push({ role: "assistant", text: `[The conversation up to compaction ${leftOut} is saved in a file of its own.]` });
+      written.push(...win);
+      leftOut = 0;
+    }
+    return { mode: "full_fallback", turns: written, startTurnIndex: 0, held: (at) => held[boundaryTurnIndexes.findIndex((end) => at < end)] ?? false };
+  } catch {
+    return { mode: "full_fallback", turns, startTurnIndex: 0, held: nothingHeld };
+  }
 }
 function corpusRetentionDays(cfg) {
   const v = cfg?.dream?.synthesize?.corpus_retention_days;
@@ -25968,7 +25990,11 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         continue;
       const p = join20(dir, name);
       try {
-        if (corpusTurnFileExpired(p, name, retentionMs, now))
+        const expired = corpusTurnFileExpired(p, name, retentionMs, now);
+        const segment = expired === "unread" ? parseSegmentFileName(name) : null;
+        if (segment)
+          dropFromSegmentLedger(dir, segment.sessionId, segment.hash);
+        if (expired)
           rmSync5(p, { force: true });
       } catch {}
     }
