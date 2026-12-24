@@ -313,6 +313,21 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     expect(localLastSeen.last_date).toBe('2026-06-20');
   });
 
+  test('a deleted event page row-level security hides from the reader still takes its timeline row with it', async () => {
+    await seedPage(engine, { slug: 'meetings/rls-deleted-event', title: 'Meeting', type: 'meeting', sourceId: 'src-a' });
+    await seedPage(engine, { slug: 'events/rls-deleted-event', title: 'Deleted event', type: 'event', sourceId: 'src-b' });
+    await engine.addTimelineEntry('meetings/rls-deleted-event', { date: '2026-04-02', source: 'notes', summary: 'ordinary-row', detail: '' }, { sourceId: 'src-a' });
+    await engine.executeRaw(
+      `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
+       SELECT m.id, '2026-04-03'::date, 'life-chronicle:event', 'deleted-event-row', '', ev.id FROM pages m, pages ev
+        WHERE m.source_id = 'src-a' AND m.slug = 'meetings/rls-deleted-event' AND ev.source_id = 'src-b' AND ev.slug = 'events/rls-deleted-event'`);
+    await engine.softDeletePage('events/rls-deleted-event', { sourceId: 'src-b' });
+    for (const eligibility of [undefined, {}]) {
+      const rows = await asRole(engine, (tx) => tx.getTimeline('meetings/rls-deleted-event', { sourceId: 'src-a', eligibility }), 'src-a');
+      expect(rows.map((r) => r.summary)).toEqual(['ordinary-row']);
+    }
+  });
+
   test('GBRAIN_RLS_SCOPE_BINDING=1 binds app.scopes across all five timeline reads under NOBYPASSRLS', async () => {
     const effective = await asRole(engine, (tx) => tx.executeRaw<{ rolsuper: boolean; rolbypassrls: boolean }>(
       'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'));

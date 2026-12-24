@@ -216,11 +216,10 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
   try {
     // #3946: no shape predicates — EVERY same-source duplicate-content group
     // surfaces (HAVING count(*) > 1 alone). Classification happens at render:
-    // a group holding BOTH a bare and a path-prefixed slug is the wrong-root
-    // import pattern (the bare slug is the accident, so the delete hint is
-    // safe); a group WITHOUT that shape (all-nested, or distinct bare slugs)
-    // is listed with NO delete hint (#3942 — either copy may be the canonical
-    // one that links point at, so deleting one automatically is a guess).
+    // a bare slug with a nested slug of the same name (`x`, `people/x`) is the
+    // wrong-root shape. No group gets a delete command (#3942): a copied note
+    // looks the same, and the purge 72 hours after a delete takes the page's
+    // links, timeline, facts and history, which the other copy does not hold.
     const rows = await engine.executeRaw<{ source_id: string; content_hash: string; slugs: string }>(
       `SELECT source_id, content_hash,
               string_agg(slug, '|' ORDER BY length(slug), slug) AS slugs
@@ -234,44 +233,33 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
     if (rows.length === 0) {
       return { name, status: 'ok', message: 'No same-source content-hash duplicate groups' };
     }
-    let pairCount = 0;
-    const pairSources = new Set<string>();
-    const samples: string[] = [];
+    const pairs: Array<{ source: string; label: string }> = [];
     let otherGroupCount = 0;
     const otherSamples: string[] = [];
     for (const r of rows.slice(0, 50)) {
       const slugs = String(r.slugs).split('|');
       const bare = slugs.filter(s => !s.includes('/'));
-      const prefixed = slugs.filter(s => s.includes('/'));
-      if (bare.length > 0 && prefixed.length > 0) {
-        for (const b of bare) {
-          const twin = prefixed.find(p => p.endsWith('/' + b)) ?? prefixed[0];
-          pairCount++;
-          pairSources.add(r.source_id);
-          if (samples.length < 5) samples.push(`${b} <-> ${twin}`);
-        }
-      } else {
+      const twins = bare.map(b => slugs.find(p => p.endsWith('/' + b)));
+      for (const [i, twin] of twins.entries()) if (twin) pairs.push({ source: r.source_id, label: `${bare[i]} <-> ${twin}` });
+      if (bare.length === 0 || twins.includes(undefined)) {
         otherGroupCount++;
         if (otherSamples.length < 5) otherSamples.push(slugs.join(' == '));
       }
     }
+    const samples = pairs.slice(0, 5);
     const parts: string[] = [];
-    if (pairCount > 0) {
-      // `gbrain delete` soft-deletes in the active source, so the command pins
-      // the pairs' source; --force because page writes are revisioned and a
-      // delete naming neither --force nor --expected-revision is refused.
-      const source = pairSources.size === 1 ? [...pairSources][0] : '<source-id>';
-      const sourceNote = pairSources.size === 1 ? '' : ` (pairs span sources ${[...pairSources].sort().join(', ')}; run it once per pair with that pair's source)`;
-      const fix = `Fix: GBRAIN_SOURCE=${source} gbrain delete <bare-slug> --force for each pair${sourceNote}.`;
+    if (pairs.length > 0) {
       parts.push(
-        `${atLeast}${pairCount} content-hash duplicate pair(s) detected (same content, differing slug forms — ` +
-        `usually an import run from the wrong root, which drops the path prefix). ` +
-        `Sample: ${samples.join('; ')}. ${fix}`,
+        `${atLeast}${pairs.length} content-hash duplicate pair(s) detected (same content, differing slug forms: ` +
+        `an import run from the wrong root, which drops the path prefix, or a page copied into a folder). ` +
+        `Sample: ${samples.map(p => `${p.label} (source ${p.source})`).join('; ')}. ` +
+        `Do not delete either page because of this check: 72 hours after a delete, its links, timeline, facts and history are gone for good, even though the other page has the same text. ` +
+        `Compare what each page holds (gbrain backlinks <slug> --source-id <source>, gbrain timeline <slug> --source-id <source>) and ask the user which one to keep.`,
       );
     }
     if (otherGroupCount > 0) {
       parts.push(
-        `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs (no bare/nested wrong-root shape). ` +
+        `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs. ` +
         `Sample: ${otherSamples.join('; ')}. Review which slug is canonical and consolidate manually — ` +
         `no automatic delete hint (either copy may be the one links point at).`,
       );
@@ -281,9 +269,9 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
       status: 'warn',
       message: parts.join(' ') + (capped ? ' Only the first 50 duplicate groups were read (no setting); fix these and rerun to see the rest.' : ''),
       details: {
-        pair_count: pairCount,
+        pair_count: pairs.length,
         hash_groups: Math.min(rows.length, 50), exact: !capped, ...(capped ? { limit: 50 } : {}),
-        sample_pairs: samples,
+        sample_pairs: samples.map(p => p.label),
         distinct_slug_group_count: otherGroupCount,
         sample_distinct_slug_groups: otherSamples,
       },
