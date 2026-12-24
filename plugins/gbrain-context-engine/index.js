@@ -6028,7 +6028,7 @@ function madeFromClosedSourceSql(table, alias, closedSources = MARKED) {
     SELECT k FROM cl_made)))`;
 }
 function notMadeFromClosedSourceSql(access, table, alias) {
-  return access && (access.liveFolderCoverage || access.folderCoverage.some((c) => c.prefix === "")) ? ` AND NOT ${madeFromClosedSourceSql(table, alias)}` : "";
+  return access && (access.liveFolderCoverage && !access.nothingClosed || access.folderCoverage.some((c) => c.prefix === "")) ? ` AND NOT ${madeFromClosedSourceSql(table, alias)}` : "";
 }
 var MARKED = `SELECT source_id FROM access_pending_coverage WHERE prefix = '' AND detail -> 'purge_replay' IS NOT NULL`, READABLE, number = (text) => `(CASE WHEN ${text} ~ '^[0-9]{1,18}$' THEN ${text}::bigint END)`, INPUT, KIND = `split_part(cl_m.k, ':', 1)`, ID = `substr(cl_m.k, strpos(cl_m.k, ':') + 1)`, INPUT_SOURCES;
 var init_closed_lineage = __esm(() => {
