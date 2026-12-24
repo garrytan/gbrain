@@ -18797,12 +18797,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     target_session_attrs
   } = options;
   const sent = queue_default(), id = uid2++, backend = { pid: null, secret: null }, idleTimer = timer(end, options.idle_timeout), lifeTimer = timer(end, options.max_lifetime), connectTimer = timer(connectTimedOut, options.connect_timeout), inflightTimer = budgetTimer("idle"), ageTimer = budgetTimer("age");
-  let socket = null, cancelMessage, cancelResolve, cancelReject, cancelError, errorResponse = null, result = new Result, incoming = Buffer.alloc(0), needsTypes = options.fetch_types, backendParameters = {}, statements = {}, statementId = Math.random().toString(36).slice(2), statementCount = 1, statementGeneration = planGeneration, closedTime = 0, remaining = 0, hostIndex = 0, retries = 0, length = 0, delay = 0, rows = 0, scram = null, hostSsl = ssl, nextWriteTimer = null, lastWritten = null, lastExecuted = null, deferredRetries = [], terminated = false, incomings = null, results = null, initial = null, ending = null, stream = null, chunk = null, ended = null, query = null, queryStart = 0, received = 0, localBudget = undefined, sessionBudget = undefined, recovering = null, final = null, inTransactionAfterSent = false;
+  let socket = null, cancelMessage, cancelResolve, cancelReject, cancelError, errorResponse = null, result = new Result, incoming = Buffer.alloc(0), needsTypes = options.fetch_types, backendParameters = {}, statements = {}, statementId = Math.random().toString(36).slice(2), statementCount = 1, statementGeneration = planGeneration, closedTime = 0, remaining = 0, hostIndex = 0, retries = 0, length = 0, delay = 0, rows = 0, scram = null, hostSsl = ssl, nextWriteTimer = null, lastWritten = null, lastExecuted = null, deferredRetries = [], terminated = false, incomings = null, results = null, initial = null, ending = null, stream = null, chunk = null, ended = null, query = null, queryStart = 0, sentAlone = false, startupAt = 0, received = 0, localBudget = undefined, sessionBudget = undefined, recovering = null, final = null, inTransactionAfterSent = false;
   const connection = {
     queue: queues.closed,
     idleTimer,
     inflightSince: 0,
     inflightCap: 0,
+    get waiting() {
+      return sent.length;
+    },
     connect(query) {
       initial = query;
       retries = 0;
@@ -18855,7 +18858,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     let mayPipeline = !q.options.onexecute;
     try {
       q.state = backend;
-      query ? sent.push(q) : (query = q, query.active = true, armInflight());
+      query ? sent.push(q) : (query = q, query.active = true, armInflight(), sentAlone = true);
       build(q);
       mayPipeline = mayPipeline || q.options.onexecute(connection);
       noteBudget(q);
@@ -18900,11 +18903,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
   function armInflight() {
     queryStart = connection.inflightSince = performance2.now();
+    sentAlone = false;
     received = 0;
     query.inflightCaps || (query.inflightCaps = inflightCaps());
     connection.inflightCap = query.inflightCaps.age;
     inflightTimer.start();
     ageTimer.start();
+  }
+  function noteRoundTrip(ms) {
+    options.shared.roundTrip = Math.min(options.shared.roundTrip || Infinity, ms);
   }
   function budgetTimer(kind) {
     let handle = null;
@@ -19146,6 +19153,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       lifeTimer.start();
       socket.on("data", data);
       keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive);
+      startupAt = performance2.now();
       const s = StartupMessage();
       write(s);
     } catch (err) {
@@ -19312,6 +19320,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     x[5] === 73 && !sent.length && (localBudget = undefined);
     if (query) {
       options.shared.completed++;
+      sentAlone && noteRoundTrip(performance2.now() - queryStart);
       if (errorResponse) {
         query.sharedTypes && options.shared_types.delete(query.typesKey);
         query.prepared && query.generation === planGeneration && errorResponse.routine === "RevalidateCachedQuery" && planGeneration++;
@@ -19331,6 +19340,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     inflightTimer.cancel();
     ageTimer.cancel();
     if (initial) {
+      noteRoundTrip(performance2.now() - startupAt);
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState();
@@ -20235,7 +20245,7 @@ import fs from "fs";
 function Postgres(a, b) {
   const options = parseOptions(a, b), subscribe = options.no_subscribe || Subscribe(Postgres, { ...options });
   let ending = false;
-  const queries = queue_default(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full };
+  const queries = WaitQueue(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), draining = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full };
   const connections = [...Array(options.max)].map(() => connection_default(options, queues, { onopen, onend, onclose, onstuck, ondesync }));
   const sql = Sql(handler);
   Object.defineProperty(sql, "pool", {
@@ -20246,7 +20256,7 @@ function Postgres(a, b) {
         max: options.max,
         open: open.length,
         busy: busy.length,
-        full: full.length,
+        full: full.length + draining.length,
         reserved: reserved.length,
         connecting: connecting.length,
         closed: closed.length,
@@ -20673,7 +20683,27 @@ function Postgres(a, b) {
       return go(open.pop(), query);
     if (closed.length)
       return connect(closed.shift(), query);
-    busy.length && !(query.options && query.options.onexecute) ? go(busy.shift(), query) : queries.push(query);
+    if (connections.length === 1 && busy.length && !claimsConnection(query))
+      return go(busy.shift(), query);
+    queries.push(query);
+    claimsConnection(query) || dispatch();
+  }
+  function dispatch() {
+    for (let c;queries.statements && (c = pipelineTarget()); )
+      go(c, queries.shift(true));
+  }
+  function pipelineTarget() {
+    const now = performance.now(), held = connections.some((c) => c.reserved), among = (queue, slow) => connections.filter((c) => c.queue === queue && (slow || !stalled(c, now))).sort((a, b) => a.waiting - b.waiting), taking = among(busy);
+    if (held && !taking.length)
+      return among(draining)[0] || among(busy, true)[0] || among(draining, true)[0];
+    const leaving = among(draining).length + among(full).filter((c) => !c.reserved).length;
+    let spare = held || leaving || taking.length > 1 ? taking.length - 1 : taking.length;
+    for (let owed = queries.claims - leaving;owed > 0 && spare > 0; owed--, spare--)
+      move(taking.shift(), draining);
+    return taking[0];
+  }
+  function stalled(c, now) {
+    return c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip;
   }
   function go(c, query) {
     return c.execute(query) ? move(c, busy) : move(c, full);
@@ -20742,17 +20772,20 @@ function Postgres(a, b) {
         queries.shift();
         continue;
       }
-      if (executed && (queries.peek().reserve || queries.peek().options && queries.peek().options.onexecute))
+      if (executed && claimsConnection(queries.peek()))
         break;
       const query = queries.shift();
-      if (query.reserve)
-        return query.reserve(c);
+      if (query.reserve) {
+        query.reserve(c);
+        return dispatch();
+      }
       executed = true;
       ready = c.execute(query);
     }
     if (!executed)
       return move(c, open);
     ready ? move(c, busy) : move(c, full);
+    c.reserved && dispatch();
   }
   function onstuck(c, info) {
     c.queue !== ended && move(c, ended);
@@ -20908,7 +20941,7 @@ function parseOptions(a, b) {
     socket: o.socket,
     transform: parseTransform(o.transform || { undefined: undefined }),
     parameters: {},
-    shared: { retries: 0, typeArrayMap: {}, completed: 0 },
+    shared: { retries: 0, typeArrayMap: {}, completed: 0, roundTrip: 0 },
     ...mergeUserTypes(o.types)
   };
 }
@@ -20959,6 +20992,29 @@ function parseUrl(url) {
       searchParams: urlObj.searchParams
     },
     multihost: host.indexOf(",") > -1 && host
+  };
+}
+function claimsConnection(query) {
+  return !!(query.reserve || query.options && query.options.onexecute);
+}
+function WaitQueue() {
+  const statements = queue_default(), claims = queue_default();
+  let arrivals = 0;
+  const next = () => !claims.length || statements.length && statements.peek().arrival < claims.peek().arrival ? statements : claims;
+  return {
+    get length() {
+      return statements.length + claims.length;
+    },
+    get statements() {
+      return statements.length;
+    },
+    get claims() {
+      return claims.length;
+    },
+    push: (x) => (x.arrival = arrivals++, (claimsConnection(x) ? claims : statements).push(x)),
+    peek: () => next().peek(),
+    shift: (statement) => (statement ? statements : next()).shift(),
+    remove: (x) => (claimsConnection(x) ? claims : statements).remove(x)
   };
 }
 function osUsername() {
