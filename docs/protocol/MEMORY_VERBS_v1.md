@@ -83,7 +83,7 @@ host, then `gbrain connect https://host/mcp --token gbrain_xxx --install` on
 each client.
 
 **Listing:** `--advertise verbs` (gbrain's registrations) lists the verbs
-plus `request_tools`, which describes the rest; all of `--surface` stays callable.
+plus `get_page`, `correct` and `request_tools`, which describes the rest; all of `--surface` stays callable.
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
