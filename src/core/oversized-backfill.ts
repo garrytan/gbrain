@@ -30,6 +30,7 @@ import type { BrainEngine } from './engine.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
 import { CONTENT_FLAG_KEY } from './quarantine.ts';
 import { serializeMarkdown } from './markdown.ts';
+import type { WriteGateInput } from './write-gate.ts';
 import { importFromContent } from './import-file.ts';
 import { loadConfig } from './config.ts';
 import type { OperationContext } from './ops/contract.ts';
@@ -125,8 +126,11 @@ async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolea
   }
 }
 
-/** Write a stored page again with frontmatter `fm`, re-chunked and with no embedding, on the revision it was read at. */
-export async function rewritePage(engine: BrainEngine, page: Pick<Candidate, 'id' | 'slug' | 'source_id'>, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean): Promise<void> {
+/**
+ * Write a stored page again with frontmatter `fm`, re-chunked and with no embedding, on the revision it was read at.
+ * `gate` (the page's stored tier and origin) also decides the write gate again, so its mark and receipt are current.
+ */
+export async function rewritePage(engine: BrainEngine, page: Pick<Candidate, 'id' | 'slug' | 'source_id'>, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean, gate?: WriteGateInput): Promise<void> {
   const markdown = serializeMarkdown(fm, snapshot.page.compiled_truth ?? '', snapshot.page.timeline ?? '', {
     type: (snapshot.page.type as PageType) ?? 'note', title: snapshot.page.title ?? '', tags: snapshot.tags,
   });
@@ -135,14 +139,14 @@ export async function rewritePage(engine: BrainEngine, page: Pick<Candidate, 'id
   const author = await verifiedContentAuthor(engine, page.id, snapshot.revision);
   if (!managed) {
     await importFromContent(engine, page.slug, markdown, { sourceId: page.source_id, noEmbed: true, forceRechunk: true, preserveGateMarkers: true, content_author: author,
-      expectedBaseRevision: snapshot.revision });
+      expectedBaseRevision: snapshot.revision, ...(gate ? { writeGate: gate } : {}) });
     return;
   }
   const config = loadConfig() ?? { engine: engine.kind };
   const ctx = { engine, config, remote: false, dryRun: false, sourceId: page.source_id, writeWaitMs: resolveCliWriteWaitMs({ config }),
     logger: { info: () => {}, warn: (m: string) => console.error(m), error: (m: string) => console.error(m) } } as unknown as OperationContext;
   await submitPageMutation(ctx, { operation: 'put_page', managedFileImport: true, params: { slug: page.slug, source_id: page.source_id, content: markdown,
-    kind: 'managed_quarantine_clear', expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}) } });
+    kind: 'managed_quarantine_clear', expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}), ...(gate ? { regate: gate.origin } : {}) } });
 }
 
 export async function runOversizedBackfill(engine: BrainEngine, opts: {

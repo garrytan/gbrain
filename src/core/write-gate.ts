@@ -12,7 +12,8 @@
  * quarantine and suppression cut no attack success on top of trust labels):
  *   - `external_untrusted`: instruction-like -> `flag` (or `quarantine` /
  *     `reject` / `off` by `write_gate.external_mode`; quarantine is the owner's
- *     opt-in); a detector error -> `quarantine` (fail-closed).
+ *     opt-in); a detector error -> `flag` too, or `quarantine` (fail-closed)
+ *     under the owner's `quarantine` or `reject`. So the default holds nothing.
  *   - `agent_written` and `unknown`: instruction-like -> `flag` (or `off` by
  *     `write_gate.agent_mode`); a detector error -> `allow` (fail-open).
  *
@@ -486,7 +487,7 @@ function assessWriteGateCore(
   try {
     hits = detector(scanned, work);
   } catch {
-    return { ...base, verdict: external ? 'quarantine' : 'allow', ran: true, families: [], hits: [], detectorError: true, contentHash: hashFields(hashed) };
+    return { ...base, verdict: !external ? 'allow' : cfg.externalMode === 'flag' ? 'flag' : 'quarantine', ran: true, families: [], hits: [], detectorError: true, contentHash: hashFields(hashed) };
   }
   const families = WRITE_GATE_REASON_FAMILIES.filter(f => hits.some(h => h.family === f));
   const verdict: WriteGateVerdict = !hits.length ? 'allow' : external ? cfg.externalMode as Exclude<WriteGateExternalMode, 'off'> : 'flag';
@@ -618,7 +619,7 @@ export function assessTimelineForGate(row: GateTimelineRow, input: WriteGateInpu
 
 /** Human-safe one-line detail for markers and notices: families, detector version and tier, never matched text. */
 export function writeGateDetail(a: WriteGateAssessment): string {
-  const why = a.detectorError ? 'detector error (fail-closed)' : `instruction-like content (${a.families.join(', ')})`;
+  const why = a.detectorError ? 'detector error' : `instruction-like content (${a.families.join(', ')})`;
   return `write gate: ${why}; tier ${a.tier}, detector v${a.detectorVersion}`;
 }
 

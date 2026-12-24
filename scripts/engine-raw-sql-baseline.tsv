@@ -1241,6 +1241,7 @@ src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
 src/core/trust/fence-guard.ts	execute_raw	10	the timeline rule of a page save reads beside the other fence guards of this file, at preparation and again in the save's transaction
+src/core/trust/held-release.ts	execute_raw	8	the upgrade's release of held text: counts, the work list and the row locks over write_gate_holds, facts and takes, beside the hold store's own raw SQL; the release goes when the last held text is gone, so no engine member is added for it
 src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hidden-inputs.ts	execute_raw	3	whether an input of a written page, or every page that states a link its prompt names, is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
@@ -1255,7 +1256,7 @@ src/core/trust/propagation.ts	execute_raw	4
 src/core/trust/proposals.ts	execute_raw	4
 src/core/trust/provenance-drift.ts	execute_raw	3
 src/core/trust/refs.ts	execute_raw	1
-src/core/trust/release-publish.ts	execute_raw	2
+src/core/trust/release-publish.ts	execute_raw	3	2 to 3: a held take given back as saved reads the id of the row takes_add just wrote, to record what it was derived from; converts with the trust domain
 src/core/trust/review.ts	execute_raw	20	18 to 19: #11935 exact SQL total counts and default transcript grouping queries (inlined pendingProposals projections, eliminating per-row queries); converts with trust domain
 src/core/trust/supersede-handlers.ts	execute_raw	12	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
 src/core/trust/taint.ts	execute_raw	5

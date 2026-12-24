@@ -101,6 +101,23 @@ gbrain config set trust.agent_activation suppress       # keep flagged agent-wri
 
 With quarantine, an instruction-like external write is held: it is not
 searchable and not injected until you release it (`gbrain trust release`).
+When the detector itself fails on an external write, quarantine holds that
+write too; without the setting it is saved and marked.
+
+**What an older gbrain held comes back by itself.** Unless you set
+`write_gate.external_mode` to `quarantine` or `reject`, `gbrain post-upgrade`
+stores every held fact and take and shows every page hidden for this reason
+again, with the text and fields they were saved with. They keep the label of
+where they came from (`external_untrusted`), and stay private if they were
+private or their page is. Nothing is confirmed on your behalf: only
+`gbrain trust release` does that. The upgrade spends at most two minutes on
+it; the next maintenance run (the `bookkeeping_gc` phase) continues, and
+`held_text` in its details counts what came back and what stays held, by
+reason, for example: its page is deleted (`page_deleted`) or can't be settled
+(`page_unknown`), its row on the page was edited since (`row_changed`) or its
+row number belongs to another fact (`row_taken`), or you withdrew the fact
+(`withdrawn`). If the setting can't be read, nothing comes back in that run.
+
 On a managed brain, a released fact whose entity page exists is written as a
 row of that page's `## Facts` table, so the page's file holds it; a fact with
 no entity page, and any fact on an unmanaged brain, is saved to the database

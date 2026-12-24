@@ -915,7 +915,7 @@ async function blockedConversationClaims(tx: BrainEngine, sourceId: string, slug
  * The rows `blockedConversationClaims` names are left out and their indexes returned, but one the
  * insert guard stores as expired.
  */
-async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[] } & BlockedClaims> {
+export async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[] } & BlockedClaims> {
   if (rows.length && !opts?.skipRelinkCarry) rows = await inheritRelinkedEntities(tx, sourceId, slug, rows);
   const blocked = await blockedConversationClaims(tx, sourceId, slug, rows);
   rows = await insertableSlots(tx, sourceId, slug, rows.filter((_, i) => !blocked.purged.has(i) && !blocked.unguarded.has(i) && !blocked.superseded.has(i)));
