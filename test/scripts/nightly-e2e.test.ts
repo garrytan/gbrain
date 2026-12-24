@@ -64,7 +64,7 @@ describe('nightly E2E scheduling', () => {
       expect(step.run).not.toContain('${{ ' + fullProfile + ' }}');
     }
   });
-  test('the four actual runner partitions cover the complete default discovery exactly once', () => {
+  test('the six actual runner partitions cover the complete default discovery exactly once', () => {
     const discover = (shard: string) => {
       const result = spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list'], {
         cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: shard, COVERAGE_DIR: '' },
@@ -78,18 +78,18 @@ describe('nightly E2E scheduling', () => {
     expect(discover('').sort()).toEqual(corpus);
     const byName = spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list', ...liveKeyOnly], { cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: '', COVERAGE_DIR: '' } });
     expect(byName.stdout.trim().split('\n')).toEqual(liveKeyOnly);
-    const partitions = [1, 2, 3, 4].map(n => discover(`${n}/4`));
+    const partitions = [1, 2, 3, 4, 5, 6].map(n => discover(`${n}/6`));
     expect(partitions.every(files => files.length > 0)).toBe(true);
     expect(partitions.flat().sort()).toEqual(corpus);
     expect(new Set(partitions.flat()).size).toBe(corpus.length);
     fixture(root => {
-      const verify = () => spawnSync(process.execPath, ['scripts/verify-nightly-e2e.ts', root, '4', 'fixture-sha'], {
-        cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: '3/4', COVERAGE_DIR: join(root, 'unused') },
+      const verify = () => spawnSync(process.execPath, ['scripts/verify-nightly-e2e.ts', root, '6', 'fixture-sha'], {
+        cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: '3/6', COVERAGE_DIR: join(root, 'unused') },
       });
       const complete = verify();
       expect(complete.status, complete.stderr).toBe(0);
-      expect(complete.stdout).toContain(`all ${corpus.length} files accounted for across 4 isolated workers`);
-      rmSync(join(root, 'coverage-full-e2e-4/executed-files.txt'));
+      expect(complete.stdout).toContain(`all ${corpus.length} files accounted for across 6 isolated workers`);
+      rmSync(join(root, 'coverage-full-e2e-6/executed-files.txt'));
       expect(verify().status).toBe(1);
     }, partitions);
   });
@@ -97,10 +97,10 @@ describe('nightly E2E scheduling', () => {
     const workflow = load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any;
     const job = workflow.jobs['coverage-full-e2e'];
     expect(job.if).toBe(fullProfile);
-    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { shard: [1, 2, 3, 4] } });
+    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { shard: [1, 2, 3, 4, 5, 6] } });
     expect(job.services.postgres.image).toBe('pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f');
     const run = job.steps.find((step: any) => step.run === 'bash scripts/run-e2e.sh');
-    expect(run.env.SHARD).toBe('${{ matrix.shard }}/4');
+    expect(run.env.SHARD).toBe('${{ matrix.shard }}/6');
     expect(run.env.DATABASE_URL).toContain('/gbrain_test');
     expect(run.env.COVERAGE_DIR).toBe('${{ runner.temp }}/coverage');
     const bootstrap = job.steps.find((step: any) => step.name === 'Bootstrap isolated E2E schema');
@@ -133,8 +133,8 @@ describe('nightly E2E scheduling', () => {
     expect(report.if).toBe(`always() && (${fullProfile})`);
     const mergeStep = report.steps.find((step: any) => step.name === 'Merge full corpus');
     const merge = mergeStep.run;
-    expect(merge).toContain('scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 4 "$GITHUB_SHA"');
-    expect(merge).toContain(',e2e-1,e2e-2,e2e-3,e2e-4');
+    expect(merge).toContain('scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 6 "$GITHUB_SHA"');
+    expect(merge).toContain(',e2e-1,e2e-2,e2e-3,e2e-4,e2e-5,e2e-6');
     const classify = report.steps.find((step: any) => step.name === 'Classify full E2E shards');
     expect(report.steps.indexOf(classify)).toBeLessThan(report.steps.indexOf(mergeStep));
     expect(classify.id).toBe('shards');
@@ -156,7 +156,7 @@ describe('nightly E2E scheduling', () => {
     expect(status.needs).not.toContain('coverage-full-report');
     const validate = status.steps.find((step: any) => step.name === 'Verify complete nightly execution');
     expect(validate.if).toBe(fullProfile);
-    expect(validate.run).toBe('bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 4 "$GITHUB_SHA"');
+    expect(validate.run).toBe('bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 6 "$GITHUB_SHA"');
   });
   test('manual full corpus is opt-in and uses the complete scheduled profile without cancelling ordinary runs', () => {
     const workflow = load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any;
@@ -195,6 +195,28 @@ esac
         expect(readFileSync(join(root, 'received-selection'), 'utf8')).toBe(expected ? '' : 'test/e2e/selected.test.ts\n');
       });
     }
+  });
+});
+
+describe('order hunt sharding', () => {
+  test('every shard shuffles with the same seed, so one night runs each file exactly once', () => {
+    const job = (load(readFileSync(join(repo, '.github/workflows/e2e.yml'), 'utf8')) as any).jobs['order-hunt'];
+    const shards: number[] = job.strategy.matrix.shard;
+    expect(shards).toEqual([1, 2, 3, 4, 5, 6]);
+    const step = job.steps.find((s: any) => s.name === "Plan this shard's order");
+    fixture(root => {
+      const planned = shards.map(shard => {
+        const temp = join(root, `runner-${shard}`);
+        mkdirSync(temp);
+        const result = spawnSync('bash', ['-e', '-c', step.run], {
+          cwd: repo, encoding: 'utf8', env: { ...process.env, ORDER_SEED: '20809', HUNT_SHARD: String(shard), RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: join(temp, 'summary.md'), SHARD: '', COVERAGE_DIR: '' },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(join(temp, 'order.txt'), 'utf8').trim().split('\n');
+      });
+      const all = spawnSync('bash', ['scripts/run-e2e.sh', '--dry-run-list'], { cwd: repo, encoding: 'utf8', env: { ...process.env, SHARD: '', COVERAGE_DIR: '' } });
+      expect(planned.flat().sort()).toEqual(all.stdout.trim().split('\n').sort());
+    });
   });
 });
 
