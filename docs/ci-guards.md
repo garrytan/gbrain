@@ -15,7 +15,7 @@ must eventually carry fixtures), `buildfresh`, or `repostate` (build/freshness
 guards are exempt-with-reason, not fixture-tested).
 `scripts/guard-self-test.sh` (`bun run check:guard-self-test`, wired into
 `bun run verify`) proves every `selftest=yes` scanner CAN fail: it runs each
-one against known-bad (must exit non-zero) and known-good (must pass) fixture
+one against known-bad (must exit 1) and known-good (must pass) fixture
 trees under `test/fixtures/guards/<guard>/{bad,good}/` via the
 `GBRAIN_GUARD_ROOT` env seam (each guard-and-fixture pair is its own job, 4
 at a time, `GUARD_SELF_TEST_JOBS` overrides; results print in manifest order; the whole pass must finish inside
@@ -69,6 +69,31 @@ that read this repository through a shown check use `expectCleanOrShown`
 A new check blocks unless you list it. Before listing one, name what is lost
 for good if it is wrong and nobody notices; if you can name something, it
 blocks. `test/scripts/run-verify-parallel.test.ts` pins the list.
+
+#### Mixed checks
+
+Eleven names in `SHOWN_CHECKS` hold both kinds of finding. The script prints
+the marker only when every finding in the run is of the shown kind, so one
+finding that stops the run is never hidden by one that doesn't. A file the
+script could not read stops the run too.
+
+| Check | Shown | Stops the run |
+|---|---|---|
+| `check:regen-all` | a stale artifact with `mayShow` | every other artifact |
+| `check:public-surface` | a changed golden, or a new behavior-change row, with no note | removals, deprecation records, a note that declares or could hide a break, a stable manifest it could not read |
+| `check:rust-engine-status` | an old status page | a missing engine member, unreadable inputs, no page |
+| `check:agent-contract` | every other rule | `retry-on-mutating`, `verify-not-read-only`, `yes-rerun-string`, `hand-built-command`, `legacy-advice-key` |
+| `check:test-env-opt-ins` | a snapshot changed at module scope | a test that can never run |
+| `check:install-ref` | the right ref written out in TypeScript | a wrong ref, or one that only starts with the right one |
+| `check:skill-refs` | broken links and commands | private paths, unused exceptions, a command list that didn't load in full |
+| `check:layering` | import cycles in `engine-sql/` and `schema-migrations/` | a model call in `persistence/` |
+| `check:bootstrap-templates` | phase names, the Codex scope line | tokens, private names, a tree that differs, the trust-prompt and opencode lines |
+| `check:compile-autoload` | how help modules load | a build without the bunfig flag |
+| `check:guard-self-test` | only the 30 s time limit | a guard that misses its bad tree, or exits anything but 1 on it |
+
+An unused row in an exception list stops the run in every check that guards
+data, access, privacy, money or missing evidence: the leftover row would let
+the next bad case in that file through unseen. Lower or delete it.
 
 ### Layering guard
 

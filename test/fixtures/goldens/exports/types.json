@@ -4441,6 +4441,13 @@
       },
       {
         "kind": "function",
+        "name": "freshGatewayConfig",
+        "signature": [
+          "(engine: BrainEngine, config: AIGatewayConfig) => Promise<AIGatewayConfig>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "generateOcrText",
         "signature": [
           "(imageBytes: Buffer, mime: string) => Promise<string>"
@@ -4696,6 +4703,13 @@
         "name": "withBudgetTracker",
         "signature": [
           "<T>(tracker: BudgetTracker, fn: () => Promise<T>) => Promise<T>"
+        ]
+      },
+      {
+        "kind": "variable",
+        "name": "withPinnedGateway",
+        "signature": [
+          "<T>(fn: (release: () => void) => Promise<T>) => Promise<T>"
         ]
       },
       {
@@ -5023,6 +5037,7 @@
           "retrieval_reflex?: boolean | undefined",
           "retrieval_reflex_lexical_arms?: boolean | undefined",
           "retrieval_reflex_max_pointers?: number | undefined",
+          "retrieval_reflex_surname_push?: boolean | undefined",
           "retrieval_reflex_volunteer?: boolean | undefined",
           "retrieval_reflex_window_turns?: number | undefined",
           "schema_pack?: string | undefined",
@@ -5243,6 +5258,13 @@
         "name": "loadGuardrailProvidersFromEnv",
         "signature": [
           "(env?: Record<string, string | undefined>, opts?: { cwd?: string; skipCwdCheck?: boolean; }) => Promise<GuardrailEnvLoadResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "loadedGuardrailSource",
+        "signature": [
+          "(spec: string) => string | undefined"
         ]
       },
       {
@@ -8676,7 +8698,7 @@
         "kind": "variable",
         "name": "importFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; }) => Promise<ImportResult>"
         ]
       },
       {
@@ -8690,7 +8712,7 @@
         "kind": "function",
         "name": "importFromFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; }) => Promise<ImportResult>"
         ]
       },
       {

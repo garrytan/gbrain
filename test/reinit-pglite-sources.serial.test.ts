@@ -5,10 +5,11 @@
  * Each test seeds an old brain, runs the real command with its bound approval, and reads the new one.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import { cleanUp, servers, repo, digest, openBrain, addSource, setDefault, emptied, noControlFile, oldBrain, reinit, approved, contents, cli, words, type Damage } from './helpers/reinit-brains.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -63,6 +64,25 @@ describe('reinit-pglite leaves a brain that can be read alone', () => {
       expect(chunks!.n).toBeGreaterThan(1);
       expect(chunks).toMatchObject({ done: chunks!.n, dims: change === 'another width' ? 16 : 8 });
     } finally { await e.disconnect(); }
+  }, 240_000);
+
+  test('also when an automatic repair of it failed before: the mark stays, and nothing is replaced', async () => {
+    const b = await oldBrain(async () => {}, brain => writeRepairFailedMarker(brain, { ts: 1, repair: 'failed-restored' }));
+    const refused = await reinit(b, ['--json']);
+    expect([refused.exits, JSON.parse(refused.text).reason]).toEqual([[1], 'brain_readable']);
+    expect(digest(b.brain)).toBe(b.before);
+    expect(existsSync(join(b.brain, '.repair-failed.json'))).toBe(true);
+    expect(existsSync(b.bak)).toBe(false);
+  }, 240_000);
+
+  test('a linked brain keeps the mark in its real folder', async () => {
+    const b = await oldBrain(async () => {}, brain => {
+      writeRepairFailedMarker(brain, { ts: 1, repair: 'failed-restored' });
+      renameSync(brain, `${brain}-real`);
+      symlinkSync(`${brain}-real`, brain);
+    });
+    await reinit(b, ['--json']);
+    expect(existsSync(join(`${b.brain}-real`, '.repair-failed.json'))).toBe(true);
   }, 240_000);
 
   test('an embedding width the model does not have, and an existing backup, are refused before anything is read', async () => {

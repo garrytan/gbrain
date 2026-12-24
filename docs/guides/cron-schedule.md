@@ -283,18 +283,19 @@ per-transcript synthesis subagents. The dials:
   no type to match, so it is excluded whenever the list is set.
   A page whose reply is a complete empty array (`[]`, even with an
   explanation after it) gets a "no gradeable claims" tombstone and is not
-  sent again while its content is unchanged; a reply that is truncated,
-  prose only, or empty and then followed by takes is retried next cycle,
-  and after 3 counted cycles the page is held like a refused one (below).
+  sent again while its content is unchanged. A reply that can't be used (cut
+  off even at the larger cap, prose only, or empty and then followed by takes)
+  was paid for, so the page is held at once (below).
   There is no per-page force flag: the tombstone is keyed by a hash of the
   page body, so any edit to the body re-extracts the page on the next cycle,
   and that is the only way to send one tombstoned page again.
-  A page that fails the same way in 3 cycles (a prompt too long for
-  the model, a content block, or a truncated or unparseable reply) gets a
-  separate failure tombstone and is
-  skipped while its body and the prompt version are unchanged; pages that
-  failed before are retried after the fresh ones, so they never block the
-  rest. `gbrain takes propose --failed` lists held pages and
+  A held page gets a separate failure tombstone and is skipped while its
+  body, the prompt version and the model are unchanged. A page the model
+  refuses (a prompt too long for it, a content block) is held once it was
+  refused in 3 cycles, and is retried after the fresh pages until then.
+  When the first 5 pages of a run all fail, the run stops. If you raise
+  `dream.propose_takes.max_tokens` after pages were cut off, release them
+  yourself. `gbrain takes propose --failed` lists held pages and
   `gbrain takes propose --retry-failed [--slug <slug>]` releases them.
   Timeouts, rate limits and other transient errors are never held.
 - `dream.synthesize.attribution_rules` and `dream.propose_takes.attribution_rules`
