@@ -383,6 +383,11 @@ export function holdPrivacyLabels(frontmatter: Record<string, unknown>, stored: 
   return held;
 }
 
+/** In place: a connector's new version of a page keeps the stored labels that limit who may read it, since the connector knows nothing of them. True when it put any back. */
+export function keepAccessLimits(frontmatter: Record<string, unknown>, stored: Record<string, unknown> | null | undefined): boolean {
+  return holdPrivacyLabels(frontmatter, stored, { tier: OWNER_TIER_FLOOR, owner: null }) !== null;
+}
+
 /** `frontmatter` with `labels` applied: a null value removes the key. */
 export function withLabels(frontmatter: Record<string, unknown>, labels: Record<string, unknown>): Record<string, unknown> {
   const out = { ...frontmatter };
