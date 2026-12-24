@@ -26,6 +26,8 @@ const SETUP_WAIT_MS = 30_000;
 const SETUP_RETRY_MS = 10 * 60_000;
 const STOP_MS = 10_000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+/** Linux refuses a single command-line argument of 128 KiB. */
+const MAX_ARGUMENT_BYTES = 128 * 1024 - 1;
 
 const GUIDANCE = [
   '## Memory: check GBrain first',
@@ -254,8 +256,12 @@ async function ownerIsAlone(api, context) {
  * pages included, so only a conversation with the owner alone gets this route.
  */
 async function callThroughHolder(bin, name, args, signal) {
+  const json = JSON.stringify(args);
+  if (Buffer.byteLength(json) > MAX_ARGUMENT_BYTES) {
+    throw new Error("This is too long to send while GBrain's local brain is open in another program on this computer. Nothing was saved. Close that program, or save it in shorter parts.");
+  }
   try {
-    const { stdout } = await run(bin, ['call', name, JSON.stringify(args)], { env: childEnv(bin), cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
+    const { stdout } = await run(bin, ['call', name, json], { env: childEnv(bin), cwd: homedir(), signal, timeout: CALL_MS, maxBuffer: MAX_OUTPUT_BYTES });
     return stdout;
   } catch (error) {
     throw new Error(error.stdout?.trim() || error.stderr?.trim() || error.message);

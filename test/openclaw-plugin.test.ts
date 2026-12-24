@@ -219,6 +219,15 @@ describe('beside an existing setup', () => {
     expect(on.calls().some((line) => line.startsWith('call'))).toBe(false);
   });
 
+  test('text too long for that route is refused before anything is sent', async () => {
+    const on = machine({ files: { held: 'lock_held' } });
+    const put = (size: number) => ({ call: 'gbrain_put_page', args: { slug: 'long', content: 'x'.repeat(size) }, context: OWNER });
+    const { results } = await host(on, { sessions: SESSIONS, steps: [put(130_000), put(140_000)] });
+    expect(results[0].ok.details.result.args.content).toHaveLength(130_000);
+    expect(results[1].error).toContain('Nothing was saved');
+    expect(on.calls().filter((line) => line.startsWith('call'))).toHaveLength(1);
+  });
+
   test('any other GBrain failure is passed on and never tried another way', async () => {
     const on = machine({ files: { held: 'no_brain' } });
     const { results } = await host(on, { sessions: SESSIONS, steps: [search(OWNER)] });
