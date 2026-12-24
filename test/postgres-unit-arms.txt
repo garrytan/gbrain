@@ -92,7 +92,6 @@ test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
-test/chronicle-queue-kept-14088.test.ts
 test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
@@ -488,7 +487,6 @@ test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
 test/entity-markdown-file-names-13278.test.ts
 test/eval-log-tables-parity.test.ts
-test/event-edit-day-view-11758.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
 test/extract-atoms-input-truncated-6503.test.ts

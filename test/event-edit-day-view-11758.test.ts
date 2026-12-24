@@ -30,12 +30,13 @@ async function extract(engine: BrainEngine) {
   await engine.setConfig('chronicle.auto_settle_seconds', '0');
   await runPhaseChronicle(engine, { judge: async () => ({ events }) });
 }
-const shown = async (engine: BrainEngine, date: string) => (await engine.getTimelineForDate(date)).map(r => [r.summary, r.event_slug]).sort();
+type Row = [summary: string, eventSlug: string | null];
+const shown = async (engine: BrainEngine, date: string) => (await engine.getTimelineForDate(date)).map((r): Row => [r.summary, r.event_slug]).sort();
 async function extracted(engine: BrainEngine) {
   const rows = await engine.getTimelineForDate(MONDAY);
   expect(rows.map(r => r.summary).sort()).toEqual(['Approved release', 'Budget review started']);
   const slug = (what: string) => rows.find(r => r.summary === what)!.event_slug!;
-  return { slug: slug('Approved release'), sibling: ['Budget review started', slug('Budget review started')] };
+  return { slug: slug('Approved release'), sibling: ['Budget review started', slug('Budget review started')] as Row };
 }
 /** The event page as an agent would save it back, with `event` changed. */
 async function corrected(engine: BrainEngine, slug: string, change: Record<string, unknown>) {
@@ -44,7 +45,7 @@ async function corrected(engine: BrainEngine, slug: string, change: Record<strin
   return { page, frontmatter: { ...page.frontmatter, event, event_date: event.when }, what: String(event.what) };
 }
 
-const managed = (run: (b: ManagedBrain & { slug: string; sibling: unknown[] }) => Promise<void>) => managedBrain(async b => {
+const managed = (run: (b: ManagedBrain & { slug: string; sibling: Row }) => Promise<void>) => managedBrain(async b => {
   await operationsByName.put_page.handler(b.ctx, { slug: 'meetings/release', content: `---\ntype: meeting\ntitle: Release\ndate: ${TUESDAY}\n---\n\n${BODY}\n` });
   await extract(b.engine);
   await run({ ...b, ...await extracted(b.engine) });
@@ -101,7 +102,7 @@ describe('correcting an event page corrects the day view (#11758)', () => {
     const text = await content(b.engine, b.slug, { what: 'Proposed release', when: TUESDAY });
     await put(b, b.slug, text);
     await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(`UPDATE timeline_entries SET date=$1::date, summary='Approved release'
-      WHERE event_page_id=(SELECT id FROM pages WHERE slug=$2)`, [MONDAY, b.slug]), { principal: { kind: 'local_cli', id: 'fixture' } }));
+      WHERE event_page_id=(SELECT id FROM pages WHERE slug=$2)`, [MONDAY, b.slug]), { requestId: null, principal: { kind: 'local_cli', id: 'fixture' } }));
     expect((await shown(b.engine, MONDAY)).length).toBe(2);
     expect(await put(b, b.slug, text)).toMatchObject({ status: 'skipped' });
     expect(await shown(b.engine, MONDAY)).toEqual([b.sibling]);

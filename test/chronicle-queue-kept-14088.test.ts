@@ -178,6 +178,7 @@ describe('controls: such a write never queues a page by itself', () => {
 describe('doctor names the meetings an earlier release dropped', () => {
   const check = async ({ engine }: ManagedBrain) => {
     const checks = await autoChronicleEntry.run({ engine, progress: { heartbeat() {} } } as never);
+    if (typeof checks === 'symbol') throw new Error('the auto_chronicle check did not run');
     return checks.find(c => c.name === 'auto_chronicle')!;
   };
 
