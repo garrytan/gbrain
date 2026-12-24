@@ -14,7 +14,7 @@ export interface PreparedImportApplied { pageId?: number; sealed: boolean; chunk
   /** #7172: the apply left the page's chunk rows for its afterCommit (`continueDeferredProjection`); the caller seals nothing. */
   projectionPending?: true;
   /** Wave B: the apply published a segmented body; when `complete` the caller seals it with `sealSegmentedPage`, never the inline seals. */
-  segmented?: { complete: boolean } }
+  segmented?: { complete: boolean; rebuildOwed?: boolean } }
 
 /** Parsing/provider work is complete. apply must run under the coordinator's transaction. */
 export interface PreparedContentImport {

@@ -6258,6 +6258,14 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 3,
             "unsafeOptions": {
               "cancelFence": false,
@@ -6304,6 +6312,14 @@
         ],
         "excludePrivate": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 3,
             "unsafeOptions": {
               "cancelFence": false,
@@ -6314,6 +6330,14 @@
           }
         ],
         "sourceIds+excludePrivate": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 5,
             "unsafeOptions": {

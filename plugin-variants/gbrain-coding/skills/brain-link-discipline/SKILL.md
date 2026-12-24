@@ -28,8 +28,6 @@ brain_first: exempt
 when_to_use: "Use when the user asks: \"give me the link\", \"where is the page\", \"why does this link 404\", \"brain link discipline\", \"rewrite subagent paths\"."
 ---
 
-If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
-
 # brain-link-discipline — The Link Is Part of the Deliverable
 
 > **Convention:** see [_output-rules.md](../_output-rules.md) — the

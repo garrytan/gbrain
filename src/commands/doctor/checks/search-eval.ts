@@ -784,7 +784,7 @@ export async function computeConversationFactsBacklogCheck(
       return {
         name,
         status: 'warn',
-        message: `${backlog} eligible pages without extraction. Fix: ${fixHint}`,
+        message: `${backlog} eligible pages without an extraction outcome. See which of them can be extracted (free): gbrain extract-conversation-facts --dry-run. Extract them: ${fixHint}. A page with no parseable speaker turns is skipped and stays in this count.`,
         details: {
           backlog,
           completed,

@@ -18,6 +18,7 @@ import { ownerExceptionLogText } from './publication-failure.ts';
 import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { PROJECTION_RETRY_READY_SQL, rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { advanceProjectionCursor, residentProjectionCursor, residentWindowCtes } from '../page-state/projection-window.ts';
+import { queueLostRebuilds } from '../page-state/lost-rebuilds.ts';
 import { rebuildPendingSegmentedProjections } from '../page-body/projection.ts';
 import { publicationConcurrency } from './pool-capacity.ts';
 import { claimedHeadOrder } from './sync-window.ts';
@@ -45,6 +46,9 @@ import { readWriteSwitchSnapshot, writeSwitchOn } from './switches.ts';
 import { consumerConnectionRoute, consumerStatementEngine, poolerExposureLine } from './consumer-lane.ts';
 import { isConnectionLoss } from '../retry-matcher.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
+import { COMMIT_BEFORE_EXIT_BOUND_MS, COMMIT_BEFORE_EXIT_CAP_MS } from './commit-at-exit.ts';
+import { probeLiveFullConsumer } from './consumer-heartbeat.ts';
+import { readOpenCheckoutEffects } from '../engine-sql/persistence-effect-scans.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
 
@@ -108,6 +112,8 @@ function previousToken(stamp: unknown): string | null {
 export const RESIDENT_PROJECTION_PAGES = 100;
 export const RESIDENT_PROJECTION_BUDGET_MS = 250;
 export const WRITE_WAITING_PROJECTION_PAGES = 2;
+/** #13556: how long one maintenance pass scans for pages that lost a queued rebuild; the next pass continues there. */
+const LOST_REBUILD_BUDGET_MS = 2000;
 /** #7106: projection builds a consumer runs after replying (new pages over SEGMENTED_CREATE_SEAL_MAX_BYTES) at once; more wait in order. */
 export const DETACHED_PROJECTION_BUILDS = 1;
 
@@ -424,6 +430,50 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       clearTimeout(timer);
     }
   }
+  /**
+   * #13794: before a command exits, the Git commits (and withdrawal mirrors) still queued for this host's checkouts, its
+   * own and those of earlier commands, unless a process that keeps running does them. From here on this consumer claims no
+   * write and no effect that calls a provider. An effect that meets another writer is due again in a moment, so passes
+   * repeat until nothing is, for at most `boundMs`; what is left is named on stderr.
+   */
+  async commitBeforeExit(boundMs = COMMIT_BEFORE_EXIT_BOUND_MS, capMs = COMMIT_BEFORE_EXIT_CAP_MS): Promise<void> {
+    if (this.stopping || this.opts.requestsOnly || this.effectsPaused || this.opts.oneShot?.waiting()) return;
+    this.housekeepingOnly = true;
+    const bound = new AbortController();
+    const timer = setTimeout(() => bound.abort(), boundMs);
+    let capped: ReturnType<typeof setTimeout> | undefined;
+    const cap = new Promise<'capped'>(resolve => { capped = setTimeout(() => resolve('capped'), capMs); });
+    const none = { waiting: 0, parked: 0 };
+    const left = (async () => {
+      const read = () => readOpenCheckoutEffects(this.statements, this.hostId);
+      const first = await read();
+      if (!first.open) return none;
+      const live = await probeLiveFullConsumer(this.engine, this.hostId);
+      if (live && live.kind !== 'sync') return none;
+      this.effectsStop.abort();
+      if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+      await Promise.all([this.tickPromise, this.effectsWorker]);
+      const signal = AbortSignal.any([this.abort.signal, bound.signal]);
+      for (;;) {
+        const ran = signal.aborted ? 0 : await runPersistenceEffects(this.engine, this.config, { hostId: this.hostId, limit: 20, signal, deadOwners: this.deadOwnerKeys, checkoutOnly: true });
+        if (ran) continue;
+        const { soon, waiting, parked } = await read();
+        if (!soon || signal.aborted) return { waiting, parked: parked - first.parked };
+        await new Promise(resolve => setTimeout(resolve, this.pollMs));
+      }
+    })();
+    // silent-read-ok: the race below reports a failure; this only keeps one that comes after the cap from being unhandled
+    left.catch(() => undefined);
+    try {
+      const ended = await Promise.race([left, cap]);
+      const { waiting, parked } = ended === 'capped' ? { waiting: ended, parked: 0 } : ended;
+      if (parked > 0) process.stderr.write(`[gbrain] ${parked === 1 ? '1 saved page change' : `${parked} saved page changes`} could not reach Git, and gbrain does not try again by itself. Status: gbrain sources writer status --json\n`);
+      if (waiting) process.stderr.write(`[gbrain] ${waiting === 'capped' ? 'Saved page changes have' : waiting === 1 ? '1 saved page change has' : `${waiting} saved page changes have`} not reached Git yet (commit and push); the next gbrain command or a running \`gbrain serve\` tries again. Status: gbrain sources writer status --json\n`);
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(capped);
+    }
+  }
   private backoff(): number {
     this.idleDelayMs = Math.min(Math.max(this.idleDelayMs, this.pollMs) * 2, this.idleMaxMs);
     return this.idleDelayMs;
@@ -641,6 +691,9 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     return this.tickPromise;
   }
+  private async queueLostRebuilds(): Promise<void> {
+    await queueLostRebuilds(this.engine, { budgetMs: LOST_REBUILD_BUDGET_MS, stop: () => this.stopping }).catch(error => this.report(error));
+  }
   private async doTick(afterProgress: boolean): Promise<void> {
     if (this.stopping) return;
     if (!this.housekeepingOnly) this.housekeepingTurn = false;
@@ -672,6 +725,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
           if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
         return;
@@ -711,6 +765,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))
         .finally(() => { this.maintenanceWorker = undefined; });
@@ -795,6 +850,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       const claimed = laneClaim();
       try {
         await faultPoint('consumer:claiming');
+        if (this.housekeepingOnly) break;
         // A root where lanes run here owes the sync side no FIFO turn: the write publishes beside its groups.
         const row = await this.phase('claim', () => claimNextWrite(this.engine, this.hostId, this.opts.claimLeaseMs ?? 30_000, [...attemptedRoots],
           [...this.owesSyncTurn].filter(key => !laneRootKeys.includes(key)), laneRootKeys.filter(key => !attemptedRoots.has(key)), Object.fromEntries(this.syncHeadSeen)));
@@ -802,7 +858,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         if (row.worktree_id && row.seen_sequence) this.syncHeadSeen.set(row.worktree_id, row.seen_sequence);
         if (String(row.intent?.kind ?? '').startsWith('managed_sync_')) this.owesSyncTurn.delete(row.worktree_id ?? `db:${row.source_incarnation}`);
         else if (row.passed_sync) this.passedSync.add(row.id);
-        if (this.stopping) { await releaseUnpublishedClaim(this.statements, row, 'consumer_stopping'); break; }
+        if (this.stopping || this.housekeepingOnly) { await releaseUnpublishedClaim(this.statements, row, 'consumer_stopping'); break; }
         const key = row.worktree_id ?? `db:${row.source_incarnation}`;
         attemptedRoots.add(key);
         // #5984 lanes: the FIFO head of an open lane run runs as the run's first lane.
@@ -854,6 +910,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         const claimed = laneClaim();
         try {
           await faultPoint('consumer:claiming');
+          if (this.housekeepingOnly) break;
           const row = await this.phase('claim', () => claimNextLaneHead(this.engine, this.hostId, worktreeId, run, undefined, this.laneHeadSeen.get(run) ?? null));
           if (!row) break;
           this.laneHeadSeen.set(run, row.seen_sequence);
