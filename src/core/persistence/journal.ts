@@ -625,13 +625,14 @@ interface AdmissionRefreshRow { id: string; state: string; source_ids: string[];
  * judged first, as before).
  */
 async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, replayable = false, barrier = false): Promise<string | null> {
-  // Sent together: the server takes the share lock before it reads the fence and the binding. PR B: with the barrier on,
-  // `assertWorktreeNotRefreshing` share-locks the active refresh row next (protocol.ts lock order).
+  // Sent together: the server takes the share lock before it reads the fence and the binding. PR B: with the barrier on, the
+  // active refresh row is locked right after the worktree (protocol.ts lock order), so a deferral and the refresh's terminal
+  // transition serialize on it, and the syncing completion below upgrades no lock.
   const [[worktree], [state]] = await pipelined(tx, [
     () => tx.executeRaw<{ state: string; owner_epoch: string; owner_host_id: string | null }>('SELECT state,owner_epoch::text AS owner_epoch,owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [input.worktreeId]),
     () => tx.executeRaw<{ refresh: AdmissionRefreshRow | string | null; bound: boolean }>(`SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids,CASE WHEN outcome ? 'holder' THEN jsonb_build_object('holder',outcome->'holder') ELSE '{}'::jsonb END AS outcome FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`,
     [input.sourceId, input.sourceIncarnation, input.worktreeId, input.topologyGeneration]),
@@ -695,14 +696,6 @@ async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmissio
       WHERE f.id=$1::uuid AND f.state='syncing' AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids)
         AND s.last_commit IS DISTINCT FROM f.target_head) RETURNING f.id`, [refresh.id]);
     if (completed.length) return null;
-  }
-  // PR B: a deferral and the refresh's terminal transition serialize on the refresh row. Share-locked (#6841), so writes
-  // arriving together never queue behind each other here, and after the completion above, so no admission upgrades the lock.
-  if (barrier) {
-    const [active] = await tx.executeRaw<{ state: string }>(`SELECT state FROM persistence_worktree_refreshes
-      WHERE id=$1::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL} FOR SHARE`, [refresh.id]);
-    if (!active) return null;
-    refresh = { ...refresh, state: active.state };
   }
   // A single write's replay of a request already accepted (its acknowledgement lost before the fence) reconciles to its
   // receipt instead; a group admission never bypasses, since its other items may be new. GST-1623: checked before any
