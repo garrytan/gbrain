@@ -45,7 +45,7 @@ export interface WorktreeManifest { digest: string; file_count: number;
 export type StoredWorktreeManifest = WorktreeManifest & { canonical_stamp?: string; self_transfer?: PhysicalRootRecovery;
   recovery_git?: Array<{ source: string; path: string; commit: string }> };
 export const MANIFEST_PROGRESS_MIN_FILES = 5000;
-const GIT_LIMITS = { timeoutMs: 60_000, maxBytes: 256 * 1024 * 1024 };
+export const GIT_LIMITS = { timeoutMs: 60_000, maxBytes: 256 * 1024 * 1024 };
 
 const unsafe = (message: string, suggestion: string, opts?: Parameters<typeof opError>[3]) => opError('writer_manifest_unsafe', message, suggestion, opts);
 
@@ -82,7 +82,8 @@ export function detectManifestScope(root: string): WorktreeManifestScope {
   try { return realpathSync(top.stdout.toString('utf8').trim()) === canonical ? 'git' : 'tree'; } catch { return 'tree'; }
 }
 
-const excluded = (rel: string) => rel.split('/').some(part => part === '.git' || part === '.gbrain-managed' || isPhysicalRootMetadata(part));
+/** Paths no manifest covers: `.git` and gbrain's own markers, also as a folder inside the checkout. */
+export const manifestSkips = (rel: string) => rel.split('/').some(part => part === '.git' || part === '.gbrain-managed' || isPhysicalRootMetadata(part));
 
 /**
  * The manifest of `root` in `scope` (detected when omitted). `withFiles` also
@@ -138,7 +139,7 @@ function trackedPaths(canonical: string): { paths: string[]; untracked: number; 
     const tab = record.indexOf('\t');
     const mode = record.slice(0, record.indexOf(' ')), rel = record.slice(tab + 1);
     if (!insideCheckout(rel)) throw outsideCheckout(canonical);
-    if (excluded(rel)) continue;
+    if (manifestSkips(rel)) continue;
     if (mode === '160000') throw unsafe('Canonical worktree transfer does not support Git submodules.',
       `${rel} in ${canonical} is a Git submodule, so no manifest was recorded. Ask the user to replace the submodule with ordinary tracked files (or remove it), then run the step again.`);
     const kind: TrackedKind | null = mode === '120000' ? 'symlink' : mode === '100644' || mode === '100755' ? 'file' : null;
@@ -148,7 +149,7 @@ function trackedPaths(canonical: string): { paths: string[]; untracked: number; 
     kinds.set(rel, kind);
   }
   const others = hardenedGitSync(canonical, ['ls-files', '-z', '--others', '--exclude-standard'], GIT_LIMITS);
-  const untracked = others.ok ? others.stdout.toString('utf8').split('\0').filter(rel => rel && !excluded(rel)).length : 0;
+  const untracked = others.ok ? others.stdout.toString('utf8').split('\0').filter(rel => rel && !manifestSkips(rel)).length : 0;
   return { paths: [...kinds.keys()].sort(), untracked, symlinks: new Set([...kinds].filter(([, kind]) => kind === 'symlink').map(([rel]) => rel)) };
 }
 

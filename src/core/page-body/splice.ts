@@ -310,7 +310,7 @@ export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedS
         for (let k = i + 1; k < regionEnd && k <= consumed; k++) {
           const oldStart = Number(rows[k]!.byteStart);
           if (oldStart + shiftAt(reps, oldStart) !== byteStart) continue;
-          if (!touchedAt[k]!.touched && stableJson(segment.exitState) === stableJson(rows[k]!.entryState) && clean(rows[k]!) && canMove(k, shiftAt(reps, oldStart))) resync = k;
+          if (!touchedAt[k]!.touched && stableJson(segment.exitState) === stableJson(readEntryState(rows[k]!.entryState)) && clean(rows[k]!) && canMove(k, shiftAt(reps, oldStart))) resync = k;
           break;
         }
         if (resync >= 0) break;

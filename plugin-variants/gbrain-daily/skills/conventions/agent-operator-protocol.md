@@ -701,7 +701,7 @@ per-token price), obtain each value as `how` describes and substitute it for
 | `paid` | spends money with a provider | `--yes` (cap derived from the estimate × 1.5, floor $0.25), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
-| `egress` | sends brain content off the machine | `--yes` (or `--apply`/`--trust`) |
+| `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
 | `persistent_install` | installs a service, hook, registration or scheduled job | `--yes`, the command's `--apply`, or the user's install preapproval (never covers credentials) |
 
 ### Actors

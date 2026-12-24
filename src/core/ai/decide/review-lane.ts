@@ -218,8 +218,7 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
        FROM facts f WHERE f.id = $1 AND f.source_id = $2`, [anchorId, row.source_id])));
   if (!anchor || !anchor.withdrawn) return { skip: 'no_candidates' };
   if (!anchor.has_embedding) return { skip: 'no_embedding' };
-  // A forgotten private claim (or legacy world claim from a private/restricted/owner-only origin or entity)
-  // is sent only when the owner explicitly allows private egress (not by key default).
+  // decide.egress.private=deny holds back a private claim, and a legacy world claim from a private origin or entity.
   if ((anchor.visibility === 'private' || anchor.is_private_origin) && cfg.egressPrivate !== 'allow') return { skip: 'egress_private_denied' };
   const rows = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ id: number | string; fact: string; visibility: 'private' | 'world'; text_hash: string }>(
     `SELECT c.id, c.fact, c.visibility, md5(c.fact) AS text_hash

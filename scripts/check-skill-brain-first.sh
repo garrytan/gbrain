@@ -42,7 +42,12 @@ TMPOUT="$(mktemp -t gbrain-doctor-XXXXXXXX)"
 # shellcheck disable=SC2064
 trap "rm -f \"$TMPOUT\"" EXIT
 
-GBRAIN_SKILLS_DIR="$SKILLS_ROOT/skills" bun src/cli.ts doctor --fast --json >"$TMPOUT" 2>/dev/null || true
+DOCTOR_RC=0
+GBRAIN_SKILLS_DIR="$SKILLS_ROOT/skills" bun src/cli.ts doctor --fast --json >"$TMPOUT" 2>/dev/null || DOCTOR_RC=$?
+if [ "$DOCTOR_RC" -gt 2 ]; then
+  echo "ERROR: gbrain doctor died (exit $DOCTOR_RC), so skill_brain_first was not checked." >&2
+  exit 2
+fi
 
 # Extract the skill_brain_first check status. Use python3 (already a
 # repo-wide dependency via image-decoders + admin tooling) so we don't
@@ -83,6 +88,7 @@ case "$STATUS" in
     echo "  1. Add 'brain_first: exempt' to frontmatter (declarative opt-out)"
     echo "  2. Add a > **Convention:** see [conventions/brain-first.md] callout"
     echo "  3. Run 'gbrain doctor --fix' to auto-add the canonical callout"
+    echo "GBRAIN_CHECK_SHOWN: GBRAIN_SKILLS_DIR=\"\$(pwd)/skills\" bun run src/cli.ts doctor --fix"
     exit 1
     ;;
   fail)
@@ -98,6 +104,6 @@ case "$STATUS" in
     echo "ERROR: skill_brain_first guard could not parse doctor --json output."
     echo "       Status: $STATUS"
     cat "$TMPOUT" | head -20
-    exit 1
+    exit 2
     ;;
 esac
