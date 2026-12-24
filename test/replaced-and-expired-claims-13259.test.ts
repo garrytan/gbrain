@@ -12,8 +12,9 @@
  *
  * Runs on PGLite; also on Postgres when DATABASE_URL is set (testBackends).
  */
-import { describe, expect, test } from 'bun:test';
-import { createHash, randomUUID } from 'node:crypto';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -26,7 +27,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, CORPUS_PROGRESS_SUFFIX, gcCorpusArtifacts, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -694,17 +695,25 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(at.kept()).toBe(true);
   }));
 
-  if (process.getuid?.() !== 0) part('when the copy cannot be made, the other facts wait in the stored request and nothing is read or paid for again', b => session(b, async at => {
+  /** While `run` runs, no copy of a transcript can be made; small files beside it can. */
+  const diskFull = async (run: () => Promise<void>) => {
+    const open = fs.openSync;
+    const full = spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof open>) => {
+      if (String(args[0]).includes('.kept-')) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      return open(...args);
+    });
+    try { await run(); } finally { full.mockRestore(); }
+  };
+
+  part('when the copy cannot be made, the other facts wait in the stored request and nothing is read or paid for again', b => session(b, async at => {
     await b.tombstone(OLD, null, 'retention purge');
-    // Stands in for a full disk: once the model has answered, the copy's name is taken by a file gbrain cannot read.
-    const taken = `${at.file}.kept-${createHash('sha256').update(readFileSync(at.file)).digest('hex').slice(0, 12)}`;
-    Object.defineProperty(at, 'found', { configurable: true, get: () => { writeFileSync(taken, 'something else', { mode: 0 }); return said; } });
-    for (let i = 0; i < 2; i++) expect(await at.read()).toBe(0);
+    await diskFull(async () => {
+      for (let i = 0; i < 2; i++) expect(await at.read()).toBe(0);
+    });
     expect(at.calls).toBe(1);
     expect(await b.recalled()).toEqual([]);
     expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
-    Object.defineProperty(at, 'found', { value: [] });
-    rmSync(taken);
+    at.found = [];
     expect(await at.read()).toBe(1);
     expect(await b.recalled()).toEqual([TRIP]);
     expect(at.calls).toBe(1);
@@ -730,6 +739,24 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(await at.read()).toBe(1);
     expect(await b.recalled()).toEqual([]);
     expect(at.kept()).toBe(true);
+  }));
+
+  part('a session that goes on after its transcript is gone is not deleted unread while its new text cannot be copied', b => session(b, async at => {
+    await b.tombstone(OLD, null, 'retention purge');
+    at.say(OLD);
+    at.found = [OLD];
+    expect(await at.read()).toBe(1);
+    const DAY = 86_400_000, end = (days: number) => { gcCorpusTurnFiles(dirname(at.file), DAY, Date.now() + days * DAY); gcCorpusArtifacts(dirname(at.file), DAY, ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_FAILURE_SUFFIX], [dirname(at.file)]); };
+    end(2);
+    expect(readdirSync(dirname(at.file))).toEqual(at.copies());
+    at.say(`${OLD}. ${TRIP}`);
+    at.found = said;
+    await diskFull(async () => expect(await at.read()).toBe(0));
+    end(5);
+    expect(existsSync(at.file)).toBe(true);
+    expect(await at.read()).toBe(1);
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(at.copies()).toHaveLength(2);
   }));
 
   part('a transcript without a purged claim is deleted as before, and nothing of it stays', b => session(b, async at => {

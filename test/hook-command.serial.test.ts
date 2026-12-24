@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import net from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   runHook,
@@ -1005,6 +1005,23 @@ describe('session-end', () => {
     expect(existsSync(corpusFile + '.in-progress')).toBe(false);
     // No torn tmp file left behind by the atomic write.
     expect(readdirSync(corpusDir).filter((f) => f.includes('.tmp-'))).toEqual([]);
+  });
+
+  test('#13259: what a resumed session adds is copied too when its transcript has a copy', async () => {
+    const projRoot = join(tmp, 'projects');
+    const ws = join(tmp, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const end = async (...lines: string[]) => runHook(['session-end'], {
+      stdin: JSON.stringify({ session_id: 'sess-kept', transcript_path: seedTranscript(join(projRoot, 'p1'), 'k.jsonl', lines), cwd: ws }),
+      transcriptRoot: projRoot,
+    });
+    const file = spooled('sess-kept.txt');
+    const copies = () => readdirSync(dirname(file)).filter((f) => f.includes('.kept-')).map((f) => readFileSync(join(dirname(file), f), 'utf8'));
+    await end(userLine('first pass content'));
+    expect(copies()).toEqual([]);
+    writeFileSync(`${file}.kept-0123456789ab`, readFileSync(file)); // a read left a purged claim out of it
+    await end(userLine('first pass content'), assistantLine('appended resumed content'));
+    expect(copies().filter((text) => text.includes('appended resumed content'))).toHaveLength(1);
   });
 
   test('retention prune: extracted corpus files past the default 30d window are removed [G15]', async () => {

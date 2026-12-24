@@ -24205,6 +24205,7 @@ __export(exports_corpus_marks, {
   breakStaleLock: () => breakStaleLock,
   corpusLockText: () => corpusLockText,
   corpusTextKeeper: () => corpusTextKeeper,
+  hasKeptText: () => hasKeptText,
   isOwnMark: () => isOwnMark,
   replaceFile: () => replaceFile
 });
@@ -24245,7 +24246,7 @@ function corpusTextKeeper(file) {
     if (existsSync16(file))
       keepCopy(file, "kept");
   };
-  if (readdirSync4(dirname9(file)).some((name) => name.startsWith(`${basename5(file)}.kept-`)))
+  if (hasKeptText(file))
     keep();
   return keep;
 }
@@ -24295,7 +24296,7 @@ var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stri
   [SPEAKER_SIDECAR_SUFFIX, versioned((mark) => isText(mark.principal))],
   [".ledger.json", json2((mark) => Array.isArray(mark) && mark.every((entry) => isText(entry?.hash) && isText(entry?.ts)))]
 ], corpusLockText = () => `gbrain ${process.pid}
-`;
+`, hasKeptText = (file) => readdirSync4(dirname9(file)).some((name) => name.startsWith(`${basename5(file)}.kept-`));
 var init_corpus_marks = __esm(() => {
   init_corpus_segments();
 });
@@ -25894,7 +25895,7 @@ function corpusFileStarted(full) {
   if (existsSync17(full + CORPUS_FAILURE_SUFFIX) || existsSync17(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
     return true;
   const progress = readCorpusProgressFile(full);
-  return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null);
+  return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null) || hasKeptText(full);
 }
 function corpusRefusedPages(records) {
   const pages = [...new Set(records.flatMap((r) => r.pages ?? []).map((p) => `${p.slug} (${p.where})`))];

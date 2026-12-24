@@ -32,7 +32,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isOwnMark, replaceFile } from './corpus-marks.ts';
+import { hasKeptText, isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -862,12 +862,12 @@ export function readCorpusProgressFile(full: string): CorpusProgress | null | un
  * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
  * under way (or died: its claim or its lease is still there). Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
  * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
- * counts as started.
+ * counts as started, and so does one that a purged claim was left out of before (#13259): its new text may not be copied yet.
  */
 export function corpusFileStarted(full: string): boolean {
   if (existsSync(full + CORPUS_FAILURE_SUFFIX) || existsSync(full + CLAIM_SUFFIX) || corpusSidecarState(full) === 'final') return true;
   const progress = readCorpusProgressFile(full);
-  return progress === null || (!!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null));
+  return progress === null || (!!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null)) || hasKeptText(full);
 }
 
 /** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */
