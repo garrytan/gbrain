@@ -12389,6 +12389,17 @@ var init_model = __esm(() => {
   TOKEN_GRANT_ROW_COLUMNS = ["id", "scopes", "permissions", "private_pages", "private_facts", "grant_revision", "read_shared_revision", ...TOKEN_GRANT_COLUMNS];
 });
 
+// src/core/access/private-source.ts
+function privateSourceOwner(config) {
+  const value = typeof config === "object" && config !== null ? config[PRIVATE_TO_KEY] : null;
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+var PRIVATE_TO_KEY = "private_to";
+var init_private_source = __esm(() => {
+  init_contract();
+  init_sources_load();
+});
+
 // src/core/sources-load.ts
 function isPlainObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -12441,12 +12452,13 @@ function parseSourceConfig(config) {
 }
 function isSourceFederated(config) {
   const parsed = parseSourceConfig(config);
-  return parsed.federated === true && parsed.qm_scope !== true;
+  return parsed.federated === true && parsed.qm_scope !== true && privateSourceOwner(parsed) === null;
 }
 var MAX_CONFIG_UNWRAP_DEPTH = 10;
 var init_sources_load = __esm(() => {
   init_config();
   init_path_confine();
+  init_private_source();
 });
 
 // src/core/access/attest-sources.ts
