@@ -318,7 +318,7 @@ describe('the outbox', () => {
       expect(outbox.add('a', 'chat', 'one', 5000).at).toBe(1000);
       expect(() => outbox.add('a', 'chat', 'two')).toThrow('another message');
       expect(() => outbox.add('a', 'other', 'one')).toThrow('another message');
-      expect(outbox.leftAs(outbox.get('a')!.wireId)).toBeNull();
+      expect(outbox.leftAs(outbox.get('a', 1001)!.wireId)).toBeNull();
       expect(outbox.take(1001)!.id).toBe('a');
       expect(outbox.take(1002)).toBeNull();
       expect(outbox.withdraw('a', 'late')).toBe(false);
@@ -375,7 +375,7 @@ describe('the outbox', () => {
       queue.db.exec(`CREATE TABLE outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, sent_to TEXT, delivered_at INTEGER, read_at INTEGER);
         INSERT INTO outbox VALUES ('a','chat','one','sent',NULL,'3EB0A',5,'chat',6,NULL)`);
       const outbox = new Outbox(queue);
-      expect(outbox.get('a')).toEqual({ id: 'a', chat: 'chat', to: 'chat', text: 'one', members: null, state: 'sent', message: null, wireId: '3EB0A', at: 5, deliveredAt: 6, readAt: null });
+      expect(outbox.get('a')).toEqual({ id: 'a', chat: 'chat', to: 'chat', text: 'one', members: null, state: 'sent', message: null, code: null, draft: null, wireId: '3EB0A', at: 5, deliveredAt: 6, readAt: null });
       expect(new Outbox(queue).addGroup('g', 'Trip', ['b', 'a', 'b'])).toMatchObject({ members: ['a', 'b'], state: 'waiting' });
       outbox.take();
       expect(outbox.leftAs(outbox.get('g')!.wireId)).toBeNull();

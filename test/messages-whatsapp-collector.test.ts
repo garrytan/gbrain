@@ -504,7 +504,7 @@ run('WhatsApp collector', () => {
     expect((await show()).read_at).toBeNull();
     receipt(t.dana.pn, 'read');
     await until('read', async () => (await show()).read_at);
-    expect(await show()).toEqual({ id: 'a1', chat: t.dana.pn, state: 'sent', message: null, at: expect.any(String), delivered_at: '2026-12-23T04:26:40.000Z', read_at: '2026-12-23T04:26:40.000Z' });
+    expect(await show()).toEqual({ api: 1, id: 'a1', chat: t.dana.pn, state: 'sent', message: null, code: null, draft: null, at: expect.any(String), delivered_at: '2026-12-23T04:26:40.000Z', read_at: '2026-12-23T04:26:40.000Z' });
     const chat = t.dana.pn;
     expect(t.messages().filter(m => m.direction === 'out').map(m => [m.chat, m.text, m.group])).toEqual([[chat, text, false], [t.eve.pn, 'Hi Eve', false], [lunch, 'Hi all', true]]);
     expect(noticed(t.server.frames, wireIds(t))).toEqual([]);

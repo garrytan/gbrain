@@ -38,9 +38,9 @@ export function makeSending({ queue, directory, baileys, abort, own, isOwn }: Se
     try {
       if (chat.endsWith('@s.whatsapp.net')) {
         const account = (await current.onWhatsApp(chat))?.find(found => found.exists);
-        if (!account) { outbox.settle(id, 'failed', 'This phone number has no WhatsApp account, so nothing was sent.'); return; }
+        if (!account) { outbox.settle(id, 'failed', 'This phone number has no WhatsApp account, so nothing was sent.', 'no_account'); return; }
         // WhatsApp may know somebody by another number, but only the owner can say that it is the same person.
-        if (account.jid !== chat) { outbox.settle(id, 'failed', `WhatsApp names +${accountOf(account.jid)} for this number, so nothing was sent. If that is the same person, send it there.`); return; }
+        if (account.jid !== chat) { outbox.settle(id, 'failed', `WhatsApp names +${accountOf(account.jid)} for this number, so nothing was sent. If that is the same person, send it there.`, 'other_number'); return; }
       }
       await current.relayMessage(chat, { extendedTextMessage: { text } }, { messageId: wireId, awaitServerAck: true });
     } catch (error) { failure = error instanceof Error ? error.message : String(error); }
@@ -48,8 +48,8 @@ export function makeSending({ queue, directory, baileys, abort, own, isOwn }: Se
     if (answer === null || outbox.get(id)?.state === 'sent') {
       const messages = await ownMessage(message, chat);
       queue.tx(() => { outbox.settle(id, 'sent', null); queue.receive(messages); });
-    } else if (answer !== undefined) outbox.settle(id, 'failed', `WhatsApp refused the message (${answer}).`);
-    else if (!left.has(wireId)) outbox.settle(id, 'failed', `Nothing was sent: ${failure || 'the message did not go out.'}`);
+    } else if (answer !== undefined) outbox.settle(id, 'failed', `WhatsApp refused the message (${answer}).`, 'refused');
+    else if (!left.has(wireId)) outbox.settle(id, 'failed', `Nothing was sent: ${failure || 'the message did not go out.'}`, 'no_connection_now');
     else outbox.settle(id, 'unknown', 'WhatsApp has not confirmed it. Look at the chat before you send it again.');
   }
   /** The group being created: the request that left for it, and WhatsApp's answer. */
@@ -63,7 +63,7 @@ export function makeSending({ queue, directory, baileys, abort, own, isOwn }: Se
       const unknown = members!.filter(person => !found.includes(person)).map(person => `+${accountOf(person)}`);
       const others = found.filter(person => !members!.includes(person)).map(person => `+${accountOf(person)}`);
       if (unknown.length || others.length) {
-        outbox.settle(id, 'failed', `WhatsApp has no account for ${unknown.join(', ')}${others.length ? ` and names ${others.join(', ')} instead` : ''}, so no group was created.`);
+        outbox.settle(id, 'failed', `WhatsApp has no account for ${unknown.join(', ')}${others.length ? ` and names ${others.join(', ')} instead` : ''}, so no group was created.`, unknown.length ? 'no_account' : 'other_number');
         return;
       }
       creating = wanted;
@@ -90,8 +90,8 @@ export function makeSending({ queue, directory, baileys, abort, own, isOwn }: Se
         outbox.settle(id, 'sent', notes.length ? `The group exists. ${notes.join(' ')}` : null);
         directory.rename(chat, name, true);
       });
-    } else if (refused && /^4\d\d$/.test(refused.attrs.code ?? '')) outbox.settle(id, 'failed', `WhatsApp refused to create the group (${refused.attrs.code}).`);
-    else if (!wanted.request) outbox.settle(id, 'failed', `No group was created: ${failure || 'the request did not go out.'}`);
+    } else if (refused && /^4\d\d$/.test(refused.attrs.code ?? '')) outbox.settle(id, 'failed', `WhatsApp refused to create the group (${refused.attrs.code}).`, 'refused');
+    else if (!wanted.request) outbox.settle(id, 'failed', `No group was created: ${failure || 'the request did not go out.'}`, 'no_connection_now');
     else outbox.settle(id, 'unknown', 'WhatsApp has not confirmed the group. Look in WhatsApp before you try again.');
   }
   let sending: Promise<void> | null = null;

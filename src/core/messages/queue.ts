@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS messages_waiting ON messages(id) WHERE batch IS NULL 
 CREATE INDEX IF NOT EXISTS messages_held ON messages(chat) WHERE held=1;
 CREATE INDEX IF NOT EXISTS messages_batch ON messages(batch) WHERE batch IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_saved ON messages(saved_at) WHERE saved_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_of_chat ON messages(chat,sent_at,id) WHERE body<>'';
 CREATE TABLE IF NOT EXISTS arrivals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, plain BLOB, received_at INTEGER NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS batches (

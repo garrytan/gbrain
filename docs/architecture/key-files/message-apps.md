@@ -9,11 +9,15 @@ How chat apps become pages (`src/core/messages/`). User guide: [WhatsApp in your
 - `packages.ts`, `whatsapp/package-list.ts`: the outside client, downloaded at the first link, checked against pinned SHA-512 values, patched so every outgoing stanza passes `whatsapp/gate.ts` and every message is on disk before WhatsApp hears that it arrived, and bundled into one file, because a compiled gbrain finds no packages by name.
 - `whatsapp/login.ts`: the login, encrypted. Decrypting a message changes its keys, so each step can be rolled back until the message is on disk, and nobody else reads those keys before that.
 - `whatsapp/gate.ts`, `outbox.ts`: the only messages that may leave are the ones `gbrain messages send` put into the outbox, and only to whom he named; the only change is the one group `gbrain messages group` put there, with exactly its members. What was cut off stays `unknown` and is never repeated.
+- `outbox.ts` also keeps the drafts agents leave. A draft, the check of what the owner approved and the send are one transaction, so a draft gives one message at most.
+- `chats.ts`: chats and messages out of the queue's file for `gbrain messages chats` and `read`; it opens no brain.
 - `whatsapp/sending.ts`: sends one waiting message or creates one group at a time, and keeps WhatsApp's answers and receipts.
 - `whatsapp/move.ts`: takes over another Baileys program's login, record of sent messages and messages (`scripts/move-whatsapp.ts`).
 - `src/commands/serve-http-message-connections.ts`: the admin endpoints.
 
 ## Tests
+
+`test/messages-chats.test.ts` runs `gbrain messages` itself with a stand-in for the collector.
 
 `test/messages-whatsapp-collector.test.ts` runs the collector with the real client library against a made-up WhatsApp on
 the same machine. The library is an outside package that gbrain downloads when WhatsApp is linked, so the file is
