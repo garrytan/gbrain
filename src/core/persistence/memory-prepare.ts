@@ -83,7 +83,7 @@ export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, 
   if (!found) return null;
   // gbrain dated a figure told without a date to the second it was told. A linked figure of the same period is the same one: linking this one too would add a copy each time.
   if (input.entity_slug !== null && input.stated && !input.stated.valid_from && figureDate(found, found.created_at)) {
-    const stated = { ...savedDetails(found), valid_from: undefined, asOf: new Date(found.valid_from ?? found.created_at) };
+    const stated = { ...savedDetails(found), valid_from: undefined, asOf: new Date(found.valid_from ?? found.created_at), endToleranceMs: input.stated.endToleranceMs };
     if ((await decideSingleFact(engine, sourceId, { ...input, stated }, null, undefined, undefined, { excludePrivate })).status === 'duplicate') return null;
   }
   return Number(found.id);

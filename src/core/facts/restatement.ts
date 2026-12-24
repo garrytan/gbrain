@@ -123,7 +123,7 @@ export function carriedDetails(saved: SavedFact, stated: StatedDetails): StatedD
   const claim = stated.claim && old && sameMetric(stated.claim, old)
     ? { claim_metric: stated.claim.claim_metric, claim_value: stated.claim.claim_value ?? old.claim_value, claim_unit: stated.claim.claim_unit ?? old.claim_unit, claim_period: stated.claim.claim_period ?? old.claim_period }
     : stated.claim ?? old ?? undefined;
-  let from = stated.valid_from ?? (saved.valid_from ? new Date(saved.valid_from) : undefined);
+  let from = stated.valid_from ?? savedStart(saved) ?? undefined;
   const asOf = !from && old && claim && sameMetric(claim, old) ? new Date(saved.created_at) : stated.asOf;
   let until = stated.valid_until !== undefined ? stated.valid_until : saved.valid_until ? new Date(saved.valid_until) : null;
   // A stated date on the far side of the saved fact's other date leaves that one behind, or the fact would never be true.

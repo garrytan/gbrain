@@ -40,7 +40,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { isExtractedSource } from './audit-sources.ts';
-import { restatementOf, savedDetails, type SavedFact } from './restatement.ts';
+import { saysAllOf, type SavedFact } from './restatement.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
@@ -419,8 +419,7 @@ const textDecides = (row: CollapsibleFact) => row.source === undefined || isExtr
 function sayTheSame(a: CollapsibleFact, b: CollapsibleFact): boolean {
   if (textDecides(a) || textDecides(b)) return true;
   const [x, y] = [a, b].map(r => ({ ...r, ...Object.fromEntries(DETAILS.map(k => [k, r[k] ?? null])) }) as unknown as SavedFact) as [SavedFact, SavedFact];
-  const [older, newer] = x.created_at < y.created_at || x.created_at.getTime() === y.created_at.getTime() && a.id < b.id ? [x, y] : [y, x];
-  return restatementOf(older, newer.fact, savedDetails(newer)) !== 'differs';
+  return saysAllOf(x, y) && saysAllOf(y, x);
 }
 
 /**
@@ -429,8 +428,8 @@ function sayTheSame(a: CollapsibleFact, b: CollapsibleFact): boolean {
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
  * assistant) also splits by speaker, so one never hides the other. Rows that
- * state different dates, ends or figures split too (restatement.ts), where the
- * read carries them; the date of an untyped row gbrain extracted is its own.
+ * do not state the same dates, ends and figures split too (restatement.ts), so a
+ * less trusted copy that adds one never hides the user's, where the read carries them; the date of an untyped row gbrain extracted is its own.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {

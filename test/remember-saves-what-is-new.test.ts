@@ -221,6 +221,8 @@ for (const backend of testBackends()) {
       const inferred = await remember(text, { content_origin: 'inferred', valid_from: '2026-03-01' });
       expect(inferred.status).toBe('inserted');
       expect((await active(text)).map(r => r.id)).toEqual([Number(said.id), Number(inferred.id)]);
+      const recalled = (await call('recall', { entity })).body.facts as Array<{ fact: string; fact_id: number | string }>;
+      expect(recalled.filter(f => f.fact === text)).toHaveLength(2);
     });
 
     test('a fact that ran out and is true again survives the rebuild of the page facts', async () => {
@@ -261,6 +263,15 @@ for (const backend of testBackends()) {
         await reconcile();
       }
       expect((await rows(text)).map(r => [r.active, r.from!.slice(0, 7)])).toEqual([[true, lastMonth.toISOString().slice(0, 7)], [true, new Date().toISOString().slice(0, 7)]]);
+    });
+
+    test('replacing a fact by itself changes nothing, also one that got its save moment as date', async () => {
+      const text = `${name} moved out.`;
+      for (const claim of [{}, mrr]) {
+        const saved = await remember(text, claim);
+        await engine.executeRaw('UPDATE facts SET valid_from = created_at WHERE id = $1', [Number(saved.id)]);
+        expect(await remember(text, { ...claim, replaces: saved.id })).toMatchObject({ status: 'duplicate', id: saved.id });
+      }
     });
 
     test('correcting or linking an undated figure from last month leaves it in that month', async () => {
@@ -353,6 +364,12 @@ for (const backend of testBackends()) {
         await reconcile();
       }
       expect((await rows(text)).map(r => [r.entity_slug, r.active])).toEqual([[entity, true], [null, true]]);
+      const short = `${name} trial MRR is $4k.`;
+      const trial = { ...mrr, ttl: '30d' };
+      await remember(short, trial);
+      await Bun.sleep(1100);
+      await unlinked(short, trial);
+      expect(await remember(short, trial)).toMatchObject({ status: 'duplicate' });
       const over = `${name} ran at $40k.`;
       await remember(over, { ...mrr, ttl: '2026-01-01' });
       expect((await rows(over)).map(r => [r.from, r.until!.slice(0, 10)])).toEqual([[null, '2026-01-01']]);
