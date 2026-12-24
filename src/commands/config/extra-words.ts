@@ -5,7 +5,7 @@
 import { inertText } from '../../core/agent-output.ts';
 import { exitCliError, usageError } from '../../cli/cli-error.ts';
 
-const COMMA_LISTS = ['sync.exclude', 'sync.include_hidden'];
+const COMMA_LISTS = ['sync.exclude', 'sync.include_hidden', 'facts.extract_cron_jobs'];
 const JSON_LISTS = ['dream.synthesize.exclude_patterns'];
 
 export function refuseExtraConfigWords(args: string[]): void {
