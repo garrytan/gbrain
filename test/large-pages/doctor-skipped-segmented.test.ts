@@ -158,10 +158,10 @@ describe('doctor reports the segmented pages its whole-body checks skipped', () 
         for (const path of ['notes/big.md', 'notes/small.md']) await importFromFile(engine, join(root, path), path, { sourceId: id, noEmbed: true });
         expect(await storage(engine, id, 'notes/big')).toBe(segmented ? 'segmented' : 'inline');
         const scope = await resolveRepairScope(engine, id);
-        const preview = await (await repairRunner(engine, { apply: false, noEmbed: true, logger })).run('frontmatter', scope, { explicit: true, sourceFlag: id });
+        const preview = await (await repairRunner(engine, { apply: false, noEmbed: true, logger })).run('frontmatter', scope, { explicit: true, sourceFlag: id, includeAmbiguous: true });
         expect(preview.affected).toBe(1);
         const hash = preview.apply_command.split('--expect ')[1]!.split(' ')[0]!;
-        const applied = await (await repairRunner(engine, { apply: true, noEmbed: true, logger })).run('frontmatter', scope, { explicit: true, sourceFlag: id, expect: hash });
+        const applied = await (await repairRunner(engine, { apply: true, noEmbed: true, logger })).run('frontmatter', scope, { explicit: true, sourceFlag: id, includeAmbiguous: true, expect: hash });
         expect(applied.applied).toBe(1);
         for (const result of [preview, applied]) {
           const text = renderRepairResult(result);
