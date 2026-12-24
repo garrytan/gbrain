@@ -6442,6 +6442,9 @@ var init_owner_only = __esm(() => {
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 });
 
+// src/core/search/meeting-timeline-access.ts
+var init_meeting_timeline_access = () => {};
+
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
@@ -6778,6 +6781,7 @@ var init_private_visibility = __esm(() => {
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
+  init_meeting_timeline_access();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
