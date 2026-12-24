@@ -518,6 +518,8 @@ test/extraction-review-door.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HO
 test/synopsis-spend-pressure-13113.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_AUDIT_DIR, GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL, GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY, GBRAIN_CONTEXTUAL_SYNOPSIS_RPM)
 test/synopsis-sweep-8744.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL)
 test/release-channel-w1.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_RELEASE_CHANNEL) and stubs globalThis.fetch
+test/files-redirect-last-instant-13568.serial.test.ts	R2	R2: mock.module(node:fs) lets another program write right before a file is replaced by its pointer
+test/files-clean-last-instant-13468.serial.test.ts	R2	R2: mock.module(node:fs) lets another program write right before a pointer is moved or deleted
 test/hermes-snapshot-7067.serial.test.ts	R2	R2: mock.module(node:fs) wraps copyFileSync to inject a writer and WAL checkpoint mid-snapshot
 test/wakeshift-pr2.serial.test.ts	global-state	global-state: R3: constructs a second PGLiteEngine inside a test (the git-backed brain for write.settled); binds a fake Wakeshift HTTP listener
 test/wakeshift-emit-spool.serial.test.ts	global-state	global-state: resets the module-level Wakeshift env-key cache (resetWakeshiftEnvKeyForTests) and starts the process-wide persistence consumer; binds a fake Wakeshift HTTP listener

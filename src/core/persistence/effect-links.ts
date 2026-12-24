@@ -11,7 +11,8 @@ import { confirmBodyPin, openSegmentedBody, readBodyRange, type BodyAudience } f
 import { privacyPartSql } from '../search/private-visibility.ts';
 import { authorizeStoredRequest } from './authority.ts';
 import { completeEffect } from './effect-journal.ts';
-import { sourceBasenameIndex } from './links-preparation.ts';
+import { followSlugAliases } from '../link-reconciliation.ts';
+import { liveSlugAliases, sourceBasenameIndex } from './links-preparation.ts';
 import { REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_LINK_SOURCE, type AppendedRange, type PersistenceEffect } from './effect-model.ts';
 import { guardEffectSource } from './effect-recovery.ts';
 import type { SqlEngine, WriteAuthority, WriteRequest } from './model.ts';
@@ -53,7 +54,7 @@ async function mentionTargets(engine: BrainEngine, snapshot: PageSnapshot, sourc
     ? await extractSegmentedPageLinks(engine, { id: Number(page.id), slug: page.slug, source_id: sourceId, type: page.type, frontmatter: {} }, resolver,
       { ...opts, regions: ['truth'] })
     : await extractPageLinks(page.slug, page.compiled_truth, {}, page.type, resolver, opts);
-  return mentionCandidates(candidates, page.slug, sourceId);
+  return mentionCandidates(engine, candidates, page.slug, sourceId);
 }
 
 /** Null for a page whose text took too long to read (text-scan.ts): the effect then says its links are unfinished. */
@@ -68,7 +69,8 @@ const liveResolver = (engine: BrainEngine, sourceId: string) => makeResolver(eng
 const mentionOptions = async (engine: BrainEngine) => ({ skipFrontmatter: true, pack: null, globalBasename: await isGlobalBasenameEnabled(engine) });
 
 /** The plain mention targets among extracted candidates (no frontmatter edge, never the page itself), each with its first context. */
-function mentionCandidates(candidates: PageLinksResult['candidates'], pageSlug: string, sourceId: string) {
+async function mentionCandidates(engine: BrainEngine, written: PageLinksResult['candidates'], pageSlug: string, sourceId: string) {
+  const candidates = written.map(followSlugAliases(await liveSlugAliases(engine, sourceId, written.map(c => c.targetSlug)), sourceId));
   const targets = new Map<string, string>();
   const authoredGroups = new Map<string, Set<string>>();
   const skipped: SkippedLinkTarget[] = [];
@@ -187,7 +189,7 @@ async function runAppendLinksEffect(engine: BrainEngine, effect: PersistenceEffe
   const { page } = snapshot;
   const found = await finished(extractPageLinks(page.slug, text, {}, page.type, liveResolver(engine, sourceId), await mentionOptions(engine)));
   if (!found) return skip(engine, 'link_extraction_unfinished');
-  const { targets, skipped } = mentionCandidates(found.candidates, page.slug, sourceId);
+  const { targets, skipped } = await mentionCandidates(engine, found.candidates, page.slug, sourceId);
   const beliefs = unmanagedBeliefPoint(sourceId, [page.slug], 'remote_auto_links');
   await engine.transaction(async tx => {
     const live = await lockedPage(tx, effect, row, snapshot, targets, hostId);

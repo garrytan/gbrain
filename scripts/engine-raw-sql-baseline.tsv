@@ -398,7 +398,7 @@ src/core/context/volunteer-events.ts	execute_raw	2
 src/core/context/volunteer.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	1
 src/core/conversation-parser/llm-base.ts	execute_raw	2
-src/core/core-memory.ts	execute_raw	2
+src/core/core-memory.ts	execute_raw	3	#13930: coreMembersDigest, one digest of the always-loaded pages that aren't owner-only for the core cache identity, beside listCorePages, whose raw read of the same rows it mirrors; both move behind a typed method when core memory converts
 src/core/cycle.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4
@@ -620,7 +620,7 @@ src/core/link-extraction.ts	execute_raw	1
 src/core/link-reconciliation.ts	execute_raw	5
 src/core/link-relationship-notes.ts	execute_raw	1
 src/core/link-relationships.ts	execute_raw	10
-src/core/link-single-value.ts	execute_raw	2
+src/core/link-single-value.ts	execute_raw	3	which relationships of a subject page to refresh before a closure is judged or accepted; link_relationships reads have no typed engine method yet
 src/core/link-source-check-repair.ts	execute_raw	3
 src/core/link-temporal-apply.ts	execute_raw	8
 src/core/links-fence-projection.ts	execute_raw	8

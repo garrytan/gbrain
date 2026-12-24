@@ -66,6 +66,9 @@ Keep the original `request_id`. Unless a row says to use a new one, retry the
 original write with the same ID after the fix, so the brain replays it instead
 of making a duplicate.
 
+The Windows line endings of a Git checkout (`eol=crlf`, `core.autocrlf`) never
+count as a difference between a page and its file (#13834).
+
 ## Reference
 
 | Reason | Error code | What it means | Recovery |
