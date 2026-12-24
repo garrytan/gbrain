@@ -138,6 +138,7 @@ openclaw pairing approve telegram <CODE>
 
 OpenClaw keeps the agent's instructions, skills, and memory in `~/workspace`, which is already a git repo. Give it your workspace repo as its remote. Git asks once for your GitHub username and for the token from Step 2 (paste it as the password), then remembers it for both repos:
 
+<!-- gbrain-allow-shared-tree-git-begin: first push of the agent workspace, not a brain checkout -->
 ```bash
 git config --global user.name "My Agent"
 git config --global user.email "you@example.com"
@@ -150,6 +151,7 @@ git branch -M main
 git remote add origin https://github.com/your-org/myagent.git
 git push -u origin main
 ```
+<!-- gbrain-allow-shared-tree-git-end -->
 
 ---
 
@@ -180,6 +182,7 @@ The second line matters because OpenClaw starts GBrain without your Render varia
 
 ### 6b. Add your brain repo
 
+<!-- gbrain-allow-shared-tree-git-begin: first push of a brand-new brain repo nobody else writes yet -->
 ```bash
 git clone https://github.com/your-org/myagent-brain.git ~/brain
 cd ~/brain
@@ -190,6 +193,7 @@ gbrain sources add brain --path ~/brain
 gbrain sources default brain
 gbrain sync --source brain
 ```
+<!-- gbrain-allow-shared-tree-git-end -->
 
 The README only gives the empty repo its first commit. GBrain doesn't count it as a page, so this first sync reports 0 files.
 
@@ -204,6 +208,7 @@ Skip this and pages are still saved on the server, but they never reach GitHub. 
 
 ### 6c. Connect GBrain to the agent
 
+<!-- gbrain-allow-shared-tree-git-begin: the agent workspace, not a brain checkout -->
 ```bash
 openclaw mcp add gbrain --no-probe --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
 gbrain setup openclaw
@@ -214,6 +219,7 @@ for skill in query brain-ops capture data-loss-gate resolve-before-asking; do
 done
 git add AGENTS.md skills && git commit -m "Add GBrain" && git push
 ```
+<!-- gbrain-allow-shared-tree-git-end -->
 
 The first line gives the agent GBrain's tools, and `gbrain setup openclaw` tells it to look in the brain before it answers. The loop copies the five brain-first skills into your agent workspace as first-class files you can edit freely. OpenClaw lists every workspace skill in every prompt, so add others by name as the agent needs them (`gbrain skillpack scaffold meeting-ingestion --workspace .`), or all 50+ with `--all`.
 
