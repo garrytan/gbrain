@@ -53,7 +53,7 @@ async function fixture(kind: TestBackend): Promise<Fixture> {
         const engine = await createEngine({ engine: url ? 'postgres' : 'pglite' });
         try {
           mkdirSync(join(home, '.gbrain'), { recursive: true });
-          await engine.connect(url ? { engine: 'postgres', database_url: url, poolSize: 2 } : { engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+          await engine.connect(url ? { engine: 'postgres', database_url: url } : { engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
           return await run(engine);
         } finally { await engine.disconnect(); }
       });
