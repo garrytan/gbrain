@@ -20,6 +20,7 @@ import { consentedPurgeDeletedPages, purgeConsentRequest, purgeDeletedPagesCoord
 import { mergeTwinInto, readMergedCopies, readMergedTwinIds, twinMergeConflicts, TWIN_PAGE_TABLES } from '../src/core/persistence/twin-merge.ts';
 import { withCoordinatedWrite, withWriteTrust } from '../src/core/persistence/context.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { recordSyncDeleteTombstone, syncDeleteOrigin } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { readEmbeddingState } from '../src/core/embedding-state.ts';
@@ -161,7 +162,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect((await readMergedTwinIds(engine, [t.twin.page_id])).has(t.twin.page_id)).toBe(true);
   });
 
-  for (const [restored, older] of [[false, false], [true, false], [false, true]] as const) test(`a new file under the name of a merged page${older ? ' that an older version made' : ''}${restored ? ' after its restore' : ''} is removed again: the page keeps its versions from before the merge until a person purges it`, async () => {
+  for (const [restored, older, managed] of [[false, false, false], [true, false, false], [false, true, false], [false, false, true], [true, false, true], [false, true, true]] as const) test(`a new file under the name of a merged page${older ? ' that an older version made' : ''}${restored ? ' after its restore' : ''} is removed again${managed ? ' by a managed sync, while another page has the same text' : ''}: the page keeps its versions from before the merge until a person purges it`, async () => {
     const t = await trio();
     await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
     await merge(t);
@@ -170,18 +171,32 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     const file = join(mkdtempSync(join(tmpdir(), 'gbrain-twin-import-')), 'copy.md');
     writeFileSync(file, `---\ntype: note\ntitle: ${t.twin.slug}\n---\n\nText from a new file.\n`);
     expect((await importFile(engine, file, `${t.twin.slug}.md`, { sourceId, noEmbed: true })).status).toBe('imported');
-    await write(async tx => { await tx.softDeletePages([t.twin.slug], { sourceId }); });
+    // One of its versions is the kept page's text, which an owner's purge would withdraw everywhere, also from a restored backup.
+    const ctx = { engine, sourceId, remote: false, transport: 'cli', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} } } as never;
+    const ownerPurge = async () => operationsByName.delete_page!.handler(ctx, { slug: t.twin.slug, source_id: sourceId, request_id: randomUUID(), purge: true, expected_revision: (await engine.readPageSnapshot(t.twin.slug, { sourceId, includeDeleted: true }))!.revision }).then(() => 'purged', error => (error as Error).message);
+    expect(await ownerPurge()).toContain('purge the page it was merged into first');
+    if (managed) await run('UPDATE pages SET content_hash=(SELECT content_hash FROM pages WHERE id=$1) WHERE id=$2', [t.twin.page_id, t.third.page_id]);
+    await write(async tx => {
+      await tx.softDeletePages([t.twin.slug], { sourceId });
+      if (managed) await recordSyncDeleteTombstone(tx, { source_id: sourceId, slug: t.twin.slug }, {});
+    });
+    const syncDeleted = async () => (await engine.executeRaw<{ sync: boolean }>(`SELECT ${syncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [t.twin.page_id]))[0]!.sync;
+    expect(await syncDeleted()).toBe(managed);
     await run("UPDATE pages SET deleted_at=now()-interval '10 days' WHERE id=$1", [t.twin.page_id]);
+    if (managed) await run("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,deleted_at}', (SELECT to_jsonb(deleted_at) FROM pages WHERE id=$1)), updated_at=now()-interval '10 days' WHERE op='sync-delete-tombstone' AND fingerprint=$2", [t.twin.page_id, String(t.twin.page_id)]);
     for (const pass of [1, 2]) {
       await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
       await purgeStaleCheckpoints(engine);
       expect([pass, await state(t.twin.page_id), await olderPurgeKeeps(t.twin.page_id)]).toEqual([pass, 'hidden', true]);
     }
     expect((await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM page_versions WHERE page_id=$1', [t.twin.page_id])).map(v => v.body)).toContain('An older text only the copy had.');
-    expect(await readMergedCopies(engine, sourceId, t.survivor.page_id)).toEqual([]);
-    const ctx = { engine, sourceId, remote: false, transport: 'cli', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} } } as never;
-    await operationsByName.delete_page!.handler(ctx, { slug: t.twin.slug, source_id: sourceId, request_id: randomUUID(), purge: true, expected_revision: (await engine.readPageSnapshot(t.twin.slug, { sourceId, includeDeleted: true }))!.revision });
+    // Its file may come back, so it still counts as deleted by a sync.
+    expect(await syncDeleted()).toBe(managed);
+    expect(await ownerPurge()).toContain('purge the page it was merged into first');
+    const [kept] = await engine.executeRaw<{ hash: string }>('SELECT content_hash AS hash FROM pages WHERE id=$1', [t.survivor.page_id]);
+    await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true, only: row => row.source_id === sourceId && row.slug === t.twin.slug });
     expect([await state(t.twin.page_id), await state(t.survivor.page_id)]).toEqual(['purged', 'live']);
+    expect(await engine.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash=$2', [sourceId, kept!.hash])).toEqual([]);
   });
 
   for (const first of ['the other page had the name first', 'the page had the name first'] as const) test(`a page that shared a name with another page and was never merged stays after an undone restore until a person purges it: ${first}`, async () => {

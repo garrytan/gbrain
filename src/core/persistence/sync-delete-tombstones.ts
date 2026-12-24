@@ -25,6 +25,8 @@ import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { maintenanceTransaction } from './attribution.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
+/** One row per page a merge hid once (fingerprint = the page id), kept while the page exists (twin-merge.ts `noteMergedSql`). */
+export const MERGED_PAGE_OP = 'merged-page';
 
 const keeping = new AsyncLocalStorage<boolean>();
 /** Runs a classic sync whose soft deletes the automatic purge keeps when `keep` is set. */

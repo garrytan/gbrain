@@ -5,7 +5,7 @@ import { FENCE_REPAIR_ATTEMPT_OP } from './fence-repair/attempts.ts';
 import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.ts';
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
-import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
+import { MERGED_PAGE_OP, SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
 import { PHANTOM_REDIRECT_TOMBSTONE_OP } from './engine-sql/phantom-residue.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
@@ -530,6 +530,7 @@ export async function purgeStaleCheckpoints(
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND (p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz
                OR op_checkpoints.completed_keys->0->>'kept_page_id' IS NOT NULL)))
+           AND NOT (op='${MERGED_PAGE_OP}' AND EXISTS (SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint))
            AND NOT (op='${PHANTOM_REDIRECT_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
            AND op<>'purge-deleted-park'

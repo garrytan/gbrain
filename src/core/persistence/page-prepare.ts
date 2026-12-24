@@ -63,7 +63,7 @@ import { isUnboundSourcePage } from './unbound-source.ts';
 import { fileIsOldRendering } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
-import { keepRevertedPage, readMergedTwinIds, twinTextStillUsed } from './twin-merge.ts';
+import { keepRevertedPage, twinTextStillUsed } from './twin-merge.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { isStagingBodyRef, prepareStagedUpload } from './page-upload.ts';
@@ -857,11 +857,10 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // #6511: the purge's journal sweep runs here, under the preparation budget, never inside the 5 s publication transaction.
   const preparedPurge: PreparedPagePurge | null = purge ? { ...await preparePagePurge(engine, row, snapshot, clock), ...(keepOrigin ? { keepOrigin } : {}) } : null;
   // #6948: a page merged into its duplicate holds that page's body, so an owner purge would tombstone the survivor's content.
-  // An undone file import leaves such a page without its marker, so its merge record counts too (#13156).
-  if (preparedPurge && !preparedPurge.retention && (await isOriginTwinPage(engine, row.source_id, row.slug) || (await readMergedTwinIds(engine, [Number(snapshot.page.id)])).size > 0)
-    && await twinTextStillUsed(engine, row.source_id, Number(snapshot.page.id))) {
+  // An import over such a page, undone or not, leaves it without its marker and with that body among its versions, so a merge record counts too (#13156).
+  if (preparedPurge && !preparedPurge.retention && await twinTextStillUsed(engine, row.source_id, Number(snapshot.page.id))) {
     const error = pageRefusal('source_changed', 'The page was merged into a duplicate that holds the same content, so a purge (which tombstones its content source-wide) was refused and nothing was removed, tombstoned or redacted. '
-      + 'To erase the content itself, purge the page it was merged into first, then this one.', row,
+      + 'To erase the content itself, purge the page it was merged into first, then this one. To remove this page and leave that text elsewhere, delete it and then purge the deleted pages.', row,
       `${row.slug} of source ${row.source_id} was merged into a duplicate page (gbrain repair origin-twins).`, pageFix(row.source_id, row.slug));
     error.detail = 'origin_twin';
     throw error;

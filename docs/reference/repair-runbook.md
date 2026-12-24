@@ -1967,7 +1967,8 @@ pages stay behind in the old brain.
 
 **Remove a merged page for good.** The copy stays in the database, hidden, as it was at the merge.
 `gbrain delete <kept page> --purge` lists the copies in `merged_copies` with the command for each (`gbrain delete <page> --source-id <id> --purge`). It refuses for a copy while the
-kept page exists, because it would withdraw the kept page's text too. When the kept page is gone, its copies
+kept page exists, because it would withdraw the kept page's text too, and also for a page that was merged once and still has that text
+among its versions. To remove such a page and leave the text elsewhere, delete it and run `gbrain pages purge-deleted --include-merged`. When the kept page is gone, its copies
 stay until you purge them. Two other kinds of deleted page stay too, because they can hold older versions that no other
 page has: one that came back after a merge (restored, or a new file
 took its name) and was deleted again, and one hidden again by undoing a restore,

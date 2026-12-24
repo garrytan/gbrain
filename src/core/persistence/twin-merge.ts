@@ -32,7 +32,7 @@ import { withTrustKeep } from './context.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
-import { SYNC_DELETE_TOMBSTONE_OP } from './sync-delete-tombstones.ts';
+import { MERGED_PAGE_OP, SYNC_DELETE_TOMBSTONE_OP } from './sync-delete-tombstones.ts';
 import { MERGED_HASH_PREFIX } from '../engine-sql/merged-hash.ts';
 import { ORIGIN_TWIN_REASON, type OriginTwinVerdict } from './origin-twins.ts';
 
@@ -46,11 +46,12 @@ export interface TwinMergeResult { links_moved: number[]; facts_moved: number[];
 export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data' | 'takes' | 'facts' | 'take_proposals' | 'open_loops'
   | 'entity_identities' | 'guest_marks' | 'guest_promotions' | 'synthesis_evidence' | 'page_label_guards' | 'files'; id: number; detail: string }
 
-/** SQL: `record` is the record of a merge that hid page `page`, now or once. */
-const onceMergedSql = (record: string, page: string) => `${record}.op='${SYNC_DELETE_TOMBSTONE_OP}' AND ${record}.fingerprint=${page}.id::text AND ${record}.completed_keys->0->>'kept_page_id' IS NOT NULL`;
+/** SQL: `record` describes the current delete of page `page`: a merge, an undo or a sync hid it. */
+const deleteRecordSql = (record: string, page: string) => `${record}.op='${SYNC_DELETE_TOMBSTONE_OP}' AND ${record}.fingerprint=${page}.id::text AND (${record}.completed_keys->0->>'deleted_at')::timestamptz=${page}.deleted_at`;
 /** SQL: `record` is the open record of the merge that hid page `page`. */
-const mergeRecordSql = (record: string, page: string) => `${onceMergedSql(record, page)}
-      AND (${record}.completed_keys->0->>'deleted_at')::timestamptz=${page}.deleted_at`;
+const mergeRecordSql = (record: string, page: string) => `${deleteRecordSql(record, page)} AND ${record}.completed_keys->0->>'kept_page_id' IS NOT NULL`;
+/** SQL: a merge hid page `page` now or once. A later sync delete replaces its merge record, so the page has a row of its own (`noteMergedSql`); an older gbrain's checkpoint cleanup removes that row but keeps the merge record. */
+const onceMergedSql = (page: string) => `EXISTS (SELECT 1 FROM op_checkpoints once WHERE once.fingerprint=${page}.id::text AND (once.op='${MERGED_PAGE_OP}' OR once.op='${SYNC_DELETE_TOMBSTONE_OP}' AND once.completed_keys->0->>'kept_page_id' IS NOT NULL))`;
 
 /** SQL: the deleted page `page` has the mark of a merge and no record that fits: an older version merged it, or someone deleted it after a restore. Nothing tells the two apart, so it counts as merged. */
 const unrecordedMergeSql = (page: string) => `${page}.database_only_reason='${ORIGIN_TWIN_REASON}' AND NOT EXISTS (SELECT 1 FROM op_checkpoints noted WHERE ${mergeRecordSql('noted', page)})`;
@@ -74,15 +75,20 @@ const mergedIntoSql = (page: string) => `SELECT kept.id, kept.slug FROM op_check
  * merge are still there. It asks for no date and no alias: every such guess once missed a real merge.
  */
 export function mergedTwinSql(page: string): string {
-  return `(${page}.deleted_at IS NOT NULL AND (${page}.database_only_reason IS NOT DISTINCT FROM '${ORIGIN_TWIN_REASON}' OR EXISTS (SELECT 1 FROM op_checkpoints merged WHERE ${onceMergedSql('merged', page)})))`;
+  return `(${page}.deleted_at IS NOT NULL AND (${page}.database_only_reason IS NOT DISTINCT FROM '${ORIGIN_TWIN_REASON}' OR ${onceMergedSql(page)}))`;
 }
 
-/** Writes the record of each merged twin (of all, or of `pageIds`) that has none that fits. The automatic purge calls it for merges an older version made, so a later rename or alias change can't lose the kept page, and for a merged page deleted again, so an older gbrain keeps it too. */
+/** SQL: notes for good that a merge or an undo hid the pages `p` of `where`: their versions from before stay with them, whatever deletes them later. */
+const noteMergedSql = (where: string) => `WITH noted_pages AS (INSERT INTO op_checkpoints (op, fingerprint, completed_keys) SELECT '${MERGED_PAGE_OP}', p.id::text, '[]'::jsonb FROM pages p WHERE ${where} ON CONFLICT (op, fingerprint) DO NOTHING)`;
+
+/** Writes the record of each merged twin (of all, or of `pageIds`) that has none that fits. The automatic purge calls it for merges an older version made, so a later rename or alias change can't lose the kept page, and for a merged page deleted again, so an older gbrain keeps it too. A record of a sync's delete stays: the file may come back. */
 export async function recordMergedTwins(tx: Pick<BrainEngine, 'executeRaw'>, pageIds?: readonly number[]): Promise<void> {
-  await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
+  const pages = `${pageIds ? 'p.id=ANY($1::int[]) AND ' : ''}${mergedTwinSql('p')}`;
+  await tx.executeRaw(`${noteMergedSql(pages)}
+    INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
     SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug,
       'kept_page_id', COALESCE((SELECT m.id FROM (${mergedIntoSql('p')}) m LIMIT 1), p.id), 'deleted_at', p.deleted_at))
-    FROM pages p WHERE p.deleted_at IS NOT NULL ${pageIds ? 'AND p.id=ANY($1::int[])' : ''} AND ${mergedTwinSql('p')} AND NOT EXISTS (SELECT 1 FROM op_checkpoints noted WHERE ${mergeRecordSql('noted', 'p')})
+    FROM pages p WHERE ${pages} AND NOT EXISTS (SELECT 1 FROM op_checkpoints noted WHERE ${deleteRecordSql('noted', 'p')})
     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys=EXCLUDED.completed_keys`, pageIds ? [[...pageIds]] : []);
 }
 
@@ -104,7 +110,8 @@ export async function hideMergedHashes(tx: Pick<BrainEngine, 'executeRaw'>, sour
  * record then names the page itself, and the page stays until a person purges it.
  */
 export async function keepRevertedPage(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
-  const rows = await tx.executeRaw<{ id: number | string }>(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
+  const rows = await tx.executeRaw<{ id: number | string }>(`${noteMergedSql('p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NOT NULL')}
+    INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
     SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'kept_page_id', COALESCE(k.id, p.id), 'deleted_at', p.deleted_at))
     FROM pages p LEFT JOIN op_checkpoints r ON r.op='${SYNC_DELETE_TOMBSTONE_OP}' AND r.fingerprint=p.id::text LEFT JOIN pages k ON k.id::text=r.completed_keys->0->>'kept_page_id'
     WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NOT NULL
@@ -162,14 +169,16 @@ export async function readMergedCopies(engine: Pick<BrainEngine, 'executeRaw'>, 
 }
 
 /**
- * Whether the page a twin was merged into still exists, or another live page of the source holds the twin's text: an owner
- * purge of the twin tombstones that text source-wide, so it waits until neither is true.
+ * Whether page `pageId` was merged once, and the page it was merged into still exists or another live page of the source holds the text of the twin or of
+ * one of its versions: an owner purge of the twin tombstones all of that source-wide, and a restored backup replays it, so it
+ * waits until neither is true.
  */
 export async function twinTextStillUsed(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, pageId: number): Promise<boolean> {
-  return (await engine.executeRaw(`SELECT 1 FROM pages t WHERE t.id=$2::int AND (EXISTS (SELECT 1 FROM (${mergedIntoSql('t')}) m WHERE t.deleted_at IS NOT NULL AND m.id<>t.id)
+  return (await engine.executeRaw(`SELECT 1 FROM pages t WHERE t.id=$2::int AND (t.database_only_reason IS NOT DISTINCT FROM '${ORIGIN_TWIN_REASON}' OR ${onceMergedSql('t')}) AND (EXISTS (SELECT 1 FROM (${mergedIntoSql('t')}) m WHERE t.deleted_at IS NOT NULL AND m.id<>t.id)
       OR t.database_only_reason='${ORIGIN_TWIN_REASON}' AND EXISTS (SELECT 1 FROM slug_aliases a JOIN pages k ON k.source_id=a.source_id AND k.slug=a.canonical_slug AND k.id<>t.id WHERE a.source_id=$1 AND a.alias_slug=t.slug)
-      OR EXISTS (SELECT 1 FROM pages o WHERE o.source_id=$1 AND o.id<>t.id AND o.deleted_at IS NULL
-        AND md5(o.compiled_truth)=md5(t.compiled_truth) AND md5(COALESCE(o.timeline,''))=md5(COALESCE(t.timeline,''))))`, [sourceId, pageId])).length > 0;
+      OR EXISTS (SELECT 1 FROM pages o JOIN (SELECT t.compiled_truth, t.timeline, regexp_replace(t.content_hash, '^${MERGED_HASH_PREFIX}[0-9]+:', '') AS content_hash UNION ALL SELECT v.compiled_truth, v.timeline, v.content_hash FROM page_versions v WHERE v.page_id=t.id) own
+          ON md5(o.compiled_truth)=md5(own.compiled_truth) AND md5(COALESCE(o.timeline,''))=md5(COALESCE(own.timeline,'')) OR o.content_hash=own.content_hash
+        WHERE o.source_id=$1 AND o.id<>t.id AND o.deleted_at IS NULL))`, [sourceId, pageId])).length > 0;
 }
 
 /**
