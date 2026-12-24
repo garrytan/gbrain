@@ -69,6 +69,8 @@ export interface ClaudeSetupReceipt {
   source_id: string | null;
   /** GST-4069: the brain the entry pins with GBRAIN_BRAIN_ID (absent: the session's directory picks it). */
   brain_id?: string;
+  /** Setup tied this entry to the only person on the brain and left the brain to the session's folder: a re-run keeps it so. */
+  owner_tie?: true;
   surface: McpSurface;
   /** The registration's `--advertise` (absent: tools/list shows the whole surface). */
   advertise?: McpSurface;
@@ -105,6 +107,8 @@ export interface ClaudeSetupPlan {
   events: ClaudeHookEvent[];
   /** GST-363: `serve --stdio-member`: this entry's sessions read as that member. Only a named --stdio-member or the entry setup already wrote sets it. */
   stdioMember?: string;
+  /** The member is there because setup tied a one-person brain's entry to its owner (receipt owner_tie). */
+  ownerTie?: boolean;
 }
 
 export interface SetupStep { step: 'brain' | 'receipt' | 'mcp' | 'hooks'; action: 'write' | 'keep' | 'skip' | 'remove' | 'preserve'; detail: string }
@@ -324,7 +328,7 @@ export async function applyClaudeSetup(
     const writeEvents = plan.events.filter((e) => !found.edited[e]);
     const prior = found.prior;
     const consentSame = prior?.consent !== undefined && consentValues(prior.consent) === consentValues(consent);
-    const brainSame = (prior?.brain_id ?? null) === (opts.pluginOwner ? null : plan.brainId ?? null);
+    const brainSame = (prior?.brain_id ?? null) === (opts.pluginOwner ? null : plan.brainId ?? null) && !!prior?.owner_tie === !!plan.ownerTie;
     const mcpDone = opts.pluginOwner !== null || found.mcp.state === 'current';
     const steps: SetupStep[] = [];
     if (prior?.status === 'installed' && consentSame && brainSame && mcpDone && found.hooksCurrent && !opts.brainCreated) {
@@ -337,7 +341,7 @@ export async function applyClaudeSetup(
       harness: 'claude-code', connection: 'local-stdio', setup_receipt_version: 1, status: 'prepared',
       name: plan.name, gbrain_home: plan.brainHome, launcher: plan.launcher, scope: plan.scope,
       ...(plan.projectDir ? { project_dir: plan.projectDir } : {}),
-      source_id: plan.sourceId, ...(plan.brainId && !opts.pluginOwner ? { brain_id: plan.brainId } : {}), surface: plan.surface, ...(plan.advertise ? { advertise: plan.advertise } : {}), config_path: paths.configPath,
+      source_id: plan.sourceId, ...(plan.brainId && !opts.pluginOwner ? { brain_id: plan.brainId } : {}), ...(plan.ownerTie ? { owner_tie: true as const } : {}), surface: plan.surface, ...(plan.advertise ? { advertise: plan.advertise } : {}), config_path: paths.configPath,
       entry_hash: prior?.entry_hash ?? null, pending_entry_hash: opts.pluginOwner ? null : desiredHash,
       ...(prior?.mcp_adopted || found.mcp.state === 'adoptable' ? { mcp_adopted: true } : {}),
       ...(opts.pluginOwner ? { mcp_plugin: opts.pluginOwner } : {}),

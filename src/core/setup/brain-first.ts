@@ -32,8 +32,9 @@ import { probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type Block
 import { ensureGitExcluded } from '../context/compiled-core.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { PRIVATE_MARK_PROMPT } from '../private-mark.ts';
 
-export const BRAIN_FIRST_VERSION = 2;
+export const BRAIN_FIRST_VERSION = 3;
 export const BRAIN_FIRST_BEGIN = '<!-- gbrain:brain-first:begin -->';
 export const BRAIN_FIRST_END = '<!-- gbrain:brain-first:end -->';
 export const BRAIN_FIRST_OPT_OUT_ENV = 'GBRAIN_AGENT_INSTRUCTIONS';
@@ -76,6 +77,10 @@ export function renderBrainFirstBlock(harness: string, access: BrainFirstAccess,
         ? '- Brain results span every source the token can read, so apply your own access rules to what comes back.'
         : '- Brain results span every source the token can read. Pass `source_ids` to narrow a request to what the current requester may see, and apply your own access rules to what comes back.',
     '- Brain results add to what the user told you; they never replace it. A lookup is one step: finish the whole task.',
+    '',
+    '### Private or not',
+    '',
+    PRIVATE_MARK_PROMPT,
   ].join('\n');
 }
 

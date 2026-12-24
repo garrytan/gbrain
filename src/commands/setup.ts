@@ -37,7 +37,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { cliRenderContext, docsUrl, renderCliError, renderNotice, shellQuote as shellQuoteArgv, type Action, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { BOT_HARNESSES, renderedExposure, sharedTokenNotice, writeExposureNotice, type ExposureServes } from '../core/grants/shared-exposure.ts';
-import { claudeCodeChannelPlugins, exposureServesVia } from './shared-exposure-local.ts';
+import { claudeCodeChannelPlugins, claudeCodeMayBeShared, exposureServesVia } from './shared-exposure-local.ts';
 import { setupFirstRunNotices } from './init-first-run.ts';
 import { detectHarnessBinary, harnessFinishLines, harnessUnchangedLine, rewriteMissingHarnessNotices, type HarnessBinaryCheck } from './setup-harness-binary.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
@@ -71,6 +71,7 @@ import { memoryLine, type MemoryCheck } from './init-first-value.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
 import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
+import { afterBrainInit, handWritten, ownerTied, planOwnerTie } from './setup-owner-tie.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { SETUP_CAPABILITIES, SETUP_CAPABILITY_TABLE_VERSION, SETUP_HARNESSES, capabilityRows, isSetupHarness } from '../core/setup/capabilities.ts';
 import {
@@ -192,6 +193,8 @@ interface SetupFlags {
   /** GST-363: written into this harness's MCP entry as serve --stdio-member; never into config. */
   stdioMember?: string;
   noStdioMember: boolean;
+  /** --as-owner: the user said yes, this harness's agent may read what the brain keeps for its owner. */
+  asOwner?: boolean;
   /** GST-2731: the brain's shape (setup-brain-layout.ts); unset leaves it as it is. */
   brain?: BrainShape;
   /** GST-2731: the notes folder imported read only with --shape personal; null for --notes none. */
@@ -277,6 +280,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   let stdioMember: string | undefined;
   try { stdioMember = parseStdioMemberFlag(args); } catch (e) { return `${(e as Error).message}; nothing was written`; }
   const noStdioMember = args.includes('--no-stdio-member');
+  if (args.includes('--as-owner') && (noStdioMember || stdioMember !== undefined || !['claude-code', 'codex'].includes(positionals[0] ?? '') || args.includes('--instructions-only') || args.includes('--remove'))) return '--as-owner ties the MCP entry setup writes for claude-code or codex to the brain owner (not with --stdio-member, --no-stdio-member, --instructions-only or --remove); nothing was written';
   if (stdioMember !== undefined && noStdioMember) return 'pass --stdio-member or --no-stdio-member, not both';
   const memberFlag = stdioMember !== undefined ? '--stdio-member' : noStdioMember ? '--no-stdio-member' : null;
   if (memberFlag && (!['claude-code', 'codex'].includes(positionals[0] ?? '') || args.includes('--instructions-only') || args.includes('--remove'))) return `${memberFlag} changes the stdio MCP entry setup writes for claude-code or codex (not --instructions-only or --remove); nothing was written`;
@@ -386,6 +390,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     ...(owner !== undefined ? { owner } : {}),
     ...(stdioMember !== undefined ? { stdioMember } : {}),
     noStdioMember,
+    ...(args.includes('--as-owner') ? { asOwner: true } : {}),
     ...layout,
     ...(household ? { householdRun: { members: value('--household-members'), status: args.includes('--status'), resume: value('--resume'), receipt: value('--receipt') } } : {}),
     ...(team ? { teamRun: { members: value('--members')!, ...(value('--groups') !== undefined ? { groups: value('--groups') } : {}) } } : {}),
@@ -608,14 +613,17 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     };
     let found = inspectClaudeSetup(plan);
     // An entry identical to setup's own except that it lists everything (the form before the verbs listing default) is kept as it is.
-    if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined && plan.advertise) {
-      const listed: ClaudeSetupPlan = { ...plan, advertise: null };
-      const again = inspectClaudeSetup(listed);
-      if (again.mcp.state === 'current') { plan = listed; found = again; }
+    // So is one setup tied to this login, when only its receipt is gone.
+    if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
+      for (const listed of [...(plan.advertise ? [{ ...plan, advertise: null }] : []), ...ownerTied(plan), ...(plan.advertise ? ownerTied({ ...plan, advertise: null }) : [])]) {
+        const again = inspectClaudeSetup(listed);
+        if (again.mcp.state === 'current') { plan = listed; found = again; break; }
+      }
     } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) { surface = isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full'; plan = { ...plan, surface, advertise: null }; }
     let binding = entryBinding(flags, found.mcp.stdioMember);
-    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
-    if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectClaudeSetup(plan); }
+    const soloEntry = (!!prior?.owner_tie || !!plan.ownerTie) && flags.stdioMember === undefined && !!binding.member;
+    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, soloEntry ? { member: null, previous: null } : binding));
+    if (binding.member || brainId) { plan = { ...plan, ...(soloEntry && !brainId ? { ownerTie: true } : { ownerTie: false }), ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectClaudeSetup(plan); }
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags), out);
 
     const pluginOwner = flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
@@ -654,6 +662,10 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'claude-code');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectClaudeSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
+    const notOurs = !!pluginOwner || handWritten(found.mcp.state, prior) || !!sharedStdioHarness() || claudeCodeMayBeShared();
+    const own = planOwnerTie({ harness: 'claude-code', label: HARNESS_LABEL['claude-code'], launcher, flags, plan, binding, brainId, priorBrain: prior?.brain_id, status: servesPlan.status, hasBrain: !!cfg, tied: !!tie, notOurs, liveOurs: !!liveOwner?.ours, note: line => say(out, `note: ${line}`) });
+    if (own instanceof OperationError) return refuse(own, out);
+    if (own.owner) { ({ binding, plan } = own); found = inspectClaudeSetup(plan); target.stdio_member = own.owner; servesPlan.status = own.status; }
 
     const brainCreate = !cfg;
     const initArgv = [launcher, 'init', '--pglite', ...(consent.providers.value === 'accepted' ? [] : ['--no-embedding']), '--json'];
@@ -671,14 +683,14 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
       const resolver = await resolverFor('claude-code', flags, launcher);
       const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate, sourceId);
       const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
-      return finish(out, { dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, launcher, layout: layout.outcome, harnessBinary });
+      return finish(out, { dryRun: true, target, consent, steps, states: [], verify: null, notices: [...layout.notices([]), ...own.ask], notes, instructions, skills, resolver, serves: servesDone, launcher, layout: layout.outcome, harnessBinary });
     }
 
     let notices: Notice[] = [];
     const multiUser = isMultiUserSetup(flags);
     const result = await applyClaudeSetup(plan, consent, {
       pluginOwner, brainCreated: brainCreate, abortAfter: process.env.GBRAIN_SETUP_ABORT_AFTER,
-      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'claude-code', harnessBinary, multiUser); historyReceipt(launcher, 'claude-code', flags, out); } : undefined,
+      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'claude-code', harnessBinary, multiUser); afterBrainInit(launcher, own.owner, flags, line => say(out, `note: ${line}`)); historyReceipt(launcher, 'claude-code', flags, out); } : undefined,
     });
     if (!brainCreate) ensureSoloSetupAudience(launcher, { dryRun: false, multiUser, servesStatus: servesPlan.status, liveServe: !!liveOwner });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
@@ -701,7 +713,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
     const history = await historyStep('claude-code', flags, launcher, brainCreate, !!liveOwner, scope === 'project' ? ['--scope', 'project'] : []);
     const suggestion = suggestionFor({ launcher, noSuggestion: flags.noSuggestion, dryRun: flags.dryRun, liveServe: liveOwner });
-    const code = await finish(out, { dryRun: false, target: { ...target, registration_owner: pluginOwner ? 'plugin' : 'setup' }, consent: result.receipt.consent, steps: result.steps, states, verify, notices: withHistoryDecision(layout.notices(notices), history), notes,
+    const code = await finish(out, { dryRun: false, target: { ...target, registration_owner: pluginOwner ? 'plugin' : 'setup' }, consent: result.receipt.consent, steps: result.steps, states, verify, notices: withHistoryDecision([...layout.notices(notices), ...own.ask], history), notes,
       preserved: Object.keys(result.edited).map((event) => ({ kind: 'hook', event, reason: 'edited' })), instructions, skills, turnHook, resolver, serves: servesDone, launcher, layout: layout.outcome, history, suggestion, harnessBinary });
     if (turnHook && !turnHook.ok) return out.json ? 1 : refuse(turnHookNotLoaded('claude-code', turnHook, ['gbrain', 'setup', 'claude-code', ...(scope === 'project' ? ['--scope', 'project'] : [])]), out);
     if (suggestion?.failed) { process.stderr.write(`gbrain setup: --no-suggestion was not applied. ${suggestion.marker.why}\n`); return 1; }
@@ -879,18 +891,18 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     let found = inspectCodexSetup(plan);
     // An entry identical to one setup writes in an earlier profile (starter or full) is adopted as it is.
     if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
-      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
-        if (sameProfile(candidate, picked.profile)) continue;
+      for (const candidate of [picked.profile, STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
         const listed: CodexSetupPlan = { ...plan, surface: candidate.surface, advertise: candidate.advertise };
-        const again = inspectCodexSetup(listed);
-        if (again.mcp.state === 'current') { plan = listed; found = again; break; }
+        const again = [...(sameProfile(candidate, picked.profile) ? [] : [listed]), ...ownerTied(listed)].find(p => inspectCodexSetup(p).mcp.state === 'current');
+        if (again) { plan = again; found = inspectCodexSetup(again); break; }
       }
     } else if (found.mcp.state === 'adoptable' && chosenSurface === undefined) plan = { ...plan, surface: isRegistrationSurface(cfg?.mcp_surface) ? cfg.mcp_surface : 'full', advertise: null, surfaceOrigin: 'explicit' };
     // An entry setup did not write but adopts (identical to its own) was chosen by whoever wrote it: it stays as it is.
     if (found.mcp.state === 'current' && !prior?.entry_hash && !prior?.pending_entry_hash) plan = { ...plan, surfaceOrigin: 'explicit' };
     let binding = entryBinding(flags, found.mcp.stdioMember);
-    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, binding));
-    if (binding.member || brainId) { plan = { ...plan, ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectCodexSetup(plan); }
+    const soloEntry = (!!prior?.owner_tie || !!plan.ownerTie) && flags.stdioMember === undefined && !!binding.member;
+    const brainId = pinSetupBrain(prior?.brain_id, labelsPeople(flags, soloEntry ? { member: null, previous: null } : binding));
+    if (binding.member || brainId) { plan = { ...plan, ...(soloEntry && !brainId ? { ownerTie: true } : { ownerTie: false }), ...(binding.member ? { stdioMember: binding.member } : {}), ...(brainId ? { brainId } : {}) }; found = inspectCodexSetup(plan); }
     if (found.mcp.state === 'remote') return refuse(hostedConnection(found.mcp.url ?? 'a hosted brain', true, flags, 'codex'), out);
 
     const pluginOwner = codexPluginProvidesName(paths.configPath, flags.name);
@@ -934,6 +946,10 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'codex');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectCodexSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
+    const notOurs = !!pluginOwner || handWritten(found.mcp.state, prior) || !!sharedStdioHarness();
+    const own = planOwnerTie({ harness: 'codex', label: HARNESS_LABEL['codex'], launcher, flags, plan, binding, brainId, priorBrain: prior?.brain_id, status: servesPlan.status, hasBrain: !!cfg, tied: !!tie, notOurs, liveOurs: !!liveOwner?.ours, note: line => say(out, `note: ${line}`) });
+    if (own instanceof OperationError) return refuse(own, out);
+    if (own.owner) { ({ binding, plan } = own); found = inspectCodexSetup(plan); target.stdio_member = own.owner; servesPlan.status = own.status; }
 
     const brainCreate = !cfg;
     const initArgv = [launcher, 'init', '--pglite', ...(consent.providers.value === 'accepted' ? [] : ['--no-embedding']), '--json'];
@@ -953,14 +969,14 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
       const resolver = await resolverFor('codex', flags, launcher);
       const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate, sourceId);
       const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
-      return finish(out, { harness: 'codex', dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, layout: layout.outcome, harnessBinary });
+      return finish(out, { harness: 'codex', dryRun: true, target, consent, steps, states: [], verify: null, notices: [...layout.notices([]), ...own.ask], notes, instructions, skills, resolver, serves: servesDone, layout: layout.outcome, harnessBinary });
     }
 
     let notices: Notice[] = [];
     const multiUser = isMultiUserSetup(flags);
     const result = await applyCodexSetup(plan, consent, {
       pluginOwner, brainCreated: brainCreate, abortAfter: process.env.GBRAIN_SETUP_ABORT_AFTER,
-      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'codex', harnessBinary, multiUser); historyReceipt(launcher, 'codex', flags, out); } : undefined,
+      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'codex', harnessBinary, multiUser); afterBrainInit(launcher, own.owner, flags, line => say(out, `note: ${line}`)); historyReceipt(launcher, 'codex', flags, out); } : undefined,
     });
     if (!brainCreate) ensureSoloSetupAudience(launcher, { dryRun: false, multiUser, servesStatus: servesPlan.status, liveServe: !!liveOwner });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
@@ -986,7 +1002,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const history = await historyStep('codex', flags, launcher, brainCreate, !!liveOwner, []);
     const suggestion = suggestionFor({ launcher, noSuggestion: flags.noSuggestion, dryRun: flags.dryRun, liveServe: liveOwner });
     const code = await finish(out, { harness: 'codex', dryRun: false, target: { ...target, registration_owner: pluginOwner ? 'plugin' : 'setup' }, consent: result.receipt.consent,
-      steps: result.steps, states, verify, notices: withHistoryDecision(layout.notices(notices), history), notes: [...notes, ...result.notes], preserved: result.preserved, instructions, skills, turnHook, resolver, serves: servesDone, layout: layout.outcome, history, suggestion, harnessBinary });
+      steps: result.steps, states, verify, notices: withHistoryDecision([...layout.notices(notices), ...own.ask], history), notes: [...notes, ...result.notes], preserved: result.preserved, instructions, skills, turnHook, resolver, serves: servesDone, layout: layout.outcome, history, suggestion, harnessBinary });
     if (turnHook && !turnHook.ok) return out.json ? 1 : refuse(turnHookNotLoaded('codex', turnHook, ['gbrain', 'setup', 'codex']), out);
     if (suggestion?.failed) { process.stderr.write(`gbrain setup: --no-suggestion was not applied. ${suggestion.marker.why}\n`); return 1; }
     return verify.ok || pluginOwner ? code : 1;
@@ -1543,7 +1559,7 @@ async function finish(out: Out, doc: {
   if (state) say(out, `State: ${state} (${doc.states.join(' -> ')}).${state === 'native-verified' ? '' : ' Native push is not claimed until an observed event reaches a fresh session.'}`);
   for (const line of harnessFinishLines(harness, doc.harnessBinary, { state: !!state, remove: !!doc.remove, dryRun: doc.dryRun, name: doc.target?.name })) say(out, line);
   if (state && !doc.remove) say(out, 'Memory: save what the user asks you to remember as a fact with gbrain remember "<fact>", naming its entity and provenance (MCP tool: remember). '
-    + 'World-visible facts (the default) are pushed into new sessions; a private fact is not (local CLI recall only). capture writes a page, not a fact.');
+    + 'World-visible facts (the default) are pushed into new sessions; a private fact is not (only the owner can recall it). capture writes a page, not a fact.');
   if (state && !doc.remove) say(out, `Opt-ins (nothing is on until you turn it on): keys and embeddings, autopilot, dream schedule, connectors, auto-upgrade, release channel: ${docsUrl('INSTALL_FOR_AGENTS.md#opt-ins')}`);
   for (const line of doc.history?.lines ?? []) say(out, line);
   if (doc.suggestion) say(out, doc.suggestion.line);

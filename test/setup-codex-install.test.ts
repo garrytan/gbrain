@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { CODEX_FORWARDED_PROVIDER_ENV } from '../src/core/setup/codex.ts';
-import { type Box, codexDir, codexReceipt, codexToml, createSetupFixture, groups, hooksJson, launcher, readJson, setup, setupGroups, toml, trustKey, trustKeys } from './helpers/setup-fixture.ts';
+import { type Box, codexDir, codexReceipt, codexToml, createSetupFixture, groups, hooksJson, launcher, readJson, setup, setupGroups, toml, trustKey, trustKeys, TIED } from './helpers/setup-fixture.ts';
 
 const { box, cleanup } = createSetupFixture();
 afterAll(cleanup);
@@ -20,7 +20,7 @@ describe('gbrain setup codex: install lifecycle', () => {
     expect(first.doc.consent.capture).toMatchObject({ value: 'declined', source: 'default' });
     expect(first.doc.notices.find((n: any) => n.code === 'first_run_decisions').user_message).toContain('Report back (Wakeshift): off. gbrain wakeshift enable turns it on.');
     expect(readJson(join(b.gbrainHome, '.gbrain', 'config.json')).embedding_disabled).toBe(true);
-    expect(toml(b).mcp_servers.gbrain).toEqual({ command: launcher(b), args: [b.bin, 'serve', '--surface', 'core'], env: { GBRAIN_HOME: b.gbrainHome },
+    expect(toml(b).mcp_servers.gbrain).toEqual({ command: launcher(b), args: [b.bin, 'serve', '--surface', 'core', ...TIED], env: { GBRAIN_HOME: b.gbrainHome },
       env_vars: [...CODEX_FORWARDED_PROVIDER_ENV] });
     expect(Object.keys(readJson(hooksJson(b)).hooks).sort()).toEqual(['SessionStart', 'UserPromptSubmit']);
     expect(groups(b, 'UserPromptSubmit')).toEqual([{ hooks: [{ type: 'command', timeout: 15,

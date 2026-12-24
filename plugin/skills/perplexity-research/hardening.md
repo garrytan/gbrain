@@ -187,8 +187,7 @@ Deliver the chat delta first. Save to GBrain only if the user asks:
    previewing the exact slug.
    **Visibility rule:** per `conventions/page-privacy.md`, public research
    pages omit `visibility:` by default; add `visibility: private` **only** when
-   the user explicitly requests privacy or the page contains confidential
-   third-party information.
+   the user asks for it or the page repeats something private.
 3. **Write with untrusted tool-output trust tier** (mandatory on CLI via
    `--content-origin tool_output`, and on the `full` MCP surface via
    `content_origin: "tool_output"` — plain CLI stdin without it defaults to

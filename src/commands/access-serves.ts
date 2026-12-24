@@ -1,7 +1,8 @@
 /**
  * GST-363 (PR 1): `gbrain access serves`, the labelling half of a brain that serves several people.
  *
- *   gbrain access serves [--json] [--no-open-pages]      Read-only: one or several, why, owner, stdio member, open pages
+ *   gbrain access serves [--json] [--no-open-pages] [--owner-only]  Read-only: one or several, why, owner, stdio member, open pages, what only the owner reads
+ *   gbrain access serves tie-declined|tie-clear [--json]  gbrain setup's own: keeps the user's no to tying an agent to the owner, or takes it back
  *   gbrain access serves several --members a,b [--members-file f] [--source id] [--labelled-only] [--owner id] [--yes] [--json]
  *
  * `several` previews, then with --yes: writes config access.serves = several, adds each member (existing ones are
@@ -41,8 +42,11 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { normalizeRule, ruleIdForPrefix, type FolderRule } from '../core/access/folder-rules.ts';
 import { addMember, assertAccessId, getMember, listMembers, parseIdList } from '../core/access/members.ts';
 import { hintReaders, ownerMemberId, ownerView, setOwner } from '../core/access/owner.ts';
-import { stdioMemberId } from '../core/access/caller.ts';
-import { brainServes, SERVES_KEY, unlabeledPeopleFolders, type PeopleFolder, type ServesView } from '../core/access/serves.ts';
+import { STDIO_MEMBER_KEY, stdioMemberId } from '../core/access/caller.ts';
+import { readDeclaredBrainAudience } from '../core/facts/writeback-audience.ts';
+import { privatePagesFilterFragment, privateProvenanceFilterFragment } from '../core/search/private-visibility.ts';
+import { withEngineScope } from '../core/engine-scope.ts';
+import { brainServes, brainShared, SERVES_KEY, unlabeledPeopleFolders, type PeopleFolder, type ServesView } from '../core/access/serves.ts';
 import { setMemberLabelledOnly } from '../core/access/labelled-only.ts';
 import { COMPANY_SOURCE_ID, memberKeyReadSources, openPagesLines, readOpenPages, type OpenPagesError, type OpenPagesRead } from '../core/access/open-pages.ts';
 import { rescopeLegacyToken } from '../core/grants/legacy-token.ts';
@@ -60,7 +64,7 @@ export const memberKeyDir = (): string => join(configDir(), MEMBER_KEY_DIR);
 
 type RuleWrite = { store: string; revision: number | null; state: string; git_commit?: string | null };
 
-export interface ServesStatus extends ServesView { owner: string | null; stdio_member: string | null; open_pages?: OpenPages | null; open_pages_error?: OpenPagesError }
+export interface ServesStatus extends ServesView { owner: string | null; stdio_member: string | null; owner_only?: OwnerOnly; open_pages?: OpenPages | null; open_pages_error?: OpenPagesError }
 
 type Step = 'members' | 'owner' | 'labelled_only' | 'rules' | 'keys' | 'config';
 export interface ServesReceipt {
@@ -122,10 +126,37 @@ export function gitRootAbove(dir: string): string | null {
   }
 }
 
-export async function servesStatus(engine: BrainEngine, opts: { openPages?: boolean } = {}): Promise<ServesStatus> {
+/** The user's no to setup tying an agent to the owner (gbrain setup --no-stdio-member): gbrain's own state, not a setting. */
+const TIE_DECLINED_KEY = '_internal.setup.owner_tie_declined';
+/** What setup reads before it ties one person's agent to the brain's owner. */
+export interface OwnerOnly {
+  /** What a connection bound to nobody can't read and the owner's may: pages and facts, deleted and withdrawn ones too (the owner can still read those). */
+  pages: number; facts: number;
+  /** Live tokens and OAuth clients. */
+  keys: number;
+  /** Declared shared, somebody besides the owner holds access, the recorded owner is no longer enabled, or stdio servers already read as a member. */
+  shared: boolean;
+  /** The user said no before. */
+  declined: boolean;
+}
+
+async function ownerOnly(engine: BrainEngine): Promise<OwnerOnly> {
+  const count = async (sql: string) => Number((await engine.executeRaw<{ n: number | string }>(sql))[0]?.n ?? 0);
+  const audience = await readDeclaredBrainAudience(engine);
+  return {
+    pages: await count(`SELECT count(*) AS n FROM pages p WHERE NOT ${privatePagesFilterFragment('p')}`),
+    facts: await count(`SELECT count(*) AS n FROM facts f WHERE (f.visibility = 'world' AND ${privateProvenanceFilterFragment('f')}) IS NOT TRUE`),
+    keys: await count(`SELECT (SELECT count(*) FROM access_tokens WHERE revoked_at IS NULL) + (SELECT count(*) FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL) AS n`),
+    shared: audience.unreadable === true || audience.invalid !== undefined || audience.value === 'shared' || !!(await engine.getConfig(STDIO_MEMBER_KEY))?.trim()
+      || !!(await ownerView(engine)).inactive || (!!(await ownerMemberId(engine)) && await brainShared(engine)),
+    declined: !!(await engine.getConfig(TIE_DECLINED_KEY))?.trim(),
+  };
+}
+
+export async function servesStatus(engine: BrainEngine, opts: { openPages?: boolean; ownerOnly?: boolean } = {}): Promise<ServesStatus> {
   const view = await brainServes(engine);
   const live = (id: string | null) => (id && view.enabled_members.includes(id) ? id : null);
-  const status: ServesStatus = { ...view, owner: live(await ownerMemberId(engine)), stdio_member: live(await stdioMemberId(engine)) };
+  const status: ServesStatus = { ...view, owner: live(await ownerMemberId(engine)), stdio_member: live(await stdioMemberId(engine)), ...(opts.ownerOnly ? { owner_only: await withEngineScope(engine, () => ownerOnly(engine)) } : {}) };
   return view.serves === 'several' && opts.openPages !== false ? { ...status, ...await readOpenPages(engine) } : status;
 }
 
@@ -447,12 +478,18 @@ function labelledOnlyCommand(r: ServesReceipt): { labelledOnly?: string } {
 export const receiptOk = (r: ServesReceipt): boolean => !r.error && !blocked(r) && !ruleWritePending(r) && (!r.applied || r.unlabeled.length === 0);
 
 export async function runAccessServes(engine: BrainEngine, mode: string | undefined, args: string[], json: boolean, flagValue: (args: string[], name: string) => string | undefined): Promise<void> {
+  if (mode === 'tie-declined' || mode === 'tie-clear') {
+    if (mode === 'tie-declined') await engine.setConfig(TIE_DECLINED_KEY, 'true'); else await engine.unsetConfig(TIE_DECLINED_KEY);
+    console.log(json ? JSON.stringify({ ok: true, mode }) : mode === 'tie-declined' ? 'Setup will not tie an agent to the owner by itself.' : 'Setup may tie an agent to the owner again.');
+    return;
+  }
   if (mode === undefined) {
-    const s = await servesStatus(engine, { openPages: !args.includes('--no-open-pages') });
+    const s = await servesStatus(engine, { openPages: !args.includes('--no-open-pages'), ownerOnly: args.includes('--owner-only') });
     console.log(json ? JSON.stringify(s, null, 2) : [
       `This brain serves ${s.serves === 'several' ? 'several people' : 'one person'} (${s.from === 'config' ? `config ${SERVES_KEY}` : `${s.enabled_members.length} enabled member(s)`}).`,
       `  Enabled members: ${s.enabled_members.join(', ') || 'none'}`,
       `  Owner: ${s.owner ?? 'none'}; stdio server reads as: ${s.stdio_member ?? 'nobody in particular (unbound)'}`,
+      ...(s.owner_only ? [`  Only the owner reads: ${s.owner_only.pages} page(s), ${s.owner_only.facts} fact(s)`] : []),
       ...(s.serves === 'several' && s.open_pages !== undefined ? openPagesLines({ open_pages: s.open_pages ?? null, ...(s.open_pages_error ? { open_pages_error: s.open_pages_error } : {}) }) : [])].join('\n'));
     return;
   }

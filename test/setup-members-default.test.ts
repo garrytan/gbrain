@@ -1,6 +1,6 @@
 /**
  * HARN-1 (harness-evals#616): naming the people with --members turns per-member access on, with no --serves several;
- * --serves one with --members is refused; a one-person setup stays keyless and unchanged. Real CLI children on a
+ * --serves one with --members is refused; a one-person setup stays keyless, with its user as the owner. Real CLI children on a
  * keyless PGLite brain. Invented names only.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
+import { loginOwnerId } from '../src/commands/setup-serves.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const OWNER = 'olivia-example';
@@ -107,15 +108,15 @@ describe('per-member access by default when setup names the people (HARN-1)', ()
     expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
   }, 120_000);
 
-  test('a one-person setup stays keyless and unchanged: no members, no rules, no keys', async () => {
+  test('a one-person setup stays keyless: its user is the owner and the only member, no rules, no keys', async () => {
     const b = box();
     const r = await setup(b, ['claude-code']);
     expect(r.exitCode).toBe(0);
-    expect(r.doc.serves ?? null).toBeNull();
+    expect(r.doc.serves).toMatchObject({ mode: 'one', brain_serves: 'one', stdio: { member: loginOwnerId(), action: 'write' } });
     const serves = JSON.parse((await gbrain(b, ['access', 'serves', '--json', '--no-open-pages'])).stdout);
-    expect(serves).toMatchObject({ serves: 'one', enabled_members: [], owner: null });
+    expect(serves).toMatchObject({ serves: 'one', enabled_members: [loginOwnerId()], owner: loginOwnerId() });
     expect(JSON.parse((await gbrain(b, ['access', 'rule', 'list', '--json'])).stdout).rules ?? []).toEqual([]);
     expect(existsSync(join(b.home, '.gbrain', 'member-keys'))).toBe(false);
-    expect(readFileSync(join(b.home, '.claude.json'), 'utf8')).not.toContain('--stdio-member');
+    expect(JSON.parse(readFileSync(join(b.home, '.claude.json'), 'utf8')).mcpServers.gbrain.args.slice(-2)).toEqual(['--stdio-member', loginOwnerId()]);
   }, 400_000);
 });

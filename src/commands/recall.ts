@@ -499,6 +499,8 @@ export type RecallVerbResult = {
   budget_tokens?: number;
   budget_used?: number;
   dropped_count?: number;
+  /** The private_items notice (private-mark-notice.ts), printed by the renderer: the warm socket passes only this result. */
+  private_items?: Notice[];
 };
 
 /**
@@ -617,7 +619,9 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   }
   if (!thinClient) {
     const result = await op.handler(ctx, params) as RecallVerbResult;
-    return stamped(result, degradedStampFor('recall', result, { retrieval }, notices));
+    const shown = stamped(result, degradedStampFor('recall', result, { retrieval }, notices));
+    const said = await (await import('../core/private-mark-notice.ts')).privateItemsNotices(engine, op, shown, ctx, retrieval);
+    return said.length ? { ...shown, private_items: said } : shown;
   }
   const { callRemoteTool, extractResponseMeta, unpackToolResult } = await import('../core/mcp-client.ts');
   const { ignoredRemoteParams } = await import('../core/remote-mcp-error.ts');
@@ -646,7 +650,16 @@ async function askWithoutUndatedOnRefusal<T>(params: Record<string, unknown>, as
   }
 }
 
-export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallVerbResult): Promise<void> {
+export async function renderRecallVerbResult(flags: ParsedFlags, answered: RecallVerbResult): Promise<void> {
+  const { private_items: said, ...bare } = answered;
+  let result: RecallVerbResult = bare;
+  if (said?.length) {
+    const { applyCliOpNotices, captureOpNotice } = await import('../cli/op-notices.ts');
+    said.forEach(captureOpNotice);
+    const rendered = applyCliOpNotices(bare, flags.json);
+    result = rendered.result as RecallVerbResult;
+    if (rendered.stderr) process.stderr.write(rendered.stderr);
+  }
   // An older server ignores `question` (warn-mode params) and answers without facts_order.
   const unranked = flags.question !== null && result.facts_order !== 'relevance'
     ? 'note: this brain did not rank facts by the question (its server predates question ranking); facts are newest first.' : null;

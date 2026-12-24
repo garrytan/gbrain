@@ -58,7 +58,7 @@ no test fact. Then ask your agent, in a NEW session, to remember something and
 recall it.
 
 > Memories agents save are readable by every agent connected to this brain;
-> pass `visibility: "private"` for local-CLI-only facts.
+> pass `visibility: "private"` for facts only you should be able to recall.
 
 If `claude` is not found: install Claude Code first, or use a block below.
 
@@ -305,7 +305,8 @@ Save ONE fact with mandatory attribution.
   (default).
 - `visibility`: `world` (DEFAULT — readable by every agent connected to this
   brain; required for the remote remember→recall round-trip) \| `private`
-  (local CLI reads only; session hooks push world facts only, so a private
+  (only the owner can recall it: the local CLI, or a connection bound to the
+  owner; session hooks push world facts only, so a private
   fact never reaches a new agent session, and a local private save carries the
   `private_fact_not_pushed` notice saying so). The init quickstart carries the
   consent line. An omitted `visibility` saves `private` when the target page is

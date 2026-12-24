@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
+import { loginOwnerId } from '../src/commands/setup-serves.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const OWNER = 'olivia-example';
@@ -158,8 +159,13 @@ describe('setup --template team', () => {
     const hooks = join(b.home, '.codex', 'hooks.json');
     expect(readFileSync(hooks, 'utf8')).toContain('GBRAIN_HOOK_LANE=setup');
     expect(readFileSync(hooks, 'utf8')).toContain('session-end');
-    const r = await setup(b, [...TEAM, '--yes']);
-    expect(r.exitCode).toBe(0);
+    const me = loginOwnerId()!;
+    const other = await setup(b, [...TEAM, '--yes']);
+    expect(other.exitCode).toBe(1);
+    expect(other.stdout + other.stderr).toContain(`Run again with --owner ${me}`);
+    expect(readFileSync(entry(b), 'utf8')).not.toContain(HTTP_ENTRY);
+    const r = await setup(b, [...TEAM.map(a => a === OWNER ? me : a), '--yes']);
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
     expect(r.doc.steps.some((s: any) => s.detail.includes("setup's stdio connection, replaced by the HTTP one"))).toBe(true);
     expect(readFileSync(hooks, 'utf8')).not.toContain('session-end');
     expect(readFileSync(hooks, 'utf8')).not.toContain('GBRAIN_HOOK_LANE=setup');

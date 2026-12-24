@@ -238,7 +238,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | --- | --- | --- | --- |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `fact_id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
-| `id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
+| `id` | string | starter (callable) | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | starter | Optional reason, written to the fact's audit trail. Default: "forgotten". |
 | `semantic_review` | boolean | full only | false: skip overnight rewording review. |
 
@@ -550,7 +550,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `infer_entity` | boolean | starter (callable) | Default true. When `entity` is omitted, link the fact to the one entity page the text names exactly (response `entity_inferred: "mention"`); pass false to save it unattributed. |
 | `kind` | string (`event`, `preference`, `commitment`, `belief`, `fact`) | starter | Fact kind: event \| preference \| commitment \| belief \| fact (default). |
 | `share` | boolean | starter | Members private, owner shared; true shares to source. Not for facts about a person. |
-| `visibility` | string (`world`, `private`) | starter (callable) | world (default): readable by every agent connected to this brain — required for the remote remember→recall round-trip. private: local CLI reads only. |
+| `visibility` | string (`world`, `private`) | starter | world (default): readable by every agent connected to this brain — required for the remote remember→recall round-trip. private: only the owner can recall it (the gbrain command on the brain host, or a connection bound to the owner). |
 | `replaces` | string | starter (callable) | fact_id this fact replaces (same entity, or none). |
 | `claim_metric` | string | full only | Typed claim metric, e.g. mrr (with claim_value). |
 | `claim_value` | number | full only | Typed claim value (finite number). |

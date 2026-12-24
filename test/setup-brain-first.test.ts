@@ -29,6 +29,7 @@ import {
 import { harnessWiringCheck, instructionBlockViews, withInstructionBlocks, withSurfaceNote, type InstructionBlockView } from '../src/commands/doctor/checks/harness-wiring.ts';
 import { installHarnessConnection } from '../src/core/harness/install.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
+import { PRIVATE_MARK_PROMPT } from '../src/core/private-mark.ts';
 import type { HarnessCredentials } from '../src/core/harness/credentials.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
@@ -496,7 +497,10 @@ describe('brain-first block: text', () => {
   test('stays short: it loads into every turn', () => {
     const block = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' });
     expect(block).not.toContain('- Outside actions:');
-    expect(block.split(/\s+/).length).toBeLessThan(160);
+    const mark = `\n\n### Private or not\n\n${PRIVATE_MARK_PROMPT}`;
+    expect(block).toContain(mark);
+    expect(block.replace(mark, '').split(/\s+/).length).toBeLessThan(160);
+    expect(PRIVATE_MARK_PROMPT.split(/\s+/).length).toBeLessThan(260);
   });
 
   const REMOVED_POLICY_LINE_MODULE = '../src/core/setup/policy-line.ts';

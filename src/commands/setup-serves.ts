@@ -18,15 +18,19 @@
  *   - GBRA-585 C: turning a one-person brain shared while it holds open pages refuses (setup_history_choice_required)
  *     until the admin picks --labelled-only (keep that history private) or --open-history (members read it).
  */
-import { closeSync, existsSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { openclawStateDir } from '../core/setup/brain-first.ts';
 import { chosenBrainEnv, companySourceFirst, COMPANY_SOURCE, labelsInCompany, mintedKeysReadCalls, shapeArgv, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
+import type { Notice } from '../core/agent-output.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
-import { isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
+import { configDir, isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
+import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { companyRuleLines, readRoster, readsLines, rosterEmpty, type ServesReceipt, type ServesStatus, receiptLines, receiptOk } from './access-serves.ts';
 
@@ -37,6 +41,8 @@ export interface ServesFlags { serves?: 'one' | 'several'; members?: string; mem
 export function loginOwnerId(login?: string): string | null {
   let name = login;
   if (name === undefined) { try { name = userInfo().username; } catch { name = process.env.USER ?? process.env.LOGNAME ?? ''; } }
+  // Bun answers 'unknown' when USER is unset (cron, containers); the system knows the login.
+  if (login === undefined && name === 'unknown') { const r = bunSpawnSync(['id', '-un']); name = r.success ? r.stdout.toString().trim() : ''; }
   const id = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 64).replace(/[._-]+$/, '');
   return ACCESS_ID_RE.test(id) ? id : null;
 }
@@ -72,6 +78,82 @@ function isScript(path: string | null): boolean {
     const fd = openSync(path, 'r');
     try { const head = Buffer.alloc(2); return readSync(fd, head, 0, 2, 0) === 2 && head.toString('latin1') === '#!'; } finally { closeSync(fd); }
   } catch { return false; }
+}
+
+/**
+ * A one-person brain's own agent: the owner this run ties the harness entry to, so the agent reads what is marked private.
+ * `name`: the brain has no owner yet, so setup names this one. `ask`: why the user says yes first (--as-owner): what the
+ * entry would read from now on and doesn't today, an owner who isn't this login, or other live connections. Null leaves
+ * the entry as it is: other people on the brain, a company brain (--shape), a harness here that several people talk to, an entry
+ * setup didn't write, a user who said no (--no-stdio-member, now or in an earlier run), or a brain that couldn't be read.
+ */
+export interface SoloAsk { pages: number; facts: number; keys: number; owner: string | null }
+export interface SoloOwner { member: string; name: boolean; ask: SoloAsk | null }
+export function soloOwner(flags: ServesFlags & { asOwner?: boolean; noStdioMember?: boolean }, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, notOurs: boolean): SoloOwner | null {
+  if (flags.serves === 'several' || flags.brain === 'company' || flags.brain === 'both' || flags.noStdioMember || entry.member || notOurs || (hasBrain && !status)) return null;
+  const login = loginOwnerId();
+  const member = status?.owner ?? login;
+  if (!member) return null;
+  if (!status) return { member, name: true, ask: null };
+  const only = status.owner_only;
+  if (!only || only.shared || (only.declined && !flags.asOwner) || status.serves !== 'one' || status.enabled_members.some(m => m !== member)) return null;
+  const owner = status.owner && status.owner !== login ? status.owner : null;
+  return { member, name: !status.owner, ask: !flags.asOwner && (owner || only.keys + only.pages + only.facts > 0) ? { pages: only.pages, facts: only.facts, keys: only.keys, owner } : null };
+}
+
+/**
+ * Other brains are mounted here, so the folder a session starts in picks its brain. An entry tied to a member has to stay
+ * with that member's brain; setup doesn't take the folder's choice away by itself, only with --as-owner.
+ */
+export function otherBrains(): boolean {
+  try { return loadMounts().length > 0; } catch { return true; } // capability-refusal-ok: an unreadable mounts.json ties nothing
+}
+
+/** Nothing and nobody in the brain yet: what `gbrain init` leaves on a new install. */
+export const blankBrain = (s: ServesStatus): boolean =>
+  s.serves === 'one' && !s.owner && !s.enabled_members.length && !!s.owner_only && !s.owner_only.shared && !s.owner_only.declined && s.owner_only.keys + s.owner_only.pages + s.owner_only.facts === 0;
+
+/** Adds the member, unless it is one already, and names it the brain's owner; the child's error when it can't. */
+export function nameSoloOwner(launcher: string, member: string, status: ServesStatus | null): string | null {
+  for (const args of [...(status?.enabled_members.includes(member) ? [] : [['access', 'member', 'add', member]]), ['access', 'owner', 'set', member]]) {
+    const r = child(launcher, args);
+    if (!r.ok) return (r.stderr || r.stdout).trim().split('\n')[0] || `gbrain ${args.join(' ')} failed`;
+  }
+  return null;
+}
+
+/** This computer's copy of the no, next to config.json, one file per brain: an open session's server can hold the brain when the user says it. */
+function tieDeclinedFile(): string {
+  let brain = HOST_BRAIN_ID;
+  try { brain = resolveBrainId(chosenBrainEnv().GBRAIN_BRAIN_ID ?? process.env.GBRAIN_BRAIN_ID?.trim()); } catch { // silent-read-ok: every child refuses a brain id that doesn't resolve
+  }
+  return join(configDir(), `setup-tie-declined${brain === HOST_BRAIN_ID ? '' : `.${brain}`}`);
+}
+export const tieDeclinedHere = (): boolean => existsSync(tieDeclinedFile());
+
+/** Keeps the no in the brain and on this computer, or takes it back in both. A no needs one of the two; the error when neither works. */
+export function saveTieAnswer(launcher: string, answer: 'declined' | 'clear'): string | null {
+  const r = child(launcher, ['access', 'serves', `tie-${answer}`, '--json']);
+  try {
+    if (answer === 'clear') rmSync(tieDeclinedFile(), { force: true });
+    else { writeFileSync(tieDeclinedFile(), 'gbrain setup: --no-stdio-member\n', { mode: 0o600 }); return null; }
+  } catch (e) { if (r.ok) return null; return (e as Error).message; } // silent-read-ok: the brain has the answer
+  return r.ok ? null : (r.stderr || r.stdout).trim().split('\n')[0] || 'gbrain access serves failed';
+}
+
+/** What setup asks when tying the entry would change what this agent reads, or whose agent it is. */
+export function soloOwnerAsk(harness: string, label: string, solo: SoloOwner, flags: { name: string; scope?: string; source?: string }): Notice {
+  const { pages, facts, keys, owner } = solo.ask!;
+  const brain = getCliOptions().brain;
+  const argv = ['gbrain', ...(brain ? ['--brain', brain] : []), 'setup', harness, ...(flags.scope ? ['--scope', flags.scope] : []), ...(flags.name !== 'gbrain' ? ['--name', flags.name] : []), ...(flags.source ? ['--source', flags.source] : [])];
+  const count = (n: number, what: string) => n ? [`${n} ${what}${n === 1 ? '' : 's'}`] : [];
+  const what = [...count(pages, 'page'), ...count(facts, 'fact')].join(' and ');
+  const only = [...(owner ? [`This brain's owner is ${owner}; say yes only if that's you.`] : []), ...(keys ? [`${count(keys, 'other connection')[0]} can use this brain; say yes only if nobody else uses this one.`] : [])].join(' ');
+  return { code: 'setup_private_unread', kind: 'ask',
+    why: `${what ? `This brain keeps ${what} from this ${label} connection` : `This ${label} connection can't read what is marked private`}. It could once it belongs to the brain's owner, ${solo.member}.${only ? ` ${only}` : ''} Setup changed nothing about that.`,
+    user_message: `${what ? `Your brain has ${what} that only you can read. ${label} can't read ${pages + facts === 1 ? 'it' : 'them'} today.` : `${label} can't read what you mark private, not even what it saves itself.`} Should it, from now on?${only ? ` ${only}` : ''} If you keep something private from your own agent, say no.`,
+    fix: { ask_user: true, argv: [...argv, '--as-owner'], consent: [], actor: 'user', requires_exclusive: false,
+      why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. ${argv.join(' ')} --no-stdio-member leaves it as it is, and setup doesn't ask again.` } };
 }
 
 export interface ProofLine { member: string; own: number; leaked: string[] }
@@ -157,8 +239,8 @@ export function servesRoster(flags: ServesFlags, harness: string): string[] | Op
 }
 
 /** The brain's serves view through a child, or the child's error when it cannot read the brain. */
-export function readServesStatus(launcher: string, opts?: { timeoutMs?: number }): { status: ServesStatus } | { error: string } {
-  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages'], {}, opts?.timeoutMs);
+export function readServesStatus(launcher: string, opts?: { timeoutMs?: number; ownerOnly?: boolean }): { status: ServesStatus } | { error: string } {
+  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages', ...(opts?.ownerOnly ? ['--owner-only'] : [])], {}, opts?.timeoutMs);
   const status = r.ok ? parsed<ServesStatus>(r.stdout) : null;
   return status && 'serves' in status ? { status } : { error: (r.stderr || r.stdout).trim() || 'gbrain access serves --json printed nothing' };
 }
@@ -253,17 +335,17 @@ export interface ServesPlan { roster: string[]; status: ServesStatus | null; own
  * The history question's preview runs on the brain's default source when this run adds the company source it labels
  * in (GST-4043), which does not exist yet and holds none of that history.
  */
-export function servesPreflight(flags: ServesFlags, launcher: string, harness: string, hasBrain: boolean, liveOurs: boolean, entry: EntryBinding = { member: null, previous: null }): ServesPlan | OperationError {
+export function servesPreflight(flags: ServesFlags & { asOwner?: boolean }, launcher: string, harness: string, hasBrain: boolean, liveOurs: boolean, entry: EntryBinding = { member: null, previous: null }): ServesPlan | OperationError {
   const roster = servesRoster(flags, harness);
   if (roster instanceof OperationError) return roster;
   const named = flags.stdioMember;
   if (named && flags.serves === 'several' && !roster.includes(named)) return opError('invalid_params', `--stdio-member ${named} is not one of the people in --members; nothing was written.`, 'Name a member listed in --members.');
   if (named && flags.serves !== 'several' && !hasBrain) return opError('invalid_params', `--stdio-member ${named} names a member, and this brain does not exist yet, so it has none; nothing was written.`, `Label the people it serves in the same run: gbrain setup ${harness} --serves several --members <ids> --stdio-member ${named}.`);
-  if ((flags.serves === 'several' || named) && liveOurs) {
-    return opError('setup_owner_conflict', `A live stdio serve started by this registration holds the PGLite brain, and ${flags.serves === 'several' ? 'labelling several people needs to write to it' : `checking that ${named} is an enabled member needs to read it`}; nothing was written.`,
+  if ((flags.serves === 'several' || named || flags.asOwner) && liveOurs) {
+    return opError('setup_owner_conflict', `A live stdio serve started by this registration holds the PGLite brain, and ${flags.serves === 'several' ? 'labelling several people needs to write to it' : named ? `checking that ${named} is an enabled member needs to read it` : 'naming its owner needs to write to it'}; nothing was written.`,
       `Quit the ${harness} session that started it, then run setup again.`, { reason: 'live_serve', docs: 'docs/guides/repair.md#setup-owner-conflict' });
   }
-  const read = hasBrain && !liveOurs ? readServesStatus(launcher) : null;
+  const read = hasBrain && !liveOurs ? readServesStatus(launcher, { ownerOnly: true }) : null;
   if (read && 'error' in read) return servesUnreadable(read.error, harness);
   const status = read?.status ?? null;
   if (flags.serves === 'several') {

@@ -1063,6 +1063,8 @@ test/policy-hooks-b2.test.ts
 test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
+test/private-mark-page-content.test.ts
+test/private-mark.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
