@@ -1904,6 +1904,7 @@ async function dispatchConnectedCommand(command: string, engine: BrainEngine, ar
  */
 async function handleCliOnly(command: string, args: string[]) {
   if (await routeCliOnlyBeforeTable(command, args)) return;
+  (await import('../core/moving-to-agent.ts')).noteMovingCommand(command, args);
   if (await dispatchPreConnectCommand(command, args)) return;
   if (await routeEngineFreeSubcommands(command, args)) return;
   if (await routeEngineFreeHelp(command, args)) return;
