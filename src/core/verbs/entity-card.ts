@@ -34,7 +34,7 @@ import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { loadRelationshipNotes, relationshipNoteKey } from '../link-relationship-notes.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
-import { isIdentityEntity, slugify } from '../entities/resolve.ts';
+import { followRetirement, isIdentityEntity, isRetiredPageFrontmatter, renamedEntityPath, slugify } from '../entities/resolve.ts';
 import { lookupReadFailed, nameVariantsEnabled, readPossibleDuplicates, resolveNameVariant, type PossibleDuplicate } from './entity-variants.ts';
 import { readTextMentions, type TextMentions } from './entity-text-mentions.ts';
 import type { NameMatchKind } from '../entities/name-variants.ts';
@@ -394,9 +394,22 @@ export async function selectEntityCandidates(
     consider(r.slug, isExact ? ARM_EXACT : ARM_SUFFIX);
   }
 
-  // Hydrate alias-resolved slugs that arm 2 didn't fetch.
-  const missing = [...rankBySlug.keys()].filter(s => !rowBySlug.has(s));
-  if (missing.length) {
+  if (!rowBySlug.has(trimmed)) {
+    try {
+      const renamed = await renamedEntityPath(engine, sourceId, trimmed);
+      if (renamed) {
+        exactSlugs.push(renamed);
+        consider(renamed, ARM_EXACT);
+      }
+    } catch (err) {
+      lookupReadFailed(err, opts.degraded);
+    }
+  }
+
+  // Hydrate alias and retirement targets under the same policy as the original candidates.
+  const hydrate = async (slugs: Iterable<string>) => {
+    const missing = [...slugs].filter(s => !rowBySlug.has(s));
+    if (!missing.length) return;
     try {
       const extra = await engine.executeRaw<CardPageRow>(
         `SELECT ${CARD_ROW_COLUMNS}
@@ -410,7 +423,8 @@ export async function selectEntityCandidates(
       // A stale alias row hydrates to no page (zero rows, no error, dropped above); a read that throws is a failure.
       lookupReadFailed(err, opts.degraded);
     }
-  }
+  };
+  await hydrate(rankBySlug.keys());
 
   // Rank candidates: arm rank asc. Inside the precision arm an explicit slug
   // stays stronger than title inference; otherwise exact-title collisions
@@ -456,12 +470,23 @@ export async function selectEntityCandidates(
     return { kind: 'miss', suggestions: suggestions.slice(0, SUGGESTION_CAP), ...ambiguous };
   }
 
+  let winner = candidates[0].row;
+  if (isRetiredPageFrontmatter(winner.frontmatter)) {
+    const privacy = scope.strictWorldOnly ? 'floor' : scope.excludePrivate ? 'caller' : 'none';
+    const live = await followRetirement(engine, sourceId, winner.slug, privacy)
+      .catch(err => { lookupReadFailed(err, opts.degraded); return null; });
+    if (live) {
+      await hydrate([live.slug]);
+      const target = rowBySlug.get(live.slug);
+      if (target && !(opts.omitQuarantined && isQuarantined(target.frontmatter))) winner = target;
+    }
+  }
   // Large pages: the hit carries a bounded, withdrawal-overlaid body prefix (its summary and lead read only that).
-  const [row] = await overlaidBoundedRows(engine, [candidates[0].row]);
+  const [row] = await overlaidBoundedRows(engine, [winner]);
   return {
     kind: 'hit',
     row,
-    runnersUp: candidates.slice(1, 1 + SUGGESTION_CAP).map(c => ({
+    runnersUp: candidates.filter(c => c.slug !== winner.slug).slice(0, SUGGESTION_CAP).map(c => ({
       slug: c.slug,
       title: c.row.title ?? c.slug,
       // A page that resolved through the precision arms exists by definition.

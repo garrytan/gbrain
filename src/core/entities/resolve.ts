@@ -207,7 +207,8 @@ function matchToken(raw: string): string {
  *
  * Resolution order:
  *   1. If `raw` is already a page slug shape (contains a "/" or matches an
- *      exact pages.slug row in this source), return it untouched. A mention
+ *      exact pages.slug row in this source), prefer the page at that slug.
+ *      A renamed path follows its source's slug alias. A mention
  *      that is exactly one live page's own name (slug basename) resolves to
  *      it next, before any other page's alias, and so does (#6925) a
  *      slug-shaped organization reference's one live page under another
@@ -298,8 +299,8 @@ async function accentedSlugFallback(engine: BrainEngine, source_id: string, trim
   const slugForm = storedSlugForm(trimmed);
   if (!trimmed.includes('/') || !/[^\x00-\x7f]/.test(slugForm) || !looksLikeSlug(slugForm)) return null;
   const folded = fallbackSlugify(trimmed);
-  if (folded && folded !== slugForm && (await tryExactSlug(engine, source_id, folded, ctx))?.retired === false) return folded;
-  return slugForm;
+  const exact = folded && folded !== slugForm ? await tryExactSlug(engine, source_id, folded, ctx) : null;
+  return exact?.retired === false ? exact.slug : slugForm;
 }
 
 /**
@@ -824,7 +825,7 @@ export async function resolveStrictEntityReference(
     linkable ??= new Set((await (await import('../mentions/policy.ts')).loadLinkableTypes(engine, source_id).catch(() => ({ types: [] as string[] }))).types);
     return r.type != null && linkable.has(r.type);
   };
-  const pick = async (found: Array<{ slug: string; type: string | null }>, arm: StrictResolutionArm): Promise<StrictResolution | null> => {
+  const pick = async (found: Array<{ slug: string }>, arm: StrictResolutionArm): Promise<StrictResolution | null> => {
     if (found.length === 0) return null;
     // #6898: a retired page answers through its superseded_by target, which must be readable too.
     const rows = await canonicalPages(engine, source_id, found.map(r => r.slug), ctx.retirementPrivacy, ctx);
@@ -836,8 +837,10 @@ export async function resolveStrictEntityReference(
     return await isEntity(rows[0]) ? { slug: rows[0].slug, arm } : { slug: null, miss: 'not_entity' };
   };
 
-  if (looksLikeSlug(exactSlugForm(trimmed))) {
-    const exact = await pick(await live([exactSlugForm(trimmed)]), 'exact_page');
+  const slugForm = exactSlugForm(trimmed);
+  if (looksLikeSlug(slugForm)) {
+    const page = await tryExactSlug(engine, source_id, slugForm, ctx);
+    const exact = page && await pick([page], 'exact_page');
     if (exact) return exact;
   }
   const token = matchToken(trimmed);
@@ -1219,6 +1222,14 @@ export function looksLikeSlug(s: string): boolean {
   return /^[\p{L}\p{N}/_-]+$/u.test(s);
 }
 
+/** After an exact miss, only a path can name a renamed page. A hidden or deleted occupant still owns its slug. */
+export async function renamedEntityPath(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+  if (!slug.includes('/') || !looksLikeSlug(slug)) return null;
+  const target = await engine.resolveSlugWithAlias(slug, sourceId);
+  if (target === slug || await engine.readPageOrigin({ sourceId, slug })) return null;
+  return target;
+}
+
 async function tryExactSlug(
   engine: BrainEngine,
   source_id: string,
@@ -1227,18 +1238,19 @@ async function tryExactSlug(
 ): Promise<{ slug: string; retired: boolean } | null> {
   // A database error propagates: degrading to the fallback slug would
   // silently attribute the caller's facts to a different entity.
-  const exact = (retired: boolean) => {
-    const params: unknown[] = [source_id, candidate];
+  const exact = async (slug: string) => {
+    const params: unknown[] = [source_id, slug];
     const policy = resolvePagePolicySql('pages', ctx, params);
-    return engine.executeRaw<{ slug: string }>(
-      `SELECT slug FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${retired ? '' : 'NOT'} ${retiredPageSql('pages')}${policy} LIMIT 1`,
+    const [row] = await engine.executeRaw<{ slug: string; retired: boolean }>(
+      `SELECT slug, ${retiredPageSql('pages')} AS retired FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${policy} LIMIT 1`,
       params,
     );
+    return row ?? null;
   };
-  const [live] = await exact(false);
-  if (live) return { slug: live.slug, retired: false };
-  const [retired] = await exact(true);
-  return retired ? { slug: retired.slug, retired: true } : null;
+  const held = await exact(candidate);
+  if (held) return held;
+  const renamed = await renamedEntityPath(engine, source_id, candidate);
+  return renamed ? exact(renamed) : null;
 }
 
 async function tryFuzzyMatch(
