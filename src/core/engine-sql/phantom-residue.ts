@@ -1,22 +1,21 @@
 /**
- * Single-source-of-truth SQL leaf for phantom-redirect residue protection (#13009, #12737).
+ * SQL that protects pages an older gbrain merged at night (#13009, #12737).
  *
- * Phantom redirect only migrates fenced facts, fact withdrawals, links, and the
- * slug alias. Any other row keyed to the phantom page (attachments bound by
- * page_id or slug-only including legacy NULL source_id rows, raw_data,
- * entity_identities, takes, tags, timeline_entries, link_transitions, aliases,
- * open_loops, holds, etc.) is unmoved data that soft-deleting and purging the
- * phantom would destroy or orphan.
+ * That merge soft-deleted a root page after moving only its fenced facts, fact
+ * withdrawals, links and slug alias. This version merges nothing (#13156), but
+ * such pages still wait in existing brains, and any other row keyed to them
+ * (attachments bound by page_id or slug-only including legacy NULL source_id
+ * rows, raw_data, entity_identities, takes, tags, timeline_entries,
+ * link_transitions, aliases, open_loops, holds, etc.) would go with the page.
+ * The automatic purge keeps those pages, and moved facts are repointed first.
  *
- * Both queries below are static SQL literals (zero dynamic interpolation) and
- * are pinned by test/phantom-redirect-residue-protection.test.ts against live
+ * test/phantom-redirect-residue-protection.test.ts pins the queries against live
  * pg_constraint + information_schema metadata so any future page-referencing
  * table must be classified in PHANTOM_PAGE_REF_TABLES.
  */
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
@@ -83,10 +82,9 @@ export type PhantomPageRefDisposition = 'residue' | 'migrated' | 'derived';
 /**
  * Exhaustive classification of every table referencing pages(id) or page_slug.
  *
- *  - 'residue':  holds unmoved data; presence blocks automatic phantom deletion
- *                and holds already-soft-deleted phantom tombstones out of
- *                automatic retention purges.
- *  - 'migrated': moved to the canonical page by phantom redirect.
+ *  - 'residue':  holds unmoved data; presence holds already-soft-deleted
+ *                phantom tombstones out of automatic retention purges.
+ *  - 'migrated': moved to the canonical page by the older merge.
  *  - 'derived':  recomputable projections, caches, or audit/cursor state that
  *                safe deletion of a genuinely empty stub may drop.
  */
@@ -152,61 +150,6 @@ export const PHANTOM_PAGE_REF_TABLES: Readonly<Record<string, PhantomPageRefDisp
   persistence_requests: 'derived',
   access_read_log: 'derived',
 };
-
-/**
- * Checks whether a single page ($1::int page_id, $2::text source_id, $3::text slug,
- * $4::int[] mapped fence row numbers, $5::text migrated canonical slug) owns any
- * unmoved residue row across all 29 direct residue tables (including access_rules,
- * access_pending_coverage, needs_rederive, and derivation_inputs), page/fact
- * owner-only lineage via PL/pgSQL gbrain_owner_only_lineage/marks_denied,
- * page access-control columns/origins, links.origin_page_id, or unmoved/dimensioned facts.
- *
- * Parity with deletePurgedPageFiles: matches files bound by page_id OR slug-only
- * rows where page_id IS NULL AND page_slug = $3 AND (source_id = $2 OR source_id IS NULL).
- */
-export const PHANTOM_UNMOVED_ROWS_SQL = `
-SELECT 1 AS has_residue
-WHERE (
-  EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1::int OR event_page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = $1::int OR (f.page_id IS NULL AND f.page_slug = $3::text AND (f.source_id = $2::text OR f.source_id IS NULL)))
-  OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.source_id = $2::text AND ei.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = $1::int OR lt.to_page_id = $1::int OR lt.origin_page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM link_edge_proposals lep WHERE lep.from_page_id = $1::int OR lep.a_to_page_id = $1::int OR lep.b_to_page_id = $1::int OR lep.ending_to_page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id = $2::text AND pa.slug = $3::text)
-  OR EXISTS (SELECT 1 FROM open_loops ol WHERE (ol.source_id = $2::text AND ol.page_slug = $3::text) OR (COALESCE(ol.counterparty_source_id, ol.source_id) = $2::text AND ol.counterparty_slug = $3::text))
-  OR EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM guest_promotions gp WHERE gp.guest_page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM page_label_guards plg WHERE plg.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM secret_store_occurrence sso WHERE sso.commit_sha IS NULL AND (sso.page_id = $1::int OR (sso.page_id IS NULL AND sso.source_id = $2::text AND sso.slug = $3::text)))
-  OR EXISTS (SELECT 1 FROM synthesis_evidence se WHERE se.synthesis_page_id = $1::int OR se.take_page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM core_edit_notices cen WHERE cen.page_id = $1::int OR (cen.source_id = $2::text AND cen.slug = $3::text))
-  OR EXISTS (SELECT 1 FROM write_gate_holds wgh WHERE wgh.source_id = $2::text AND (wgh.page_id = $1::int OR (wgh.page_id IS NULL AND (wgh.slug = $3::text OR ($1::int)::bigint = ANY(COALESCE(wgh.page_candidates, '{}'::bigint[]))))))
-  OR EXISTS (SELECT 1 FROM drift_decisions dd WHERE dd.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM page_body_manifest pbm WHERE pbm.page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM page_body_stagings pbs WHERE pbs.state IN ('open', 'sealed', 'prepared') AND (pbs.page_id = $1::int OR (pbs.source_id = $2::text AND pbs.slug = $3::text)))
-  OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = $2::text AND tp.page_slug = $3::text)
-  OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = $2::text AND pq.slug = $3::text)
-  OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = $1::int OR (qe.page_id IS NULL AND qe.source_id = $2::text AND qe.page_slug = $3::text))
-  OR EXISTS (SELECT 1 FROM memory_proposals mp WHERE mp.source_id = $2::text AND (mp.slug = $3::text OR mp.to_slug = $3::text))
-  OR EXISTS (SELECT 1 FROM trust_proposals tp2 WHERE tp2.source_id = $2::text AND ((tp2.target_table = 'pages' AND tp2.target_id = $1::int) OR (tp2.related_table = 'pages' AND tp2.related_id = $1::int)))
-  OR EXISTS (SELECT 1 FROM pages p WHERE p.id = $1::int AND (p.folder_rule_ids IS NOT NULL OR p.page_readers IS NOT NULL OR (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by') OR gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)))
-  OR EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = $2::text AND starts_with($3::text, ar.prefix) AND (right(ar.prefix, 1) = '/' OR $3::text = ar.prefix))
-  OR EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = $2::text AND starts_with($3::text, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR $3::text = apc.prefix))
-  OR gbrain_access_state_unreadable()
-  OR CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE (gbrain_owner_only_lineage('pages', $1::int) OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND (f.source_markdown_slug = $3::text OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text) OR (f.entity_slug = $3::text AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text)))) AND gbrain_owner_only_lineage('facts', f.id))) END
-  OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = ($1::int)::text) OR (di.input_table = 'pages' AND di.input_id = ($1::int)::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = $2::text AND df.dimension IS NULL AND df.source_markdown_slug = $3::text AND (df.expired_at IS NOT NULL OR df.row_num = ANY($4::int[]))))))
-  OR EXISTS (SELECT 1 FROM facts f JOIN derivation_inputs di ON (di.derived_table = 'facts' AND di.derived_id = f.id::text AND NOT (di.input_table = 'pages' AND di.input_id = ($1::int)::text)) OR (di.input_table = 'facts' AND di.input_id = f.id::text) WHERE f.source_id = $2::text AND (f.source_markdown_slug = $3::text OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text) OR (f.entity_slug = $3::text AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text)))))
-  OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE (nr.derived_table = 'pages' AND nr.derived_id = ($1::int)::text) OR (nr.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = (CASE WHEN nr.derived_id ~ '^[0-9]{1,18}$' THEN nr.derived_id::bigint END) AND f.source_id = $2::text AND (f.source_markdown_slug = $3::text OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text) OR (f.entity_slug = $3::text AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text)))))))
-  OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = $1::int)
-  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug = $3::text AND (f.dimension IS NOT NULL OR (f.expired_at IS NULL AND (f.row_num IS NULL OR NOT (f.row_num = ANY($4::int[]))))))
-  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text)
-  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND f.entity_slug = $3::text AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> $3::text) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text))
-  OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','derivation_inputs','needs_rederive','access_rules','access_pending_coverage','links','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
-)
-`;
 
 /**
  * Finds already-soft-deleted phantom-redirect tombstones still inside or past
@@ -437,29 +380,6 @@ export async function lockedPhantomTombstoneHasResidue(exec: Raw, pageId: number
   return isPhantomResidueTombstone(exec, pageId);
 }
 
-/**
- * Lock a live phantom page row FOR UPDATE as its own SQL statement BEFORE
- * calling phantomHasUnmovedRows inside the same transaction.
- *
- * In PostgreSQL READ COMMITTED, locking FOR UPDATE in a separate statement
- * waits for concurrent FOR SHARE (file_upload) and FOR KEY SHARE (FK inserts
- * into raw_data, entity_identities, takes, tags, etc.) transactions to settle
- * so the subsequent phantomHasUnmovedRows query reads a fresh MVCC snapshot
- * containing their committed rows.
- */
-/** Move fact_withdrawals from phantomSlug to canonicalSlug inside the caller's transaction. */
-export async function movePhantomWithdrawals(exec: Raw, sourceId: string, phantomSlug: string, canonicalSlug: string): Promise<void> {
-  await exec.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, phantomSlug, canonicalSlug]);
-}
-
-export async function lockPhantomPageRow(exec: Raw, pageId: number, sourceId: string): Promise<boolean> {
-  const rows = await exec.executeRaw<{ id: number }>(
-    'SELECT id FROM pages WHERE id = $1::int AND source_id = $2::text AND deleted_at IS NULL FOR UPDATE',
-    [pageId, sourceId],
-  );
-  return rows.length > 0;
-}
-
 const RECORD_PHANTOM_REDIRECT_TOMBSTONE_SQL = `
 INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
 SELECT 'phantom-redirect-tombstone', p.id::text,
@@ -528,7 +448,7 @@ WHERE derived_table = 'facts'
 `;
 
 /** Record a durable phantom-redirect tombstone marker keyed to the page's exact deleted_at. */
-export async function recordPhantomRedirectTombstone(
+async function recordPhantomRedirectTombstone(
   exec: Raw,
   pageId: number,
   sourceId: string,
@@ -1101,10 +1021,10 @@ ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`);
 
 /**
  * Repoint self-derivation edges for moved phantom facts from ('pages', phantomId)
- * to ('pages', canonicalId) inside the redirect commit transaction so purging the
+ * to ('pages', canonicalId) inside the purge transaction so purging the
  * phantom tombstone past retention does not scrub the moved facts from canonical.
  */
-export async function repointMovedFactDerivationInputs(
+async function repointMovedFactDerivationInputs(
   exec: Raw,
   phantomId: number,
   canonicalId: number,
@@ -1206,21 +1126,6 @@ export async function readPhantomUnrepointableDerivedTargets(
     out.set(pid, list);
   }
   return out;
-}
-
-/** True iff the page owns any unmoved row across all residue tables. */
-export async function phantomHasUnmovedRows(
-  exec: Raw,
-  pageId: number,
-  sourceId: string,
-  slug: string,
-  fenceRowNums: readonly number[] = [],
-): Promise<boolean> {
-  const rows = await exec.executeRaw<{ has_residue: number }>(
-    PHANTOM_UNMOVED_ROWS_SQL,
-    [pageId, sourceId, slug, [...fenceRowNums]],
-  );
-  return rows.length > 0;
 }
 
 export interface PhantomResidueTombstone {

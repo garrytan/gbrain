@@ -28,7 +28,7 @@
  * `--adopt-permissions` or `--adopt-columns` resolves it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { assertAllowedScopes, hasAnyWorkScope, hasScope, operationScopesAllowed, storedScopesForCli, workIsolatedScopes } from '../scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, hasScope, isWorkOperation, operationScopesAllowed, storedScopesForCli, workIsolatedScopes } from '../scope.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { executeRawJsonb, sqlQueryForEngine, type SqlQuery } from '../sql-query.ts';
 import { sharedReadSources } from './read-shared.ts';
@@ -290,7 +290,7 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
   const { all, grantable } = await grantableOperations(scopes);
   const retained = base.allowedOperations ? new Set(base.allowedOperations) : undefined;
   if (args.operations !== undefined) {
-    const unknown = args.operations.filter(op => !all.has(op) && !retained?.has(op));
+    const unknown = args.operations.filter(op => !all.has(op) && !retained?.has(op) && !(work && isWorkOperation(op)));
     if (unknown.length) throw new GrantError('invalid_grant', `Unknown remote operation: ${unknown.join(', ')}`);
     next.allowedOperations = args.operations;
   }
@@ -321,7 +321,7 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
   }
   const opsEdited = args.operations !== undefined || Boolean(refresh?.added.length);
   validatePrincipalGrant({
-    ...current, ...next,
+    ...current, ...next, scopes,
     sources: args.sources !== undefined ? next.sources : { kind: 'default' },
     allowedOperations: opsEdited ? next.allowedOperations : null,
   }, {

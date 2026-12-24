@@ -1376,7 +1376,7 @@ Current builds open an isolated single-connection pool for `--from-url-env` (clo
 
 On GBrain versions before the first fixed release (since `v0.35.8.0`), the phantom-redirect pass in `extract_facts` / `dream` checked only body text, `timeline_entries.page_id`, and custom frontmatter keys beyond `title`/`type`/`tags`. Root stub pages (`<slug>.md` without a folder prefix) that matched a prefixed canonical page (`people/<slug>-...`) and carried unmoved data — file attachments (`files`, bound or slug-only), `raw_data`, `entity_identities`, `takes`, non-empty `tags`, `timeline_entries.event_page_id`, `link_transitions`, `page_aliases`, `open_loops`, or related records — could be soft-deleted and then cascade-deleted when retention expired.
 
-Current builds block phantom redirect whenever any unmoved record exists (re-checked under `FOR UPDATE` at both unmanaged and managed destructive boundaries) and hold already-soft-deleted phantom tombstones carrying unmoved data out of automatic retention purges (`phantom_redirect_residue_unreviewed`). **Never set `GBRAIN_PHANTOM_REDIRECT_LIMIT=0` as a workaround** — non-positive values silently fall back to the default limit of `50`.
+Current builds no longer merge or delete such pages; the nightly run [lists them](duplicate-people.md#the-nightly-list) instead. They also hold already-soft-deleted phantom tombstones carrying unmoved data out of automatic retention purges (`phantom_redirect_residue_unreviewed`). **On an older version, don't set `GBRAIN_PHANTOM_REDIRECT_LIMIT=0` as a workaround** — non-positive values silently fall back to the default limit of `50`. Upgrade instead.
 
 **1. Check for recoverable pre-purge tombstones (still inside retention or held by automatic purge):**
 
@@ -1411,7 +1411,7 @@ gbrain get <slug> --source-id <source_id> --include-deleted
 gbrain restore <slug> --source-id <source_id> --force
 ```
 
-On an unmanaged brain whose markdown file was already unlinked from disk, add `--detach` to `gbrain restore` (or restore the file from Git first). Once restored on a fixed release, `extract_facts` will not re-delete the page while its unmoved records remain attached. If you intentionally want to discard a held tombstone after review, use `gbrain pages purge-deleted --older-than <N>h --dry-run` and confirm with `--yes`. Purging a page doesn't remove facts that a redirect had already moved to another page; `gbrain forget` does.
+On an unmanaged brain whose markdown file was already unlinked from disk, add `--detach` to `gbrain restore` (or restore the file from Git first). Once restored on a fixed release, `extract_facts` does not delete the page again. If you intentionally want to discard a held tombstone after review, use `gbrain pages purge-deleted --older-than <N>h --dry-run` and confirm with `--yes`. Purging a page doesn't remove facts that a redirect had already moved to another page; `gbrain forget` does.
 
 **2. Distinguish already-purged records (backup restoration required):**
 

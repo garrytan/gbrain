@@ -35,7 +35,7 @@ import type { MadeFrom } from '../../cycle/dream-visibility.ts';
 import { putPageRejection, rethrowWithCurrentRevision } from './put-page-result.ts';
 import { BRAIN_TOOL_ALLOWLIST } from './brain-tool-allowlist.ts';
 import { stagePutPage } from './staged-put-page.ts';
-import { withCallerAccess } from '../../search/private-visibility.ts';
+import { withCallerAccess, withPrivateReadableSources } from '../../search/private-visibility.ts';
 import { remoteCallerAccess } from '../../access/caller.ts';
 import { credentialScopeFor, requesterScopeGate, requiresRequesterScope, withServesReread } from '../../access/requester-scope.ts';
 import { attestedCallerAccess, attestRightOf, storedActorIdentity } from '../../access/actor.ts';
@@ -194,15 +194,17 @@ export interface BuildBrainToolsOpts {
   stageWrites?: boolean;
   /** Every page this job writes carries the private mark (SubagentHandlerData.private_output). */
   privateOutput?: boolean;
+  /** This job's tools read the private pages of its source (SubagentHandlerData.reads_private). */
+  readsPrivate?: boolean;
   /** What this job writes from, checked again at each write (SubagentHandlerData.made_from). */
   madeFrom?: MadeFrom;
 }
 
 /** The private-mark options of a trusted dream job; a delegated (remote-owned) job gets none. */
-export function privateMarkRule(data: SubagentHandlerData, delegated: unknown): Pick<BuildBrainToolsOpts, 'privateOutput' | 'madeFrom'> {
+export function privateMarkRule(data: SubagentHandlerData, delegated: unknown): Pick<BuildBrainToolsOpts, 'privateOutput' | 'readsPrivate' | 'madeFrom'> {
   if (delegated) return {};
   const transcript = data.dream_output?.raw_source ?? data.corpus_source?.raw_source;
-  return { privateOutput: data.private_output === true, madeFrom: data.made_from ?? (transcript ? { transcript } : undefined) };
+  return { privateOutput: data.private_output === true, readsPrivate: data.private_output === true && data.reads_private === true, madeFrom: data.made_from ?? (transcript ? { transcript } : undefined) };
 }
 
 interface OpContextDeps {
@@ -216,6 +218,7 @@ interface OpContextDeps {
   sourceId?: string;
   deferEmbeds?: boolean;
   delegatedAuth?: BuildBrainToolsOpts['delegatedAuth'];
+  readsPrivate?: boolean;
 }
 
 function buildOpContext(deps: OpContextDeps): OperationContext {
@@ -240,6 +243,7 @@ function buildOpContext(deps: OpContextDeps): OperationContext {
     jobId: deps.jobId,
     subagentId: deps.subagentId,
     viaSubagent: true,           // FAIL-CLOSED: put_page etc. enforce namespace
+    ...(deps.readsPrivate && !deps.delegatedAuth ? { privateJob: true as const } : {}),
     brainId: deps.brainId,
     allowedSlugPrefixes: deps.allowedSlugPrefixes
       ? [...deps.allowedSlugPrefixes]
@@ -336,6 +340,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
         sourceId: opts.sourceId,
         deferEmbeds: opts.deferEmbeds,
         delegatedAuth: opts.delegatedAuth,
+        readsPrivate: opts.readsPrivate,
       });
       const raw = (input && typeof input === 'object') ? input as Record<string, unknown> : {};
       // Same order the MCP dispatchers keep: normalize the optional-param
@@ -382,7 +387,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
         })()
         : opCtx.auth
         ? await withCallerAccess({ ...await scopedJobAccess(ctx.engine, op, opCtx.auth, actingFor), ...readSourcesOf(opCtx) }, run)
-        : await run();
+        : opCtx.privateJob ? await withPrivateReadableSources([opCtx.sourceId ?? 'default'], run) : await run();
       const rejection = op.name === 'put_page' ? putPageRejection(output) : null;
       if (rejection) throw new Error(rejection);
       if (op.name === 'get_page' && opts.readBudgetBytes) return budgetedPageRead(ctx.engine, ctx.jobId, opts.readBudgetBytes, params.slug, output);

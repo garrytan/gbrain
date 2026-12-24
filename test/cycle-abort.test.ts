@@ -197,7 +197,7 @@ describe('#1972 — complete cooperative-abort coverage', () => {
     expect(read('../src/commands/extract.ts')).toContain('if (isAborted(signal)) return;');
     expect(read('../src/core/cycle/extract-facts.ts')).toContain('if (isAborted(opts.signal)) break;');
     expect(read('../src/core/cycle/phases/consolidate.ts')).toContain('if (isAborted(opts.signal)) break;');
-    expect(read('../src/core/cycle/phantom-redirect.ts')).toContain('if (isAborted(signal)) break;');
+    expect(read('../src/core/cycle/duplicate-pages.ts')).toContain('if (isAborted(signal)) break;');
     expect(read('../src/commands/lint.ts')).toContain('if (isAborted(opts.signal)) break;');
   });
 });

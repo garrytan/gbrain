@@ -52,7 +52,7 @@ export const ISOLATE_SITES = {
   'effects.derived_retry_budget': 'A-11',
   'propose_takes.pages': 'A-25',
   'sync.import_files': 'A-18',
-  'extract_facts.phantom_redirect': 'A-24',
+  'extract_facts.duplicate_pages': 'A-24',
   'memory_proposals.upkeep_authority': 'A-68',
 } as const satisfies Record<string, string>;
 

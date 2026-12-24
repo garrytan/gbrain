@@ -95,6 +95,14 @@ test('a legacy relative file URI never resolves against the process directory', 
   } finally { process.chdir(previous); }
 });
 
+test('a symlink outside the source is not read as the source file it points at', () => {
+  const inside = path.join(brainDir, 'notes', 'alias-target.md');
+  fs.writeFileSync(inside, 'A note.\n');
+  const link = path.join(tmpRoot, 'alias.md');
+  fs.symlinkSync(inside, link);
+  expect(recordedPathFromFileUri(`file://${link}`, brainDir)).toBeNull();
+});
+
 test('remote callers cannot name a local capture file or a capture path', async () => {
   const ctx = { engine, remote: true, sourceId: 'default', config: { engine: 'pglite' }, dryRun: false,
     auth: { clientId: 'example-writer', scopes: ['write'], sourceId: 'default' },

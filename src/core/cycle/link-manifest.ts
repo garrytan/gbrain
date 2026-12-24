@@ -76,6 +76,7 @@ function isDreamOutputSlug(slug: string, outputRoot: string): boolean {
   return slug.startsWith('dream-cycle-summaries/')
     || slug.startsWith(`${outputRoot}/personal/reflections/`)
     || slug.startsWith(`${outputRoot}/personal/patterns/`)
+    || slug.startsWith(`${outputRoot}/personal/patterns-private/`)
     || slug.startsWith(`${outputRoot}/originals/`);
 }
 

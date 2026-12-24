@@ -322,6 +322,41 @@ rl.on('line', (raw) => {
       return;
     }
 
+    if (promptText === 'EXIT_MID_TURN') {
+      process.exit(0);
+    }
+
+    if (promptText.startsWith('STOP_REASON:')) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'last words' } } } });
+      send({ jsonrpc: '2.0', id, result: { stopReason: promptText.slice('STOP_REASON:'.length) } });
+      process.exit(0);
+    }
+
+    if (promptText === 'LATE_ANSWER') {
+      activePromptId = null; // finishes in spite of session/cancel
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late but whole' } } } });
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      }, 600);
+      return;
+    }
+
+    if (promptText === 'STEADY_TURN') {
+      let step = 0;
+      const tick = () => {
+        if (activePromptId !== id) return;
+        if (++step > 12) {
+          activePromptId = null;
+          send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+          return;
+        }
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'step' + step + ' ' } } } });
+        activePromptTimer = setTimeout(tick, 150);
+      };
+      tick();
+      return;
+    }
+
     if (promptText === 'STREAM_FOREVER') {
       let tick = 0;
       const iv = setInterval(() => {
@@ -537,6 +572,86 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
       await slowPromise;
     } finally {
       await v2.stopGraceful();
+    }
+  });
+
+  test('an ACP turn that keeps reporting runs past the turn limit; a silent one is still cancelled (#13496)', async () => {
+    const dir = makeTmpDir();
+    const events: AcpEmittedEvent[] = [];
+    const session = await startAcpStdioSession({
+      sessionId: 'sess_steady_turn',
+      harnessId: 'codex',
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir },
+      overrideBin: process.execPath,
+      overrideArgs: [writeFakeAcpScript(dir)],
+      onEvent: (e) => events.push(e),
+    });
+    try {
+      const startedAt = Date.now();
+      const done = await session.sendPromptTurn('STEADY_TURN', { timeoutMs: 900 });
+      expect(done.stopReason).toBe('end_turn');
+      expect(Date.now() - startedAt).toBeGreaterThan(900);
+      expect(events.filter((e) => e.kind === 'error')).toEqual([]);
+      expect(String(events.find((e) => e.kind === 'message.complete')?.payload.text)).toContain('step12');
+
+      await expect(session.sendPromptTurn('SLOW_TURN:30000', { timeoutMs: 900 })).rejects.toThrow('ACP RPC timeout after 900ms');
+      expect(events.some((e) => e.kind === 'error' && e.payload.error_code === 'prompt_timeout')).toBe(true);
+      await waitFor(() => !session.isRunningTurn);
+
+      await expect(session.sendPromptTurn('LATE_ANSWER', { timeoutMs: 300 })).rejects.toThrow('ACP RPC timeout after 300ms');
+      await waitFor(() => !session.isRunningTurn);
+      expect(events.filter((e) => e.kind === 'message.complete').pop()?.payload).toMatchObject({ text: 'late but whole', stop_reason: 'end_turn' });
+
+      await expect(session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('ACP process exited (0)');
+      const lastState = () => events.filter((e) => e.kind === 'session.state').pop()?.payload;
+      await waitFor(() => lastState()?.status === 'failed');
+      expect(lastState()).toEqual({ status: 'failed', error_code: 'turn_unfinished', exit_code: 1, agent_exit_code: 0, signal: null });
+    } finally {
+      await session.stopGraceful();
+    }
+  });
+
+  test('an ACP session whose last turn was cancelled ends failed with a non-zero exit code, never completed (#13496)', async () => {
+    const dir = makeTmpDir();
+    const bin = writeFakeAcpScript(dir);
+    for (const cancel of ['stop', 'interrupt', 'silence'] as const) {
+      const events: AcpEmittedEvent[] = [];
+      const session = await startAcpStdioSession({
+        sessionId: 'sess_cancel_' + cancel,
+        harnessId: 'codex',
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: dir },
+        overrideBin: process.execPath,
+        overrideArgs: [bin],
+        onEvent: (e) => events.push(e),
+      });
+      session.sendPromptTurn('SLOW_TURN:30000', cancel === 'silence' ? { timeoutMs: 300 } : {}).catch(() => {});
+      await waitFor(() => events.some((e) => e.kind === 'session.state' && e.payload.status === 'running'));
+      if (cancel === 'interrupt') expect(await session.interruptTurn()).toBe(true);
+      if (cancel === 'silence') await waitFor(() => !session.isRunningTurn);
+      await session.stopGraceful();
+      const last = events.filter((e) => e.kind === 'session.state').pop()?.payload;
+      expect(last).toMatchObject({ status: 'failed', error_code: 'turn_unfinished' });
+      expect(last?.exit_code).toBe(1);
+    }
+    for (const [reason, status] of [['end_turn', 'completed'], ['max_tokens', 'failed'], ['max_turn_requests', 'failed']]) {
+      const events: AcpEmittedEvent[] = [];
+      const session = await startAcpStdioSession({
+        sessionId: 'sess_reason_' + reason,
+        harnessId: 'codex',
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: dir },
+        overrideBin: process.execPath,
+        overrideArgs: [bin],
+        onEvent: (e) => events.push(e),
+      });
+      session.sendPromptTurn('STOP_REASON:' + reason).catch(() => {});
+      const last = () => events.filter((e) => e.kind === 'session.state').pop()?.payload;
+      await waitFor(() => last()?.status === 'completed' || last()?.status === 'failed');
+      expect(last()?.status).toBe(status);
+      expect(last()?.exit_code).toBe(status === 'completed' ? 0 : 1);
+      expect(JSON.stringify(events)).toContain('last words');
     }
   });
 

@@ -434,7 +434,6 @@ test/engine-parity/stored-slug-spellings.test.ts
 test/engine-parity/sync-admission-direct.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-hold-checkpoints-direct.test.ts
-test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/sync-routing-file-claims-direct.test.ts
 test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
@@ -971,8 +970,6 @@ test/pathological/d22-legacy-hash-body-history.test.ts
 test/pathological/d23-extract-atoms-db-only.test.ts
 test/pathological/d3-forget-overwrite.test.ts
 test/pathological/d4-proposal-overwrite.test.ts
-test/pathological/d5-phantom-canonical-overwrite.test.ts
-test/pathological/d6-phantom-file-unlink.test.ts
 test/pathological/d7-synthesize-reverse-write.test.ts
 test/pathological/d8-patterns-reverse-write.test.ts
 test/pathological/d9-dream-summary-overwrite.test.ts
@@ -1130,6 +1127,7 @@ test/refresh-own-commits-replan-8828.test.ts
 test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
+test/relationship-closure-readers.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
 test/remember-companion-worktree-drift.test.ts
@@ -1322,6 +1320,7 @@ test/sync-level-reuse-across-gbra133.test.ts
 test/sync-metafile-foreign-slug-7341.test.ts
 test/sync-mirror-catchup-gst2515.test.ts
 test/sync-mirror-parked-gst2843.test.ts
+test/sync-no-embed-14120.serial.test.ts
 test/sync-off-unattended-gst3337.test.ts
 test/sync-origin-live-wins-6517.test.ts
 test/sync-page-identity-hold-gbra130.test.ts
@@ -1414,6 +1413,10 @@ test/withdrawal-files.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts
+test/work-graph-access.test.ts
+test/work-graph-findings.test.ts
+test/work-graph-mcp.test.ts
+test/work-graph-rules.test.ts
 test/work-scope-isolation.test.ts
 test/worktree-refresh-recovery-row-gbra130.test.ts
 test/worktree-refresh-unexpected-throw.test.ts

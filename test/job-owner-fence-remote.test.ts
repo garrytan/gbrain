@@ -151,6 +151,21 @@ describe('who keeps the whole-queue view', () => {
     expect(((await op('get_job').handler(stdio(), { id: operator.id })) as { id: number }).id).toBe(operator.id);
   }));
 
+  test('a job that works on private pages shows its text only to a caller that reads private pages', () => isolated(async () => {
+    const text = 'private-canary';
+    const open = await queue.add('maintenance', { prompt: 'open-canary' });
+    const { id } = await queue.add('subagent', { prompt: text, private_output: true }, { idempotency_key: `dream:${text}` }, { allowProtectedSubmit: true });
+    await engine.executeRaw('UPDATE minion_jobs SET result=$2::text::jsonb, progress=$2::text::jsonb, error_text=$3 WHERE id=$1', [id, JSON.stringify({ text }), text]);
+    const reads = async (ctx: OperationContext) => [await op('list_jobs').handler(ctx, {}), await op('list_jobs').handler(ctx, { fields: ['id', 'data', 'result'] }),
+      await op('get_job').handler(ctx, { id }), await op('wait_job').handler(ctx, { id, timeout_s: 0 }), await op('get_job_progress').handler(ctx, { id })].map(answer => JSON.stringify(answer));
+    for (const answer of await reads(stdio())) expect(answer).not.toContain(text);
+    expect(ids(await op('list_jobs').handler(stdio(), {}))).toEqual([open.id, id].sort((a, b) => a - b));
+    expect((await reads(stdio()))[0]).toContain('open-canary');
+    for (const answer of await reads(local())) expect(answer).toContain(text);
+    for (const access of [{ owner: true }, { hidePrivate: false }]) for (const answer of await withCallerAccess(access, () => reads(stdio()))) expect(answer).toContain(text);
+    expect(JSON.stringify(await op('cancel_job').handler(stdio(), { id }))).not.toContain(text);
+  }));
+
   test('an admin credential bound to the brain owner sees every job; on a brain with no owner set it sees only its own', () => isolated(async () => {
     await engine.executeRaw("INSERT INTO access_members (id) VALUES ('owner-example') ON CONFLICT (id) DO NOTHING");
     const operator = await queue.add('maintenance', { prompt: 'operator-only canary' });

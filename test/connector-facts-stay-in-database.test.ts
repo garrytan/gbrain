@@ -12,7 +12,6 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { retireAllPersonFacts } from '../src/core/apple-contacts/person-facts.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, upsertFactRow } from '../src/core/facts-fence.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
@@ -317,13 +316,12 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await onlyInDatabase(b, before, struck);
   }), 180_000);
 
-  test('a stub page with facts is not folded into it', brain(async b => {
+  test('the nightly facts phase leaves a stub page with facts and the page as they are', brain(async b => {
     const before = await textOf(b);
     await b.unguarded(async () => {
       await b.engine.putPage('alice', { title: 'alice', type: 'person', frontmatter: {}, timeline: '', compiled_truth: upsertFactRow('# alice\n', { claim: CLAIM, kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'chat (synthetic)' }).body }, { sourceId: SOURCE });
     });
-    const stub = await b.engine.getPage('alice', { sourceId: SOURCE });
-    expect(await tryRedirectPhantom(b.engine, stub!, SOURCE, dirname(dirname(b.path)), false)).toEqual({ outcome: 'no_canonical' });
+    await runExtractFacts(b.engine, { sourceId: SOURCE });
     expect(parseFactsFence((await b.engine.getPage('alice', { sourceId: SOURCE }))!.compiled_truth).facts).toMatchObject([{ claim: CLAIM, active: true }]);
     expect(await textOf(b)).toEqual(before);
   }), 180_000);

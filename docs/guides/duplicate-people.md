@@ -105,6 +105,29 @@ gbrain dedupe sample --class C1 --n 100 --seed 1 --json
 The same seed on the same brain gives the same sample. A class with fewer pairs than `--n` is sampled whole. Label each
 pair same, different or unsure; a class with more than 2 wrong in 100 stays manual.
 
+## The nightly list
+
+GBrain never merges two pages by itself. The nightly run looks at top-level pages that hold only a heading and facts
+(such as `alice` next to `people/alice-example`) and lists the page each one may duplicate, with the reason: the same
+name, a name that starts the same, or a similar name. It reads the names only, so a listed pair is a question, not a
+finding, and no page, fact, link or file changes. The list is in the output of the facts phase, up to 50 top-level
+pages at a time (`GBRAIN_PHANTOM_REDIRECT_LIMIT`), and the next run goes on from there:
+
+```bash
+gbrain dream --phase extract_facts          # the first five pairs
+gbrain dream --phase extract_facts --json   # all of them, under likely_duplicates
+```
+
+To settle a pair, edit the frontmatter of the top-level page:
+
+- the same person or company: copy over the facts and notes you want to keep, then add
+  `merged_into: people/alice-example`. Lookups and links go to that page from then on, and the old page stays with
+  everything it holds. Remove the line to undo it;
+- not the same: add `distinct_from: people/alice-example`.
+
+Either line takes the pair off the list. Do not delete the duplicate to merge it: takes, attachments and links that
+belong to a page go with it when a deleted page is purged.
+
 ## Automatic links
 
 `gbrain dedupe auto` lists the pairs it would join and changes nothing; `gbrain dedupe auto --apply` joins them. It

@@ -12,6 +12,7 @@ anything.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `dream.patterns.enabled` | boolean | `true` | Turns the phase off (`gbrain dream --phase patterns --once` still forces one run). |
+| `dream.patterns.private` | boolean | `true` | Also looks for patterns in your private reflections and saves them on private pages. See [Private patterns](#private-patterns). |
 | `dream.patterns.min_evidence` | integer ≥ 1 | `3` | Distinct origin transcripts a pattern needs (multiple reflections from one transcript count once); also the smallest run worth submitting. |
 | `dream.patterns.subagent_timeout_ms` | milliseconds | `1800000` (30 min) | The child job's own timeout. Inside the cycle it is clamped to the time left. |
 | `dream.patterns.subagent_wait_timeout_ms` | milliseconds | `2100000` (35 min) | How long the phase waits for the child. Clamped the same way. |
@@ -21,6 +22,32 @@ anything.
 ```bash
 gbrain config set dream.patterns.subagent_timeout_ms 2400000
 ```
+
+## Private patterns
+
+Reflections that only you can read never add to a pattern others can read. They
+get a run of their own instead, and its pages land in a folder of their own next
+to the open patterns: `wiki/personal/patterns-private/` by default
+(`dream.patterns.output_slug_prefix` with `-private` at the end). Every page
+there is saved with `visibility: private`, so only you read it.
+
+- The run needs `dream.patterns.min_evidence` private reflections from different
+  conversations, and keeps its own evidence mark and interval. It costs one more
+  subagent run when both kinds of reflections are new.
+- It can read your other private pages in the same source, and changes only
+  pages in its own folder.
+- A reflection limited to named readers (`readable_by`) or by a folder rule is
+  used in neither run.
+- Opening one of these pages doesn't last: when a later run updates it, it's
+  private again.
+- Over a local MCP connection, `list_jobs`, `get_job` and `wait_job` leave out
+  the text of such a run. `gbrain jobs get <id>` shows it to you.
+
+```bash
+gbrain config set dream.patterns.private false   # no patterns from private reflections
+```
+
+Pages saved before stay as they are. The switch also holds for `--once`.
 
 ## Updating an existing pattern page
 
