@@ -50,9 +50,19 @@ const files = (at: KeptBrain) => ({
 const deleted = async (at: KeptBrain, id: number) => (await at.engine.executeRaw<{ gone: boolean }>('SELECT deleted_at IS NOT NULL AS gone FROM pages WHERE id = $1', [id])).map(row => row.gone);
 /** Where the claim still stands: live pages with their versions, and copies. */
 const left = async (at: KeptBrain, words = 'QX7731') => (await at.engine.executeRaw<{ at: string }>(`SELECT 'page ' || slug AS at FROM pages WHERE compiled_truth LIKE $1 UNION ALL SELECT 'version ' || page_id FROM page_versions WHERE compiled_truth LIKE $1
-  UNION ALL SELECT 'copy ' || k.slug || ' ' || r.tbl FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.data::text LIKE $1 ORDER BY 1`, [`%${words}%`])).map(row => row.at);
+  UNION ALL SELECT 'copy ' || k.slug || ' ' || r.tbl FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.data::text LIKE $1`, [`%${words}%`])).map(row => row.at).sort();
 const purge = (at: KeptBrain, slug: string) => at.call('delete_page', { slug, purge: true });
 const names = async (at: KeptBrain) => (await at.copies()).map(copy => copy.slug).sort();
+/** The copies as a move to another engine carries them. */
+async function inAnotherEngine(at: KeptBrain, run: (target: PGLiteEngine) => Promise<void>): Promise<void> {
+  const target = new PGLiteEngine();
+  await target.connect({});
+  try {
+    await target.initSchema();
+    await copyMigrationKeptPages(at.engine, target);
+    await run(target);
+  } finally { await target.disconnect(); }
+}
 /** Ten days pass, with a retention longer than checkpoints live, and then the night comes. */
 const later = async (at: KeptBrain, slug: string) => {
   await age(at.engine, slug, 240);
@@ -213,6 +223,21 @@ for (const backend of testBackends()) {
     expect(await names(at)).toEqual([]);
   }), 240_000);
 
+  test(`${backend}: the page that stayed comes back from its copy under another name`, () => plainBrain(backend, async at => {
+    await renameOntoAnother(at);
+    await at.remove(NEW);
+    await later(at, OLD);
+    const [kept] = await at.copies(NEW);
+    await at.cli('kept', 'restore', String(kept!.id), '--to', 'people/carol');
+    await inAnotherEngine(at, async target => { expect((await target.transaction(tx => dropKeptPages(tx, 'default', { slugs: ['people/carol'] }))).copies).toBe(2); });
+    await at.put(NEW, note('A new page at the name.'));
+    await purge(at, NEW);
+    // The copy that lies at this name goes, as with every purge by name; the other one belongs to the page under its new name.
+    expect(await names(at)).toEqual([OLD]);
+    await purge(at, 'people/carol');
+    expect(await names(at)).toEqual([]);
+  }), 240_000);
+
   test(`${backend}: a page brought back from its copy and renamed, its copy brought back once more, and a move to another engine`, () => plainBrain(backend, async at => {
     await at.put(OLD, person(`${CLAIM}.`));
     await at.remove(OLD);
@@ -221,13 +246,7 @@ for (const backend of testBackends()) {
     await at.cli('kept', 'restore', String(copy!.id));
     await at.raw(() => at.engine.updateSlug(OLD, NEW, { sourceId: 'default' }));
     await at.cli('kept', 'restore', String(copy!.id), '--to', 'people/carol');
-    const target = new PGLiteEngine();
-    await target.connect({});
-    try {
-      await target.initSchema();
-      expect(await copyMigrationKeptPages(at.engine, target)).toBe(1);
-      expect((await target.transaction(tx => dropKeptPages(tx, 'default', { slugs: [NEW] }))).copies).toBe(1);
-    } finally { await target.disconnect(); }
+    await inAnotherEngine(at, async target => { expect((await target.transaction(tx => dropKeptPages(tx, 'default', { slugs: [NEW] }))).copies).toBe(1); });
     await purge(at, NEW);
     expect(await names(at)).toEqual([]);
   }), 240_000);

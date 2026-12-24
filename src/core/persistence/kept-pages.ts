@@ -19,7 +19,7 @@ import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
-import { keptOfPagesSql, OTHER_PAGES, readMovedOn } from '../engine-sql/moved-on.ts';
+import { followRename, keptOfPagesSql, OTHER_PAGES, readMovedOn } from '../engine-sql/moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -146,20 +146,22 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   const then = purge.backup !== null && purge.existedBy !== null && Date.parse(purge.existedBy) < Date.parse(purge.backup) ? purge.existedBy : purge.backup;
   const lifetime = purge.lifetimes ? 'OR p.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($10::uuid[]))' : '';
   const dated = `CASE WHEN $6::text IS NULL THEN p.created_at <= $8::timestamptz ELSE ${CREATED_SQL.p} = $6 END`;
-  const copies = (await tx.executeRaw<{ id: number; slug: string; page_id: number; listed: boolean; mine: boolean; stated: boolean; there: boolean; maybe: boolean; now: boolean }>(`SELECT p.id, p.slug, p.page_id, p.hash = ANY($7::text[]) AS stated,
+  const copies = (await tx.executeRaw<{ id: number; slug: string; page_id: number; listed: boolean; mine: boolean; stated: boolean; there: boolean; maybe: boolean; now_at: string[] }>(`SELECT p.id, p.slug, p.page_id, p.hash = ANY($7::text[]) AS stated,
       ${copyKeySql('p')} = ANY($2::text[]) AS listed, COALESCE(LEAST(p.kept_at, GREATEST(p.updated, p.deleted_at)) <= $3::timestamptz, false) AS there,
-      p.slug <> $4 AND EXISTS (SELECT 1 FROM kept_page_rows n WHERE n.kept_id = p.id AND n.tbl = 'now_at' AND n.data->>'slug' = $4 AND (n.data->>'page')::bigint = $5::bigint) AS now,
+      ARRAY(SELECT n.data->>'page' FROM kept_page_rows n WHERE n.kept_id = p.id AND n.tbl = 'now_at' AND n.data->>'page' IS NOT NULL) AS now_at,
       COALESCE(p.page_id <> 0 AND p.first_id = $5::bigint AND ${dated}, false) AS maybe,
       COALESCE(CASE WHEN $5::bigint IS NULL THEN p.slug = $4 AND p.hash = ANY($7::text[]) ELSE p.page_id = $5::bigint END AND ${dated}, false) OR p.page_id <> 0 AND (COALESCE(p.page_id = $9::bigint, false) ${lifetime}) AS mine
     FROM (SELECT k.*, (r.data->>'id')::bigint AS first_id, (r.data->>'created_at')::timestamptz AS created_at, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
       FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) p`,
   [sourceId, [...purge.copies], then, purge.slug, purge.pageId ?? null, purge.created ?? null, [...purge.hashes], purge.existedBy, purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
   const known = copies.filter(copy => copy.listed || copy.there && (copy.mine || copy.slug === purge.slug) || copy.mine && copy.stated), gone = [...known], edited: typeof copies = [];
+  // The purged page's numbers in this brain: a copy of a page that was moved into it has its text too.
+  const own = new Set([purge.restoredId, ...copies.filter(copy => copy.mine).map(copy => copy.page_id)].filter(Boolean));
   for (const copy of copies.filter(one => !known.includes(one))) {
     const earlier = known.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);
     if (earlier.length && await addsNoText(tx, copy.id, earlier)) gone.push(copy);
     // `maybe`: a copy brought back has a new number and keeps the old one in its text. After a move to another engine that can be another page's.
-    else if (copy.mine || copy.maybe || copy.now || earlier.length) edited.push(copy);
+    else if (copy.mine || copy.maybe || copy.now_at.some(page => own.has(Number(page))) || earlier.length) edited.push(copy);
   }
   await dropKeptPages(tx, sourceId, { ids: gone.map(copy => copy.id) });
   // A page brought back from its copy, live or in a copy that stays, still has its number, and its rows are its own.
@@ -295,5 +297,6 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   await tx.executeRaw('UPDATE kept_pages SET restored_at = now(), page_id = $2 WHERE id = $1', [keptId, pageId]);
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'now_at' AND (data->>'page')::bigint = $2::bigint`, [keptId, pageId]);
   await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) VALUES ($1, 'now_at', jsonb_build_object('page', $2::bigint, 'slug', $3::text))`, [keptId, pageId, slug]);
+  await followRename(tx, pageId);
   return { page_id: pageId };
 }

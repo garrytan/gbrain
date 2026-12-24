@@ -12,7 +12,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { replayPurgesCli, type ReplayPurgesReport } from '../src/commands/beliefs-replay-purges.ts';
+import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { readOwedReplay } from '../src/core/belief/purge-gate.ts';
+import { softDeleteSyncPages } from '../src/core/company-brain/profile.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
@@ -278,6 +280,23 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     await replay(restored, archivedAt);
     expect(JSON.stringify(await copies(restored))).not.toContain('Known to Alice only');
     expect((await call(restored, 'get_page', { slug: PLAN })).compiled_truth).toContain('The plan, edited.');
+  });
+
+  it('a page purge replayed after a restore names the copy of a page that was moved into the purged one, under any name', async (brain, replay) => {
+    await put(brain.engine, LIST, 'The moved text.');
+    await put(brain.engine, PLAN, 'The plan.');
+    const movedOn = await carryRenameIdentity(brain.engine, 'default', LIST, PLAN);
+    await softDeleteSyncPages(brain.engine, [LIST], { sourceId: 'default', movedOn });
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await restored.executeRaw(`WITH aged AS (UPDATE pages SET deleted_at = deleted_at - interval '100 hours' WHERE slug = $1 RETURNING id, deleted_at)
+      UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,deleted_at}', to_jsonb(aged.deleted_at)) FROM aged WHERE o.op = 'page-moved-on' AND o.fingerprint = aged.id::text`, [LIST]);
+    await purgeDeletedPagesCoordinated(restored, 72, { automatic: true });
+    await brain.engine.updateSlug(PLAN, 'notes/final', { sourceId: 'default' });
+    await purgePage(brain.engine, 'notes/final');
+    expect((await copies(brain.engine)).length).toBe(0);
+    const { edited_copies = [] } = await replay(restored, archivedAt), left = await listKeptPages(restored);
+    expect(left.map(one => one.slug)).toEqual([LIST]);
+    expect(edited_copies.map(one => one.id)).toEqual(left.map(one => one.id));
   });
 
   it('a page purge replayed after a restore keeps the copy of a page with its number that was made since', async (brain, replay) => {
