@@ -105,7 +105,11 @@ async function runPurges(kind: TestBackend, server: boolean): Promise<Array<Reco
 
 describe.each(testBackends())('purges with and without a server (%s)', kind => {
   test('exit codes, answers, wording and finished work are the same', async () => {
-    const alone = await runPurges(kind, false), served = await runPurges(kind, true);
+    // A command that ends with work left for Git says so; with a server, that one does the work.
+    const left = '[gbrain] 2 saved page changes have not reached Git yet (commit and push); the next gbrain command or a running `gbrain serve` tries again. Status: gbrain sources writer status --json\n';
+    const ran = await runPurges(kind, false), served = await runPurges(kind, true), says = (seen: typeof ran) => seen.filter(s => String(s.stderr).includes(left)).map(s => s.step);
+    expect([says(ran), says(served)]).toEqual([['purge while the folder is in use', 'a purge behind it'], []]);
+    const alone = ran.map(s => typeof s.stderr === 'string' ? { ...s, stderr: s.stderr.replace(left, '') } : s);
     expect(alone.map(s => s.exit === undefined ? [s.step] : [s.step, s.exit, (s.inFile as string[]).length, (s.inCommit as string[]).length])).toEqual([
       ['preview ALPHATOKEN', 0, 3, 3], ['refused without a preview', 3, 3, 3],
       ['purge', 19, 2, 3], ['status', 19, 2, 3], ['status as text', 19, 2, 3], ['the same request again', 19, 2, 3],
