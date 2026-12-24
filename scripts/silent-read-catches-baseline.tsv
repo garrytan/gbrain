@@ -1926,7 +1926,6 @@ src/core/transcripts/archive.ts#readersFor	promise_catch_empty	1
 src/core/transcripts/claude-code.ts#detect	catch_empty	1
 src/core/transcripts/codex-hook-lane.ts#discoverNewestCodexRollout>numericDesc	catch_empty	1
 src/core/transcripts/codex-hook-lane.ts#discoverNewestCodexRollout>rolloutsIn	catch_empty	1
-src/core/transcripts/discover.ts#walk	catch_empty	1
 src/core/transcripts/grok.ts#isGrokSessionSidecarStrict	catch_empty	1
 src/core/transcripts/grok.ts#readGrokSummary	catch_empty	1
 src/core/transcripts/secret-audit.ts#loadTranscriptSecretAudit	catch_empty	1
