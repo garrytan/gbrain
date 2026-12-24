@@ -73,10 +73,11 @@ const remember: Operation = {
   callShape: REMEMBER_CALL_SHAPE,
   params: {
     ...AGENT_CONTENT_PARAMS,
+    content_origin: { ...CONTENT_ORIGIN_PARAM, fullSurfaceOnly: false },
     fact: { type: 'string', description: 'One claim.' },
     items: {
       type: 'array',
-      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces}',
+      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces,content_origin}',
       items: { type: 'object' },
     },
     provenance: {
@@ -391,8 +392,8 @@ const synthesize: Operation = {
   description: '[EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. Lookups: recall or entity.',
   params: {
     question: { type: 'string', description: 'The question.', required: true },
-    since: { type: 'string', description: 'Window start (ISO 8601).' },
-    until: { type: 'string', description: 'Window end (ISO 8601).' },
+    since: { type: 'string', description: 'From (ISO 8601).' },
+    until: { type: 'string', description: 'To (ISO 8601).' },
   },
   scope: 'read',
   verb: true,

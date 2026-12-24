@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
+import { relinkCloneLauncher } from '../src/commands/upgrade-windows-shim.ts';
+import { BUN_START_FLAGS } from '../src/core/bun-start-flags.ts';
 import { operations, resolveRequestedScope, type OperationContext } from '../src/core/operations.ts';
 import { BRAIN_TOOL_ALLOWLIST, buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -126,20 +128,50 @@ describe('the installed gbrain command starts the same way in every folder', () 
   }, 120_000);
 
   const mapped = JSON.stringify({ compilerOptions: { paths: { '*': ['./planted.ts'] } } });
-  test.skipIf(windows).each([
+  test.each([
     ['bunfig.toml', 'preload = ["./planted.ts"]\n'],
     ['tsconfig.json', mapped],
     ['jsconfig.json', mapped],
   ])('%s, in the folder and one above it', async (file, text) => {
     rmSync(marker, { force: true });
     const { dir, below } = folder(`with-${file}`, { [file]: text });
-    for (const where of [dir, below]) {
-      const r = await run([gbrain, 'stats'], where);
-      expect({ where, exit: r.exit, stderr: r.stderr, ran: r.ran }).toEqual({ where, exit: 0, stderr: '', ran: false });
+    for (const start of [[gbrain], [process.execPath, ...BUN_START_FLAGS, plainStart[1]!]]) {
+      for (const where of [dir, below]) {
+        const r = await run([...start, 'stats'], where);
+        expect({ start, where, exit: r.exit, stderr: r.stderr, ran: r.ran }).toEqual({ start, where, exit: 0, stderr: '', ran: false });
+      }
     }
     expect((await run([...plainStart, '--version'], dir)).ran).toBe(true);
     rmSync(marker);
   }, 120_000);
+
+  test('a folder with the name of the empty device', async () => {
+    rmSync(marker, { force: true });
+    const { dir } = folder('with-device', {});
+    const device = `${windows ? '\\\\?\\' : ''}${join(dir, 'NUL')}`;
+    if (windows) expect((await run(['cmd', '/d', '/c', 'mkdir', device], root)).exit).toBe(0);
+    else mkdirSync(device);
+    try {
+      writeFileSync(join(device, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '*': ['../planted.ts'] } } }));
+      for (const start of [[gbrain], [process.execPath, ...BUN_START_FLAGS, plainStart[1]!]]) {
+        const r = await run([...start, 'stats'], dir);
+        expect({ start, exit: r.exit, stderr: r.stderr, ran: r.ran }).toEqual({ start, exit: 0, stderr: '', ran: false });
+      }
+      expect((await run([process.execPath, '--tsconfig-override=NUL', plainStart[1]!, '--version'], dir)).ran).toBe(true);
+    } finally {
+      if (windows) await run(['cmd', '/d', '/c', 'rd', '/s', '/q', device], root);
+      rmSync(marker, { force: true });
+    }
+  }, 120_000);
+
+  test.skipIf(!windows)("a clone's launcher is renewed when it starts gbrain with other flags than this version names", () => {
+    let links = 0;
+    const link = () => { links++; };
+    expect(relinkCloneLauncher(repo, dirname(gbrain), BUN_START_FLAGS, link)).toBe(false);
+    expect(relinkCloneLauncher(repo, dirname(gbrain), ['--config=C:/Windows/other'], link)).toBe(true);
+    expect(relinkCloneLauncher(root, dirname(gbrain), ['--config=C:/Windows/other'], link)).toBe(false);
+    expect(links).toBe(1);
+  });
 
   test('.env, in the folder', async () => {
     rmSync(marker, { force: true });

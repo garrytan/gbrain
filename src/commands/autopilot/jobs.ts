@@ -5,7 +5,7 @@
  * (`resolveAutopilotJob`) and by the wrapper path each definition runs. Split
  * out of src/commands/autopilot.ts, which installs, uninstalls and reports.
  */
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
 import {
@@ -15,6 +15,8 @@ import {
   type AutopilotJob,
 } from '../../core/autopilot-paths.ts';
 import { errorFor } from '../../core/errors.ts';
+import { assertCrontabUnchanged } from '../../core/user-crontab.ts';
+import { openUserFile } from '../../core/user-file.ts';
 import type { InstallTarget } from '../autopilot.ts';
 
 export function plistPath(label: string): string {
@@ -55,18 +57,56 @@ export function scriptWrapperPath(text: string): string | null {
 }
 
 /**
+ * A crontab line whose one command starts autopilot: the wrapper or `gbrain autopilot` itself, never a line that only names it
+ * in a comment, a string or beside another command, since a line that belongs to a brain is removed whole.
+ */
+const LAUNCH = (() => {
+  const word = String.raw`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|#])+`;
+  const schedule = String.raw`\s*(?:@\w+|[\d*][\d*/,~-]*(?:\s+[\w*/,~-]+){4})\s+(?:\w+=(?:${word})?\s+)*`;
+  const start = String.raw`(?:${word}(?<=autopilot-run\.sh['"]?)|(?:[^\s'"\\;&|#]*/)?gbrain\s+autopilot)(?=\s|$)`;
+  return new RegExp(String.raw`^${schedule}(${start}(?:'[^']*'|"[^"]*"|\\.|>&|&>|[^'"\\;&|#])*?)(?:\s+#.*)?\s*$`);
+})();
+
+/**
  * #5195: does this crontab line belong to this brain's job? A marked line
  * (`# gbrain-autopilot:<suffix>`) belongs to the brain with that suffix. An
  * unmarked line predates per-brain names: it belongs to the brain whose
  * wrapper it names, and to the default brain when it names none.
  */
 export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean {
-  if (!crontabIndicatesAutopilotInstall(line)) return false;
+  const command = LAUNCH.exec(line)?.[1];
+  return command !== undefined && crontabIndicatesAutopilotInstall(command) && namesBrain(line, job);
+}
+
+/**
+ * Does cron start this brain through this line, whatever its owner put around the command (`nice`, `flock`, a pipe to a logger)?
+ * The question for status, install and upgrade; a line that only answers this one is never replaced or removed.
+ */
+export function cronLineStartsBrain(line: string, job: AutopilotJob): boolean {
+  if (cronLineBelongsToBrain(line, job)) return true;
+  const command = /^(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\]|\s(?!\s*#))*/.exec(line)![0]; // up to a comment at the end
+  const words = scriptWrapperPath(command) ? command : command.replace(/'[^']*'|"[^"]*"/g, "''");
+  return crontabIndicatesAutopilotInstall(words) && namesBrain(line, job);
+}
+
+function namesBrain(line: string, job: AutopilotJob): boolean {
   const marker = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(line);
   if (marker) return job.suffix !== null && marker[1] === job.suffix;
   const wrapper = scriptWrapperPath(line);
   if (!wrapper) return job.kind === 'default';
   return autopilotWrapperOwner(wrapper, job.homeDir).owner === 'own';
+}
+
+/** Replaces the crontab that read `before`; throws, changing nothing, when it holds something else by now. */
+export function replaceCrontab(brainHome: string, before: string, next: string): void {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- brainHome is configDir() of the local operator's own brain
+  const tmpFile = join(brainHome, 'crontab.tmp');
+  mkdirSync(brainHome, { recursive: true });
+  writeFileSync(tmpFile, next);
+  try {
+    assertCrontabUnchanged(before);
+    execSync(`crontab ${shellQuote(tmpFile)}`, { stdio: 'pipe', env: process.env });
+  } finally { try { unlinkSync(tmpFile); } catch { /* best-effort */ } }
 }
 
 /** `GBRAIN_HOME=<parent> gbrain autopilot <verb>` for the brain whose home is `brainHome`. */
@@ -121,15 +161,18 @@ export const BOOTSTRAP_MARKER = '# gbrain:autopilot v0.11.0';
  * Remove the bootstrap lines that launch `scriptPath` (the marker line and the
  * `bash <script>` line after it) from every OpenClaw bootstrap candidate.
  * Another brain's injected lines name its own script and are left alone.
+ * `failed`: the candidates it could not change, which still run `scriptPath`.
  */
-export function stripBootstrapLines(scriptPath: string): number {
-  let removed = 0;
+export function stripBootstrapLines(scriptPath: string): { removed: number; failed: number } {
+  let removed = 0, failed = 0;
   try {
     const { bootstrapCandidates } = detectOpenClaw();
     for (const candidate of bootstrapCandidates) {
       try {
-        const content = readFileSync(candidate, 'utf-8');
-        if (!content.includes(`${BOOTSTRAP_MARKER}\nbash ${scriptPath}`)) continue;
+        // On the raw bytes, so a script gbrain cannot read exactly only counts when it holds these lines.
+        if (!readFileSync(candidate).includes(`${BOOTSTRAP_MARKER}\nbash ${scriptPath}`)) continue;
+        const file = openUserFile(candidate);
+        const content = file.text;
         const lines = content.split('\n');
         const cleaned: string[] = [];
         for (let i = 0; i < lines.length; i++) {
@@ -142,16 +185,16 @@ export function stripBootstrapLines(scriptPath: string): number {
         }
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        writeFileSync(`${candidate}.bak.${stamp}`, content);
-        writeFileSync(candidate, cleaned.join('\n'));
+        file.write(cleaned.join('\n'), `${candidate}.bak.${stamp}`);
         console.log(`Removed bootstrap marker from: ${candidate}`);
         removed++;
       } catch (e) {
+        failed++;
         console.error(`  [warn] bootstrap ${candidate}: ${e instanceof Error ? e.message : e}`);
       }
     }
   } catch { /* OpenClaw detection best-effort */ }
-  return removed;
+  return { removed, failed };
 }
 
 /**
@@ -179,8 +222,12 @@ export function replaceLegacySharedJob(job: AutopilotJob, target: InstallTarget)
   } else if (target === 'ephemeral-container') {
     const path = legacyStartScriptPath();
     if (path === job.startScriptPath || !own(scriptWrapperPath(readIfExists(path) ?? ''))) return;
+    // A bootstrap script that could not be changed still runs the shared one, so that one stays.
+    if (stripBootstrapLines(path).failed) {
+      console.error(`  Kept the shared start script ${path}: a bootstrap script still runs it.`);
+      return;
+    }
     unlinkSync(path);
-    stripBootstrapLines(path);
     console.log(`Replaced the shared start script ${path}, which ran this brain, with ${job.startScriptPath}.`);
     console.log(`  Update any bootstrap line that runs \`bash ${path}\` to run \`bash ${job.startScriptPath}\`.`);
   }
@@ -234,7 +281,8 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
     try {
       const crontab = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
       if (!crontabIndicatesAutopilotInstall(crontab)) return null;
-      const line = crontab.split('\n').find(l => cronLineBelongsToBrain(l, job));
+      const lines = crontab.split('\n');
+      const line = lines.find(l => cronLineBelongsToBrain(l, job)) ?? lines.find(l => cronLineStartsBrain(l, job));
       if (!line) return null;
       const legacy = job.cronMarker !== null && !line.includes(job.cronMarker);
       return { target: 'linux-cron', name: job.cronMarker ?? 'crontab entry', wrapperPath: scriptWrapperPath(line), legacy };

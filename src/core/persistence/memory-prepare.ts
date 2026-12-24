@@ -24,6 +24,7 @@ import { storedTrustTier } from '../trust/tier.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
@@ -181,12 +182,17 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     if ((await restated(tx))?.id !== restatedOld?.id) conflict(row);
   };
   const claimIgnored = (kept: NonNullable<FactDecision['candidate']>) => claim && JSON.stringify(storedClaim(kept)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {};
+  /** A kept fact about a page a connector writes is in the database only, and the reply says so. */
+  const databaseOnlyReply = async (kept: NonNullable<FactDecision['candidate']>) =>
+    kept.row_num == null && kept.entity_slug === row.slug && await isConnectorPage(engine, row.source_id, row.slug)
+      ? { prepared: { databaseOnlyReason: 'connector_page' as const }, note: { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } } : { prepared: {}, note: {} };
   if (decision.status === 'duplicate') {
     const duplicate = decision.candidate!;
     const reworded = normalizeClaimWhitespace(duplicate.fact) !== normalizeClaimWhitespace(input.fact);
-    return { observedRevision, noop: true, validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
+    const reply = await databaseOnlyReply(duplicate);
+    return { observedRevision, noop: true, ...reply.prepared, validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
       ...(reworded ? { status_text: `already knew this — kept fact #${duplicate.id}, whose text differs from yours; if yours is the correction, call remember again with replaces: ${duplicate.id}` } : {}),
-      ...claimIgnored(duplicate) }) };
+      ...claimIgnored(duplicate), ...reply.note }) };
   }
   const endFact = async (tx: BrainEngine, oldId: number, newId: number, until: Date | null) => {
     await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
@@ -201,16 +207,17 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     const note = kept.source_markdown_slug === oldPage && kept.row_num != null ? `superseded by #${kept.row_num}` : `replaced by fact ${kept.id}`;
     const struck = !contested && oldPage && old.row_num != null ? await prepareFenceRowRetirement(engine, row, config, oldPage,
       { rowNum: Number(old.row_num), note, validUntil: until, ...(oldPage !== row.slug ? { multiPageTargets: true } : {}) }, signal) : null;
+    const reply = await databaseOnlyReply(kept);
     const own = struck && oldPage === row.slug ? struck.mutation : null;
     const stream = oldPage ?? old.entity_slug;
-    return { ...(own ?? { observedRevision }), ...(struck && !own ? { companions: [struck] } : stream && stream !== row.slug ? { additionalPageKeys: [{ sourceId: row.source_id, slug: stream }] } : {}),
+    return { ...(own ?? { observedRevision }), ...(struck ? {} : reply.prepared), ...(struck && !own ? { companions: [struck] } : stream && stream !== row.slug ? { additionalPageKeys: [{ sourceId: row.source_id, slug: stream }] } : {}),
       validate: async tx => { await validate(tx); await own?.validate?.(tx); },
       apply: async (tx, preimage) => {
         if (own) await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => own.apply(tx, preimage));
         if (!contested) await endFact(tx, old.id, kept.id, until);
         const contestedBy = contested ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: old.id, oldTier: storedTrustTier(old.trust_tier), newId: kept.id,
           newTier: storedTrustTier(kept.trust_tier), guard: 'remember.replaces' }) : null;
-        return { ...outcome(kept.id, contested ? 'duplicate' : 'superseded', input.entity_slug, kept.valid_until, degraded, p, old.id), ...claimColumns(kept), ...claimIgnored(kept), ...(contestedBy ? { contested: contestedBy } : {}) };
+        return { ...outcome(kept.id, contested ? 'duplicate' : 'superseded', input.entity_slug, kept.valid_until, degraded, p, old.id), ...claimColumns(kept), ...claimIgnored(kept), ...reply.note, ...(contestedBy ? { contested: contestedBy } : {}) };
       } };
   }
   const validUntil = p.valid_until ? new Date(String(p.valid_until)) : null;
@@ -255,7 +262,10 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const supersededStream = status === 'superseded' ? decision.candidate!.source_markdown_slug ?? decision.candidate!.entity_slug ?? null : null;
   const additionalPageKeys = supersededStream && supersededStream !== row.slug && !linkedRow ? [{ sourceId: row.source_id, slug: supersededStream }] : undefined;
   const page = fence?.prepared ?? undefined;
-  return { observedRevision, file: page?.file, ...(page?.databaseOnlyReason ? { databaseOnlyReason: page.databaseOnlyReason } : {}), ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), ...(additionalPageKeys ? { additionalPageKeys } : {}),
+  // A fact about a page a connector writes: no row in the page's table, so nothing on the page follows a later decision about it.
+  const databaseOnly = fence?.rowNum === null;
+  const databaseOnlyReason = databaseOnly ? 'connector_page' as const : page?.databaseOnlyReason;
+  return { observedRevision, file: page?.file, ...(databaseOnlyReason ? { databaseOnlyReason } : {}), ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), ...(additionalPageKeys ? { additionalPageKeys } : {}),
     ...(linkedRow ? { companions: [linkedRow] } : {}), validate: async tx => { await validate(tx); await page?.validate?.(tx); }, apply: async tx => {
     let id: number;
     let pageReceipt: { size_state?: unknown } | undefined;
@@ -271,14 +281,15 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     const contestedBy = contestedOld ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: contestedOld.id,
       oldTier: storedTrustTier(contestedOld.trust_tier), newId: id, newTier: writerTier,
       guard: replaces !== null ? 'remember.replaces' : contested ? 'conflict_slot' : 'conflict_slot_lexical',
-      ...(widening && restatedOld?.id === contestedOld.id ? { visibility: widening, pageless: !fence } : {}) }) : null;
+      ...(widening && restatedOld?.id === contestedOld.id ? { visibility: widening, pageless: !fence || databaseOnly } : {}) }) : null;
     const widenedBy = restatedOld && restatedOld.id !== contestedOld?.id ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: restatedOld.id,
-      oldTier: restatedOld.trust_tier, newId: id, newTier: writerTier, guard: 'remember.restated_private', visibility: widening!, pageless: !fence }) : null;
-    const held = heldFor && !restatedOld ? await recordHeldShare(tx, { sourceId: row.source_id, factId: id, tier: writerTier, member: heldFor, pageless: !fence }) : null;
+      oldTier: restatedOld.trust_tier, newId: id, newTier: writerTier, guard: 'remember.restated_private', visibility: widening!, pageless: !fence || databaseOnly }) : null;
+    const held = heldFor && !restatedOld ? await recordHeldShare(tx, { sourceId: row.source_id, factId: id, tier: writerTier, member: heldFor, pageless: !fence || databaseOnly }) : null;
     const flagged = gate.assessment.verdict === 'allow' ? undefined : gateField(gate.assessment, `f${id}`, await recordFlaggedRow(tx, gate, { table: 'facts', id, sourceId: row.source_id }), await loadAgentActivationMode(tx));
     const superseded = status === 'superseded' ? decision.candidate! : undefined;
     return { ...outcome(id, status, input.entity_slug, validUntil, degraded, p, superseded?.id,
       superseded !== undefined && superseded.entity_slug == null && input.entity_slug !== null), ...claimColumns(p), ...fence?.fencesNormalized,
+      ...(databaseOnly ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}),
       ...(contestedBy ?? widenedBy ? { contested: contestedBy ?? widenedBy } : {}), ...(flagged ? { gate: flagged } : {}),
       ...(held ? { status_text: `held as fact #${id}: it is about member ${held.member}, so it stays private until the brain owner shares it (gbrain trust confirm ${held.proposal_ref})`, held } : {}),
       ...(pageReceipt?.size_state ? { size_state: pageReceipt.size_state } : {}) };

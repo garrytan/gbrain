@@ -856,7 +856,7 @@
         "  --since                    On/after: YYYY-MM-DD or 7d/2w/1y.",
         "  --until                    On/before.",
         "  --source-id                One source, or '__all__'.",
-        "  --source-ids               Narrow to these sources (omit for all).",
+        "  --source-ids               Only these sources.",
         "  --cross-modal              Default auto.",
         "  --embedding-column         Registered embedding column.",
         "  --adaptive-return          true for one answer (fewer rows, never empty); omit for breadth.",

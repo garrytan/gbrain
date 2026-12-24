@@ -57,6 +57,7 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/atom-rescan-keeps-fields.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
@@ -112,12 +113,14 @@ test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
 test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
+test/connected-agent-own-line-14179.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
+test/context-pack-entity-text-11552.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
@@ -828,6 +831,7 @@ test/managed-sync-preparation-stalled-holds.test.ts
 test/managed-sync-row-parity.test.ts
 test/managed-sync-stale-group-head.test.ts
 test/mcp-sources-not-readable.test.ts
+test/meeting-timeline-entries.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
 test/memory-moment/scoped-corrections-draft-only.test.ts
@@ -886,6 +890,7 @@ test/page-embedding-content-validity.test.ts
 test/page-embedding-install-batch.test.ts
 test/page-embedding-lease.serial.test.ts
 test/page-history-guards-gbra286.test.ts
+test/page-move-keeps-records.test.ts
 test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts
 test/page-purge-claim-sweep-9743.test.ts
@@ -1058,6 +1063,8 @@ test/policy-hooks-b2.test.ts
 test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
+test/private-page-second-copy.test.ts
+test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
@@ -1094,6 +1101,8 @@ test/qm-personal-sources.test.ts
 test/qm-personal-tools.test.ts
 test/qm-scope-read.test.ts
 test/qm-scope-writes.test.ts
+test/queued-rebuild-kept-13556.test.ts
+test/queued-rebuild-segmented-13556.test.ts
 test/rank-entities-plan-parity.test.ts
 test/read-meta-diag.test.ts
 test/read-only-nowrite-guard.test.ts
@@ -1393,6 +1402,7 @@ test/wave6-concept-provenance-beliefs.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts
+test/work-scope-isolation.test.ts
 test/worktree-refresh-recovery-row-gbra130.test.ts
 test/worktree-refresh-unexpected-throw.test.ts
 test/write-gate-hold-recheck.test.ts

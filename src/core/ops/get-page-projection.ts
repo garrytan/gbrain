@@ -8,7 +8,7 @@ import { createAuditWriter } from '../audit/audit-writer.ts';
 import { MEMORY_CONFIRM_SCOPE } from '../trust/confirm.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { loadPageTrust } from '../eligibility/stamp.ts';
-import type { SavedClaims } from '../eligibility/saved-claims.ts';
+import { outsidePageNote, type SavedClaims } from '../eligibility/saved-claims.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -217,6 +217,7 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
   const text = o.includeContent && !omitted ? content() : undefined;
   const redactFileUri = o.remote === true && typeof visibleBody.source_uri === 'string' && /^file:/i.test(visibleBody.source_uri.trim());
   return {
+    ...(o.trust?.from_outside && !omitted ? { from_outside: o.trust.from_outside } : {}),
     ...(o.saved_claims && !omitted ? { saved_claims: o.saved_claims } : {}),
     ...visibleBody,
     ...(redactFileUri ? { source_uri: null } : {}),
@@ -237,7 +238,7 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
  * hid it for re-derivation (even with include_deleted), which the caller
  * answers exactly like a missing page (no existence oracle).
  */
-export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'>, page: Pick<Page, 'id'>, minTrust: unknown):
+export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'>, page: Pick<Page, 'id'> & { created_at?: Date | string }, minTrust: unknown):
   Promise<{ trust: TrustFields; eligibility: ReadEligibility } | null> {
   const eligibility = await resolveReadEligibility(ctx, { minTrust });
   const trust = (await loadPageTrust(ctx.engine, [{ page_id: page.id, slug: '' }]).catch(() => null))?.byId.get(page.id)
@@ -246,7 +247,7 @@ export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'a
   const [hidden] = await ctx.engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND NOT ${rederiveHiddenSql('pages', 'p')}`, [page.id]);
   if (Number(hidden?.n) > 0) return null;
-  return { trust, eligibility };
+  return { trust: trust.trust_tier === 'external_untrusted' && !trust.guest ? { ...trust, from_outside: outsidePageNote(trust.origin, page.created_at) } : trust, eligibility };
 }
 
 /**
