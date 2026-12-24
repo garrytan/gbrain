@@ -13,6 +13,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -55,6 +56,12 @@ async function openReader() {
   return child;
 }
 const ask = (name = 'Amber Kiln') => resolveViaIpc(resolveSocketPath(brain), { candidates: [{ display: name, query: name }] as never }, { timeoutMs: 2_000 });
+/** One request line as any local program could send it; undefined when the socket closes without an answer. */
+const raw = (request: Record<string, unknown>) => new Promise<string | undefined>(done => {
+  let said = '';
+  const socket = connect(resolveSocketPath(brain), () => socket.write(`${JSON.stringify(request)}\n`));
+  socket.on('data', chunk => { said += chunk; }).on('error', () => {}).on('close', () => done(said || undefined));
+});
 async function serve(...flags: string[]) {
   const transport = new StdioClientTransport({ command: 'bun', args: ['--no-env-file', CLI, 'serve', ...flags], cwd: home, env, stderr: 'ignore' });
   const client = new Client({ name: 'context-reader-test', version: '1.0.0' }, { capabilities: {} });
@@ -136,6 +143,17 @@ describe('when the reader opens the brain', () => {
     expect(await requestTurnContext(socket, { secret, window: [{ role: 'user', text: 'Amber Kiln' }] as never })).toBe(IPC_UNAVAILABLE);
     expect(await requestContextPack(socket, { secret, coreOnly: true, bankOnly: true }, { timeoutMs: 2_000 })).toMatchObject({ ok: true });
     expect(await banked()).toBe(0);
+  }, 60_000);
+
+  test('it answers a fixed list of requests: a kind it does not know, or one a server learns later, gets nothing', async () => {
+    await openReader();
+    const secret = readIpcSecret(brain)!, base = { protocol: 2, secret, sessionId: 's1' };
+    for (const kind of ['pushed_block', 'memory_outcome', 'sync_start', 'sync_nudge', 'sweep_start', 'policy_hook', 'no_such_kind', '', null, 7]) {
+      expect(await raw({ ...base, kind }), String(kind)).toBeUndefined();
+    }
+    for (const flags of [{}, { coreOnly: 'yes' }, { manifestOnly: 1 }]) expect(await raw({ ...base, kind: 'context_pack', ...flags })).toBeUndefined();
+    expect(await raw({ ...base, kind: 'context_pack', manifestOnly: true })).toContain('"ok":true');
+    expect(await raw({ kind: 'resolve', candidates: [{ display: 'Amber Kiln', query: 'Amber Kiln' }] })).toContain('companies/amber-kiln');
   }, 60_000);
 
   test('not while a gbrain server has it, and not while another process waits for it', async () => {
