@@ -193,14 +193,14 @@ gbrain sync --source brain
 
 The README only gives the empty repo its first commit. GBrain doesn't count it as a page, so this first sync reports 0 files.
 
-Then let GBrain commit and push what the agent writes, so GitHub always has the current brain:
+Then let GBrain commit and push the pages the agent writes, so GitHub always has the current ones:
 
 ```bash
 state=$(gbrain sources writer status brain --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["admin_state"])')
 gbrain sources writer git-durability brain --enable --admin-intent writer_git_durability --expected-state "$state"
 ```
 
-Skip this and pages are still saved on the server, but they never reach GitHub.
+Skip this and pages are still saved on the server, but they never reach GitHub. A single fact about someone who has no page yet stays in the database; ask the agent to make a page and it goes to GitHub too.
 
 ### 6c. Connect GBrain to the agent
 
