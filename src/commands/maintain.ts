@@ -224,7 +224,7 @@ async function runCycleFreshnessMaintenance(
         source_id: sourceId,
         brain_dir: brainDir,
         cycle_status: report.status,
-        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status })),
+        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status, ...(Array.isArray(p.details?.changed) ? { changed: p.details.changed } : {}) })),
         held_phases: held,
       },
     });
@@ -385,6 +385,7 @@ async function runUnattendedCli(engine: BrainEngine, opts: MaintainOptions): Pro
   for (const step of outcome.record?.steps ?? []) {
     if (outcome.status !== 'ran') break;
     console.log(`  ${step.status}: ${step.name} (${step.scope})${step.code ? ` ${step.code}` : step.reason ? ` ${step.reason}` : ''}`);
+    for (const page of step.changed ?? []) console.log(`      changed ${page}`);
   }
   if (outcome.status === 'skipped' && outcome.code) printNotice(outcome.code, outcome.message, outcome.fix);
   return outcome;
