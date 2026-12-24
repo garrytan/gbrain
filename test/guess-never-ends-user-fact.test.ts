@@ -1,6 +1,7 @@
 /**
  * A fact saved as `inferred` or `tool_output` never ends one the user said, nor one that names no origin: facts saved
- * before agents were shown `content_origin` name none. Both stay active, marked as disagreeing, and the reply says so.
+ * before agents were shown `content_origin` name none. A save that names no origin may be a guess too, so it ends such a
+ * fact only when it names it with `replaces`. Both stay active, marked as disagreeing, and the reply says so.
  * Every way in: `remember` with and without `replaces`, facts taken from a mail page, a page write, the nightly
  * consolidation and the correction label in search. PGLite, and Postgres when DATABASE_URL is set.
  */
@@ -40,7 +41,7 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
   const auth = { token: 't', clientId: 'agent-example', principal: { kind: 'oauth_client', id: 'agent-example' }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
   const call = (op: string, args: Record<string, unknown>) => withEnv({ GBRAIN_HOME: home }, async () => {
     const out = await dispatchToolCall(engine as never, op, args, { remote: true, transport: 'http', sourceId: 'default', auth } as never);
-    return { ...JSON.parse(out.content[0]!.text!) as Record<string, any>, _meta: out._meta as Record<string, any> | undefined };
+    return { ...JSON.parse(out.content[0]!.text!), _meta: out._meta } as Record<string, any>;
   });
   const remember = (fact: string, entity: string, extra: Record<string, unknown> = {}) => call('remember', { fact, entity, provenance: 'chat', ...extra });
   const put = (slug: string, body: string, extra: Record<string, unknown> = {}) => call('put_page', { slug, content: `---\ntype: project\ntitle: Example ${slug}\n---\n${body}\n`, ...extra });
@@ -60,10 +61,11 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
   }, 120_000);
   afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
 
-  for (const [name, said, guess] of STORIES) test(`${name}: a note without an origin outlives a later guess, and the reply says that they disagree`, async () => {
+  for (const [name, said, guess] of STORIES) for (const [first, later] of [[{}, { content_origin: 'inferred' }], [{}, {}], [{ content_origin: 'user_said' }, {}]])
+    test(`${name}: a ${first!.content_origin ?? 'note without an origin'} outlives a later ${later!.content_origin ?? 'save without one'}, and the reply says that they disagree`, async () => {
     const slug = await newPage();
-    const old = await remember(said, slug);
-    const next = await remember(guess, slug, { content_origin: 'inferred' });
+    const old = await remember(said, slug, first);
+    const next = await remember(guess, slug, later);
     expect(await active(slug)).toEqual([said, guess]);
     expect(next.status).toBe('inserted');
     expect(next.contested?.proposal_ref).toMatch(/^tp\d+$/);
@@ -82,10 +84,10 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
     }
   }, 60_000);
 
-  test('what still replaces: the user\'s own correction at once, a note without an origin, and an agent\'s guess over its own', async () => {
-    for (const [first, later] of [[{}, 'user_said'], [{ content_origin: 'user_said' }, 'user_said'], [{ content_origin: 'inferred' }, 'user_said'],
-      [{}, undefined], [{ content_origin: 'inferred' }, 'inferred'], [{ content_origin: 'tool_output' }, 'tool_output'], [{ content_origin: 'tool_output' }, 'inferred']] as const) {
-      for (const named of [false, true]) {
+  test('what still replaces: the user\'s own correction at once, a save without an origin that names the note, and an agent\'s guess over its own', async () => {
+    for (const [first, later, onlyNamed] of [[{}, 'user_said'], [{ content_origin: 'user_said' }, 'user_said'], [{ content_origin: 'inferred' }, 'user_said'],
+      [{}, undefined, true], [{ content_origin: 'user_said' }, undefined, true], [{ content_origin: 'inferred' }, undefined], [{ content_origin: 'inferred' }, 'inferred'], [{ content_origin: 'tool_output' }, 'tool_output'], [{ content_origin: 'tool_output' }, 'inferred']] as const) {
+      for (const named of onlyNamed ? [true] : [false, true]) {
         const slug = await newPage();
         const old = await remember('Example renews at 52 seats.', slug, first);
         const next = await remember('Example renews at 46 seats.', slug, { ...(later ? { content_origin: later } : {}), ...(named ? { replaces: String(old.id) } : {}) });
@@ -161,14 +163,14 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
     }
   }, 60_000);
 
-  test('the nightly consolidation dates no end for a note from a later guess, and still does from the user\'s own later value', async () => {
-    for (const [later, remains] of [['inferred', ['Example works from Oslo now.', 'Example works from Bergen now.']], ['user_said', ['Example works from Bergen now.']]] as const) {
+  test('the nightly consolidation dates no end for a note from a later guess or a save without an origin, and still does from the user\'s own later value', async () => {
+    for (const [later, remains] of [['inferred', ['Example works from Oslo now.', 'Example works from Bergen now.']], [undefined, ['Example works from Oslo now.', 'Example works from Bergen now.']], ['user_said', ['Example works from Bergen now.']]] as const) {
       const slug = await newPage();
       await remember('Example works from Oslo now.', slug, { valid_from: '2026-01-01', infer_entity: false });
       await engine.setConfig('facts.dedup_veto', 'off');
       const [first] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE entity_slug=$1', [slug]);
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 1.1 }));
-      await remember('Example works from Bergen now.', slug, { valid_from: '2026-03-01', content_origin: later });
+      await remember('Example works from Bergen now.', slug, { valid_from: '2026-03-01', ...(later ? { content_origin: later } : {}) });
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
       expect(first).toBeDefined();
       expect(await active(slug)).toHaveLength(2);

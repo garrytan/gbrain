@@ -1,5 +1,6 @@
 /**
- * Facts that stand beside another because a guess may not end what the user said (trust/tier.ts guessKeepsFact). A pending `supersede_fact` proposal links each pair; what the user says next settles it.
+ * Facts that stand beside another because a guess, or a save that names no origin, may not end what the user said
+ * (trust/tier.ts saveKeepsFact). A pending `supersede_fact` proposal links each pair; what the user says next settles it.
  */
 import type { BrainEngine } from '../engine.ts';
 import { noteBelief } from '../belief/ledger.ts';

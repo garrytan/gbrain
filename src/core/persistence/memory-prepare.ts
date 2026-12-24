@@ -20,7 +20,7 @@ import { gateField, gateInput, heldOutcome, loadAgentActivationMode, loadWriteGa
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold } from '../write-gate-store.ts';
 import { writeGateRejectedError } from '../write-gate.ts';
 import { lexicalContestCandidate, recordContestedFact, recordHeldShare, restatedPrivateCopy, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { guessKeepsFact, isGuessOrigin, storedContentOrigin, storedTrustTier } from '../trust/tier.ts';
+import { isGuessOrigin, saveKeepsFact, storedContentOrigin, storedTrustTier } from '../trust/tier.ts';
 import { disagreeingFacts, settleDisagreement } from '../facts/disagreeing.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -146,7 +146,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     return run();
   };
   // A typed claim on a saved copy of the same claim that has none supersedes that copy, so the claim is kept (never dropped as a duplicate).
-  const guessKeeps = ({ candidate: c }: { candidate: FactCandidate | null }) => c !== null && guessKeepsFact(p.content_origin, c.write_origin);
+  const guessKeeps = ({ candidate: c }: { candidate: FactCandidate | null }) => c !== null
+    && saveKeepsFact({ origin: p.content_origin, named: replaces !== null, sameClaim: sameClaimText(c.fact, input.fact) }, c.write_origin);
   const disagreeing = (e: BrainEngine, id: number, lock: boolean) => disagreeingFacts(e, { sourceId: row.source_id, id, slug: row.slug, entity: input.entity_slug, visibility: input.visibility, writerTier, lock });
   const decide = async (e: BrainEngine, lock = false) => {
     const d = await decideClaim(e, lock);
@@ -158,7 +159,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   };
   const decision = await decide(engine);
   // #5575 I3: a lower-tier write never supersedes; it is inserted contested and the owner decides (re-checked under lock by validate).
-  // Nor does a guess end what the user said (guessKeepsFact): both stay, and the reply says that they disagree.
+  // Nor does a guess end what the user said (saveKeepsFact): both stay, and the reply says that they disagree.
   const contested = decision.status === 'superseded' && (supersessionGuarded(writerTier, decision.candidate!.trust_tier) || guessKeeps(decision));
   // GST-2897 B: a member's share about another member (submitRememberMutation records the member) is stored private and
   // supersedes nothing until the brain owner confirms it.

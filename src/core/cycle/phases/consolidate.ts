@@ -151,7 +151,7 @@ async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promis
     'SELECT id, claim_value FROM facts WHERE id = ANY($1::bigint[])', [cluster.map(f => f.id)])).map(r => [Number(r.id), r.claim_value]));
   const members = [...cluster].sort((a, b) => a.id - b.id);
   for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
-    at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
+    at: eventTime(f).getTime(), dated: f.valid_from !== null, origin: f.write_origin }))) {
     await tx.executeRaw(
       // The successor's effective time is read in SQL, so the close keeps its full precision. Only UPDATE when the new
       // value would actually change: no updated_at churn, and zero affected rows on a stable re-run.

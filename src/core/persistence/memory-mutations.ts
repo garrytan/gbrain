@@ -2,7 +2,7 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { guessKeepsFact, storedTrustTier } from '../trust/tier.ts';
+import { saveKeepsFact, storedTrustTier } from '../trust/tier.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
@@ -271,7 +271,9 @@ async function resolveRememberCompanionBinding(
   }
   if (!candidate || !isHoldingSlug(candidate.source_markdown_slug) || slug === candidate.source_markdown_slug || candidate.row_num == null) return binding;
   const writerTier = requestChannelTrust({ id: '', operation: 'remember', authority, intent: p })?.tier ?? 'unknown';
-  if (supersessionGuarded(writerTier, candidate.trust_tier) || guessKeepsFact(p.content_origin, candidate.write_origin)) return binding;
+  const { sameClaimText } = await import('../facts/single-prepare.ts');
+  if (supersessionGuarded(writerTier, candidate.trust_tier)
+    || saveKeepsFact({ origin: p.content_origin, named: p.replaces != null, sameClaim: sameClaimText(candidate.fact, factIntent.fact) }, candidate.write_origin)) return binding;
   const companionSnapshot = await ctx.engine.readPageSnapshot(candidate.source_markdown_slug!, { sourceId, includeDeleted: true });
   const companionFileBacked = Boolean(companionSnapshot && !companionSnapshot.page.deleted_at && companionSnapshot.page.source_path?.trim());
   if (!companionFileBacked) return binding;
