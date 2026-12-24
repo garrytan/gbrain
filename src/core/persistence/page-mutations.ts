@@ -562,6 +562,10 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+/** A local job that resends exactly its own write gets the receipt although the page is private by now (a dream child saves such pages itself): it holds only what the job sent. */
+const resendsOwnWrite = (ctx: OperationContext, prior: WriteRequest, digest: string): boolean =>
+  ctx.viaSubagent === true && !ctx.auth && prior.authority.restrictedNamespace === true && !prior.authority.delegated && prior.digest === digest;
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -673,9 +677,10 @@ export async function preparePageAdmission(ctx: OperationContext,
   const callerIntent = { ...p };
   delete callerIntent.request_id;
   if (prior) {
-    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
-    await authorizeStoredRequest(ctx.engine, prior);
-    try { assertReplayIntent(prior, intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent })); }
+    const digest = intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }), check = { pageVisibility: !resendsOwnWrite(ctx, prior, digest) };
+    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug, check);
+    await authorizeStoredRequest(ctx.engine, prior, false, check);
+    try { assertReplayIntent(prior, digest); }
     catch (error) { throw input.batch ? error : await withFirstWriteRevision(ctx, prior, { operation: input.operation, sourceId, params: p }, error); }
     return { prior };
   }
