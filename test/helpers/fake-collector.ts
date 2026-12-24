@@ -9,7 +9,7 @@ const start = JSON.parse((await lines.next()).value as string);
 if (process.env.FAKE_DIES) { say({ type: 'failed', message: 'the made-up program broke' }); process.exit(1); }
 process.on('uncaughtException', error => { say({ type: 'failed', message: error.message }); process.exit(1); });
 const queue = ownQueue(start);
-if (start.key === null) {
+if (start.leftover) {
   await queue.readArrivals(({ raw }) => [JSON.parse(raw)], { retry: true });
   process.exit(0);
 }

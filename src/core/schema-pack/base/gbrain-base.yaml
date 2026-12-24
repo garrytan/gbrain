@@ -216,6 +216,24 @@ page_types:
     extractable: false
     expert_routing: false
 
+  # The chat apps `gbrain serve --http` collects: one page per chat per day.
+  # Not extractable, for the same reason.
+  - name: whatsapp
+    primitive: temporal
+    path_prefixes:
+      - whatsapp/
+    aliases: []
+    extractable: false
+    expert_routing: false
+
+  - name: signal
+    primitive: temporal
+    path_prefixes:
+      - signal/
+    aliases: []
+    extractable: false
+    expert_routing: false
+
   - name: calendar-event
     primitive: temporal
     path_prefixes:

@@ -24,8 +24,9 @@ function collectedApp(id: string) {
   return refuse('CONNECTION_NOT_FOUND', isMessageApp(id) ? `This version of GBrain can't collect ${messageAppName(id)} yet.` : 'There is no such app.');
 }
 
-function pairingRequest(body: Record<string, unknown>) {
+function pairingRequest(app: ReturnType<typeof collectedApp>, body: Record<string, unknown>) {
   if (body.method === 'qr') return { method: 'qr' as const };
+  if (app === 'signal') return refuse('INVALID_REQUEST', 'method must be "qr": Signal has no codes to type.');
   if (body.method !== 'phone_code') return refuse('INVALID_REQUEST', 'method must be "qr" or "phone_code".');
   if (typeof body.phone !== 'string' || !/^[1-9][0-9]{7,14}$/.test(body.phone)) return refuse('INVALID_REQUEST', 'phone must be the full number, digits only, starting with the country code.');
   return { method: 'phone_code' as const, phone: body.phone };
@@ -74,8 +75,10 @@ export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext
   }));
 
   // The answer can be replayed for the same Idempotency-Key, so it never holds the code; the GET does.
-  app.post('/admin/api/v1/message-connections/:id/pairing', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_pairing', 'pairing', async (id, body) =>
-    ({ ...shown(await collectors.startPairing(collectedApp(id), pairingRequest(body))), status: 'preparing', code: null, code_expires_at: null })));
+  app.post('/admin/api/v1/message-connections/:id/pairing', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_pairing', 'pairing', async (id, body) => {
+    const name = collectedApp(id);
+    return { ...shown(await collectors.startPairing(name, pairingRequest(name, body))), status: 'preparing', code: null, code_expires_at: null };
+  }));
 
   app.post('/admin/api/v1/message-connections/:id/pairing/cancel', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_pairing_cancel', 'pairing/cancel', async (id, body) => {
     if (typeof body.id !== 'string') return refuse('INVALID_REQUEST', 'id must be the ID of the link to end.');

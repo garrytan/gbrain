@@ -13,6 +13,7 @@ import { mountMessageConnections } from '../src/commands/serve-http-message-conn
 import { MessageCollectors } from '../src/core/messages/collectors.ts';
 import { noteStart } from '../src/core/messages/gap.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
+import { signalRunsHere } from '../src/core/messages/signal/program.ts';
 import { finishRun, startRun, turnOn } from '../src/core/messages/status.ts';
 
 const BASE = '/admin/api/v1/message-connections';
@@ -63,7 +64,9 @@ describe('/admin/api/v1/message-connections', () => {
 
   test('links with a phone code, shows the state, saves, and turns off', async () => {
     t = await setUp();
-    expect((await t.call('')).body).toMatchObject({ api_version: 'v1', now: expect.any(String), apps: [{ app: 'whatsapp', state: 'off', off_since: null, report_good_until: null, problem: null }] });
+    const { apps, ...answer } = (await t.call('')).body;
+    expect(answer).toEqual({ api_version: 'v1', now: expect.any(String) });
+    expect(apps[0]).toMatchObject({ app: 'whatsapp', state: 'off', off_since: null, report_good_until: null, problem: null });
     expect(await t.call('/whatsapp/pairing')).toMatchObject({ status: 404, body: { code: 'NO_OPEN_LINK' } });
 
     const started = await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
@@ -157,8 +160,12 @@ describe('/admin/api/v1/message-connections', () => {
     }
     for (const body of [{}, { method: 'sms' }, { method: 'phone_code' }, { method: 'phone_code', phone: '+1 555 000 0100' }]) expect((await t.call('/whatsapp/pairing', { body })).status).toBe(400);
     expect((await t.call('/whatsapp/on', { body: {} })).status).toBe(400);
-    for (const app of ['signal', 'telegram']) expect((await t.call(`/${app}/pairing`, { body: { method: 'qr' } })).status).toBe(404);
+    for (const app of ['imessage', 'telegram']) expect((await t.call(`/${app}/pairing`, { body: { method: 'qr' } })).status).toBe(404);
     expect(t.collectors.pairing('whatsapp')).toBeNull();
+    if (signalRunsHere()) {
+      expect((await t.call('/signal/pairing', { body: { method: 'phone_code', phone: '15550000100' } }))).toMatchObject({ status: 400, body: { detail: expect.stringContaining('Signal has no codes') } });
+      expect((await t.call('')).body.apps.map((app: any) => [app.app, app.state])).toEqual([['whatsapp', 'off'], ['signal', 'off']]);
+    }
   });
 
   test('a collector that keeps breaking is started again and again, and after five times the owner sees it', async () => {

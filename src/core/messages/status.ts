@@ -30,6 +30,9 @@ const OWNER_PROBLEMS: ReadonlySet<string> = new Set(['logged_out', 'login_outdat
 
 const iso = (ms: number | string | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(Number(ms)).toISOString());
 
+/** A link that is over stays over: nobody reports again before the owner has linked anew, so that report counts until then. */
+export const UNTIL_LINKED = 10 * 365 * 86_400_000;
+
 export type RunResult = { ok: true; received: number } | { ok: false; code: string; message: string; received?: number };
 
 export function turnOn(queue: MessageQueue, account: string | null, now: number = Date.now()): void {

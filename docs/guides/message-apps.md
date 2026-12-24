@@ -1,7 +1,8 @@
-# WhatsApp in your brain
+# WhatsApp and Signal in your brain
 
-Link your WhatsApp once, and gbrain saves your conversations as pages: one page per chat and day. It runs inside
-`gbrain serve --http` on a server that is always on, as a linked device like WhatsApp Web. Signal and iMessage follow.
+Link WhatsApp or Signal once, and gbrain saves your conversations as pages: one page per chat and day. It runs inside
+`gbrain serve --http` on a server that is always on, as a linked device like WhatsApp Web or Signal Desktop. iMessage follows.
+Most of this page is about both; what differs for Signal is under [Signal](#signal).
 
 **Say to your agent:** *"Send Alice Example on WhatsApp: I'm running ten minutes late"* — *"Did my WhatsApp message to
 Alice arrive?"* — *"Create a WhatsApp group called Bike trip with Alice and Charlie."* These run `gbrain messages send`,
@@ -53,6 +54,22 @@ gbrain messages group whatsapp --name "Bike trip" --member +15550001111 --member
   look in WhatsApp before you try again under a new ID.
 - If one of the numbers has no WhatsApp account, or WhatsApp answers with another number, no group is created. If WhatsApp doesn't let somebody be added, the group
   exists without them and `message` names them.
+
+## Signal
+
+- **Linking:** your setup page shows a QR code; scan it on your phone (Signal → Settings → Linked devices). Signal has no
+  code to type. Messages count from the link on; Signal hands no older ones to a new device here.
+- **The program:** the first link downloads [signal-cli](https://github.com/AsamK/signal-cli) 0.14.11 (117 MB, 427 MB
+  unpacked), checked against a checksum in gbrain's source code. It runs on Linux with an x86-64 processor only; elsewhere
+  Signal isn't offered. Signal refuses programs that get too old, so keep gbrain up to date.
+- **Only reading:** gbrain sends nothing through Signal. Signal itself tells a sender that his message was delivered, as with
+  every linked device; "read" is never sent.
+- **Groups:** all of them are saved. To save only the ones you have written in: `gbrain config set messages.signal.groups joined`.
+- **The login isn't encrypted.** signal-cli keeps it in `~/.gbrain/messages/signal/login`: leave that folder out of backups.
+  After a restore without it, the app shows `needs_you`, and you link again.
+- **Turning it off** deletes the login here, but your phone goes on listing "GBrain" under Linked devices; remove it there.
+- If signal-cli is killed in the moment it reads a message, that one message can be missing without a word. gbrain always
+  asks it to end by itself first, and stops it before the disk is full.
 
 ## One brain per machine
 

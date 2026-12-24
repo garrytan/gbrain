@@ -1365,6 +1365,10 @@ src/core/messages/packages.ts	fs_import	1	#14309: unpacks the pinned outside cli
 src/core/messages/packages.ts	process_env	1	#14309: PATH for Bun's bundler
 src/core/messages/packages.ts	spawn_import	1	#14309: runs Bun's bundler on the unpacked client; stays
 src/core/messages/queue.ts	fs_import	1	#14309: creates the local message file's folder with mode 0700 and the file with 0600; stays
+src/core/messages/signal/collector.ts	fs_import	1	GST-7281: the files signal-cli writes under ~/.gbrain/messages/signal; not brain state
+src/core/messages/signal/collector.ts	process_env	1	GST-7281: what signal-cli inherits, already cut down by collectors.ts; not brain state
+src/core/messages/signal/collector.ts	spawn_import	1	GST-7281: runs signal-cli in the collector's own process; stays
+src/core/messages/signal/program.ts	fs_import	1	GST-7281: the downloaded signal-cli under ~/.gbrain/messages/packages; stays
 src/core/messages/whatsapp/login.ts	als_store	1	#14309: per login: which decryption changed a key; not brain state
 src/core/messages/whatsapp/move.ts	fs_import	1	#14309: reads another program's login folder, only from scripts/move-whatsapp.ts; stays
 src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
