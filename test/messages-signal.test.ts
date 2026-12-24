@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MessageCollectors } from '../src/core/messages/collectors.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
-import { collectSignal, SignalLogin } from '../src/core/messages/signal/collector.ts';
+import { collectSignal, pause, SignalLogin } from '../src/core/messages/signal/collector.ts';
 import { ensureProgram, SIGNAL_CLI, signalRunsHere } from '../src/core/messages/signal/program.ts';
 import { readLine, signalDirectory, type SignalLine } from '../src/core/messages/signal/read.ts';
 import { turnOn } from '../src/core/messages/status.ts';
@@ -370,6 +370,23 @@ run('Signal collector', () => {
       await until('the message', () => t.messages().length === 1);
     } finally { await collector.stop(); }
   }, 30_000);
+});
+
+test('a pause leaves nothing behind, whether it runs out or is cut short', async () => {
+  const stopping = new AbortController();
+  let listening = 0;
+  const { signal } = stopping;
+  const [add, remove] = [signal.addEventListener.bind(signal), signal.removeEventListener.bind(signal)];
+  signal.addEventListener = ((...args: Parameters<typeof add>) => { listening++; add(...args); }) as typeof add;
+  signal.removeEventListener = ((...args: Parameters<typeof remove>) => { listening--; remove(...args); }) as typeof remove;
+  for (let i = 0; i < 20; i++) await pause(1, signal);
+  expect(listening).toBe(0);
+  const long = pause(60_000, signal);
+  expect(listening).toBe(1);
+  stopping.abort();
+  await long;
+  await pause(60_000, signal);
+  expect(listening).toBe(0);
 });
 
 describe('what a Signal message says', () => {

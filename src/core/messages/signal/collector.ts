@@ -103,10 +103,12 @@ export interface SignalCollector {
   unlink(): Promise<boolean>;
 }
 
-const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+/** A linked device pauses twice a second for as long as the server runs, so each pause takes its listener away again. */
+export const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   if (signal.aborted) return resolve();
-  const timer = setTimeout(resolve, ms);
-  signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  const over = () => { clearTimeout(timer); signal.removeEventListener('abort', over); resolve(); };
+  const timer = setTimeout(over, ms);
+  signal.addEventListener('abort', over);
 });
 
 /** What a line that was cut off still says: whose message it was, so that its chat can say that one is missing. */
