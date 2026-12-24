@@ -2528,7 +2528,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {
-    await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
+    await serveStatus!.runStatusModeServe(preConnectReason, null, args, how => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts<EngineConnectOptions>(how, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
     return null;
   }
   try {
@@ -2575,7 +2575,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     }
     const connectStatusReason = serveStatusEligible ? serveStatus!.statusReasonForError(serveConnectError) : null;
     if (connectStatusReason) {
-      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
+      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, how => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts<EngineConnectOptions>(how, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
       return null;
     }
     if (command === 'serve' &&

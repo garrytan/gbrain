@@ -2416,6 +2416,8 @@ export interface EngineConfig {
   keyword_statement_timeout_ms?: number;
   /** PGLite `shared_buffers` for this open (e.g. '32MB'); unset keeps the data directory's setting. */
   pglite_shared_buffers?: string;
+  /** `false`: this PGLite open never resets a damaged write-ahead log or deletes a repair backup (nobody asked for the open); normal replay runs. */
+  pglite_wal_repair?: boolean;
   /** Postgres: connections the module pool may open (a one-shot read: 2); unset keeps GBRAIN_POOL_SIZE or the default. */
   pool_max?: number;
   /** Set by the mount registry: a mounted brain, so GBRAIN_DIRECT_DATABASE_URL (the host brain's direct route) is never read (#13330). */ mounted?: boolean;

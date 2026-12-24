@@ -4,8 +4,9 @@
  * by a live holder, no brain, a missing or repair-failed brain, unreadable
  * config). `runStatusModeServe` is the one entry point for both transports and
  * `reprobe` (src/mcp/status-mode.ts) the one re-probe: stdio answers the MCP
- * handshake with one `gbrain_status` tool and re-probes inside tool calls
- * through the gated lazy engine; `--http` serves the status listener
+ * handshake with one `gbrain_status` tool and re-probes through the gated lazy
+ * engine, inside tool calls and every 5 s while another process holds the
+ * brain (`watchForRelease`); `--http` serves the status listener
  * (serve-http-status.ts) and re-probes on a 5 s background tick.
  *
  * Skipped under `--fail-fast` / GBRAIN_SERVE_FAIL_FAST=1 so supervisors keep
@@ -13,6 +14,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig } from '../core/config.ts';
+import type { ReconnectReason } from '../core/degraded-marker.ts';
 import { serveFailFastRequested } from '../core/serve-fail-fast.ts';
 import { initialStatusState, markStatusModeEngine, probeStatus, reprobe, statusHeadline, statusReconnect, type StatusModeState, type StatusReason, type StatusTransport } from '../mcp/status-mode.ts';
 
@@ -86,10 +88,10 @@ export function logStatusTransition(event: 'serve_status_mode_enter' | 'serve_st
  * lifecycle does. `connect` is throw-only (src/core/engine-connect.ts).
  */
 export async function runStatusModeServe(
-  reason: StatusReason, initialError: unknown, args: string[], connect: () => Promise<BrainEngine>,
+  reason: StatusReason, initialError: unknown, args: string[], connect: (why?: ReconnectReason) => Promise<BrainEngine>,
 ): Promise<void> {
   (await import('../core/serve-log.ts')).installServeLogSink({ http: args.includes('--http') });
-  const state = initialStatusState(reason);
+  const state = initialStatusState(reason, initialError);
   const transport: StatusTransport = args.includes('--http') ? 'http' : 'stdio';
   const enteredAt = Date.now();
   logStatusTransition('serve_status_mode_enter', state, transport, enteredAt);
@@ -98,7 +100,7 @@ export async function runStatusModeServe(
   const startIdentity = engineIdentity();
   // The one re-probe both transports run; a check that must run on every re-probe hooks here.
   const startedConfigUnreadable = reason === 'config_unreadable' || state.reason === 'config_unreadable';
-  const probeAgain = async (): Promise<BrainEngine | null> => {
+  const probeAgain = async (why?: ReconnectReason): Promise<BrainEngine | null> => {
     if (transport === 'stdio' && startedConfigUnreadable) {
       const { GRADUATION_SERVE_EXIT } = await import('../core/persistence/graduation-serve-guard.ts');
       let readable = false;
@@ -110,7 +112,7 @@ export async function runStatusModeServe(
       return null;
     }
     exitOnEngineIdentityChange(startIdentity, { startedGraduated: state.reason === 'engine_graduated' });
-    const engine = await reprobe(state, connect);
+    const engine = await reprobe(state, () => connect(why));
     if (engine) logStatusTransition('serve_status_mode_recovered', state, transport, enteredAt);
     return engine;
   };
@@ -122,10 +124,11 @@ export async function runStatusModeServe(
   const kind = (() => { try { return loadConfig()?.engine === 'postgres' ? 'postgres' as const : 'pglite' as const; } catch { return 'pglite' as const; } })();
   const engine = markStatusModeEngine(createDegradedEngine({
     initialError: initialError ?? new Error(statusHeadline(state)),
-    reconnect: () => statusReconnect(state, probeAgain),
+    reconnect: why => statusReconnect(state, () => probeAgain(why)),
     // A PGLite open + pending migrations can take longer than the degraded default.
     callerWaitMs: 20_000,
     kind,
+    disconnectAwaitsOpen: true,
   }), state);
   const { runServe } = await import('./serve.ts');
   await runServe(engine, args);
