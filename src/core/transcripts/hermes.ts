@@ -30,12 +30,13 @@ import {
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import { addScanOnlyTurn, scanOnly, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
-import type {
-  FileDiagnostics,
-  ParsedSession,
-  ParseSessionsOpts,
-  TranscriptAdapter,
-  TranscriptMessage,
+import {
+  setFilteredMessages,
+  type FileDiagnostics,
+  type ParsedSession,
+  type ParseSessionsOpts,
+  type TranscriptAdapter,
+  type TranscriptMessage,
 } from './types.ts';
 import { hermesSavedOutputReader } from '../../libraries/transcript-side-reads.ts';
 import { LIBRARY_QUOTE_HEADER_PREFIX } from '../libraries/envelope-markers.ts';
@@ -230,14 +231,14 @@ function isolateScanOnlySummary(text: string): string {
 }
 
 function recordFilteredHermesMessage(
-  target: Set<string>,
+  target: Map<string, TranscriptMessage>,
   role: 'user' | 'assistant',
   timestamp: string,
   ...texts: Array<string | null | undefined>
 ): void {
   for (const text of texts) {
     if (!text) continue;
-    target.add(archiveMessageId({ role, timestamp, text }));
+    target.set(archiveMessageId({ role, timestamp, text }), { role, timestamp, text });
   }
 }
 
@@ -458,7 +459,7 @@ function parseHermesSession(
 ): ParseHermesSessionResult {
   const undatedMessages: TranscriptMessage[] = [];
   const datedMessages: TranscriptMessage[] = [];
-  const filteredMessageIds = new Set<string>();
+  const filteredMessageIds = new Map<string, TranscriptMessage>();
   const undatedNotices: { before: number; text: string }[] = [];
   const datedNotices: { before: number; text: string }[] = [];
   const undatedClarifies: Array<{ toolCallId: string | null; question: string; index: number }> = [];
@@ -527,11 +528,11 @@ function parseHermesSession(
         for (const answer of answers) {
           if (answer.question.trim()) {
             bucketNotices.push({ before: bucketMessages.length, text: answer.question });
-            filteredMessageIds.add(archiveMessageId({ role: 'assistant', timestamp: ts, text: answer.question }));
+            recordFilteredHermesMessage(filteredMessageIds, 'assistant', ts, answer.question);
           }
           if (answer.text) {
             bucketNotices.push({ before: bucketMessages.length, text: answer.text });
-            filteredMessageIds.add(archiveMessageId({ role: 'user', timestamp: ts, text: answer.text }));
+            recordFilteredHermesMessage(filteredMessageIds, 'user', ts, answer.text);
           }
         }
         continue;
@@ -656,8 +657,9 @@ function parseHermesSession(
         raw,
       },
       messages,
-      ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
+      ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds.keys()] } : {}),
     };
+    setFilteredMessages(built, [...filteredMessageIds.values()]);
     if (undatedNotices.length || datedNotices.length || isolatedSummaries.length) {
       const turns: ScanOnlyTurns = new Map();
       for (const { before, text } of undatedNotices) {

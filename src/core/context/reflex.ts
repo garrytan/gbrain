@@ -37,6 +37,9 @@ import { join } from 'node:path';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { OWNER_ONLY_READ_MODE_SINCE } from '../access/owner-only.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import {
   extractCandidates,
   extractCandidatesFromWindow,
@@ -45,15 +48,18 @@ import {
 } from './entity-salience.ts';
 import {
   resolveEntitiesToPointers,
+  resolveKnownPages,
   DEFAULT_MAX_POINTERS,
   type PointerBlock,
 } from './retrieval-reflex.ts';
 import {
   volunteerStage,
   VOLUNTEER_DEFAULT_MAX_PAGES,
+  VOLUNTEER_MAX_PAGES_CAP,
   type VolunteeredPage,
 } from './volunteer.ts';
 import { resolveViaIpc, resolveSocketPathForConfig, IPC_UNAVAILABLE } from './resolve-ipc.ts';
+import type { ShownPage } from './kept-turns.ts';
 import { loadContextModule } from './load-warning.ts';
 
 /** Per-turn resolver options shared by every rung of the ladder. */
@@ -73,6 +79,10 @@ export interface ResolveEntitiesOpts {
    * an older serve ignores it too (accepted mixed-version stat noise, minor).
    */
   probe?: 'volunteer';
+  /** Pages to read by exact slug; the resolvers gbrain runs itself then ignore the candidates. */
+  slugs?: string[];
+  /** Hears about a read the resolver answered without; only the direct Postgres path calls it. */
+  onDegraded?: (stage: string, error: unknown) => void;
 }
 
 /**
@@ -192,6 +202,8 @@ export interface ReflexBuildResult {
   text: string | null;
   /** True when a timeout, IPC/engine unavailability, or error prevented a complete build. */
   degraded: boolean;
+  /** The pages the text names. */
+  pages?: ShownPage[];
 }
 
 const TIMEOUT_SENTINEL = Symbol('reflex_timeout');
@@ -232,13 +244,15 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
       suppression: windowed ? 'slug-only' : 'slug-and-title',
       lexicalArms: lexicalArmsEnabled(cfg),
     };
-    const startedAt = Date.now();
+    // The deadline goes to the database too: a lookup this turn stops waiting for must not keep a connection.
+    const deadlineAt = Date.now() + TIMEOUT_MS;
     let degraded = false;
     const arm1 = await withTimeoutSentinel(
-      resolveWithStatus(params, cfg, candidates, opts),
+      withReadDeadline(deadlineAt, () => resolveWithStatus(params, cfg, candidates, opts)),
       TIMEOUT_MS,
     );
-    if (arm1 === TIMEOUT_SENTINEL) {
+    // Past the deadline a read may have been ended or refused, and the resolver carries on without its rows.
+    if (arm1 === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
       return { text: null, degraded: true };
     }
     if (arm1.degraded) degraded = true;
@@ -247,11 +261,11 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
 
     let volunteered: VolunteeredPage[] = [];
     if (windowCandidates && windowSlice && volunteerEnabled(cfg)) {
-      const remaining = TIMEOUT_MS - (Date.now() - startedAt);
+      const remaining = deadlineAt - Date.now();
       if (remaining > MIN_VOLUNTEER_BUDGET_MS) {
         try {
           const v = await withTimeoutSentinel(
-            volunteerStage(
+            withReadDeadline(deadlineAt, () => volunteerStage(
               (cands, ropts) => resolve(params, cfg, cands, ropts),
               windowCandidates,
               windowSlice.length,
@@ -261,10 +275,10 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
                 lexicalArms: opts.lexicalArms,
                 maxPages: VOLUNTEER_DEFAULT_MAX_PAGES,
               },
-            ),
+            )),
             remaining,
           );
-          if (v === TIMEOUT_SENTINEL) {
+          if (v === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
             degraded = true;
             volunteered = [];
           } else {
@@ -300,9 +314,60 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
     }
 
     writeHeartbeat(cfg, pointers.length + volunteered.length);
-    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded };
+    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded, pages: [...pointers, ...volunteered].map(shownPage) };
   } catch {
     return { text: null, degraded: true }; // fail-open: the live-context block still ships
+  }
+}
+
+const PAGE_CHECK_TIMEOUT_MS = 2500;
+
+export const shownPageKey = (p: { source_id: string; slug: string }): string => `${p.source_id}\u0000${p.slug}`;
+
+function shownPage(p: { slug: string; source_id: string; display: string; synopsis: string; matchedNorm?: string; trust_tier?: string }): ShownPage {
+  return { slug: p.slug, source_id: p.source_id, display: p.display, synopsis: p.synopsis,
+    ...(p.matchedNorm ? { matchedNorm: p.matchedNorm } : {}), ...(p.trust_tier ? { trust_tier: p.trust_tier } : {}) };
+}
+
+/**
+ * Which of these pages gbrain would still show now, read through the same ladder and
+ * gates that showed them. A page missing from the map is deleted, private, withheld or
+ * no longer resolvable. Null when the brain could not be asked. Through a serve the
+ * requests keep the volunteer probe's shape, so it logs no delivery; a direct Postgres
+ * connection logs elsewhere and asks for every page at once to save round trips.
+ */
+export async function pagesStillShown(params: Pick<ReflexParams, 'workspaceDir' | 'resolveEntities'>, pages: readonly ShownPage[]): Promise<Map<string, ShownPage> | null> {
+  const wanted = [...new Map(pages.map((p) => [shownPageKey(p), p])).values()];
+  const found = new Map<string, ShownPage>();
+  if (!wanted.length) return found;
+  try {
+    const cfg = loadConfig();
+    const direct = !params.resolveEntities && isPostgres(cfg);
+    let failed = false;
+    const ask = async (group: readonly ShownPage[], queries: (p: ShownPage) => string[], slugs?: string[]): Promise<void> => {
+      const candidates = slugs ? [] : group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
+      if (!candidates.length && !slugs) return;
+      const r = await resolveWithStatus({ ...params, currentUserText: '', priorContextText: '' }, cfg, candidates, {
+        maxPointers: direct ? candidates.length * 10 : VOLUNTEER_MAX_PAGES_CAP * 2,
+        suppression: 'slug-only', lexicalArms: false, probe: 'volunteer', ...(slugs ? { slugs } : {}), onDegraded: () => { failed = true; },
+      }, PAGE_CHECK_TIMEOUT_MS);
+      if (r.degraded || failed) throw new Error('page check unavailable');
+      for (const p of r.block?.pointers ?? []) found.set(shownPageKey(p), shownPage(p));
+    };
+    const askAll = async (list: readonly ShownPage[], size: number, queries: (p: ShownPage) => string[]) => {
+      for (let i = 0; i < list.length; i += size) await ask(list.slice(i, i + size), queries);
+    };
+    const done = await withTimeoutSentinel((async () => {
+      if (!params.resolveEntities) await ask(wanted, () => [], wanted.map((p) => p.slug));
+      // An older serve finds nothing by slug, and a host's own resolver only knows names, so what is missing is asked for by name.
+      await askAll(wanted.filter((p) => !found.has(shownPageKey(p))), direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf('/') + 1)]);
+      // A slug the resolver cannot match by its tail (accents, dots, another script) is asked for by the names that found it.
+      const missing = wanted.filter((p) => !found.has(shownPageKey(p)));
+      await askAll(missing, direct ? wanted.length : 1, (p) => [p.display, p.matchedNorm ?? '']);
+    })(), PAGE_CHECK_TIMEOUT_MS);
+    return done === TIMEOUT_SENTINEL ? null : found;
+  } catch { // silent-read-ok: null tells the caller the pages could not be confirmed, so their text is left out this turn
+    return null;
   }
 }
 
@@ -341,6 +406,7 @@ async function resolveWithStatus(
   cfg: GBrainConfig | null,
   candidates: EntityCandidate[],
   opts: ResolveEntitiesOpts,
+  ipcTimeoutMs?: number,
 ): Promise<{ block: PointerBlock | null; degraded: boolean }> {
   if (params.resolveEntities) {
     return { block: await params.resolveEntities(candidates, opts), degraded: false };
@@ -348,7 +414,7 @@ async function resolveWithStatus(
   if (cfg?.engine === 'pglite' && cfg.database_path) {
     const sock = resolveSocketPathForConfig(cfg);
     if (!sock) return { block: null, degraded: true };
-    const r = await resolveViaIpc(sock, { candidates, ...opts });
+    const r = await resolveViaIpc(sock, { candidates, ...opts }, ipcTimeoutMs ? { timeoutMs: ipcTimeoutMs } : {});
     return r === IPC_UNAVAILABLE ? { block: null, degraded: true } : { block: r, degraded: false };
   }
   if (isPostgres(cfg)) {
@@ -356,8 +422,9 @@ async function resolveWithStatus(
     if (!engine) return { block: null, degraded: true };
     const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
     const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
+    const eligibility = await proactiveEligibility({ engine }, 'context_engine');
     return {
-      block: await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, 'context_engine') }),
+      block: opts.slugs ? await resolveKnownPages(engine, sourceId, opts.slugs, { eligibility }) : await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility }),
       degraded: false,
     };
   }
@@ -394,34 +461,52 @@ export async function getDirectPostgresEngine(cfg: GBrainConfig | null): Promise
 // ── Postgres process-singleton ──────────────────────────────────────────
 // One connection per process, reused across sessions/turns. Avoids the
 // connection-multiplication a per-session open would cause (Codex finding).
-let _pgEngine: BrainEngine | null = null;
-let _pgPending: Promise<BrainEngine | null> | null = null;
-let _pgFailedUntil = 0; // cooldown so a transient connect failure doesn't storm
+/** One database's connection: the engine, the one still connecting, and a cooldown so a transient connect failure doesn't storm. */
+interface PgConnection { url: string | undefined; engine: BrainEngine | null; pending: Promise<BrainEngine | null> | null; failedUntil: number }
+let _pg: PgConnection | null = null;
 
+/**
+ * The connection with its schema version recorded: connectEngine records it for every other command, and without it a
+ * brain that has held an owner-only source shows no page at all. This connection never migrates the brain, and before
+ * OWNER_ONLY_READ_MODE_SINCE the brain's own functions miss some pages made from owner-only ones, so an older version
+ * counts as unknown. An unknown version is read again on the next turn.
+ */
 async function getPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
-  if (_pgEngine) return _pgEngine;
-  if (Date.now() < _pgFailedUntil) return null;
-  if (_pgPending) return _pgPending;
-  _pgPending = (async () => {
+  const engine = await connectPostgresEngine(cfg);
+  if (engine && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine, OWNER_ONLY_READ_MODE_SINCE);
+  return engine;
+}
+
+/** The connection to the database the settings name. One for another database is closed, and a caller still waiting for it gets null. */
+async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
+  const url = cfg?.database_url;
+  if (_pg?.url !== url) void disposeReflex();
+  const conn = _pg ??= { url, engine: null, pending: null, failedUntil: 0 };
+  if (conn.engine) return conn.engine;
+  if (Date.now() < conn.failedUntil) return null;
+  return conn.pending ??= (async () => {
     try {
       const { createEngine } = await loadContextModule('src/core/engine-factory.ts', () => import('../engine-factory.ts'));
       const engineConfig = {
         engine: 'postgres' as const,
-        database_url: cfg?.database_url,
+        database_url: url,
         database_path: cfg?.database_path,
+        // A pool of its own: db.ts's shared one would move a turn still reading this brain to the next brain. The plugin's
+        // adapter sizes its own (GBRAIN_POOL_SIZE, else 4).
+        poolSize: 4,
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
-      _pgEngine = engine;
+      if (_pg !== conn) { await engine.disconnect(); return null; }
+      conn.engine = engine;
       return engine;
     } catch {
-      _pgFailedUntil = Date.now() + 60_000; // 60s cooldown
+      conn.failedUntil = Date.now() + 60_000; // 60s cooldown
       return null;
     } finally {
-      _pgPending = null;
+      conn.pending = null;
     }
   })();
-  return _pgPending;
 }
 
 /**
@@ -439,13 +524,9 @@ export function warmReflex(): void {
 
 /** Dispose the cached Postgres connection (tests + clean shutdown). */
 export async function disposeReflex(): Promise<void> {
-  const e = _pgEngine;
-  _pgEngine = null;
-  _pgPending = null;
-  _pgFailedUntil = 0;
-  if (e) {
-    try { await e.disconnect(); } catch { /* noop */ }
-  }
+  const old = _pg;
+  _pg = null;
+  try { await old?.engine?.disconnect(); } catch { /* noop */ } // one still connecting closes itself
 }
 
 function writeHeartbeat(cfg: GBrainConfig | null, count: number): void {

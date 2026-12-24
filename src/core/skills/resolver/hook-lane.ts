@@ -48,6 +48,8 @@ export { startLaneWorker, WORKER_SRC_PATH };
 export type { LaneWorkerPins, LaneWorkerTurn } from './hook-worker.ts';
 
 const SPAWN_INTERVAL_MS = 60_000;
+/** The pins come once per session, so a busy machine may take longer over them than over a turn. */
+export const SESSION_START_DEADLINE_MS = 500;
 
 function selfArgv(args: readonly string[]): string[] {
   const exec = process.execPath;
@@ -151,8 +153,11 @@ export async function runSkillResolverLane(event: string, harness: LaneHarness, 
   const stdin = io.stdin ?? (harness === 'hermes' && typeof Bun !== 'undefined' && !process.stdin.isTTY
     ? (Bun.stdin.stream() as unknown as NodeJS.ReadableStream & { isTTY?: boolean })
     : undefined);
+  const deadlineMs = io.deadlineMs
+    ?? (event === 'session-start' && !env.GBRAIN_TEST_SKILL_LANE_DEADLINE_MS ? SESSION_START_DEADLINE_MS : undefined);
   return coreRunSkillResolverLane(event, harness, {
     ...io,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }),
     ...(stdin ? { stdin } : {}),
     runtime,
     adapters,

@@ -13,11 +13,14 @@
  *    fence-less row in the database;
  *  - managed brains: each affected fenced page is re-published through the
  *    coordinator with its rows struck (one page write per page, revision
- *    checked), so the door commits the strike before the database changes.
+ *    checked), so the door commits the strike before the database changes; a
+ *    fact about a page a connector writes, which has no row, is expired in the
+ *    database through the coordinator.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { connectorPages } from './connector-pages.ts';
 
 export interface RetireFactsResult { retired: number; pages: string[]; failed: number }
 
@@ -44,9 +47,24 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     return result;
   }
   const byPage = new Map<string, Array<{ rowNum: number; fact: FactRow }>>();
+  const inDatabase = await connectorPages(engine, input.sourceId, rows.flatMap(row => row.row_num === null && row.entity_slug ? [row.entity_slug] : []));
+  const byOrigin = new Map<string, { slug: string; factSource: string; factIds: number[] }>();
   for (const row of rows) {
+    if (row.row_num === null && row.source !== null && row.entity_slug && inDatabase.has(row.entity_slug)) {
+      const key = JSON.stringify([row.entity_slug, row.source]);
+      byOrigin.set(key, { slug: row.entity_slug, factSource: row.source, factIds: [...byOrigin.get(key)?.factIds ?? [], Number(row.id)] });
+      continue;
+    }
     if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
     byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], { rowNum: Number(row.row_num), fact: row }]);
+  }
+  if (byOrigin.size) {
+    const { retireConnectorFacts } = await import('../persistence/connector-fact-retirement.ts');
+    for (const { slug, ...facts } of byOrigin.values()) {
+      const { facts_retired } = await retireConnectorFacts(engine, input.sourceId, slug, { ...facts, note: input.reason });
+      result.retired += Number(facts_retired ?? 0);
+      result.failed += facts.factIds.length - Number(facts_retired ?? 0);
+    }
   }
   const [{ retiredFact }, { endFactRow }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
     import('./forget.ts'), import('./fence-in-place.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);

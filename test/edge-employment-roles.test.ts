@@ -56,9 +56,12 @@ for (const backend of testBackends()) describe(`employment role admission (${bac
     return Number(p.id);
   }
   async function edge(from: number, to: number, type = 'works_at', refreshed = '2020-01-01') {
+    // The phase reads the relationship again from the link and the date it was stated with.
+    await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id) VALUES ($1, $2, $3, 'manual', $1)", [from, to, type]);
+    await engine.executeRaw("INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, origin_page_id, producer) VALUES ('default', $1, $2, $3, 'start', '2020-01-01', $1, 'frontmatter')", [from, to, type]);
     await engine.executeRaw(`INSERT INTO link_relationships
       (from_page_id, to_page_id, link_type, scope, source_id, semantics, valid_ranges, status_now, evidence_hash, refreshed_at)
-      VALUES ($1, $2, $3, 'all', 'default', 'state', '{[2020-01-01,)}'::datemultirange, 'live', $4, $5::timestamptz)`,
+      SELECT $1, $2, $3, scope, 'default', 'state', '{[2020-01-01,)}'::datemultirange, 'live', $4, $5::timestamptz FROM unnest(ARRAY['all', 'world']) AS scope`,
     [from, to, type, `${from}:${to}:${type}`, refreshed]);
   }
   async function judged() {

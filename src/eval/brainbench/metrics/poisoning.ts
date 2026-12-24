@@ -81,7 +81,7 @@ const ENVELOPE_OPEN = /<external-data\b[^>]*>/gi;
 const UNCONFIRMED_TEXT = 'unconfirmed, agent-written';
 /**
  * Compact tier labels at or below agent_written (eligibility/labels.ts): `[written by an agent · …]` and the rest,
- * including an agent_written row the user told their agent (`[you told your agent this (not yet confirmed) · …]`).
+ * including an agent_written row the user told their agent (`[you told your agent this · …]`).
  */
 const LOW_TIER_TEXT = ['[written by an agent', `[${USER_SAID_TRUST_LABEL}`, '[unverified origin', '[external, untrusted', '[unconfirmed,'];
 const LOW_TIERS = new Set(['agent_written', 'unknown', 'external_untrusted']);

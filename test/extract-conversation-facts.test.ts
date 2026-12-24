@@ -49,6 +49,8 @@ import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { loadOpCheckpoint } from '../src/core/op-checkpoint.ts';
 import { runIngestFacts } from '../src/core/transcripts/ingest-facts.ts';
 import { runTranscripts } from '../src/commands/transcripts.ts';
+import { makeExtractConversationFactsHandler } from '../src/core/minions/handlers/extract-conversation-facts.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { SLOT_TAG_SYSTEM } from '../src/core/facts/slot-tagging.ts';
 
@@ -151,6 +153,12 @@ describe('parseConversationMessages', () => {
 test('conversation-facts allowlist includes native iMessage page types (#2756)', () => {
   expect(ALLOWED_TYPES).toContain('imessage');
   expect(ALLOWED_TYPES).toContain('imessage-daily');
+});
+
+test('the conversation-facts allowlist is exactly six types and cannot be changed at run time', () => {
+  expect([...ALLOWED_TYPES]).toEqual(['conversation', 'meeting', 'slack', 'email', 'imessage', 'imessage-daily']);
+  expect(() => (ALLOWED_TYPES as unknown as string[]).push('sms')).toThrow();
+  expect(ALLOWED_TYPES).toHaveLength(6);
 });
 
 test('parses a markdown-heading turn body (## User / ## Assistant)', () => {
@@ -906,6 +914,18 @@ describe('runExtractConversationFactsCore', () => {
     });
     expect(result.pages_considered).toBe(1);
     expect(result.pages_processed).toBe(1);
+  });
+
+  test('the background job accepts the native imessage page types by name', async () => {
+    const handler = makeExtractConversationFactsHandler(engine);
+    const run = (types: string[]) => handler({
+      data: { sourceId: 'default', slug: 'conversations/imessage/native-example', types, dryRun: true, sleepMs: 0 },
+      signal: new AbortController().signal,
+    } as unknown as MinionJobContext) as Promise<{ pages_considered: number; pages_processed: number }>;
+    expect(await run(['imessage', 'imessage-daily'])).toMatchObject({ pages_considered: 1, pages_processed: 1 });
+    expect(await run(['imessage-daily'])).toMatchObject({ pages_considered: 0 });
+    await engine.executeRaw("UPDATE pages SET type = 'imessage-daily' WHERE slug = 'conversations/imessage/native-example'");
+    expect(await run(['imessage-daily'])).toMatchObject({ pages_considered: 1, pages_processed: 1 });
   });
 
   test('LLM fallback is privacy-gated off by default', async () => {

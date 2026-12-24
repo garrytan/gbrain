@@ -586,8 +586,8 @@ function deriveBrainId(created: OpsSourceRow, localPath: string): string {
 //
 // `gbrain sources push [<id>|--path <dir>]` — scan-gated add→commit→pull→push
 // of a workspace repo. The heavy lifting (single-flight lock, deny-glob
-// backstop, secret scan, commit-first-then-pull ordering, remote-privacy
-// refusal, push-status.json) lives in src/core/workspace-push.ts; this
+// backstop, secret scan, commit-first-then-pull ordering, the public-remote
+// warning, push-status.json) lives in src/core/workspace-push.ts; this
 // wrapper only parses args, resolves <id> → local_path, and maps statuses
 // to exit codes:
 //   0  pushed / skipped (push already in flight — clean single-flight skip)
@@ -645,6 +645,7 @@ async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
     pullStrategy,
     commitMessage: message,
     allowUnverifiedRemote: allowUnverified,
+    seen: process.env.GBRAIN_PUSH_UNSEEN !== '1',
     ...(scanTimeout ? { scanTimeoutMs: Number(scanTimeout) * 1000 } : {}),
     logger: (l) => console.error(`[gbrain] ${l}`),
   });
@@ -1005,10 +1006,10 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(4);
   }
 
-  console.log(`Source "${id}" restored. ${noFederate ? 'Not re-federated.' : 'Re-federated.'}`);
-  console.log(`All pages, chunks, and embeddings are intact.`);
+  const federated = isFederated((await fetchSource(engine, id))?.config);
+  console.log(`Source "${id}" restored. ${federated ? 'Re-federated.' : 'Not re-federated.'}\nAll pages, chunks, and embeddings are intact.`);
   const exposure = await import('../core/access/federation-exposure.ts');
-  const exposed = await exposure.remotePagesFederationExposesOrWarn(engine, id, !noFederate && id !== 'default' && isFederated((await fetchSource(engine, id))?.config));
+  const exposed = await exposure.remotePagesFederationExposesOrWarn(engine, id, id !== 'default' && federated);
   if (exposed) console.error(exposure.pagesExposedLines(id, exposed).join('\n'));
 
   // T4 (eng-review): if the source has a remote_url AND its clone dir was
@@ -1190,6 +1191,7 @@ async function runFederate(engine: BrainEngine, args: string[], value: boolean):
     const [row] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1 FOR UPDATE', [id]);
     if (value) await (await import('../core/access/attest-sources.ts')).assertNotScopeSource(tx, id);
     const config = parseConfig(row?.config ?? src.config), before = isFederated(config);
+    if (value) (await import('../core/access/private-source.ts')).assertNotPrivateSource(id, config);
     config.federated = value;
     await tx.executeRaw(
       `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
@@ -1979,6 +1981,7 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     case 'set-access': return (await import('./sources-set-access.ts')).runSetAccess(engine, rest);
     case 'set-trust':  { const { runSetTrust } = await import('./sources-trust.ts'); return runSetTrust(engine, rest); }
     case 'set-precedence': { const { runSetPrecedence } = await import('./sources-precedence.ts'); return runSetPrecedence(engine, rest); }
+    case 'set-private': return (await import('./sources-set-private.ts')).runSetPrivate(engine, rest);
     case 'writers':    { const { runSourcesWriters } = await import('./sources-writers.ts'); return runSourcesWriters(engine, rest); }
     // #4739 non-destructive local_path pointer repair
     case 'set-path':   { const { runSetPath } = await import('./sources-set-path.ts'); return runSetPath(engine, rest); }
@@ -2094,6 +2097,8 @@ Subcommands:
   set-access <id> vault [--yes] [--json]  Move a Google source off the shared gbrain.io relay onto its own OAuth client.
   set-trust <id> <tier>|--clear     Trust default for this source's sync and import (operator_curated or lower).
   set-precedence <id> <class>|--clear  Label rows from this source record, approved, curated, doc, chat or external.
+  set-private <id> --to <owner|member> | --off [--dry-run] [--json]
+                                    Say whose private repository a source is, so pages marked private are committed in it too.
   writers <id> [--add|--remove <w>] [--clear] [--json]  Who may write a guest source (set one up: gbrain guests init).
   set-path <id> <path> [--force]    Repair a source's local_path pointer
                                     (DB column only, never touches disk).
@@ -2132,16 +2137,12 @@ Subcommands:
                                     300 s). Blocks on secret-scan findings (override
                                     per finding via .gbrain-scan-allow) and on
                                     tracked deny-list files (*.pglite, .env*,
-                                    *.pem, *.key, .gbrain/**). Refuses remotes not
-                                    verifiably private — verified via REST, falling
-                                    back to pure git protocol where gh is blocked
-                                    (cloud proxies); private verdicts cached 1h.
-                                    Unverified-remote overrides (self-hosted git
-                                    you trust; every use warns loudly): the flag
-                                    above, GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or
+                                    *.pem, *.key, .gbrain/**). Warns once when the
+                                    remote is, or might be, public, and pushes
+                                    anyway. To skip that check: the flag above,
+                                    GBRAIN_ALLOW_UNVERIFIED_REMOTE=1, or
                                     "gbrain config set push.allow_unverified_remote
-                                    true" (file-plane — reaches detached hook
-                                    children). Single-flight (a concurrent push
+                                    true". Single-flight (a concurrent push
                                     exits 0 as "skipped"); pushes even on a clean
                                     tree. Writes per-root status under
                                     ~/.gbrain/bootstrap/.

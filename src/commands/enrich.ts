@@ -31,8 +31,12 @@
 
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
-import type { EnrichCandidate, PageType } from '../core/types.ts';
+import type { EnrichCandidate, Link, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
+import { provesNotAdmitted } from '../core/ops/contract.ts';
+import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
+import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
+import { acceptedPendingReceipt } from '../core/persistence/accepted-pending.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
 import { preserveCanonicalFences } from '../core/cycle/concept-publication.ts';
 import type { WriteReceipt } from '../core/persistence/types.ts';
@@ -156,6 +160,8 @@ export interface EnrichCoreOpts {
   dryRun?: boolean;
   /** Clear this source's resume checkpoint before processing. */
   force?: boolean;
+  /** With `force`: when the person asked for this run. A call made since then is the run's own and is never repeated. */
+  forcedAt?: Date;
   /** Test seam — inject synthesis so tests skip the real gateway. */
   synthesizeFn?: SynthesizeFn;
   /**
@@ -183,8 +189,12 @@ export interface EnrichResult {
   pages_skipped_disappeared: number;
   /** GST-3815: skipped because evidence stopped reading to every reader of the page during synthesis (retried next run). */
   pages_skipped_evidence_narrowed?: number;
+  /** Skipped because an earlier run asked the model about this exact page and its result is unknown (`--force` asks again). */
+  pages_skipped_outcome_unknown?: number;
   /** Synthesis or write errors (best-effort; pool continued). */
   pages_failed: number;
+  /** Of pages_failed: the model answered but the database stayed away, so whether the page was saved is unknown. */
+  pages_outcome_unknown?: number;
   /** Dry-run only: candidates that WOULD be enriched (passed grounding). */
   would_enrich?: number;
   /** Dry-run only: this run's candidate slugs, in rank order. */
@@ -298,16 +308,16 @@ export function assembleEvidence(parts: {
  * an active world row its holding page's body shows remote readers (held rows omitted). Retrieval filters by it, and
  * publication asks again so evidence narrowed during the model call is never published.
  */
-async function readableEvidence(engine: BrainEngine, sourceId: string, slug: string, slugs: string[], factIds: number[]): Promise<{ pages: Set<string>; facts: Set<number> }> {
+async function readableEvidence(engine: BrainEngine, sourceId: string, slug: string, slugs: string[], factIds: number[]): Promise<{ pages: Map<string, EvidencePage>; facts: Set<number> }> {
   const wanted = [...new Set(slugs.filter(Boolean))];
-  if (!wanted.length && !factIds.length) return { pages: new Set(), facts: new Set() };
-  const rows = await engine.executeRaw<{ kind: 'page' | 'fact'; key: string; fact: string | null; context: string | null; holding: string | null; labelled: boolean | null }>(
-    `SELECT 'page' AS kind, p.slug AS key, NULL AS fact, NULL AS context, NULL AS holding, NULL::boolean AS labelled
+  if (!wanted.length && !factIds.length) return { pages: new Map(), facts: new Set() };
+  const rows = await engine.executeRaw<{ kind: 'page' | 'fact'; key: string; fact: string | null; context: string | null; holding: string | null; labelled: boolean | null; page_id: string | null; page_hash: string | null }>(
+    `SELECT 'page' AS kind, p.slug AS key, NULL AS fact, NULL AS context, NULL AS holding, NULL::boolean AS labelled, (max(p.id) FILTER (WHERE p.deleted_at IS NULL))::text AS page_id, max(p.content_hash) FILTER (WHERE p.deleted_at IS NULL) AS page_hash
       FROM pages p JOIN pages t ON t.source_id = p.source_id AND t.slug = $2 AND t.deleted_at IS NULL
       WHERE p.source_id = $1 AND p.slug = ANY($3::text[])
       GROUP BY p.slug HAVING bool_or(p.deleted_at IS NULL) AND bool_and(${pageReadsToReadersOfSql('p', 't')} AND ${quarantineFilterFragment('p')})
     UNION ALL
-    SELECT 'fact' AS kind, f.id::text AS key, f.fact, f.context, f.source_markdown_slug AS holding, ${pageAdmitsLabelledOnlySql('t')} AS labelled
+    SELECT 'fact' AS kind, f.id::text AS key, f.fact, f.context, f.source_markdown_slug AS holding, ${pageAdmitsLabelledOnlySql('t')} AS labelled, NULL AS page_id, NULL AS page_hash
       FROM facts f JOIN pages t ON t.source_id = f.source_id AND t.slug = f.entity_slug AND t.deleted_at IS NULL
       WHERE f.source_id = $1 AND f.entity_slug = $2 AND f.id = ANY($4::bigint[]) AND f.expired_at IS NULL
         AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${factReadsToReadersOfSql('f', 't')}
@@ -325,13 +335,15 @@ async function readableEvidence(engine: BrainEngine, sourceId: string, slug: str
   const visible = (r: (typeof facts)[number]) => !r.labelled
     || (shown.get(r.holding ?? '') ?? []).some((row) => row.claim === r.fact && (!r.context || row.context === r.context));
   return {
-    pages: new Set(rows.filter((r) => r.kind === 'page').map((r) => r.key)),
+    pages: new Map(rows.filter((r) => r.kind === 'page').map((r) => [r.key, { id: Number(r.page_id), hash: r.page_hash }])),
     facts: new Set(facts.filter(visible).map((r) => Number(r.key))),
   };
 }
 
+/** The live page a supporting slug named when it was read; another page under that slug later is no longer that evidence. */
+interface EvidencePage { id: number; hash: string | null }
 /** Evidence for one page, with the pages and facts it came from (GST-3815: checked again before publication). */
-interface RetrievedEvidence { evidence: EnrichEvidence[]; pages: string[]; factIds: number[] }
+interface RetrievedEvidence { evidence: EnrichEvidence[]; pages: Map<string, EvidencePage>; factIds: number[] }
 
 async function retrieveEvidence(
   engine: BrainEngine,
@@ -342,7 +354,7 @@ async function retrieveEvidence(
   const facts: EnrichEvidence[] = [];
   const backlinks: EnrichEvidence[] = [];
   const hybrid: EnrichEvidence[] = [];
-  const pages: string[] = [];
+  const pages = new Map<string, EvidencePage>();
   const factIds: number[] = [];
   const seen = new Set<string>();
 
@@ -375,8 +387,11 @@ async function retrieveEvidence(
   // 2. Inbound-link context — how OTHER pages describe this entity, from pages every reader of this one reads.
   try {
     // Contexts as a remote reader reads them: an excerpt next to a facts or takes fence loses its private and held rows.
+    // Rows name pages by slug only, so a slug counts when the same readable page held it before and after the text was read.
+    const pagesOf = async (links: Link[]) => (await readableEvidence(engine, sourceId, slug, links.flatMap((l) => [l.from_slug, l.origin_slug ?? '']), [])).pages;
+    const before = await pagesOf(await engine.getBacklinks(slug, { sourceId }));
     const rows = await worldLinkContexts(engine, true, await engine.getBacklinks(slug, { sourceId }), storedEdge);
-    const readable = (await readableEvidence(engine, sourceId, slug, rows.flatMap((l) => [l.from_slug, l.origin_slug ?? '']), [])).pages;
+    const readable = new Map([...await pagesOf(rows)].filter(([from, page]) => before.get(from)?.id === page.id));
     let n = 0;
     for (const l of rows) {
       if (n >= BACKLINK_LIMIT) break;
@@ -388,7 +403,7 @@ async function retrieveEvidence(
       if (seen.has(dedup)) continue;
       seen.add(dedup);
       backlinks.push({ source_slug: l.from_slug, text: ctx });
-      pages.push(l.from_slug, ...(l.origin_slug ? [l.origin_slug] : []));
+      for (const from of [l.from_slug, l.origin_slug]) if (from) pages.set(from, readable.get(from)!);
       n++;
     }
   } catch (err) {
@@ -407,13 +422,14 @@ async function retrieveEvidence(
     const readable = (await readableEvidence(engine, sourceId, slug, hits.map((h) => h.slug), [])).pages;
     for (const h of hits) {
       if (h.slug === slug) continue; // don't feed the stub its own body twice
-      if ((h.source_id ?? sourceId) !== sourceId || !readable.has(h.slug)) continue;
+      if ((h.source_id ?? sourceId) !== sourceId || readable.get(h.slug)?.id !== Number(h.page_id)) continue;
+      if (pages.has(h.slug) && pages.get(h.slug)!.id !== Number(h.page_id)) continue;
       const dedup = `${h.slug}:${h.chunk_text.slice(0, 40)}`;
       if (seen.has(dedup)) continue;
       seen.add(dedup);
       if (h.chunk_text && h.chunk_text.trim()) {
         hybrid.push({ source_slug: h.slug, text: h.chunk_text });
-        pages.push(h.slug);
+        pages.set(h.slug, readable.get(h.slug)!);
       }
     }
   } catch {
@@ -440,6 +456,8 @@ interface EnrichOneCtx {
   config: ReturnType<typeof loadConfig>;
   /** Managed brains publish through the maintenance coordinator (#5280); null when unmanaged. */
   maintenance: MaintenanceAuthority | null;
+  /** With `force`: a call made before this moment may be asked again. */
+  askAgainBefore: Date | null;
 }
 
 async function enrichOne(ctx: EnrichOneCtx, candidate: EnrichCandidate): Promise<void> {
@@ -471,6 +489,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   const { engine, sourceId } = ctx;
   const slug = candidate.slug;
 
+  const purgeEpoch = await readPurgeEpoch(engine, sourceId);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) {
     ctx.result.pages_skipped_disappeared++;
@@ -481,6 +500,8 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
 
   const kind = inferEnrichKind(page.type, slug);
   const retrieved = await retrieveEvidence(engine, sourceId, slug, page.title || slug);
+  // A purge ran while the evidence was being read, so some of it may be gone; nothing was paid for yet, and the next run reads it afresh.
+  if (await readPurgeEpoch(engine, sourceId) !== purgeEpoch) return skipNarrowed(ctx);
   const evidence = retrieved.evidence;
   // GST-3815: the stub as every reader of the page reads it, so no private fence row or take reaches the prose.
   const omitRows = await heldRowsForCaller(engine, true, { sourceId, slug, compiled_truth: page.compiled_truth ?? '', timeline: page.timeline });
@@ -516,19 +537,44 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // under --workers > 1; pin --workers 1 for a hard ceiling). A true in-flight
   // cancel would require a shared runSlidingPool API change (used by embed/eval).
   if (ctx.signal?.aborted) return;
-  const raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
-  if (ctx.signal?.aborted) return;
+  // One paid call per page content (ai/paid-call.ts): a call whose result never landed is not repeated on its own.
+  const paid: PaidCallKey = { phase: 'enrich', sourceId, pageId: Number(page.id), inputHash: String(page.content_hash ?? snapshot.revision) };
+  const earlier = await readPaidCall(engine, paid);
+  const noVerdict = earlier.state === 'answered' && earlier.answer !== skipAnswer(ctx.model);
+  if (earlier.state !== 'new' && (noVerdict || (ctx.askAgainBefore && earlier.askedAt < ctx.askAgainBefore))) {
+    await endPaidCall(engine, paid, earlier.id);
+  } else if (earlier.state === 'answered') {
+    countModelSkip(ctx, slug);
+    return;
+  }
+  const ticket = await beginPaidCall(engine, paid, { contentHash: page.content_hash ?? null, purgeEpoch });
+  if (!ticket) {
+    if (await readPurgeEpoch(engine, sourceId) !== purgeEpoch) return skipNarrowed(ctx);
+    ctx.result.pages_skipped_outcome_unknown = (ctx.result.pages_skipped_outcome_unknown ?? 0) + 1;
+    return;
+  }
+  const end = () => endPaidCall(engine, paid, ticket.id);
+  const giveUp = async () => { if (mayAskAgain(ctx.signal)) await end(); };
+  let raw: string;
+  try {
+    raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
+  } catch (error) {
+    await giveUp();
+    throw error;
+  }
+  if (ctx.signal?.aborted) return giveUp();
   const parsed = parseSynthesis(raw);
   if (parsed.skip || !parsed.body.trim()) {
-    ctx.result.pages_skipped_insufficient++;
     // #2085 split: an explicit SKIP is a grounding verdict; blank output (or a
     // body that strips to nothing) is a synthesis failure shape. parseSynthesis
     // reports skip=true for blank raw too, so discriminate on the raw text.
     if (parsed.skip && (raw ?? '').trim().length > 0) {
-      ctx.result.pages_model_skip = (ctx.result.pages_model_skip ?? 0) + 1;
-      // A real grounding verdict — durable until the checkpoint TTL/--force.
-      ctx.done.add(completedKey(sourceId, slug));
+      // A real grounding verdict — durable until the checkpoint TTL/--force, also when this run never reaches its checkpoint.
+      await savePaidAnswer(engine, paid, slug, ticket, skipAnswer(ctx.model));
+      countModelSkip(ctx, slug);
     } else {
+      await end();
+      ctx.result.pages_skipped_insufficient++;
       ctx.result.pages_empty_output = (ctx.result.pages_empty_output ?? 0) + 1;
       // Synthesis-failure shape (#2085), usually transient provider trouble —
       // banking it would suppress the page for the full checkpoint TTL, so it
@@ -544,11 +590,12 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // the prompt restored from the raw stub and evidence (#7125).
   const body = restoreNeutralized(parsed.body, [stub, ...evidence.map(e => e.text)].join('\n')).text;
   const tags = snapshot.tags;
+  const enrichedAt = new Date().toISOString();
   const newFrontmatter: Record<string, unknown> = {
     ...page.frontmatter,
     // Provenance survives write-through (it only overrides ingested_via /
     // ingested_at / source_kind). enriched_at also drives the recency guard.
-    enriched_at: new Date().toISOString(),
+    enriched_at: enrichedAt,
     enriched_by: ENRICHED_BY,
   };
   // The model owns the prose only: the page's facts/takes fences are carried
@@ -559,18 +606,71 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     tags,
   });
 
-  // GST-3815: evidence whose readers narrowed during the model call is never published; the next run retries the page.
-  const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
-  if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) {
-    ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
-    return;
-  }
-  if (ctx.signal?.aborted) return;
+  if (ctx.signal?.aborted) return giveUp();
 
+  // The answer is in memory only, so a dropped connection repeats this one save, after a look at whether it landed.
+  // GST-3815: evidence whose readers narrowed, or that a purge changed, since the model read it is never published; the next run retries the page.
+  const assertEvidence = async (db: BrainEngine) => {
+    const still = await readableEvidence(db, sourceId, slug, [...retrieved.pages.keys()], retrieved.factIds);
+    const purged = await readPurgeEpoch(db, sourceId) !== purgeEpoch;
+    const changed = [...retrieved.pages].some(([s, read]) => still.pages.get(s)?.id !== read.id || (purged && still.pages.get(s)?.hash !== read.hash));
+    if (changed || retrieved.factIds.some((id) => !still.facts.has(id))) throw new EvidenceNarrowedError();
+  };
+  let repeated = false;
+  try {
+    await throughConnectionLoss(engine, async maybeSaved => {
+      repeated = maybeSaved;
+      if (maybeSaved && await savedByThisCall(engine, sourceId, slug, enrichedAt)) return;
+      await assertEvidence(engine);
+      await saveEnrichedPage(ctx, slug, content, snapshot.revision, requestId, assertEvidence);
+    });
+  } catch (error) {
+    if (error instanceof EvidenceNarrowedError) {
+      skipNarrowed(ctx);
+      // An earlier try may have been accepted and still publish, so its record stays.
+      if (!repeated) await end();
+      return;
+    }
+    // An accepted write still publishes: the record stays until the page has changed.
+    if (acceptedPendingReceipt(error)) throw error;
+    // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
+    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error)) {
+      await end();
+      throw error;
+    }
+    ctx.result.pages_outcome_unknown = (ctx.result.pages_outcome_unknown ?? 0) + 1;
+    throw paidCallUnknown(paid, slug);
+  }
+  await end();
+  ctx.result.pages_enriched++;
+  ctx.done.add(completedKey(sourceId, slug));
+}
+
+class EvidenceNarrowedError extends Error {}
+
+function skipNarrowed(ctx: EnrichOneCtx): void {
+  ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+}
+
+/** The stored form of "the model had nothing to say about this page"; another model may answer differently. */
+const skipAnswer = (model: string): string => JSON.stringify({ skip: true, model });
+
+function countModelSkip(ctx: EnrichOneCtx, slug: string): void {
+  ctx.result.pages_skipped_insufficient++;
+  ctx.result.pages_model_skip = (ctx.result.pages_model_skip ?? 0) + 1;
+  ctx.done.add(completedKey(ctx.sourceId, slug));
+}
+
+async function savedByThisCall(engine: BrainEngine, sourceId: string, slug: string, enrichedAt: string): Promise<boolean> {
+  const stored = (await engine.readPageSnapshot(slug, { sourceId }))?.page.frontmatter?.enriched_at;
+  return stored != null && new Date(stored as string | Date).getTime() === new Date(enrichedAt).getTime();
+}
+
+async function saveEnrichedPage(ctx: EnrichOneCtx, slug: string, content: string, revision: string, requestId: string,
+  beforeAdmit: (tx: BrainEngine) => Promise<void>): Promise<void> {
+  const { engine, sourceId } = ctx;
   if (ctx.maintenance) {
-    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: snapshot.revision });
-    ctx.result.pages_enriched++;
-    ctx.done.add(completedKey(sourceId, slug));
+    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: revision, beforeAdmit });
     return;
   }
   const putPageOp = operations.find((o) => o.name === 'put_page');
@@ -587,10 +687,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     remote: false,
     sourceId,
   };
-  await putPageOp.handler(opCtx, { slug, content, expected_revision: snapshot.revision, request_id: requestId });
-
-  ctx.result.pages_enriched++;
-  ctx.done.add(completedKey(sourceId, slug));
+  await putPageOp.handler(opCtx, { slug, content, expected_revision: revision, request_id: requestId });
 }
 
 // ---------------------------------------------------------------------------
@@ -694,6 +791,7 @@ export async function runEnrichCore(
       signal,
       config,
       maintenance,
+      askAgainBefore: opts.force ? opts.forcedAt ?? new Date() : null,
     };
 
     let lastFlush = 0;
@@ -763,7 +861,7 @@ export async function runEnrichCore(
       // re-spends" contract only held mid-run. Enriched pages drop out of the
       // thin set anyway; SKIP keys decay via the cycle purge's 7-day TTL
       // (purgeStaleCheckpoints) and `--force` clears immediately.
-      await recordCompleted(engine, cpKey, [...done]);
+      await throughConnectionLoss(engine, () => recordCompleted(engine, cpKey, [...done]));
     }
   };
 
@@ -1043,6 +1141,8 @@ function addInto(agg: EnrichResult, r: EnrichResult): void {
   agg.pages_failed += r.pages_failed;
   agg.would_enrich = (agg.would_enrich ?? 0) + (r.would_enrich ?? 0);
   agg.pages_skipped_evidence_narrowed = (agg.pages_skipped_evidence_narrowed ?? 0) + (r.pages_skipped_evidence_narrowed ?? 0);
+  if (r.pages_skipped_outcome_unknown) agg.pages_skipped_outcome_unknown = (agg.pages_skipped_outcome_unknown ?? 0) + r.pages_skipped_outcome_unknown;
+  if (r.pages_outcome_unknown) agg.pages_outcome_unknown = (agg.pages_outcome_unknown ?? 0) + r.pages_outcome_unknown;
   if (r.budget_exhausted) agg.budget_exhausted = true;
   // #4032: no_pricing is the actionable reason — it wins over cost when
   // per-source runs disagree; otherwise first reason seen sticks.
@@ -1241,6 +1341,9 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
       `${aggregate.pages_skipped_lock} lock-busy, ${aggregate.pages_skipped_evidence_narrowed ?? 0} evidence narrowed, ${aggregate.pages_failed} failed) ` +
       `across ${sourceIds.length} source(s). Spent ~$${totalSpent.toFixed(4)}.`,
     );
+    if (aggregate.pages_skipped_outcome_unknown) {
+      console.log(`  ${aggregate.pages_skipped_outcome_unknown} page(s) skipped: the model was asked about them before, but the result was lost with the connection, so asking again could pay twice. If the user agrees to pay again: gbrain enrich --thin --force`);
+    }
     if (anyBudgetExhausted) {
       console.log(
         budgetExhaustedMessage(aggregate.budget_exhausted_reason, aggregate.budget_exhausted_model, aggregate.budget_exhausted_pricing),
