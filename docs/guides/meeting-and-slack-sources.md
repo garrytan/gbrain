@@ -195,7 +195,9 @@ that and waits out Slack's rate limits.
 Each message is a line `**Name** (YYYY-MM-DD H:MM AM): text` with its own UTC
 date and time, the layout the conversation parser reads. Thread replies follow
 their parent, marked `↳`, even when they were posted on a later day; a reply
-also sent to the channel is marked as such. Mentions, channel links and links
+also sent to the channel is marked as such. A forwarded message follows the
+message that forwarded it, under its original author's name, marked
+`↪ (forwarded by <name>, written <date and time>)`; link previews and app cards are not read. Mentions, channel links and links
 become plain text; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
@@ -214,6 +216,11 @@ for channels with long-running threads. Editing an existing thread reply does
 not rebuild its day on its own; the edit lands the next time that day is
 rebuilt for another change.
 
+Days stored before gbrain read forwarded messages gain the forwarded words on
+the first sync after the upgrade, inside the lookback. For older days, and for
+forwards posted as thread replies, run `gbrain sync --source <id> --full`, which
+reads the whole `--history-days` window again.
+
 ### Private channels
 
 A private channel's pages are `visibility: private`, and on a Git-recorded
@@ -221,7 +228,13 @@ source they are kept in the database only. When a channel becomes private, or
 the source is switched to `--visibility private`, every page of it is
 re-stamped private from its stored copy (a day Slack no longer returns is kept),
 its files are removed from the checkout with a commit, and the facts extracted
-from it are retired.
+from it are retired. A file with notes of yours that are neither in the brain
+nor in Git stays where it is, and the sync names it: move the notes to a page
+of your own, then delete the file and commit the deletion.
+
+When the channel is public again, its new days are public, and the pages it
+already has stay private: write `visibility: world` in the header of the ones
+you want to open.
 
 A channel the app can no longer read (it was removed from the channel) is held
 on later syncs while the other channels keep syncing; invite the app back and

@@ -342,6 +342,8 @@ export interface AuthInfo {
   /** Operator-approved operation snapshot; NULL/undefined keeps legacy grants. */
   allowedOperations?: string[] | null;
   issuedScopes?: string[];
+  /** The client or the stored token holds a work_* scope, so this credential reaches no memory even when `scopes` is empty. */
+  workOnly?: boolean;
   sourceActive?: boolean;
   boundTools?: string[] | null;
   boundSourceId?: string | null;
@@ -897,6 +899,8 @@ export interface Operation {
    * parameter, so a client that never read the schema gets the whole required shape, not only the nearest name.
    */
   callShape?: string;
+  /** Throws when the call is refused whatever the brain holds. A write runs it before the saved-rule check reads the brain (operation-load.ts). */
+  refuse?: (ctx: OperationContext, params: Record<string, unknown>) => void;
   handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>;
   outputRedaction: OutputRedactionPolicy;
   mutating?: boolean;

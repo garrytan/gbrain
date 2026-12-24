@@ -333,7 +333,7 @@ for (const backend of testBackends()) {
         for (const p of notice.pages) {
           expect(p.soft_deleted).toBe(true);
           expect(p.delete_preview_command).toBe(`gbrain delete ${p.slug} --purge --source-id ${p.source_id} --dry-run`);
-          expect(p.delete_command).toBe(`gbrain delete ${p.slug} --purge --source-id ${p.source_id} --force`);
+          expect(p.delete_command).toBe(`gbrain delete ${p.slug} --purge --source-id ${p.source_id} --expected-revision <expected_revision>`);
           expect(p.restore_preview_command).toBe(`gbrain repair hidden-derived-pages --source ${p.source_id} --slug ${p.slug}`);
           expect(p.restore_apply_command).toBe(`gbrain repair hidden-derived-pages --source ${p.source_id} --slug ${p.slug} --apply --expect <preview_hash>`);
         }
@@ -357,7 +357,7 @@ for (const backend of testBackends()) {
         expect(bulkPreview.residuals?.restorable).toBe(0);
         expect(bulkPreview.residuals?.explicit_purge_held).toBe(2);
 
-        // Preview-first permanent delete of people/alice-derived: --dry-run changes nothing, then --purge --force removes it for good.
+        // Preview-first permanent delete of people/alice-derived: --dry-run changes nothing and names the revision, then --purge with that revision removes it for good.
         const dryDel = await operationsByName.delete_page.handler({ ...ctx, dryRun: true }, {
           slug: 'people/alice-derived',
           purge: true,
@@ -368,7 +368,7 @@ for (const backend of testBackends()) {
         await operationsByName.delete_page.handler(ctx, {
           slug: 'people/alice-derived',
           purge: true,
-          force: true,
+          expected_revision: dryDel.expected_revision as string,
           request_id: randomUUID(),
         });
         await settleManagedGitEffects(engine);

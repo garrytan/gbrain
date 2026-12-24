@@ -1,4 +1,4 @@
-import { lookupRefsForSlugs } from './link-reconciliation.ts';
+import { followSlugAliases, lookupRefsForSlugs } from './link-reconciliation.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, type WantedLinkInput } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
@@ -53,10 +53,14 @@ import { readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import type { CorpusFactTime } from './context/corpus-windows.ts';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from './engine.ts';
 import type { FactsBackstopCtx } from './facts/backstop.ts';
+import type { CorpusFailureRecord } from './context/corpus-segments.ts';
 import type { CapabilityReport } from './capability.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
+import { TextScanLimitError } from './text-scan.ts';
+import { recordLinkExtractionFailures } from './persistence/links-extraction-holds.ts';
+import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
 import { speakerOf } from './context/session-speaker.ts';
 
 /** Delay before the serve-startup sweep fires (post-connect settle). */
@@ -98,6 +102,7 @@ const CORPUS_WINDOW_SKIP = {
   unavailable: 'corpus_chat_unavailable',
   backoff: 'corpus_window_backoff',
   dead_lettered: 'corpus_window_dead_lettered',
+  switched_off: 'extraction_disabled',
 } as const;
 
 export interface SweepOpts {
@@ -334,16 +339,26 @@ interface PassCtx {
 type FreshBudget = { budgetLeft: () => number };
 
 /**
- * Segmented pages whose links/timeline pass did not fit a whole sweep budget, `source\0slug` to the page's updated_at
+ * Pages whose text took too long to read (text-scan.ts), and
+ * segmented pages whose links/timeline pass did not fit a whole sweep budget, `source\0slug` to the page's updated_at
  * then: later sweeps in this process leave them out of the pass's page query until the page changes, so one page too
  * large for any budget cannot take every sweep's budget, nor the batch slots of the pages behind it.
  * `gbrain extract --stale` extracts them.
  */
-const deferredSegmentedPages = new Map<string, string>();
+const deferredPages = new Map<string, string>();
 
 /** Test seam: forget deferred segmented pages. */
 export function _resetDeferredSegmentedPagesForTests(): void {
-  deferredSegmentedPages.clear();
+  deferredPages.clear();
+}
+
+/** How these pages' links follow renames (#12528), and every slug the links then name. */
+async function followRenames(engine: BrainEngine, sourceId: string,
+  pages: ReadonlyArray<{ slug: string; candidates: ReadonlyArray<{ targetSlug: string; targetSourceId?: string; fromSlug?: string }> }>) {
+  const { liveSlugAliases } = await import('./persistence/links-preparation.ts');
+  const follow = followSlugAliases(await liveSlugAliases(engine, sourceId, pages.flatMap(p => p.candidates.map(c => c.targetSlug))), sourceId);
+  const needed = new Set(pages.flatMap(({ slug, candidates }) => [slug, ...candidates.flatMap(c => [follow(c).targetSlug, ...(c.fromSlug ? [c.fromSlug] : [])])]));
+  return { follow, needed };
 }
 
 /**
@@ -398,7 +413,7 @@ async function runLinksTimelinePass(
         AND p.deleted_at IS NULL
         AND p.updated_at >= $2::timestamptz
         AND (p.links_extracted_at IS NULL OR p.updated_at > p.links_extracted_at)
-        AND NOT (p.slug = ANY($4::text[]))
+        AND NOT (p.slug = ANY($4::text[])) AND NOT COALESCE(p.links_extract_failure->>'state' = 'held' AND p.links_extract_failure->>'revision' = p.knowledge_revision::text, false)
       ORDER BY p.updated_at DESC
       LIMIT $3`,
     [sourceId, cutoffIso, batchLimit, deferred],
@@ -469,8 +484,9 @@ async function runLinksTimelinePass(
       if (linksEnabled) {
         // skipFrontmatter matches user-invoked `gbrain extract links`
         // (frontmatter backfill stays a migration-orchestrator concern).
-        const extracted = await linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
-          ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) });
+        const extracted = await finishedLinks(engine, ctx, slug, recent[i].updated_at_iso, linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
+          ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) }));
+        if (!extracted) continue;
         if (extracted.temporalBody) temporalBodies.set(slug, extracted.temporalBody);
         if (extracted.candidates.length > 0) {
           pageCandidates.push({ slug, candidates: extracted.candidates });
@@ -514,14 +530,7 @@ async function runLinksTimelinePass(
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
     if (pageCandidates.length > 0) {
-      const needed = new Set<string>();
-      for (const { slug, candidates } of pageCandidates) {
-        needed.add(slug);
-        for (const c of candidates) {
-          needed.add(c.targetSlug);
-          if (c.fromSlug) needed.add(c.fromSlug);
-        }
-      }
+      const { follow, needed } = await followRenames(engine, sourceId, pageCandidates);
       const { allSlugs, slugToSources, metadata } = await lookupRefsForSlugs(engine, [...needed]);
       for (const row of metadata) endpointMetadata.set(`${row.source_id}\0${row.slug}`, row);
       // #3478: the 'default' fallback is a federation feature — a sweep over an
@@ -541,17 +550,18 @@ async function runLinksTimelinePass(
       ]);
       let crossSourceDrops = 0;
       for (const { slug } of pageCandidates) {
-        const { candidates, attendanceComplete } = await linksOf(snapshots.get(slug)!,
-          { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (targetSlug, targetSourceId) => {
+        const finished = await finishedLinks(engine, ctx, slug, processedRefs.find(ref => ref.slug === slug)!.extractedAt, linksOf(snapshots.get(slug)!,
+          { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (writtenSlug, targetSourceId) => {
+            const { targetSlug } = follow({ targetSlug: writtenSlug, targetSourceId });
             const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
               sourceId, allSlugs, slugToSources, allowCrossSource, { crossSource, defaultSourceId: linkDefaultSourceId });
             return resolved.ok ? endpointMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type : undefined;
-          } });
-        if (!attendanceComplete) {
-          incomplete.add(slug);
-          skip('attendance_resolution_incomplete');
+          } }));
+        if (!finished?.attendanceComplete) {
+          incomplete.add(slug); if (finished) skip('attendance_resolution_incomplete');
           continue;
         }
+        const candidates = finished.candidates.map(follow);
         if (wantedEnabled && !isTranscriptOriginForWantedLinks(snapshots.get(slug)!.page)) {
           wantedBySlug.set(slug, collectWantedLinks({ candidates, originSourceId: sourceId,
             crossSourceAllowed: allowCrossSource || crossSource, resolve: c => resolveCandidateSources(c, slug, sourceId,
@@ -655,12 +665,27 @@ async function runLinksTimelinePass(
 }
 
 /**
+ * `links`, or null for a page whose text takes too long to read: it stays unstamped with its earlier links, and is not
+ * read again until it changes. The failure is recorded, so a one-shot sweep stops reading it too once it is held.
+ */
+async function finishedLinks<T>(engine: BrainEngine, ctx: Pick<PassCtx, 'sourceId' | 'skip'> & { log: (msg: string) => void }, slug: string, updatedAtIso: string, links: Promise<T>): Promise<T | null> {
+  try { return await links; } catch (error) {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    deferredPages.set(`${ctx.sourceId}\0${slug}`, updatedAtIso);
+    await recordLinkExtractionFailures(engine, await effectiveLinkExtractorWatermark(engine), [{ slug, source_id: ctx.sourceId, revision: null, code: error.code, message: error.message }]);
+    ctx.skip('link_extraction_unfinished');
+    ctx.log(`[sweep] links/timeline: ${slug}: ${error.message}`);
+    return null;
+  }
+}
+
+/**
  * The slugs of this source's deferred segmented pages that are still stale and unchanged since they were deferred;
  * an entry whose page changed, was stamped or left the recency window is forgotten.
  */
 async function liveDeferredPages(engine: BrainEngine, sourceId: string, cutoffIso: string): Promise<string[]> {
   const prefix = `${sourceId}\0`;
-  const entries = [...deferredSegmentedPages].filter(([key]) => key.startsWith(prefix));
+  const entries = [...deferredPages].filter(([key]) => key.startsWith(prefix));
   if (entries.length === 0) return [];
   const rows = await engine.executeRaw<{ slug: string; updated_at_iso: string }>(
     `SELECT slug, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
@@ -672,8 +697,8 @@ async function liveDeferredPages(engine: BrainEngine, sourceId: string, cutoffIs
         AND slug = ANY($3::text[])`,
     [sourceId, cutoffIso, entries.map(([key]) => key.slice(prefix.length))],
   );
-  const live = new Set(rows.filter(row => deferredSegmentedPages.get(prefix + row.slug) === row.updated_at_iso).map(row => row.slug));
-  for (const [key] of entries) if (!live.has(key.slice(prefix.length))) deferredSegmentedPages.delete(key);
+  const live = new Set(rows.filter(row => deferredPages.get(prefix + row.slug) === row.updated_at_iso).map(row => row.slug));
+  for (const [key] of entries) if (!live.has(key.slice(prefix.length))) deferredPages.delete(key);
   return [...live];
 }
 
@@ -712,7 +737,7 @@ async function runLinksTimelineBatches(
         skip('budget_exhausted:links_timeline');
         continue;
       }
-      deferredSegmentedPages.set(`${sourceId}\0${row.slug}`, row.updated_at_iso);
+      deferredPages.set(`${sourceId}\0${row.slug}`, row.updated_at_iso);
       skip('budget_deferred:segmented_page');
       log(`[sweep] links/timeline: ${row.slug} (${row.body_bytes ?? '?'} bytes, segmented) does not fit the sweep budget; deferred until it changes. \`gbrain extract --stale --source-id ${sourceId}\` extracts it.`);
     }
@@ -761,7 +786,7 @@ async function runCorpusIngestPass(
 
   // #6268: source-stamped files live in the spool subdirectory (listed
   // first); top-level files are the legacy, unstamped corpus.
-  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureStopped, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const spoolDir = corpusSpoolDir(dir);
   const windows = await import('./context/corpus-windows.ts');
@@ -772,7 +797,7 @@ async function runCorpusIngestPass(
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
 
-  const parkedAt = now();
+  const failures = { fingerprint, now, repaired: (record: CorpusFailureRecord) => corpusTablesReadable(engine, record) };
   for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
     let entries: string[];
     try {
@@ -786,8 +811,9 @@ async function runCorpusIngestPass(
     if (txtFiles.length === 0) continue;
     // #5887: finished files re-enter when changed since their `.progress`.
     const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
-      (full) => windows.corpusFileParked(full, fingerprint, parkedAt));
+      (full) => windows.corpusFileParked(full, failures));
     skip('already_ingested', picked.alreadyIngested);
+    skip('corpus_mark_not_ours', picked.foreignMarks);
     const label = (name: string) => location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
     for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
     for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });
@@ -825,18 +851,16 @@ async function runCorpusIngestPass(
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
   const { extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
-  if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) {
-    const retired = await retireCandidatesIfOff();
-    skip('keyless', candidates.length - retired.size);
-    return;
-  }
+  const keyless = !(await extractionAvailableForEngine(engine, ctx.capabilities));
 
   // Existing spend gate: operators flip facts.extraction_enabled off to
   // stop ALL fact extraction brain-wide (facts/extract.ts:43).
   const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
-  if (!(await isFactsExtractionEnabled(engine))) {
+  const extractionOff = !(await isFactsExtractionEnabled(engine));
+  if (keyless || extractionOff) {
     const retired = await retireCandidatesIfOff();
-    skip('extraction_disabled', candidates.length - retired.size);
+    if (extractionOff) await (await import('./context/released-transcripts.ts')).releaseStartedTranscripts(engine, dir, now());
+    skip(keyless ? 'keyless' : 'extraction_disabled', candidates.length - retired.size);
     return;
   }
 
@@ -849,6 +873,13 @@ async function runCorpusIngestPass(
   const { claudeCliSelfProjectDirs, isClaudeCliSelfSessionId } = await import('./ai/providers/claude-cli-scratch.ts');
   const selfProjectDirs = claudeCliSelfProjectDirs();
 
+  const stoppedLine = (full: string, label: string): string => {
+    const record = readCorpusFailure(full);
+    const pages = record && record.count < CORPUS_WINDOW_FAILURE_CAP ? corpusRefusedPages([record]) : '';
+    return `[sweep] ${label}: corpus_window_dead_lettered — ` + (pages
+      ? `a page could not take this session's facts, so the rest of the session waits: ${pages}. Repair the page and run gbrain sync; the next sweep then goes on by itself`
+      : `its next window failed ${record?.count ?? CORPUS_WINDOW_FAILURE_CAP} times after the model call, so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed`);
+  };
   let windowsLeft = windows.resolveCorpusWindowsPerSweepTotal(process.env, log);
   for (let i = 0; i < candidates.length; i++) {
     if (overBudget()) {
@@ -944,13 +975,13 @@ async function runCorpusIngestPass(
         const wbText = extractableCorpusText(name, raw, { scrubberMode });
         if (!wbText.trim()) { await writeCorpusSkipSidecar(full, 'agent_envelope_only'); skip('agent_envelope_only'); continue; }
         const turn = await windows.runCorpusTurn({
-          full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
+          full, signal, incarnation: fileSource.incarnation, failures, attempted,
           extract: () => runFactsPipeline(wbText, pipelineCtx),
         });
         if (turn.status !== 'complete') {
           abortLoop = turn.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[turn.status], abortLoop ? candidates.length - i : 1);
-          if (turn.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
+          if (turn.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
         }
         r = turn.result;
@@ -960,14 +991,15 @@ async function runCorpusIngestPass(
           source: { id: fileSource.sourceId, incarnation: fileSource.incarnation },
           maxWindows: Math.min(windows.CORPUS_WINDOWS_PER_SWEEP, windowsLeft),
           extract: text => runFactsPipeline(text, pipelineCtx),
-          failures: { fingerprint, now }, attempted,
+          switchedOff: async () => !(await isFactsExtractionEnabled(engine)),
+          failures, attempted,
         });
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });
         if (run.shadowWouldSkip || run.shadowStrippedBytes) log(`[sweep] corpus shadow scrubber ${label}: would_skip=${run.shadowWouldSkip ?? 0} stripped_bytes=${run.shadowStrippedBytes ?? 0}`);
         if (run.status !== 'complete') {
-          abortLoop = run.status === 'aborted' || run.status === 'unavailable';
+          abortLoop = run.status === 'aborted' || run.status === 'unavailable' || run.status === 'switched_off';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);
-          if (run.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
+          if (run.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
         }
         r = run.result;
@@ -1019,6 +1051,8 @@ async function runCorpusIngestPass(
         skip('corpus_file_error');
         const code = (e as { code?: unknown }).code;
         log(`[sweep] corpus ingest failed for ${name}${typeof code === 'string' ? ` (${code})` : ''}: ${e instanceof Error ? e.message : String(e)}`);
+        const failed = readCorpusFailure(full);
+        if (failed && corpusFailureStopped(failed)) log(stoppedLine(full, label));
       }
     } finally {
       // #6785: every attempted window counts against the total, a thrown one included.
@@ -1029,6 +1063,15 @@ async function runCorpusIngestPass(
     }
     if (abortLoop) break;
   }
+}
+
+/** #13277: whether every page the record's window waits for can take facts again: its table can be read, or it was deleted. */
+async function corpusTablesReadable(engine: BrainEngine, record: CorpusFailureRecord): Promise<boolean> {
+  const { factsTableReadable } = await import('./persistence/facts-maintenance.ts');
+  const [source] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE incarnation::text=$1', [record.source_incarnation]);
+  if (!source) return false;
+  for (const { slug } of record.pages ?? []) if (!await factsTableReadable(engine, source.id, slug)) return false;
+  return true;
 }
 
 /** Cathedral 5: publish a compaction segment's verified entity links to its session manifest; the count banked, 0 on any failure. */
@@ -1080,11 +1123,6 @@ async function corpusWriterPreflight(engine: BrainEngine, log: (msg: string) => 
   };
 }
 
-function deadLetterLine(label: string, cap: number): string {
-  return `[sweep] ${label}: corpus_window_dead_lettered — its next window failed ${cap} times after the model call, `
-    + 'so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed';
-}
-
 /**
  * Try to claim a corpus file for ingestion. O_EXCL (`wx`) create is the
  * atomic primitive; a live existing claim (< CORPUS_CLAIM_STALE_MS old)
@@ -1094,6 +1132,8 @@ function deadLetterLine(label: string, cap: number): string {
  * sweep and a harvest can never double-spend on one segment.
  */
 export async function acquireCorpusClaim(claimPath: string): Promise<boolean> {
+  const { corpusMarksAreOwn } = await import('./context/corpus-marks.ts');
+  if (!corpusMarksAreOwn(claimPath.slice(0, -CORPUS_CLAIM_SUFFIX.length))) return false; // #13401: one of them is the user's file
   const body = JSON.stringify({ claimed_at: new Date().toISOString(), pid: process.pid }) + '\n';
   const tryCreate = () =>
     writeFile(claimPath, body, { flag: 'wx', mode: 0o600 }).then(() => true, () => false);
@@ -1206,7 +1246,7 @@ async function corpusHasPendingFiles(engine: BrainEngine): Promise<boolean> {
     // A record for a window the file no longer starts at (rewritten) is stale.
     if (!rec || (await corpusFrontierKey(full, name)) !== rec.key) return false;
     fingerprint ??= extractionConfigFingerprint(engine).catch(() => null);
-    return corpusFailureGate(rec, rec.key, rec.source_incarnation, await fingerprint, Date.now()) === 'dead_lettered';
+    return corpusFailureGate(rec, rec.key, rec.source_incarnation, await fingerprint, Date.now(), !!rec.pages?.length && await corpusTablesReadable(engine, rec)) === 'dead_lettered';
   };
   for (const base of [corpusSpoolDir(dir), dir]) {
     const names = await readdir(base).catch(() => [] as string[]);

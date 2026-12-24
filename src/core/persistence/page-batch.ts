@@ -27,7 +27,7 @@ import { declareDurablePersistence } from './protocol.ts';
 import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
-import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
+import { isUnsourcedPut } from './unsourced-put-fork.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
@@ -40,11 +40,10 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import type { PageTypeWarning } from './page-input.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
 import { clientRequestIdOf, parseWriteRequestId } from './preconditions.ts';
-import { parseWireWriteWaitMs } from './write-wait.ts';
+import { PAGE_BATCH_DEFAULT_WAIT_MS, parseWireWriteWaitMs } from './write-wait.ts';
 
 export const PAGE_BATCH_MAX_PAGES = 50;
 export const PAGE_BATCH_MAX_BYTES = 8 * 1024 * 1024;
-export const PAGE_BATCH_DEFAULT_WAIT_MS = 25_000;
 /** Page preparation reads run this many pages at a time. */
 const PREPARE_CONCURRENCY = 8;
 /** Batch admission is one transaction over every page; it gets more than a single write's budget. */
@@ -336,7 +335,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
-  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
+  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedPut(ctx, params));
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
   const first = attempted[0];

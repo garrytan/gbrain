@@ -29,6 +29,8 @@ check-privacy.sh	scanner	todo
 check-progress-to-stdout.sh	scanner	todo
 check-proposal-pii.sh	scanner	todo
 check-search-path.sh	scanner	yes	GBRAIN_GUARD_ROOT seam; schema base files incl. the generated PGLite template (pglite-schema.generated.ts, refactor wave 1)
+check-resolver.ts	scanner	yes	runs this checkout's check-resolvable --strict over <root>/skills; issues are shown by verify, a missing report stops it; GBRAIN_GUARD_ROOT seam
+check-docs-repo-paths.ts	scanner	yes	documented scripts/ and test/ paths exist (current-state docs and .github/); GBRAIN_GUARD_ROOT seam
 check-skill-brain-first.sh	scanner	yes	runs this checkout's doctor skill_brain_first over <root>/skills; GBRAIN_GUARD_ROOT seam
 check-skill-publication.ts	scanner	yes	A-NEW-3: bundled SKILL.md files (skills/, plugin/, plugin-variants/) through normalizeSkillFiles + skillMetadata; GBRAIN_GUARD_ROOT seam
 check-skill-refs.mjs	scanner	todo
@@ -47,7 +49,7 @@ check-engine-dynamic-import.sh	scanner	yes	.ts companion is its implementation, 
 check-key-files-current-state.sh	scanner	todo
 check-trailing-newline.sh	scanner	yes	tracked src/test/root text files end with a newline (guard fixtures excluded); GBRAIN_GUARD_ROOT seam scans with find
 check-test-isolation.sh	scanner	yes	allowlist data file: check-test-isolation.allowlist; fixture mode (GBRAIN_GUARD_ROOT) lints *.test.fixture.ts (bad: R5, bad-r1: R1, bad-r6: R6)
-check-compile-autoload.sh	scanner	yes	every `bun build --compile` invocation (CLI one-liners + TS spawn arrays) in package.json/.github/scripts/docs/CLAUDE.md/CONTRIBUTING.md must carry --no-compile-autoload-bunfig (a cwd bunfig.toml preload runs before cli-preflight in a compiled binary); also every curated help record in src/cli/command-table.ts loads its src/cli/help/<name>.ts module through a literal () => import() (D3), and every spec module has a record
+check-compile-autoload.sh	scanner	yes	every `bun build --compile` invocation (CLI one-liners + TS spawn arrays) in package.json/.github/scripts/docs/CLAUDE.md/CONTRIBUTING.md must carry --no-compile-autoload-bunfig and --no-compile-autoload-dotenv, and for src/cli.ts --define GBRAIN_DOTENV_AUTOLOAD_OFF=true (the cwd's bunfig.toml and .env would load before cli-preflight in a compiled binary); also every curated help record in src/cli/command-table.ts loads its src/cli/help/<name>.ts module through a literal () => import() (D3), and every spec module has a record
 check-admin-build.sh	buildfresh	exempt	runs the admin build; the build is the test
 check-admin-embedded.sh	buildfresh	exempt	embed freshness diff; regenerates src/admin-embedded.ts from the committed admin/dist
 check-admin-scope-drift.sh	buildfresh	exempt	regenerates + diffs

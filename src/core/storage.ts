@@ -16,6 +16,8 @@ export interface StorageObjectMeta {
   lastModifiedMs?: number;
   etag?: string;
   versionId?: string;
+  mtimeNs?: string;
+  ino?: string;
 }
 
 export interface StorageObjectHead {
@@ -92,8 +94,9 @@ export interface StorageBackend {
   /**
    * Recursively list objects under `prefix` with optional size and last-modified timestamp (ms since epoch),
    * paginating through all results and respecting slash boundaries so `prefix` never matches sibling prefixes.
+   * `fileIdentity` adds what `headMeta` gives for a local file: `mtimeNs` and `ino`.
    */
-  listWithMeta?(prefix: string, opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; onPage?: () => void }): Promise<StorageObjectMeta[]>;
+  listWithMeta?(prefix: string, opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; fileIdentity?: boolean; onPage?: () => void }): Promise<StorageObjectMeta[]>;
   /** Read object metadata without downloading body bytes; returns null when object does not exist. */
   headMeta?(path: string, opts?: { versionId?: string }): Promise<StorageObjectHead | null>;
   /**
@@ -365,9 +368,9 @@ export interface StorageConfig {
 }
 
 /**
- * Create a StorageBackend from config.
+ * Create a StorageBackend from config. With `readOnly`, opening a local folder changes nothing on disk.
  */
-export async function createStorage(config: StorageConfig): Promise<StorageBackend> {
+export async function createStorage(config: StorageConfig, opts?: { readOnly?: boolean }): Promise<StorageBackend> {
   switch (config.backend) {
     case 's3': {
       const { S3Storage } = await import('./storage/s3.ts');
@@ -384,7 +387,7 @@ export async function createStorage(config: StorageConfig): Promise<StorageBacke
       }
       return new LocalStorage(
         config.localPath || '/tmp/gbrain-storage',
-        config.privateMode ? { privateMode: true } : undefined,
+        { privateMode: Boolean(config.privateMode), readOnly: opts?.readOnly === true },
       );
     }
     default:
@@ -450,7 +453,7 @@ export function prefixedStorage(backend: StorageBackend, prefix: string | undefi
     list: async listPrefix => (await backend.list(key(listPrefix, true))).map(path => path.slice(prefix.length + 1)),
     ...(backend.listWithMeta
       ? {
-          listWithMeta: async (listPrefix: string, opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; onPage?: () => void }) => {
+          listWithMeta: async (listPrefix: string, opts?: { maxPages?: number; maxKeys?: number; includeDirectoryMarkers?: boolean; fileIdentity?: boolean; onPage?: () => void }) => {
             const normalizedInput = listPrefix.endsWith('/') && !listPrefix.startsWith('/')
               ? listPrefix.slice(0, -1)
               : listPrefix;

@@ -20,6 +20,7 @@ import { MEMORY_VERBS_VERSION } from '../verbs.ts';
 import { getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { calibrationKey } from './supersession-threshold.ts';
 import { rowToFact, type FactRowSqlShape } from '../engine-sql/facts.ts';
+import { readOldSlugs } from '../engine-sql/old-slug-facts.ts';
 import { collapseFactReads, type CollapsedFactRead } from './capture-dedup.ts';
 import { loadEmbeddingQueryPrefix } from '../search/query-prefix.ts';
 import { embedQueryBounded, makeQueryEmbedDeadline } from '../search/hybrid.ts';
@@ -30,6 +31,7 @@ import {
 } from '../search/fact-relevance.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { confidenceFactor, recallConfidence } from './decay.ts';
+import { withNewerValuesFirst } from './newer-value.ts';
 import { readRecallSwitches } from './recall-config.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
 
@@ -235,9 +237,15 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
   const empty = (degraded?: FactsDegraded, ambiguousEntity: EntityCandidate[] | null = null): QuestionRecall => ({ rows: [], relevance: new Map(), ambiguousEntity, ...(degraded ? { degraded } : {}) });
   try {
     if (input.entity) {
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
-      filters.entities = await Promise.all(input.factSources.map(async src => ({ sourceId: src, slug: (await resolveEntitySlug(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate })) ?? input.entity! })));
-      const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [await poolEntityPairs(ctx.engine, scope, filters)]));
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
+      // #13121: a page's facts saved under its old slugs are its facts, so the namesake check reads them as the page's.
+      const named = await Promise.all(input.factSources.map(async src => {
+        const slug = (await resolveEntityForCaller(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate }))?.slug ?? input.entity!;
+        return { src, slug, held: [slug, ...await readOldSlugs(ctx.engine, src, slug, scope.excludePrivate)] };
+      }));
+      filters.entities = named.flatMap(n => n.held.map(slug => ({ sourceId: n.src, slug })));
+      const pairs = (await poolEntityPairs(ctx.engine, scope, filters)).map(p => ({ ...p, entity_slug: named.find(n => n.src === p.source_id)?.slug ?? p.entity_slug }));
+      const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [pairs]));
       if (split.ambiguousEntity) return empty(undefined, split.ambiguousEntity);
       if (split.mergedSources) mergedSources = split.mergedSources;
     }
@@ -267,7 +275,7 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
     const degraded: FactsDegraded | undefined = why || unembedded ? { ...(why ? { reason: why } : {}), ...(unembedded ? { unembedded } : {}) } : undefined;
     let ids = ranked.map(s => s.candidate.id);
     const raw = ids.length ? await readPooledFacts<FactRowSqlShape>(ctx.engine, scope, filters, ids) : [];
-    const byId = new Map(raw.map(r => { const row = rowToFact(r); return [row.id, { ...row, embedding: null }] as const; }));
+    const byId = new Map(raw.map(r => { const row = rowToFact(r); return [row.id, { ...row, embedding: null, dimension: r.dimension ?? null }] as const; }));
     const modelKey = embedding && pool.column ? calibrationKey(getEmbeddingModel(), getEmbeddingDimensions()) : null;
     const weighting = weighted ? weighByConfidence(ranked.map(s => ({ id: s.candidate.id, score: s.score })), byId) : undefined;
     if (weighting) ids = weighting.order;
@@ -275,6 +283,12 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
     if (weighting) rows = rows.map(r => weightedRepresentative(r, byId, weighting.rank));
     // GST-3170: read-time slot ends before the limit cut, so an ended slot value never shortens the answer.
     rows = await applySlotEnds(ctx.engine, scope, rows, { activeOnly: !input.includeExpired, entities: input.entity ? input.factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined });
+    // #13260: the newer answer to the same question goes ahead of the older one, also when it shares too few words to be admitted.
+    if (!input.includeExpired) {
+      const before = rows.length;
+      rows = await withNewerValuesFirst<CollapsedFactRead<FactRow & { dimension?: string | null }>>(ctx.engine, scope, filters, question, rows, r => ({ ...rowToFact(r), embedding: null, dimension: r.dimension ?? null }), r => !input.operators?.hasExclusions || !matchesNegativeFilter(r.fact, input.operators));
+      if (rows.length > before) rows = await collapseFactReads(ctx.engine, rows);
+    }
     return {
       rows: rows.slice(0, input.limit),
       relevance: new Map(ranked.map(s => [s.candidate.id, Math.round(s.score * 1e4) / 1e4])),

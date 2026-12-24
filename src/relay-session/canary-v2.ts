@@ -95,6 +95,7 @@ const ALLOWED_EXTERNAL_EXACT = new Set<string>([
   'src/core/fs-durable.ts',
   'src/core/net-guard.ts',
   'src/core/spawn.ts',
+  'src/core/bun-start-flags.ts',
   'src/core/timing-safe.ts',
   'src/core/secret-scan.ts',
   'src/core/page-size-policy.ts',
@@ -635,7 +636,7 @@ export function collectRelayV2FullClosureDigests(
     }
   }
 
-  for (const extra of ['src/core/spawn.ts', 'src/core/timing-safe.ts', 'src/core/url-redact.ts', 'src/core/env-trust.ts', 'src/mcp/rate-limit.ts', 'src/version.ts', 'src/commands/relay.ts', 'src/commands/relay-v2.ts', 'src/commands/relay-v2-worker.ts', 'src/commands/relay-v2-mailbox.ts', 'src/commands/relay-v2-webhook.ts']) {
+  for (const extra of ['src/core/spawn.ts', 'src/core/bun-start-flags.ts', 'src/core/timing-safe.ts', 'src/core/url-redact.ts', 'src/core/env-trust.ts', 'src/mcp/rate-limit.ts', 'src/version.ts', 'src/commands/relay.ts', 'src/commands/relay-v2.ts', 'src/commands/relay-v2-worker.ts', 'src/commands/relay-v2-mailbox.ts', 'src/commands/relay-v2-webhook.ts']) {
     if (existsSync(join(repoRoot, extra))) {
       paths.add(extra);
     }
@@ -909,7 +910,7 @@ function runCanarySanitizerCheck(
   );
   const bareUrlNeedles = buildEnvSecretNeedles({ OPENAI_BASE_URL: 'https://api.openai.com/v1' });
 
-  const streamer = new RelayV2StreamSanitizer({ env: canaryEnv });
+  const streamer = new RelayV2StreamSanitizer({ env: canaryEnv, extraNeedles: [splitJwt] });
   const p1 = streamer.push(splitJwt.slice(0, 60), nowMs);
   const idle = streamer.checkIdle(nowMs + 2500);
   const p2 = streamer.push(splitJwt.slice(60), nowMs + 2600);

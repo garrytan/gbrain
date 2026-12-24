@@ -148,7 +148,7 @@ export function hydrateHeldDerivedPage(row: { id: number; source_id: string; slu
     type: row.type,
     soft_deleted: row.soft_deleted,
     delete_preview_command: `gbrain delete ${slugArg} --purge${deleteScope} --dry-run`,
-    delete_command: `gbrain delete ${slugArg} --purge${deleteScope} --force`,
+    delete_command: `gbrain delete ${slugArg} --purge${deleteScope} --expected-revision <expected_revision>`,
     restore_preview_command: previewRestore,
     restore_apply_command: `${previewRestore} --apply --expect <preview_hash>`,
   };

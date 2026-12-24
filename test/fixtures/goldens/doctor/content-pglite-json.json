@@ -1143,9 +1143,9 @@
                 },
                 "worktree": {
                   "absent": 0,
-                  "clean": 0,
+                  "clean": 5,
                   "deleted": 0,
-                  "modified": 5,
+                  "modified": 0,
                   "untracked": 0
                 }
               }
@@ -1509,7 +1509,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1598 column(s) verified against live schema",
+          "message": "1611 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1517,7 +1517,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 215 table(s) the applied migrations create exist.",
+          "message": "All 217 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -1533,7 +1533,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+          "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
           "name": "schema_pack_active",
           "priority": "hygiene",
           "status": "ok"
@@ -2316,7 +2316,7 @@
             "repair": "atom-fence-rows"
           },
           "elapsed_ms": "<volatile>",
-          "message": "No world atom carries a fence row its source page shows only to the owner.",
+          "message": "Nothing gbrain wrote for other readers carries a fence row they don't get.",
           "name": "atom_fence_rows",
           "priority": "p0",
           "status": "ok"
@@ -2759,7 +2759,7 @@
             },
             "why": "Previews the line fix for each file the repair can fix and names the manual fix for the rest; it writes nothing."
           },
-          "message": "1 frontmatter issue(s). notes: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+          "message": "1 frontmatter issue(s). notes: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes",
           "name": "frontmatter_integrity",
           "priority": "hygiene",
           "status": "warn"
@@ -2817,9 +2817,9 @@
                 "host"
               ]
             },
-            "why": "Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
+            "why": "Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
           },
-          "message": "1 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+          "message": "1 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).",
           "name": "frontmatter_repairable",
           "priority": "hygiene",
           "status": "warn"
@@ -3381,7 +3381,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: life/events/ atoms/ concepts/ extracts/ dream-cycle-summaries/ reports/drift-).",
+          "message": "Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: life/events/ atoms/ concepts/ extracts/ dream-cycle-summaries/ reports/drift- synthesis/).",
           "name": "undeclared_db_only_pages",
           "priority": "hygiene",
           "status": "ok"
@@ -3743,8 +3743,7 @@
                     "true"
                   ],
                   "consent": [
-                    "paid",
-                    "egress"
+                    "paid"
                   ],
                   "requires_exclusive": false,
                   "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3808,8 +3807,7 @@
                 "true"
               ],
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "requires_exclusive": false,
               "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3840,8 +3838,7 @@
             ],
             "command": "gbrain config set auto_chronicle true --brain host",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "next": "ask_user",
             "requires_exclusive": false,
@@ -4506,6 +4503,18 @@
         {
           "category": "brain",
           "details": {
+            "folders": [],
+            "refused": 0
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "gbrain sync is not refused by a claim on any folder.",
+          "name": "claimed_folder_sync",
+          "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
             "missing": 0,
             "path": "<home>/.gbrain/purge-events.jsonl",
             "recent": 0
@@ -5004,6 +5013,11 @@
               "total": 0
             },
             "uncommitted_repairs": 0,
+            "unfiled_facts": {
+              "complete": true,
+              "sources": [],
+              "total": 0
+            },
             "unrenderable_legacy_facts": {
               "complete": true,
               "pages": [],
@@ -5363,7 +5377,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "priority": "hygiene",
           "status": "ok"
@@ -5371,7 +5385,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "3 distinct typed values (pack gbrain-base-v2 declares 29)",
+          "message": "3 distinct typed values (pack gbrain-base-v2 declares 32)",
           "name": "type_proliferation",
           "priority": "hygiene",
           "status": "ok"
@@ -5502,7 +5516,7 @@
             },
             "why": "Previews the line fix for each file the repair can fix and names the manual fix for the rest; it writes nothing."
           },
-          "fix": "1 frontmatter issue(s). notes: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+          "fix": "1 frontmatter issue(s). notes: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes",
           "name": "frontmatter_integrity",
           "priority": "hygiene",
           "status": "warn",
@@ -5536,9 +5550,9 @@
                 "host"
               ]
             },
-            "why": "Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
+            "why": "Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
           },
-          "fix": "1 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+          "fix": "1 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).",
           "name": "frontmatter_repairable",
           "priority": "hygiene",
           "status": "warn",

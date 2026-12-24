@@ -3,6 +3,9 @@
  * for /admin/api/v1/connections/*.
  */
 import { createHash } from 'node:crypto';
+import { providerKeySource } from '../core/ai/provider-env.ts';
+import type { ProviderKeyReport } from '../core/ai/saved-key-report.ts';
+import { SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { connectorEnvVarNames } from '../core/connectors/credentials.ts';
 import {
@@ -25,7 +28,9 @@ import {
   redactEntry,
   type CredentialEntry,
   type CredentialVault,
+  type ProviderClientRecord,
 } from '../core/creds/vault.ts';
+import type { StoreTarget } from '../core/custody/bundle.ts';
 
 export const CONNECTIONS_API_VERSION = 'v1' as const;
 export const CONNECTIONS_CONTRACT_SCHEMA_VERSION = '1.0.0' as const;
@@ -44,7 +49,8 @@ export interface ConnectionRecord {
   source: ConnectionSource;
   env_shadowed: boolean;
   env_var_name: string | null;
-  fingerprint_last4: string | null;
+  /** Always null: no part of a key leaves the machine. */
+  fingerprint_last4: null;
   scopes: string[];
   status: ConnectionStatus;
   connected_at: string | null;
@@ -55,10 +61,29 @@ export interface ConnectionRecord {
   grant_generation: number;
   label: string | null;
   account_label: string | null;
+  /** What the owner saved with a key or a website login; null for sign-ins GBrain keeps itself. */
+  url: string | null;
+  username: string | null;
+  title: string | null;
+  saved_as: string | null;
   refreshable: boolean;
   mutating: boolean;
   offline_capable: boolean;
   provider_revocation_supported: boolean;
+}
+
+export type KeyTested = 'saved' | 'environment';
+
+/** One provider the page can offer: which key is in use, and for the AI providers what may spend with it. */
+export interface ProviderRow extends Omit<ProviderKeyReport, 'sources'> {
+  input: ConnectionKind;
+  /** False when GBrain stores this provider's key but nothing reads it yet. */
+  saved_key_used: boolean;
+  can_test: boolean;
+  /** 'all': any source may cause a call with this key. null: not an AI provider key. */
+  sources: 'all' | null;
+  /** Sources that name their own environment variable, so they ignore the key shown here. */
+  sources_using_other_keys: Array<{ source_id: string; env_var_name: string }> | null;
 }
 
 export interface ParsedConnectionId {
@@ -101,6 +126,8 @@ export interface ConnectionsServiceDeps {
   }) => Promise<SecretProbeOutcome>;
   now?: () => number;
   log?: (entry: string) => void;
+  /** Replaces the storage that backups of private key files go to. */
+  backupTarget?: () => Promise<StoreTarget | null>;
   oauthStateTtlMs?: number;
   completionTicketTtlMs?: number;
   idempotencyTtlMs?: number;
@@ -118,10 +145,6 @@ const CONNECTOR_STORE_SET = new Set<string>(CONNECTOR_STORE_PROVIDERS);
 const ACCOUNT_RE = /^[a-z0-9._@+-]{1,128}$/;
 
 const VAULT_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
-  openai: ['OPENAI_API_KEY'],
-  anthropic: ['ANTHROPIC_API_KEY'],
-  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-  voyage: ['VOYAGE_API_KEY'],
   exa: ['EXA_API_KEY'],
   github: ['GITHUB_TOKEN', 'GH_TOKEN'],
 };
@@ -149,6 +172,8 @@ export interface PendingOAuthFlow {
   sessionIdHash: string;
   pkceVerifier: string;
   clientId: string;
+  /** From an uploaded file: written to the vault only together with the finished sign-in. */
+  newClient?: ProviderClientRecord;
   redirectUri: string;
   returnUrl: string | null;
   scopes: string[];
@@ -222,11 +247,6 @@ export function parseConnectionId(rawId: string, correlationId?: string): Parsed
   };
 }
 
-export function safeFingerprintLast4(secret: string | undefined | null): string | null {
-  if (!secret || secret.length < 12) return null;
-  return secret.slice(-4);
-}
-
 export function detectEnvShadow(
   provider: string,
   env: Record<string, string | undefined>,
@@ -243,6 +263,11 @@ export function detectEnvShadow(
     const tokenVal = env[names.tokenEnv]?.trim();
     if (tokenVal) return { shadowed: true, envVarName: names.tokenEnv, secretValue: tokenVal };
     return { shadowed: false, envVarName: null, secretValue: null };
+  }
+  const aiKey = SAVED_KEY_PROVIDERS.find((p) => p.provider === provider);
+  if (aiKey) {
+    const inUse = providerKeySource(null, env, aiKey.env, {});
+    return inUse.kind === 'env' ? { shadowed: true, envVarName: inUse.variable, secretValue: env[inUse.variable] ?? null } : { shadowed: false, envVarName: null, secretValue: null };
   }
   const upper = provider.toUpperCase().replace(/-/g, '_');
   const knownVars = Object.hasOwn(VAULT_ENV_VARS, provider) ? (VAULT_ENV_VARS[provider] ?? []) : [];
@@ -302,7 +327,6 @@ export function buildVaultConnectionRecord(
   refreshableOverride?: boolean,
 ): ConnectionRecord {
   const meta = redactEntry(entry);
-  const activeSecret = shadow.secretValue ?? entry.secret.token ?? entry.secret.access_token ?? entry.secret.refresh_token;
   return {
     credential_id: entry.id,
     provider: entry.provider,
@@ -312,7 +336,7 @@ export function buildVaultConnectionRecord(
     source: shadow.shadowed ? 'env' : 'vault_file',
     env_shadowed: shadow.shadowed,
     env_var_name: shadow.envVarName,
-    fingerprint_last4: safeFingerprintLast4(activeSecret),
+    fingerprint_last4: null,
     scopes: meta.scopes ? [...meta.scopes] : [],
     status: shadow.shadowed ? 'ready' : computeVaultStatus(entry, nowMs),
     connected_at: meta.connected_at ?? null,
@@ -323,6 +347,10 @@ export function buildVaultConnectionRecord(
     grant_generation: meta.grant_generation ?? 0,
     label: meta.label ?? null,
     account_label: meta.account ?? null,
+    url: entry.meta.url ?? null,
+    username: entry.meta.username ?? null,
+    title: entry.meta.title ?? null,
+    saved_as: entry.meta.saved_as ?? null,
     refreshable: refreshableOverride ?? Boolean(meta.refreshable),
     mutating: meta.mutating ?? false,
     offline_capable: meta.offline_capable ?? false,
@@ -336,7 +364,6 @@ export function buildConnectorConnectionRecord(
   shadow: EnvShadow,
   nowMs: number,
 ): ConnectionRecord {
-  const activeSecret = shadow.secretValue ?? cred?.accessToken ?? cred?.cookie ?? cred?.refreshToken;
   return {
     credential_id: credentialId(provider, 'default'),
     provider,
@@ -346,7 +373,7 @@ export function buildConnectorConnectionRecord(
     source: shadow.shadowed ? 'env' : cred ? 'connector_file' : 'none',
     env_shadowed: shadow.shadowed,
     env_var_name: shadow.envVarName,
-    fingerprint_last4: safeFingerprintLast4(activeSecret),
+    fingerprint_last4: null,
     scopes: [],
     status: computeConnectorStatus(cred, shadow, nowMs),
     connected_at: cred?.savedAt ?? null,
@@ -357,6 +384,10 @@ export function buildConnectorConnectionRecord(
     grant_generation: cred?.grantGeneration ?? 0,
     label: cred?.label ?? null,
     account_label: cred?.accountLabel ?? cred?.accountId ?? null,
+    url: null,
+    username: null,
+    title: null,
+    saved_as: null,
     refreshable: Boolean(cred?.refreshToken || (cred?.strategy === 'browser-session' && cred.cookie)),
     mutating: false,
     offline_capable: false,

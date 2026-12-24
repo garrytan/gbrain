@@ -1396,8 +1396,11 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
     // First click — should set cookie + redirect (302 to /admin/).
     const first = await fetch(url, { redirect: 'manual' });
     expect(first.status).toBe(302);
-    const cookie = first.headers.get('set-cookie') || '';
-    expect(cookie).toContain('gbrain_admin=');
+    // The cookie is named after this server, and the shared one of another dashboard on this host stays as it was.
+    const cookies = first.headers.getSetCookie();
+    expect(cookies.map(cookie => cookie.split('=')[0])).toEqual([expect.stringMatching(/^gbrain_admin_[0-9a-f]{8}$/)]);
+    const signedIn = await fetch(`${BASE}/admin/api/stats`, { headers: { Cookie: cookies[0]!.split(';')[0]! } });
+    expect(signedIn.status).toBe(200);
 
     // Second click on the same URL — must fail (single-use consumed).
     const second = await fetch(url, { redirect: 'manual' });

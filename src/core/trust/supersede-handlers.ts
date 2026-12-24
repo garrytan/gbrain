@@ -121,7 +121,7 @@ export async function recordContestedTake(tx: BrainEngine, input: { sourceId: st
  * `forget_requires_owner` carrying its ref. The frozen `forget.expired`
  * meaning is untouched: nothing was expired. A retry reuses the same proposal.
  */
-export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null }): Promise<OperationError> {
+export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null; copy?: boolean }): Promise<OperationError> {
   // W1 #6783 §6.2: the refusal's own transaction records trust.contested on the fact, so a refused request still leaves a record.
   const trust = effectiveWriteTrust({ channel: input.writerTier, origin: { channel: 'mcp:forget' } });
   const { id } = await beliefTransaction(engine, { sourceId: input.sourceId, slugs: await beliefStreamSlugs(engine, 'facts', [input.factId]),
@@ -132,7 +132,7 @@ export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId
   const ref = trustProposalRef(id);
   // Frozen MEMORY_VERBS v1 pair: `error` stays scope_denied, `code` is the canonical forget_requires_owner.
   const error = verbError('scope_denied',
-    `forget_requires_owner: fact #${input.factId} is ${input.factTier}; an agent cannot forget it. Proposal ${ref} asks the owner.`,
+    `forget_requires_owner: ${input.copy ? `the same claim as fact #${input.factId} is also saved as ${input.factTier}` : `fact #${input.factId} is ${input.factTier}`}; an agent cannot forget it. Proposal ${ref} asks the owner.`,
     `Do not retry. Tell the user fact #${input.factId} needs their decision: they can forget it with gbrain trust confirm ${ref} on the brain host.`,
     JSON.stringify({ proposal_ref: ref, fact_id: String(input.factId) }));
   error.canonical = 'forget_requires_owner';
@@ -193,7 +193,9 @@ const fromPair = (status: string) => (status === 'stale' ? 'superseded' : status
 function pairOf(row: TrustProposalRow): PairProposal | null {
   if ((row.action !== 'supersede_fact') || row.related_id === null) return null;
   const supersede = row.after_state.supersede as { before?: unknown; after?: unknown } | undefined;
+  const filed = (row.before_state.visibility as { from?: unknown } | undefined)?.from;
   return {
+    ...(typeof filed === 'string' ? { filed_visibility: filed } : {}),
     id: row.id, source_id: row.source_id, old_fact_id: row.target_id, new_fact_id: row.related_id, status: toPair(row.status) as PairProposal['status'],
     before_state: supersede?.before ? JSON.stringify(supersede.before) : null, after_state: supersede?.after ? JSON.stringify(supersede.after) : null,
   };

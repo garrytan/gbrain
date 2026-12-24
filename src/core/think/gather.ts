@@ -16,6 +16,7 @@
  */
 
 import type { BrainEngine, TakeHit, Take } from '../engine.ts';
+import type { NamedLink } from '../trust/hidden-inputs.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
@@ -81,6 +82,8 @@ export interface ThinkGatherResult {
   graphSlugs: string[];
   /** GBRA-498: each graph node with its own source (a federated walk crosses sources), for room marks; the anchor first. */
   graphRefs?: Array<{ slug: string; sourceId: string }>;
+  /** The links the graph walk followed. */
+  graphLinks?: NamedLink[];
   /** Pages the search found that the window dropped as dated outside it: not evidence, but still who the question is about (GST-731). */
   outsideWindowSlugs: string[];
   /**
@@ -377,6 +380,7 @@ export async function runGather(
   // Stream 4: graph walk (anchor only).
   let graphFailed = false;
   const graphRefs: Array<{ slug: string; sourceId: string }> = [];
+  const graphLinks: NamedLink[] = [];
   const graphPromise: Promise<string[]> = opts.anchor
     ? (hasDateBounds
         ? traversePathsWithTemporalBounds(engine, opts.anchor, { depth: graphDepth, ...pageScope, ...resolvedBounds })
@@ -388,6 +392,7 @@ export async function runGather(
             slugs.add(p.from_slug);
             slugs.add(p.to_slug);
             graphRefs.push({ slug: p.from_slug, sourceId: p.from_source_id }, { slug: p.to_slug, sourceId: p.to_source_id });
+            graphLinks.push({ sourceId: p.from_source_id, from: p.from_slug, toSourceId: p.to_source_id, to: p.to_slug, type: p.link_type });
           }
           return Array.from(slugs);
         })
@@ -492,6 +497,7 @@ export async function runGather(
     takes: fusedTakes,
     graphSlugs: finalGraphSlugs,
     graphRefs: finalGraphRefs,
+    graphLinks,
     outsideWindowSlugs,
     warnings,
     diagnostics: {

@@ -426,6 +426,63 @@ final class ContactsHarness {
         #expect(h.store.snapshots == 1)
     }
 
+    @Test func anAppCanNameMoreReadsForTheTailnetAndTheyKeepEveryCheck() {
+        final class OldRoutes: SourceModule {
+            let id = "imessage", permission = "full_disk_access", routes = ["/v1/list_threads"]
+            var asked = 0
+            func state() -> String { "ok" }
+            func handle(path: String, query: [String: String]) throws -> (response: HTTPResponse, rows: Int) {
+                asked += 1
+                return (.json(200, ["chats": 2]), 2)
+            }
+            func problem(for error: Error) -> Problem { .internalError }
+        }
+        let fixture = Fixture.standard(), contacts = ContactsHarness(), old = OldRoutes()
+        let named: Set<String> = ["/v1/list_threads", "/v1/imessage/threads"]
+        var enabled: Set<String> = ["imessage", "contacts"]
+        let all = grants() + [TokenGrant(name: "box", verifier: Token.verifier(fromHex: Token.hexDigest(contactsToken))!, scopes: [SourceCatalog.readScope("contacts")]),
+                              TokenGrant(name: "server", verifier: Token.verifier(fromHex: Token.hexDigest(attachmentToken))!, scopes: [AttachmentReader.scope], onlyFrom: tailnetPeer)]
+        func door(_ reads: Set<String>?) -> Router {
+            let sources: [SourceModule] = [old, IMessageSource(dbPath: fixture.path), contacts.source]
+            let listener = Listener.tailnet(allowed: [tailnetPeer])
+            let settings = reads.map { RouterSettings(listener: listener, liveGrants: { all }, liveEnabled: { enabled }, sources: sources, version: "test", tailnetReads: $0) }
+                ?? RouterSettings(listener: listener, liveGrants: { all }, liveEnabled: { enabled }, sources: sources, version: "test")
+            return Router(settings: settings, localAddresses: { [macTailnet] })
+        }
+        func call(_ router: Router, _ target: String, auth: String? = "Bearer \(token)", origin: String? = nil, method: String = "GET", peer: UInt32 = tailnetPeer) -> Routed {
+            send(router, request(target, auth: auth, host: tailnetHost, origin: origin, method: method), peer: peer)
+        }
+        let opened = door(named)
+        for target in named {
+            #expect(code(call(door(nil), target)) == "not_found")
+            #expect(call(opened, target).response.status == 200)
+            let asked = old.asked
+            for key in [contactsToken, statusToken, attachmentToken] { #expect(code(call(opened, target, auth: "Bearer \(key)")) == "insufficient_scope") }
+            for auth in [nil, "Bearer wrong"] { #expect(code(call(opened, target, auth: auth)) == "unauthorized") }
+            for peer in [strangerPeer, macTailnet, loopbackPeer] { #expect(code(call(opened, target, peer: peer)) == "forbidden_source") }
+            #expect(code(call(opened, target, origin: "https://attacker.example")) == "forbidden_origin")
+            #expect(call(opened, target, method: "POST").response.status == 405)
+            enabled = ["contacts"]
+            #expect(code(call(opened, target)) == "source_disabled")
+            enabled = ["imessage", "contacts"]
+            #expect(old.asked == asked)
+        }
+        for target in ["/health", "/v1/sources", "/v1/imessage/thread?chat_rowid=1", ContactsSource.route, ContactsSource.adminRoute, SendService.adminRoute, SendSignature.route] {
+            #expect(code(call(opened, target)) == "not_found", "\(target)")
+        }
+    }
+
+    @Test func aTokenForOneMachineReadsFromThatMachineOnly() {
+        let fixture = Fixture.standard()
+        let bound = TokenGrant(name: "server", verifier: Token.verifier(fromHex: Token.hexDigest(token))!, scopes: [SourceCatalog.readScope("imessage")], onlyFrom: tailnetPeer)
+        let router = Router(settings: RouterSettings(listener: .tailnet(allowed: [tailnetPeer, strangerPeer]), liveGrants: { [bound] }, liveEnabled: { ["imessage"] },
+                                                     sources: [IMessageSource(dbPath: fixture.path)], version: "test", tailnetReads: ["/v1/imessage/threads"]),
+                            localAddresses: { [macTailnet] })
+        let ask = request("/v1/imessage/threads", auth: "Bearer \(token)", host: tailnetHost)
+        #expect(send(router, ask, peer: tailnetPeer).response.status == 200)
+        #expect(code(send(router, ask, peer: strangerPeer)) == "unauthorized")
+    }
+
     @Test func setupAsksOnceAndOnlyWhenUndecided() {
         let h = ContactsHarness()
         h.store.current = .notDetermined
