@@ -6,7 +6,7 @@ To turn it on, from a GBrain checkout:
 1. Start `bun src/mcp/work-sweeper.ts --pg-dsn <postgres url>` and keep it running.
 2. Write a routes file, a JSON list with `source_repo`, `project_id`, `isolation_domain` and `captain_principal` for each repository.
 3. Give each agent a login. There's no command for this yet, so add a row to `work_principals`: `INSERT INTO work_principals (token_sha256, principal_id, role, scopes, project_id) VALUES (encode(sha256('<secret>'::bytea), 'hex'), 'worker-1', 'worker', '{work_read,work_claim,work_report}', '<project>');` One login needs the role `captain`, to create work. The login that checks the work needs the scope `work_verify`, and it can't be the worker's.
-4. Add `bun src/mcp/work-server.ts --routes <file>` to each agent as an MCP server, with `GBWORK_PG_DSN` and `GBWORK_PRINCIPAL_TOKEN` set.
+4. Add `bun src/mcp/work-server.ts --routes <file>` to each agent as an MCP server, with `GBWORK_PG_DSN` and `GBWORK_PRINCIPAL_TOKEN` set. `GBWORK_PG_DSN` holds the database password, and anyone who has it can read and change everything. If an agent shouldn't, start the server for it somewhere it can't read that setting, for example over SSH with a key that can only run this command.
 
 To turn it off, stop both programs. The tables stay.
 
