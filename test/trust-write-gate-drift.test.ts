@@ -57,6 +57,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/persistence/connector-fact-retirement.ts': 'expires a connector\'s own facts rows (exact facts.source) and strikes their fence rows, keeping the page tier (lifecycle); no new text and no withdrawal record',
   'src/core/persistence/page-purge.ts': 'the purge\'s in-transaction recheck versions and soft-deletes the page it was asked to purge when a page derived from it still needs it (lifecycle); no new text',
   'src/core/persistence/forget-prepare.ts': 'forget (lifecycle): strikes withdrawn rows and records the withdrawal; it writes no new claim',
+  'src/core/persistence/kept-pages.ts': 'gbrain pages kept restore puts back the rows the nightly cleanup copied before it erased the page, trust tiers included (lifecycle); no new text',
   'src/core/repair/consolidate-ties.ts': 'owner repair reopening the validity of existing facts (lifecycle)',
   'src/core/generations/adapters/extracted-facts.ts': 'callers gate first and pass only rows the gate inserts or flags (the conversation lane and the backstop decide in conversation-publication.ts and backstop.ts); restore puts back a row\'s own recorded state',
   'src/core/generations/adapters/fact-rows.ts': 'generation restore puts back a fact row\'s own recorded before-state (lifecycle); no new text',
