@@ -183,6 +183,26 @@ for (const backend of testBackends()) {
       expect(readFileSync(file(root), 'utf8')).toBe(bytes);
     }, { setup, databaseUrl }), 180_000);
 
+    test('append refuses a claim the fence cannot hold as written (a literal <br>, ~~x~~), and writes nothing', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seed(ctx, engine);
+      await settleManagedGitEffects(engine);
+      const rows = await factRows(engine);
+      const bytes = readFileSync(file(root), 'utf8');
+      for (const [claim, why] of [['Opening hours: Mon-Fri 9-17<br>Sat 10-14.', 'a literal <br> reads back as a line break'],
+        ['~~Closed on Mondays~~', 'a claim wrapped in ~~ reads back as a struck row']] as const) {
+        const refused = await operationsByName.remember.handler(ctx, { fact: claim, entity: slug, provenance: 'test', request_id: randomUUID() })
+          .then(() => null, (e: { code?: string; reason?: string; message?: string }) => e);
+        expect(refused).toMatchObject({ code: 'invalid_params', reason: 'claim_unrenderable' });
+        expect(refused!.message).toBe(`fact cannot be stored as written: ${why}. Nothing was saved.`);
+      }
+      expect(await factRows(engine)).toEqual(rows);
+      await settleManagedGitEffects(engine);
+      expect(readFileSync(file(root), 'utf8')).toBe(bytes);
+      // The same text as plain words is saved and reads back as written.
+      await operationsByName.remember.handler(ctx, { fact: 'Opening hours: Mon-Fri 9-17, Sat 10-14.', entity: slug, provenance: 'test', request_id: randomUUID() });
+      expect(parseFactsFence((await storedBody(engine)).compiled_truth).facts.find(f => f.rowNum === 3)).toMatchObject({ claim: 'Opening hours: Mon-Fri 9-17, Sat 10-14.', active: true });
+    }, { setup, databaseUrl }), 180_000);
+
     test('remember parity: the fence row remember writes is the pre-helper construction, byte for byte', () => managedBrain(async ({ engine, ctx }) => {
       await seed(ctx, engine);
       const claim = 'Alice Example prefers async updates.';
