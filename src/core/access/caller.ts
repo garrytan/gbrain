@@ -179,13 +179,13 @@ function stdioMemberRefused(member: string, reason: UnusableMember, registered: 
 /**
  * The identity of the member a local stdio server names (--stdio-member, else config mcp.stdio_member), or null when
  * it names none. A named member that is not enabled is refused (access_member_disabled), and a config value that could not be read throws (stdioBindingUnread). Every remote call
- * (remoteCallerAccess) and every stored write of a stdio server (persistence/authority.ts) checks it live.
+ * (remoteCallerAccess) and every stored write of a stdio server (persistence/authority.ts, whose locked writer read brings the config value as `configured`) checks it live.
  */
-export async function requireStdioMember(engine: MemberStatusEngine, registered?: string): Promise<string[] | null> {
+export async function requireStdioMember(engine: MemberStatusEngine, registered?: string, configured?: string | null): Promise<string[] | null> {
   let member = registered;
   if (member === undefined) {
     try {
-      member = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim() || undefined;
+      member = (configured === undefined ? await engine.getConfig(STDIO_MEMBER_KEY) : configured)?.trim() || undefined;
     } catch (error) {
       if (error && typeof error === 'object' && Object.isExtensible(error)) Object.defineProperty(error, STDIO_BINDING_UNREAD, { value: true });
       throw error;
