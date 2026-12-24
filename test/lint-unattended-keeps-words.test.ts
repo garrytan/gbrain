@@ -20,6 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { runCycle, runPhaseLint } from '../src/core/cycle.ts';
 import { runUnattendedMaintenance } from '../src/core/maintenance/run.ts';
 import { makeLintFixHandler } from '../src/core/minions/handlers/lint-fix.ts';
+import { prepareRemoteJob } from '../src/core/minions/submission-authority.ts';
 import { makeLintHandler } from '../src/core/minions/handlers/lint.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
@@ -103,12 +104,17 @@ for (const backend of testBackends()) {
   }
 
   describe(`unattended lint (${backend})`, () => {
-    test('plain folder: the nightly phase and both jobs keep every first line, and the phase counts and names the ones it left', async () => {
+    test('plain folder: the nightly phase and the jobs, a remote agent\'s too, keep every first line, and the phase counts and names the ones it left', async () => {
       await plainFolder(async (engine, root) => {
         FIRST_LINES.forEach((line, i) => writeFileSync(join(root, `n${i}.md`), page(line)));
         const phase = await runPhaseLint(root, false, engine, undefined, 'default');
         await makeLintFixHandler(engine)(jobOf({ dir: root, sourceId: 'default' }));
         await makeLintHandler(engine)(jobOf({ dir: root, sourceId: 'default', fix: true }));
+        // The same job submitted by a remote agent (remote=true).
+        await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, scope, source_id) VALUES ('client-example', 'test-only', 'example', 'admin', 'default')");
+        const remote = await prepareRemoteJob({ engine, config: { engine: engine.kind }, dryRun: false, remote: true, sourceId: 'default', logger: { info() {}, warn() {}, error() {} },
+          auth: { token: 'test-only', clientId: 'client-example', principal: { kind: 'oauth_client', id: 'client-example' }, scopes: ['admin'], sourceId: 'default' } }, 'lint-fix', {});
+        expect(await makeLintFixHandler(engine)(jobOf(remote.data))).toMatchObject({ pages_scanned: FIRST_LINES.length, total_fixed: 0, first_lines_left_total: EITHER_WAY.length });
         FIRST_LINES.forEach((line, i) => expect(readFileSync(join(root, `n${i}.md`), 'utf8')).toBe(page(line)));
         expect(phase).toMatchObject({ status: 'warn', details: { fixed: 0, write_path: 'filesystem' } });
         expect(phase.details.first_lines_left).toEqual(EITHER_WAY.map((_, i) => `n${SAYS_SOMETHING.length + i}.md`).sort());

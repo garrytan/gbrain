@@ -1108,9 +1108,8 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
     }
     // issue #1678: pass the cycle's live engine so lint's content-sanity
     // DB-plane lift REUSES it instead of creating + disconnecting a
-    // competing module-style engine that nulls the shared db singleton
-    // mid-cycle (which broke every phase after lint with a misleading
-    // "connect() has not been called").
+    // competing module-style engine that nulls the shared db singleton (which
+    // broke every later phase with "connect() has not been called").
     const [lintFix, exclude] = await Promise.all([cycleLintFixEnabled(engine), cycleLintExcludes(engine)]); // `cycle.lint_fix=false`: report-only; #6134 `cycle.lint_exclude`
     const result = await runLintCore({ target: brainDir, fix: lintFix, dryRun, engine: engine ?? undefined, signal, sourceId, exclude, unattended: true, onPageChanged: page => changed.push(page) }); // #5180: sourceId scopes the managed-brain coordinator write path
     const issues = result.total_issues ?? 0;
