@@ -465,7 +465,7 @@ function validateMetadata(raw: unknown, store: RelayV2Store): Record<string, str
   if (Buffer.byteLength(serialized, 'utf8') > MAX_METADATA_BYTES) {
     throw new MailboxBadRequestError(`metadata exceeds ${MAX_METADATA_BYTES} bytes`);
   }
-  const san = relayV2Sanitize(out, store.getSanitizeOptsForSession(undefined));
+  const san = relayV2Sanitize(out, { ...store.getSanitizeOptsForSession(undefined), blockLikelyKeys: true });
   if (!san.ok) throw relaySecretBlockedError('secret_in_metadata');
   return san.value as Record<string, string | number | boolean | null>;
 }
@@ -520,7 +520,7 @@ export function sendMailboxMessage(
     throw relayMailboxE2eeInvalidError('e2ee_requires_explicit_to_principal_id');
   }
 
-  const sanOpts = store.getSanitizeOptsForSession(undefined);
+  const sanOpts = { ...store.getSanitizeOptsForSession(undefined), blockLikelyKeys: true };
   const idSanInput = {
     thread_id: input.thread_id ?? null,
     message_id: input.message_id ?? null,

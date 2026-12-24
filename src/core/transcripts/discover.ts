@@ -197,7 +197,7 @@ export async function indexImportedSessions(
  * Identity-safe for the JSONL harnesses too, where the basename stem already
  * IS the session id (normalizing both sides is a no-op on a match).
  */
-function sessionKey(raw: string): string {
+export function sessionKey(raw: string): string {
   return raw.toLowerCase().replace(/[-_]/g, '');
 }
 
