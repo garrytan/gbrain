@@ -128,6 +128,7 @@ src/core/connectors/api-source.ts	afterConnectorPublish	field	INLINE	moved from 
 src/core/connectors/api-source.ts	markdownContentHash	call:contentHash	INLINE	GST-5495: hashes a working-tree Markdown file (parsed text, never a stored page) to tell the indexed or incoming render from dirty local edits; the staged publish reads a segmented stored page back whole first (storedConnectorPage)
 src/core/connectors/api-source.ts	publishConnectorPage	call:serializePageToMarkdown	INLINE	GST-5495: staged unmanaged-Git publish reads a segmented page back whole (storedConnectorPage) before preserving private/readable_by frontmatter into an inline DB-only page
 src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: staged unmanaged-Git publish reads a segmented page back whole (storedConnectorPage) before scanning existing compiled_truth/timeline for private fences
+src/core/connectors/owner-labels.ts	setLabels	call:serializePageToMarkdown	INLINE	serializes the text a connector just rendered (never a stored page) when its header cannot be edited line by line
 src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	withStoredFactsFence	field	INLINE	moved from google/sweep-shared.ts: importRendered refuses a segmented page first; page-file-removal.ts compares a segmented page with segmentedFileMatches instead
@@ -601,7 +602,7 @@ src/core/persistence/kept-import-file.ts	fields	field	NONE	not a stored page bod
 src/core/persistence/kept-import-file.ts	readImported	field	NONE	not a stored page body: parses the bytes of the file an import read
 src/core/persistence/links-maintenance.ts	extractManagedStaleLinks	field	NONE	not the page body: result.timeline counter
 src/core/persistence/links-maintenance.ts	formatManagedStaleExtraction	field	NONE	not the page body: result.timeline counter
-src/core/persistence/links-preparation.ts	prepareAutomaticLinks	field	STREAM	reads the incoming parsed page, not a stored body
+src/core/persistence/links-preparation.ts	prepareFinishedLinks	field	STREAM	reads the incoming parsed page, not a stored body
 src/core/persistence/local-edit-adoption.ts	staleEditorSave	field	INLINE	#8755 stale editor save: adoptionIntent refuses a segmented page before and assertInlineBody asserts it; the equality with earlier versions is an md5 match in SQL, and the row check needs the whole current body and the newest inline version (rows can sit anywhere, and inline versions carry no content_hash)
 src/core/persistence/local-edit-adoption.ts	staleEditorSave	sql	INLINE	#8755 stale editor save: adoptionIntent refuses a segmented page before and assertInlineBody asserts it; the equality with earlier versions is an md5 match in SQL, and the row check needs the whole current body and the newest inline version (rows can sit anywhere, and inline versions carry no content_hash)
 src/core/persistence/loop-fact-retirement.ts	prepareLoopFactRetirement	call:serializePageToMarkdown	SEGW	

@@ -260,12 +260,14 @@ function sanitizeAtomPageBody(raw: string, omitRows?: ReadonlySet<number>): stri
  * exact text while `inputSha256` normalizes empty `## Facts` / `## Takes`
  * sections (`sanitizeAtomPageBody`) so adding or editing hidden fences reuses
  * unchanged atoms without invalidating stored watermarks.
+ * `shorten` fits a page over the cap to it: a mail thread clips each long
+ * message, so the replies around one are still read (#13077).
  */
 export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number, watermark: StoredWatermark | null = null,
-  omitRows?: ReadonlySet<number>): ExtractAtomsInput {
+  omitRows?: ReadonlySet<number>, shorten?: (text: string) => string): ExtractAtomsInput {
   if (item.kind === 'page') {
     const rawSanitized = sanitizeRemoteBody(item.content, { omitRows });
-    const plan = planExtraction(rawSanitized, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
+    const plan = planExtraction(rawSanitized, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head', shorten });
     const digestBody = sanitizeAtomPageBody(item.content, omitRows);
     const inputSha256 = atomInputDigest(digestBody);
     const legacySet = new Set([legacyAtomInputDigest(digestBody), legacyAtomInputDigest(`${digestBody}\n`), legacyAtomInputDigest(rawSanitized)]);
@@ -292,11 +294,14 @@ export function inputTruncatedLine(originLabel: string, input: ExtractAtomsInput
   const cut = input.plan?.truncated;
   if (input.plan && !cut) return null;
   if (cut?.kind === 'tail_window') {
-    return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars were appended since the last extraction; the model read the newest ${cut.processed_chars}. `
+    return `[extract_atoms] ${originLabel}: ${cut.total_chars} chars were appended since the last extraction; the model read ${cut.processed_chars < maxInputChars * 0.9 - 1 ? `${cut.processed_chars} of them, with long messages cut` : `the newest ${cut.processed_chars}`}. `
       + `Atoms are kept, the item is not marked complete, and doctor's extraction_input_truncated lists it: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
   }
-  return `[extract_atoms] ${originLabel}: input truncated to ${maxInputChars} of ${input.inputChars} chars; the model did not read the tail. ` +
-    `Atoms from the head are kept, the item is not marked complete and is skipped until the cap rises: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
+  // Below the cap only when long messages were clipped and the thread then fit.
+  const clipped = input.promptContent.length < maxInputChars - 1;
+  const read = clipped ? input.promptContent.length : maxInputChars;
+  return `[extract_atoms] ${originLabel}: input truncated to ${read} of ${input.inputChars} chars; the model did not read ${clipped ? 'the rest of its long messages' : 'the tail'}. ` +
+    `Atoms from ${clipped ? 'the text it read' : 'the head'} are kept, the item is not marked complete and is skipped until the cap rises: gbrain config set ${EXTRACT_MAX_INPUT_CHARS_KEY} <n>`;
 }
 
 /**
