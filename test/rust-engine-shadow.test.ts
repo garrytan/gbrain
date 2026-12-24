@@ -1086,7 +1086,13 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       const settle = (settled: Record<string, number>): void => writeFileSync(join(h.dir, 'write-comparisons.json'), JSON.stringify({ version: 1, epoch_id: epoch, updated_at: '', comparable: 1000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [], settled }) + '\n');
       const status = () => buildFollowStatus(h.dir, { sample_rate: 0.1 } as never, NOW_S2D).write_comparisons!;
       const respawn = async (i: number): Promise<void> => { h.children[i]!.emit('exit', 1, null); clock += 100; };
-      return { ...h, disk, okWrites, attempts, settle, status, respawn, clockBack: () => { clock -= 100; }, clockAdvance: (ms: number) => { clock += ms; } };
+      /** The disk works again: waits `ms`, then until nothing is kept or marked any more. The retry backs off, so a slow machine needs more than a fixed wait. */
+      const recover = async (ms: number): Promise<void> => {
+        disk.failing = false; await wait(ms);
+        const until = Date.now() + 5_000; const { kept } = h.sup as unknown as { kept: Map<string, unknown> };
+        while ((kept.size > 0 || readdirSync(h.dir).some((name) => name.startsWith('write-pending.'))) && Date.now() < until) await wait(5);
+      };
+      return { ...h, disk, okWrites, attempts, settle, status, respawn, recover, clockBack: () => { clock -= 100; }, clockAdvance: (ms: number) => { clock += ms; } };
     }
 
     test('the reader\'s case: owe(1) cannot be written, the worker exits, the disk recovers and the worker respawns: the old session\'s sample stays outstanding, never measured', async () => {
@@ -1116,7 +1122,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       await h.respawn(0); await wait(30);
       expect(h.owed(0)).toMatchObject({ owed: 1 }); // still the old record: the disk refuses
       expect(h.status()).toMatchObject({ state: 'capability_missing', outstanding_sessions: [`write-pending.${old}.json`] }); // the marker holds status closed while the disk refuses (was measured: nothing could say otherwise)
-      h.disk.failing = false; await wait(80);
+      await h.recover(80);
       expect(h.owed(0)).toMatchObject({ owed: 3, child_exited: true });
       expect(existsSync(join(h.dir, `write-pending.${old}.json`))).toBe(false); // cleared in the same lock hold as the publish
       expect(h.status()).toMatchObject({ state: 'capability_missing', outstanding_sessions: [`write-owed.${old}.json`] });
@@ -1129,7 +1135,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       h.disk.failing = true; h.sup.owe(1); await turn(); await h.respawn(0);
       h.sup.send(sample(1)); await turn(); await wait(30); const second = h.sessions[1]!; // the second worker's first record cannot be written either
       expect(h.sup.owe(3)).toBe(true); await turn(); await h.respawn(1);
-      h.disk.failing = false; await wait(80);
+      await h.recover(80);
       expect(h.owed(0)).toMatchObject({ owed: 2, child_exited: true });
       expect(h.owed(1)).toMatchObject({ owed: 4, child_exited: true }); // its own sample (staged behind the record that was never written) and the 3 owed
       expect(first).not.toBe(second);
@@ -1145,7 +1151,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       expect(h.sup.send(other)).toBe(true); expect(h.sup.send(other)).toBe(true); await turn(); await wait(30); // the record for 3 samples (1 page write) cannot be written: it is kept
       await h.respawn(0); await wait(30);
       expect(h.owed(0)).toMatchObject({ owed: 1, owed_qualifying: 1 }); // still the old record: the disk refuses
-      h.disk.failing = false; await wait(80);
+      await h.recover(80);
       expect(h.owed(0)).toMatchObject({ owed: 3, owed_qualifying: 1, child_exited: true }); // was owed: 3 with no owed_qualifying, which counts all 3 as page and link writes
       h.done();
     });
@@ -1156,7 +1162,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       h.disk.failing = true; h.sup.owe(1); await turn();
       h.sup.stop(); await wait(30);
       expect(h.owed(0)).toMatchObject({ owed: 1 });
-      h.disk.failing = false; await wait(80);
+      await h.recover(80);
       expect(h.owed(0)).toMatchObject({ owed: 2, closed: true });
       h.done();
     });
@@ -1232,7 +1238,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         expect(h.status()).toMatchObject({ state: 'measured' });
         h.disk.failing = true; h.sup.owe(2); await turn();
         expect(h.status()).toMatchObject({ state: 'capability_missing', unresolved_replays: 1, outstanding_sessions: [`write-pending.${s0}.json`] });
-        h.disk.failing = false; await wait(80);
+        await h.recover(80);
         expect(h.owed(0)).toMatchObject({ owed: 3 });
         expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(false);
       } finally { h.done(); }
@@ -1376,7 +1382,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         h.disk.failing = true; h.sup.owe(1); await turn(); await wait(40);
         expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(false); // the limit: no marker
         expect(h.status()).toMatchObject({ state: 'measured' }); // and so status cannot see it
-        h.disk.failing = false; spy.mockRestore(); await wait(150);
+        spy.mockRestore(); await h.recover(150);
         expect(h.owed(0)).toMatchObject({ owed: 2 }); // kept and retried: durable after recovery
         expect(h.status()).toMatchObject({ state: 'capability_missing', outstanding_sessions: [`write-owed.${s0}.json`] });
       } finally { spy.mockRestore(); h.done(); }
@@ -1418,7 +1424,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       try {
         h.sup.send(sample(0)); await turn(); const s0 = h.sessions[0]!;
         h.disk.failing = true; h.sup.owe(1); await turn(); failClear = 2;
-        h.disk.failing = false; await wait(150);
+        await h.recover(150);
         expect(h.owed(0)).toMatchObject({ owed: 2 });
         expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(false); // cleared on a later try
         expect(h.okWrites.filter((n) => n === 2)).toHaveLength(1); // written once, never again for the clean-up
@@ -1432,7 +1438,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         for (let i = 0; i < 8; i++) { h.sup.owe(1); await turn(); await h.respawn(i); h.clockAdvance(5_000); if (i < 7) { h.sup.send(sample(i + 1)); await turn(); } }
         await wait(100); h.attempts.length = 0; await wait(400);
         expect(h.attempts.length).toBeGreaterThanOrEqual(8); expect(h.attempts.length).toBeLessThan(60); // 8 kept sessions, each retried at a doubling delay (10 ms to 500 ms), not in a tight loop
-        h.disk.failing = false; await wait(1_200);
+        await h.recover(1_200);
         expect(readdirSync(h.dir).filter((n) => n.startsWith('write-pending.'))).toEqual([]);
         for (let i = 0; i < 8; i++) expect(h.owed(i)).toMatchObject({ child_exited: true });
       } finally { h.done(); }
