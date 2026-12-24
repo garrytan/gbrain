@@ -53,7 +53,7 @@ import {
   truncateUtf8Bytes,
   type PreparedChainText,
 } from './db-only-chain.ts';
-import { createAbsentOrdinaryMatcher } from './full-renames.ts';
+import { followUnchangedText } from './full-renames.ts';
 import {
   allHoldOrigins,
   extendRenameOrigins,
@@ -940,7 +940,7 @@ async function recoverUnreadableAnchorDbOnly(
     return liveSelfPrep.get(modePath) ?? null;
   };
 
-  const matchesAbsentOrdinary = createAbsentOrdinaryMatcher(engine, { sourceId: input.sourceId, pageRoot: input.syncImportRoot, gitContextRoot: input.gitContextRoot, holds: input.holds, absentPages: absentOrdinary, pagePath: input.pagePath, isExcluded: input.isExcluded });
+  const matchesAbsentOrdinary = followUnchangedText(engine, input.sourceId, { probe: { pageRoot: input.syncImportRoot, gitContextRoot: input.gitContextRoot, holds: input.holds, absentPages: absentOrdinary, pagePath: input.pagePath, isExcluded: input.isExcluded } });
   const scored: Array<{ from: string; to: string; score: number }> = [];
   const restrictedFallback: Array<{ from: string; to: string }> = [];
   for (const a of absentProtected) {

@@ -9,8 +9,6 @@ import { listEverCommittedPaths, listSkipWorktreePaths } from '../../core/sync-r
 import { classifyClassicFile, classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { streamingContentHash } from '../../core/page-body/content-hash-stream.ts';
-import { contentHashLegacy } from '../../core/utils.ts';
 import { applyInference } from '../../core/frontmatter-inference.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { isPrivatePage } from '../../core/search/private-visibility.ts';
@@ -113,143 +111,139 @@ const pageIdentity = (page: { frontmatter?: Record<string, unknown> | null }): s
   return typeof id === 'string' || typeof id === 'number' ? String(id).trim() || null : null;
 };
 
+type AbsentOrdinaryProbe = {
+  pageRoot: string;
+  gitContextRoot: string;
+  holds: LegacyHolds | null;
+  absentPages: ReadonlyArray<{ slug: string; source_path: string; title: string; type: string; frontmatter?: Record<string, unknown> | null }>;
+  pagePath: (gitPath: string) => string | null;
+  isExcluded: (modePath: string) => boolean;
+};
+
 /**
  * The last synced commit is gone, so Git can't say what was renamed. A page whose file is gone moves to the new file that
  * has its text unchanged. When that isn't exactly one page and one file, nothing moves and the caller keeps them all.
+ * With `probe`, returns a lazy matcher sharing the exact same text/title/id/readers rules so pruned-anchor db_only
+ * recovery leaves unchanged ordinary renames to this pass.
  */
-async function followUnchangedText(engine: BrainEngine, sourceId: string, input: FullSyncPaths & Pick<SyncPlan, 'gitContextRoot' | 'holds'>): Promise<{ renamed: number; unclear: UnclearRename[] }> {
-  const { pageRoot, gitContextRoot, selected, holds } = input;
-  const nothing = { renamed: 0, unclear: [] };
-  const rows = await input.pages();
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- existence probe of a stored page path; nothing is read through it
-  const missing = rows.filter(row => input.movable(row) && isMarkdownFilePath(row.source_path) && selected(row.source_path) && !existsSync(join(pageRoot, row.source_path)));
-  if (!missing.length) return nothing;
-  const skipWorktree = listSkipWorktreePaths(pageRoot);
-  if (skipWorktree === null) return nothing;
-  const held = await heldRenameOrigins(engine, sourceId);
-  // A file that no commit ever had is not renamed but lost: the reconcile writes it again.
-  const committed = new Set([...listEverCommittedPaths(gitContextRoot) ?? []].map(input.pagePath));
-  const gone = missing.filter(row => committed.has(row.source_path) && !held.has(row.source_path) && !probeUncheckablePath(pageRoot, row.source_path)
-    && !classifyPreservedSourcePath(pageRoot, row.source_path, { gitRoot: gitContextRoot, skipWorktree }));
-  const owned = new Set(rows.map(row => row.source_path));
+export function followUnchangedText(engine: BrainEngine, sourceId: string, input: FullSyncPaths & Pick<SyncPlan, 'gitContextRoot' | 'holds'>): Promise<{ renamed: number; unclear: UnclearRename[] }>;
+export function followUnchangedText(engine: BrainEngine, sourceId: string, input: { probe: AbsentOrdinaryProbe }): (filePath: string) => Promise<boolean>;
+export function followUnchangedText(
+  engine: BrainEngine,
+  sourceId: string,
+  input: (FullSyncPaths & Pick<SyncPlan, 'gitContextRoot' | 'holds'>) | { probe: AbsentOrdinaryProbe },
+): Promise<{ renamed: number; unclear: UnclearRename[] }> | ((filePath: string) => Promise<boolean>) {
   const textKey = (page: { compiled_truth: string; timeline?: string | null }) => `${page.compiled_truth.trim()}\0${(page.timeline ?? '').trim()}`;
-  const newFiles = new Map<string, Array<{ path: string; content: string }>>();
-  if (gone.length) for (const path of input.walked().filter(path => isMarkdownFilePath(path) && selected(path) && !owned.has(path))) {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk; a file sync would refuse takes no page
-    if (holds?.existing.get(path)?.meta.rename_from || classifyClassicFile(pageRoot, path, gitContextRoot) || screenLegacyFile(join(pageRoot, path), path).refusal) continue;
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk and was just checked to be a regular file inside it
-    const content = readFileSync(join(pageRoot, path), 'utf-8').replace(/^\uFEFF/, '');
-    const key = textKey(parseMarkdown(content, path));
-    newFiles.set(key, [...newFiles.get(key) ?? [], { path, content }]);
+  if ('probe' in input) {
+    const p = input.probe;
+    let candidates: Array<{ slug: string; sourcePath: string; title: string; id: string | null; readers: string }> | null = null;
+    const cache = new Map<string, boolean>();
+    const pageKeys = new Map<string, string | null>();
+    return async (filePath: string): Promise<boolean> => {
+      const cached = cache.get(filePath);
+      if (cached !== undefined) return cached;
+      if (!p.absentPages.length || !isMarkdownFilePath(filePath) || p.isExcluded(filePath)
+        || p.holds?.heldPaths.includes(filePath) || p.holds?.existing.get(filePath)?.meta.rename_from) {
+        cache.set(filePath, false);
+        return false;
+      }
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own tree and is confined before reading
+      if (classifyClassicFile(p.pageRoot, filePath, p.gitContextRoot) || screenLegacyFile(join(p.pageRoot, filePath), filePath).refusal) {
+        cache.set(filePath, false);
+        return false;
+      }
+      if (!candidates) {
+        candidates = [];
+        const committed = new Set([...listEverCommittedPaths(p.gitContextRoot) ?? []].map(p.pagePath));
+        const held = await heldRenameOrigins(engine, sourceId);
+        for (const row of p.absentPages) {
+          if (!isMarkdownFilePath(row.source_path) || p.isExcluded(row.source_path) || p.holds?.heldPaths.includes(row.source_path)
+            || !committed.has(row.source_path) || held.has(row.source_path) || probeUncheckablePath(p.pageRoot, row.source_path)) continue;
+          candidates.push({ slug: row.slug, sourcePath: row.source_path, title: row.title, id: pageIdentity(row), readers: readers(row) });
+        }
+      }
+      if (!candidates.length) { cache.set(filePath, false); return false; }
+      let content: string;
+      try {
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- verified regular file inside pageRoot
+        content = readFileSync(join(p.pageRoot, filePath), 'utf-8').replace(/^\uFEFF/, '');
+      } catch { // silent-read-ok: unreadable disk candidate cannot match an ordinary page
+        cache.set(filePath, false);
+        return false;
+      }
+      const diskId = frontmatterIdentity(content).id;
+      const key = textKey(parseMarkdown(content, filePath));
+      let matched = false;
+      for (const ord of candidates) {
+        if (explicitIdVeto(diskId, ord.id)) continue;
+        const file = parseMarkdown(applyInference(ord.sourcePath, content).content, ord.sourcePath);
+        if (file.title !== ord.title || readers(file) !== ord.readers) continue;
+        let storedKey = pageKeys.get(ord.slug);
+        if (storedKey === undefined) {
+          const page = await engine.getPage(ord.slug, { sourceId });
+          storedKey = page?.compiled_truth?.trim() ? textKey(page) : null;
+          pageKeys.set(ord.slug, storedKey);
+        }
+        if (storedKey !== null && storedKey === key) { matched = true; break; }
+      }
+      cache.set(filePath, matched);
+      return matched;
+    };
   }
-  if (!newFiles.size) return nothing;
+  return (async () => {
+    const { pageRoot, gitContextRoot, selected, holds } = input;
+    const nothing = { renamed: 0, unclear: [] };
+    const rows = await input.pages();
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- existence probe of a stored page path; nothing is read through it
+    const missing = rows.filter(row => input.movable(row) && isMarkdownFilePath(row.source_path) && selected(row.source_path) && !existsSync(join(pageRoot, row.source_path)));
+    if (!missing.length) return nothing;
+    const skipWorktree = listSkipWorktreePaths(pageRoot);
+    if (skipWorktree === null) return nothing;
+    const held = await heldRenameOrigins(engine, sourceId);
+    // A file that no commit ever had is not renamed but lost: the reconcile writes it again.
+    const committed = new Set([...listEverCommittedPaths(gitContextRoot) ?? []].map(input.pagePath));
+    const gone = missing.filter(row => committed.has(row.source_path) && !held.has(row.source_path) && !probeUncheckablePath(pageRoot, row.source_path)
+      && !classifyPreservedSourcePath(pageRoot, row.source_path, { gitRoot: gitContextRoot, skipWorktree }));
+    const owned = new Set(rows.map(row => row.source_path));
+    const newFiles = new Map<string, Array<{ path: string; content: string }>>();
+    if (gone.length) for (const path of input.walked().filter(path => isMarkdownFilePath(path) && selected(path) && !owned.has(path))) {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk; a file sync would refuse takes no page
+      if (holds?.existing.get(path)?.meta.rename_from || classifyClassicFile(pageRoot, path, gitContextRoot) || screenLegacyFile(join(pageRoot, path), path).refusal) continue;
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own walk and was just checked to be a regular file inside it
+      const content = readFileSync(join(pageRoot, path), 'utf-8').replace(/^\uFEFF/, '');
+      const key = textKey(parseMarkdown(content, path));
+      newFiles.set(key, [...newFiles.get(key) ?? [], { path, content }]);
+    }
+    if (!newFiles.size) return nothing;
 
-  const matches: UnclearRename[] = [];
-  for (const row of gone) {
-    const page = await engine.getPage(row.slug, { sourceId });
-    if (!page?.compiled_truth?.trim()) continue;
-    // Read as if it were still at the page's old path, the file gives the page's title too.
-    const pageId = pageIdentity(page);
-    const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => {
-      const file = parseMarkdown(applyInference(row.source_path, content).content, row.source_path);
-      return file.title === page.title && !explicitIdVeto(frontmatterIdentity(content).id, pageId) && readers(file) === readers(page);
-    });
-    if (files.length) matches.push({ slug: row.slug, path: row.source_path, files: files.map(file => file.path) });
-  }
-  const claims = new Map<string, number>();
-  for (const { files } of matches) for (const file of files) claims.set(file, (claims.get(file) ?? 0) + 1);
-  let renamed = 0;
-  const unclear: UnclearRename[] = [];
-  for (const match of matches) {
-    const [to] = match.files;
-    const single = match.files.length === 1 && claims.get(to!) === 1;
-    if (single && await renamePageOntoSlug(engine, { sourceId, oldSlug: match.slug, newSlug: resolveSlugForPath(to!), to: to! }) === 'renamed') renamed++;
-    else unclear.push(match);
-  }
-  return { renamed, unclear };
+    const matches: UnclearRename[] = [];
+    for (const row of gone) {
+      const page = await engine.getPage(row.slug, { sourceId });
+      if (!page?.compiled_truth?.trim()) continue;
+      // Read as if it were still at the page's old path, the file gives the page's title too.
+      const pageId = pageIdentity(page);
+      const files = (newFiles.get(textKey(page)) ?? []).filter(({ content }) => {
+        const file = parseMarkdown(applyInference(row.source_path, content).content, row.source_path);
+        return file.title === page.title && !explicitIdVeto(frontmatterIdentity(content).id, pageId) && readers(file) === readers(page);
+      });
+      if (files.length) matches.push({ slug: row.slug, path: row.source_path, files: files.map(file => file.path) });
+    }
+    const claims = new Map<string, number>();
+    for (const { files } of matches) for (const file of files) claims.set(file, (claims.get(file) ?? 0) + 1);
+    let renamed = 0;
+    const unclear: UnclearRename[] = [];
+    for (const match of matches) {
+      const [to] = match.files;
+      const single = match.files.length === 1 && claims.get(to!) === 1;
+      if (single && await renamePageOntoSlug(engine, { sourceId, oldSlug: match.slug, newSlug: resolveSlugForPath(to!), to: to! }) === 'renamed') renamed++;
+      else unclear.push(match);
+    }
+    return { renamed, unclear };
+  })();
 }
 
 /** Who may read a page or file, as far as its own frontmatter says. */
 const readers = (page: { type?: string | null; frontmatter?: Record<string, unknown> | null }): string => JSON.stringify([isPrivatePage(page), page.frontmatter?.readable_by ?? null]);
-
-type AbsentOrdinaryRow = { slug: string; source_path: string; title: string; type: string; frontmatter?: Record<string, unknown> | null; content_hash?: string | null };
-
-/**
- * Lazy exact-match predicate used by pruned-anchor db_only recovery so a new
- * file that matches an absent ordinary page's content hash and access marks is
- * left to `followUnchangedText` instead of being held on fuzzy overlap with a
- * removed restricted db_only page. Uses `content_hash` so it handles inline and
- * segmented pages without reading stored page bodies.
- */
-export function createAbsentOrdinaryMatcher(
-  engine: BrainEngine,
-  input: {
-    sourceId: string;
-    pageRoot: string;
-    gitContextRoot: string;
-    holds: LegacyHolds | null;
-    absentPages: ReadonlyArray<AbsentOrdinaryRow>;
-    pagePath: (gitPath: string) => string | null;
-    isExcluded: (modePath: string) => boolean;
-  },
-): (filePath: string) => Promise<boolean> {
-  let candidates: Array<{ sourcePath: string; title: string; type: string; frontmatter: Record<string, unknown>; contentHash: string; id: string | null; readers: string }> | null = null;
-  const cache = new Map<string, boolean>();
-  return async (filePath: string): Promise<boolean> => {
-    const cached = cache.get(filePath);
-    if (cached !== undefined) return cached;
-    if (!input.absentPages.length || !isMarkdownFilePath(filePath) || input.isExcluded(filePath)
-      || input.holds?.heldPaths.includes(filePath) || input.holds?.existing.get(filePath)?.meta.rename_from) {
-      cache.set(filePath, false);
-      return false;
-    }
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own tree and is confined before reading
-    if (classifyClassicFile(input.pageRoot, filePath, input.gitContextRoot) || screenLegacyFile(join(input.pageRoot, filePath), filePath).refusal) {
-      cache.set(filePath, false);
-      return false;
-    }
-    if (!candidates) {
-      candidates = [];
-      const committed = new Set([...listEverCommittedPaths(input.gitContextRoot) ?? []].map(input.pagePath));
-      const held = await heldRenameOrigins(engine, input.sourceId);
-      for (const row of input.absentPages) {
-        if (!row.content_hash || !isMarkdownFilePath(row.source_path) || input.isExcluded(row.source_path)
-          || input.holds?.heldPaths.includes(row.source_path) || !committed.has(row.source_path)
-          || held.has(row.source_path) || probeUncheckablePath(input.pageRoot, row.source_path)) continue;
-        candidates.push({
-          sourcePath: row.source_path,
-          title: row.title,
-          type: row.type,
-          frontmatter: (row.frontmatter ?? {}) as Record<string, unknown>,
-          contentHash: row.content_hash,
-          id: pageIdentity(row),
-          readers: readers(row),
-        });
-      }
-    }
-    if (!candidates.length) { cache.set(filePath, false); return false; }
-    let content: string;
-    try {
-      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- verified regular file inside pageRoot
-      content = readFileSync(join(input.pageRoot, filePath), 'utf-8').replace(/^\uFEFF/, '');
-    } catch { // silent-read-ok: unreadable disk candidate cannot match an ordinary page
-      cache.set(filePath, false);
-      return false;
-    }
-    const diskId = frontmatterIdentity(content).id;
-    const matched = candidates.some(ord => {
-      if (explicitIdVeto(diskId, ord.id)) return false;
-      const inf = applyInference(ord.sourcePath, content);
-      const file = parseMarkdown(inf.inferred.skipped ? content : inf.content, ord.sourcePath);
-      if (file.title !== ord.title || readers(file) !== ord.readers) return false;
-      return streamingContentHash(file) === ord.contentHash
-        || contentHashLegacy(file) === ord.contentHash
-        || streamingContentHash({ ...file, type: ord.type, frontmatter: ord.frontmatter }) === ord.contentHash;
-    });
-    cache.set(filePath, matched);
-    return matched;
-  };
-}
 
 /** What sync says when it can't tell which file a page belongs to. */
 export function unclearRenameMessage(unclear: UnclearRename[]): string {

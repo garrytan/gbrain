@@ -923,7 +923,7 @@ for (const backend of testBackends()) {
         const fmMoved = await engine.getPage('notes/fm-priv-moved', { sourceId });
         expect(fmMoved?.id).toBe(fmOrig!.id);
         await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'notes/fm-priv-moved', source_id: sourceId })).rejects.toThrow('Page not found');
-        // DB-only private ordinary note must NOT be imported unlabelled as a public page
+        // DB-only private ordinary note's renamed file is held and never imported unlabelled as a public page
         expect(await engine.getPage('notes/db-priv-moved', { sourceId })).toBeNull();
         await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'notes/db-priv-moved', source_id: sourceId })).rejects.toThrow('Page not found');
       }
@@ -959,6 +959,50 @@ for (const backend of testBackends()) {
         expect(moved?.id).toBe(ord!.id);
         expect(await engine.getTags('meetings/moved-in', { sourceId })).toContain('into-tag');
         expect((await engine.getPage('meetings/w', { sourceId }))?.id).toBe(priv!.id);
+      }
+
+      // 4) Pruned anchor with gbrain-base-v2 pack-inferred type and JSONB-reordered frontmatter keys
+      await engine.setConfig('schema_pack', 'gbrain-base-v2');
+      try {
+        for (const full of [true, false]) {
+          const { sourceId, repo, home } = await makeClassicSource(`pruned-pack-typed-${full ? 'full' : 'plain'}`);
+          writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+          writeMd(repo, 'meetings/w.md', 'Private Draft', '', shared);
+          mkdirSync(join(repo, 'orgs'), { recursive: true });
+          writeFileSync(
+            join(repo, 'orgs/old.md'),
+            `---\ntitle: Review\nwebsite: https://example.com\nstage: seed\n---\n\n${shared}\n${extra}\n`,
+          );
+          git(repo, 'add', '-f', 'gbrain.yml', 'meetings/w.md', 'orgs/old.md');
+          commitAll(repo, 'seed');
+          writeMd(repo, 'later.md', 'Later', '', 'later');
+          git(repo, 'add', '-f', 'later.md');
+          commitAll(repo, 'later');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+
+          const priv = await engine.getPage('meetings/w', { sourceId });
+          const ord = await engine.getPage('orgs/old', { sourceId });
+          expect(ord?.type).toBe('company');
+          await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/w'`, [sourceId]);
+          await engine.addTag('orgs/old', 'pack-tag', { sourceId });
+          await engine.putRawData('orgs/old', 'crm', { k: 'v' }, { sourceId });
+
+          git(repo, 'rm', '-q', 'meetings/w.md');
+          git(repo, 'mv', 'orgs/old.md', 'orgs/new.md');
+          git(repo, 'add', '-A');
+          git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--amend', '-m', 'amended');
+          git(repo, 'reflog', 'expire', '--expire=now', '--all');
+          git(repo, 'gc', '-q', '--prune=now');
+
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          const moved = await engine.getPage('orgs/new', { sourceId });
+          expect(moved?.id).toBe(ord!.id);
+          expect(await engine.getTags('orgs/new', { sourceId })).toContain('pack-tag');
+          expect(await engine.getRawData('orgs/new', 'crm', { sourceId })).toHaveLength(1);
+          expect((await engine.getPage('meetings/w', { sourceId }))?.id).toBe(priv!.id);
+        }
+      } finally {
+        await engine.executeRaw(`DELETE FROM config WHERE key = 'schema_pack'`);
       }
     }, 180_000);
   });
