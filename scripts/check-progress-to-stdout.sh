@@ -31,11 +31,17 @@ PATTERN="process\.stdout\.write\([\`'\"]\\\\r"
 # and list the file here).
 ALLOWLIST=()
 
+# grep and rg exit 1 for "no match" and 2 or more when they could not read something.
+scan() {
+  local rc=0
+  "$@" || rc=$?
+  [ "$rc" -le 1 ] || { echo "ERROR: $1 could not scan the tree (exit $rc)" >&2; return "$rc"; }
+}
 matches=""
 if command -v rg >/dev/null 2>&1; then
-  matches="$(rg -n --no-heading "$PATTERN" src/ 2>/dev/null || true)"
+  matches="$(scan rg -n --no-heading "$PATTERN" src/)" || exit 2
 else
-  matches="$(grep -rEn "$PATTERN" src/ 2>/dev/null || true)"
+  matches="$(scan grep -rEn "$PATTERN" src/)" || exit 2
 fi
 
 if [ -n "$matches" ]; then
@@ -56,6 +62,7 @@ if [ -n "$matches" ]; then
     echo " --progress-json / --progress-interval). If you genuinely"
     echo "need a \\r on stdout, add the file to the ALLOWLIST at the"
     echo "top of this script and explain why at the call site."
+    echo "GBRAIN_CHECK_SHOWN: send the progress through src/core/progress.ts, then bun run check:progress"
     exit 1
   fi
 fi

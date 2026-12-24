@@ -14,6 +14,7 @@ const KEY = 'fake-backup-openai-key-000000';
 const OLDER = Object.values<CredentialEntry>(JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'credentials-0.60.875.json'), 'utf8')).credentials)
   .map(entry => entry.id === 'openai:default' ? { ...entry, id: 'anthropic:default', provider: 'anthropic' } : entry);
 const details = ({ meta }: { meta: object }) => { const { url, username, title, saved_as } = meta as Record<string, unknown>; return [url, username, title, saved_as]; };
+const NOTE = '# A note in a folder of its own\n';
 let a: Machine;
 const file = (home: string) => join(home, '.gbrain', 'credentials.json');
 
@@ -24,7 +25,13 @@ beforeAll(async () => {
   privateWrite(join(a.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', database_path, embedding_disabled: true }));
   const engine = new PGLiteEngine();
   await engine.connect({ engine: 'pglite', database_path });
-  try { await engine.initSchema(); } finally { await engine.disconnect(); }
+  const notes = join(a.root, 'notes');
+  mkdirSync(notes);
+  writeFileSync(join(notes, 'note.md'), NOTE);
+  try {
+    await engine.initSchema();
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', ['notes', notes]);
+  } finally { await engine.disconnect(); }
   await new FileVaultBackend(file(a.home)).put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: '2026-01-01T00:00:00.000Z' } });
   for (const entry of OLDER) await new FileVaultBackend(file(a.home)).put(entry);
 });
@@ -59,6 +66,7 @@ test('encrypted saved keys come back on another computer with the recovery key a
   rmSync(b.home, { recursive: true });
   await restorePgliteBackup({ archive: output, into: b.home });
   expect(statSync(file(b.home)).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(b.home, 'restored-sources', 'notes', 'note.md'), 'utf8')).toBe(NOTE);
   // The computer that made the backup still has its machine key, and the restored file stays closed all the same.
   expect((await new FileVaultBackend(file(a.home)).get('openai:default'))!.secret.token).toBe(KEY);
   await expect(new FileVaultBackend(file(b.home)).list()).rejects.toMatchObject({ code: 'vault_key_unavailable' });
