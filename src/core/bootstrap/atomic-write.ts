@@ -35,7 +35,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 
 /** `path` below its nearest folder that exists, as a real path. A link at `path` itself is not followed. */
@@ -72,8 +72,11 @@ export function resolveWriteTarget(path: string): string {
       st = lstatSync(target);
     } catch {
       // Truly absent: a fresh-file target. `link/..` goes up from where the link leads, which only the system resolves.
-      const folder = dirname(target);
-      if (folder.split(/[\\/]/).includes('..') && existsSync(folder)) target = join(realpathSync.native(folder), basename(target));
+      let folder = dirname(target);
+      if (folder.split(/[\\/]/).includes('..')) {
+        while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+        target = join(realpathSync.native(folder), relative(folder, target));
+      }
       return realLocation(target).file;
     }
     if (!st.isSymbolicLink()) return target;
