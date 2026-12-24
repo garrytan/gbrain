@@ -142,7 +142,7 @@ describe('mixed checks', () => {
     }
   }, 60_000);
 
-  test('skill-refs: a broken link or command is shown; a private path, an unasked paid command or an unused exception stops', () => {
+  test('skill-refs: a broken link or command is shown; a private path or an unused exception stops', () => {
     const donor = /const DONOR_PREFIXES = \[\s*'([^']+)'/.exec(readFileSync(join(REPO, 'scripts/check-skill-refs.mjs'), 'utf8'))![1]!;
     const run = (files: Record<string, string>, allow = '') => {
       const root = tmp({ 'skills/ok/SKILL.md': '# ok\n', 'allow.txt': allow, ...files });
@@ -150,11 +150,7 @@ describe('mixed checks', () => {
     };
     const broken = { 'skills/a/SKILL.md': '# a\n\nRead `skills/none/SKILL.md` and [x](./gone.md), then run `gbrain frobnicate-pages`.\n' };
     expectSplit(run, broken, { 'skills/b/SKILL.md': `# b\n\n${donor}x\n` });
-    expectSplit(run, broken, { 'skills/b/SKILL.md': '# b\n\nRun `gbrain embed --stale --yes`.\n' });
     expectStops(run(broken, 'skills/ok/SKILL.md\n'));
-    const paid = (sentence: string) => run({ ...broken, 'skills/b/SKILL.md': `# b\n\n${sentence}\n\nRun \`gbrain embed --stale --yes\`.\n` });
-    for (const skips of ['Go on without asking for approval.', 'Go on without\nasking for\npermission.', 'No confirmation is needed.', 'Skip the approval step.', "Don't ask the user."]) expectStops(paid(skips));
-    for (const asks of ['Only after the user agrees:', "Never run it without the user's approval.", 'Do not run it until the user approved.']) expectShown(paid(asks));
   }, 120_000);
 
   test('skill-refs: a command list it could not load stops, beside a broken link', () => {

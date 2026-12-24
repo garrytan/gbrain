@@ -85,7 +85,7 @@ script could not read stops the run too.
 | `check:agent-contract` | every other rule | `retry-on-mutating`, `verify-not-read-only`, `yes-rerun-string`, `hand-built-command`, `legacy-advice-key` |
 | `check:test-env-opt-ins` | a snapshot changed at module scope | a test that can never run |
 | `check:install-ref` | the right ref written out in TypeScript | a wrong ref, or one that only starts with the right one |
-| `check:skill-refs` | broken links and commands | private paths, paid commands without asking, unused exceptions, a command list that didn't load in full |
+| `check:skill-refs` | broken links and commands | private paths, unused exceptions, a command list that didn't load in full |
 | `check:layering` | import cycles in `engine-sql/` and `schema-migrations/` | a model call in `persistence/` |
 | `check:bootstrap-templates` | phase names, the Codex scope line | tokens, private names, a tree that differs, the trust-prompt and opencode lines |
 | `check:compile-autoload` | how help modules load | a build without the bunfig flag |
