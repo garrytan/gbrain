@@ -267,6 +267,50 @@ test('a write admitted while its refresh ends is never deferred to the released 
   expect((await settle(f, row)).state).toBe('committed');
 }), 180_000);
 
+test('writes admitted together during a refresh never queue behind each other on its row (Postgres, #6841)', () => each(async f => {
+  if (f.engine.kind !== 'postgres') return;
+  const refresh = await duringRefresh(f, async () => {
+    // Another admission about to journal its request holds the counters, so each write below stops right before its insert.
+    const sql = postgres(postgresUrl!, { max: 1, prepare: false });
+    try {
+      const conn = await sql.reserve();
+      try {
+        await conn.unsafe('BEGIN');
+        await conn.unsafe('SELECT * FROM persistence_counters FOR UPDATE');
+        const calls = [0, 1, 2].map(n => call(f, 'put_page', { slug: `notes/together-${n}`, content: page(`Together ${n}`, 'body') }));
+        let together = 0;
+        const refreshRowWaits: string[] = [];
+        for (let i = 0; i < 160 && together < 3; i++) {
+          const waiting = await f.engine.executeRaw<{ query: string }>("SELECT query FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'");
+          together = Math.max(together, waiting.filter(w => w.query.includes('persistence_counters')).length);
+          refreshRowWaits.push(...waiting.filter(w => w.query.includes('persistence_worktree_refreshes')).map(w => w.query.slice(0, 80)));
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        await conn.unsafe('COMMIT');
+        const answers = await Promise.all(calls);
+        expect({ together, refreshRowWaits }).toEqual({ together: 3, refreshRowWaits: [] });
+        expect(answers.map(a => [a.isError, a.body.status, Boolean(a.body.deferred?.refresh_id)])).toEqual([0, 1, 2].map(() => [false, 'pending', true]));
+      } finally { conn.release(); }
+    } finally { await sql.end(); }
+  });
+  expect((await refresh).status).toBe('completed');
+}), 180_000);
+
+test('writes that find a syncing refresh whose sources all arrived complete it once and are admitted, not deferred (Postgres, #6841)', () => each(async f => {
+  if (f.engine.kind !== 'postgres') return;
+  const rows: WriteRequest[] = [];
+  await duringRefresh(f, async () => {
+    const active = (await f.refreshRows()).find(r => r.state === 'draining')!;
+    await f.engine.executeRaw(`UPDATE persistence_worktree_refreshes r SET state='syncing',target_head=s.last_commit,source_ids=ARRAY[s.id]
+      FROM sources s WHERE r.id=$1::uuid AND s.id=$2`, [active.id, f.alpha]);
+    const answers = await Promise.all([0, 1, 2, 3].map(n => call(f, 'put_page', { slug: `notes/arrived-${n}`, content: page(`Arrived ${n}`, 'body') })));
+    for (const answer of answers) rows.push(await requestRow(f, answer.body.request_id));
+    expect(rows.map(row => row.deferred_refresh_id)).toEqual([null, null, null, null]);
+    expect((await f.refreshRows()).find(r => r.id === active.id)!.state).toBe('completed');
+  }).catch(error => { if (!(error instanceof OperationError)) throw error; });
+  for (const row of rows) expect((await settle(f, row)).state).toBe('committed');
+}), 180_000);
+
 test('a shared-skill restore cancels a deferred write too and releases its counters (restore is PGLite-only)', () => each(async f => {
   if (f.engine.kind !== 'pglite') return;
   let deferred!: WriteRequest;
