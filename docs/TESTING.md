@@ -43,9 +43,10 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 ## CI runner capacity
 
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
-Ubuntu 24.04. Jobs with secrets or write access, releases and forks use
-GitHub-hosted `ubuntu-latest`; the repository variable
-`LINUX_JOBS_ON_GITHUB=true` returns the other small jobs there. The Ubicloud
+Ubuntu 24.04. Releases, forks and jobs with secrets or write access use
+GitHub-hosted `ubuntu-latest`, except own-branch `keyless` and Fix-wave
+closeout. `LINUX_JOBS_ON_GITHUB=true` returns the small jobs there (cancel and
+re-run one that already waits). The Ubicloud
 Managed Runners GitHub App needs access to this repository and active billing;
 runner labels alone do not grant access. No job gets an
 Ubicloud API token.
@@ -57,8 +58,8 @@ Ubicloud API token.
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, `keyless`, closeout; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Other jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -364,7 +365,7 @@ bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
 and TODO.
 ### Stress gate
 
-`stress-changed-tests` (in `test-status`) runs each touched test file 10x on fresh databases; local twin `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
+`stress-changed-tests` (in `test-status`) runs each touched test file once per pull-request push on fresh databases. The [READY check](../scripts/stress/README.md#ready-check) runs them 10x, plus 60 minutes of related tests, before a merge. Local twin: `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
 
 ### Race hunt
 
