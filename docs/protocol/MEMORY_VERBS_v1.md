@@ -418,8 +418,8 @@ and `status_text` says there is nothing to forget. When `replaces` would refuse
 #### remember content_origin (additive)
 
 `content_origin` (string: `user_said`, `tool_output` or `inferred`): where the
-fact's text came from. `tool_output` (a web page, email, file or other tool's
-text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
+fact's text came from. `tool_output` (anything the user pasted, forwarded or
+attached, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
 Optional, and safety never depends on it. Like `replaces`, it is advertised on
@@ -494,7 +494,7 @@ writes nothing twice.
 
 Response: `{ protocol_version, request_id, client_request_id?, items[], saved, failed, partial,
 hints?, next? }`. Each `items[]` entry is a compact receipt `{ index,
-request_id, status, id?, entity_slug?, page?, visibility?, persistence?, write_through?, superseded_fact_id?, warnings?, valid_until?, state? }`
+request_id, status, id?, entity_slug?, page?, visibility?, persistence?, write_through?, superseded_fact_id?, contested?, held?, gate?, secrets_redacted?, warnings?, valid_until?, state? }`
 (`state` and `retry_after_ms` only when the write is not yet committed), or
 `{ index, request_id, status: "failed", error: { code, message, suggestion? } }`. Per-item hints
 appear once in `hints`. `partial: true`: some saved; resend

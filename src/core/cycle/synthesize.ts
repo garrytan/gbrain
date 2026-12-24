@@ -80,6 +80,7 @@ import { throwIfAborted } from '../abort-check.ts';
 import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance.ts';
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
+import { closedSlugs, privateTranscripts, withPrivateSources } from './dream-visibility.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
 
@@ -654,6 +655,7 @@ async function runPhaseSynthesizeInner(
     // same universe the oneshot validator probes. Best-effort: a failure
     // here degrades to the manifest-less prompt.
     const cycleSourceId = opts.sourceId ?? 'default';
+    const privatePaths = await privateTranscripts(engine, worthProcessing, { missing: 'private' });
     let manifestCtx: ManifestContext | null = null;
     if (config.linkManifest) {
       try {
@@ -862,13 +864,13 @@ async function runPhaseSynthesizeInner(
       const triageVerdict = pass.byPath.get(t.filePath);
       // #4216: per-transcript LINK CANDIDATES manifest (zero-embed; entities/
       // segment notes come from the cached triage verdict).
-      let manifestBlock = '';
+      let manifestBlock = '', candidates: string[] = [];
       if (manifestCtx) {
         const manifest = await buildLinkManifest(
           engine, manifestCtx, triageVerdict, t.basename,
-          { outputRoot: config.outputRoot, sourceId: cycleSourceId },
+          { outputRoot: config.outputRoot, sourceId: cycleSourceId, openOnly: !privatePaths.has(t.filePath) },
         );
-        manifestBlock = manifest.block;
+        [manifestBlock, candidates] = [manifest.block, manifest.slugs];
       }
       // Fresh (non-coalesced) chunk submissions for THIS transcript — rolled
       // back if a later chunk hits the admission quota, so a transcript never
@@ -924,6 +926,7 @@ async function runPhaseSynthesizeInner(
             : t.contentHash.slice(0, 6),
           oneshot_task_prefixes: [config.reflectionsPrefix, config.originalsPrefix], // #6160: oneshot task shapes
           ...(maintenance ? { dream_output: { raw_source: t.filePath, transcript_hash: t.contentHash, cycle_date: summaryDate, quote_verify: config.quoteVerify, ...(t.seat ? { seat: t.seat } : {}) } } : {}), // GBRA-60
+          made_from: { transcript: t.filePath, candidates }, ...(privatePaths.has(t.filePath) ? { private_output: true } : {}),
           require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), // #7850: re-resolved when the child runs
           // #1586: scope every child tool call to the cycle's resolved source
           // so put_page writes land there instead of the hardcoded 'default'.
@@ -1155,7 +1158,7 @@ async function runPhaseSynthesizeInner(
     const grounding = config.quoteVerify ? await resolveGroundingDecide(engine) : undefined;
     if (maintenance) {
       const processed = await postprocessManagedSynthesis(engine, maintenance, writtenRefs, childIds, jobRawSource,
-        worthProcessing, { cycleDate: summaryDate, quoteVerify: config.quoteVerify, sinceByTranscript, signal: opts.signal, grounding, committedOutputs, meetingTranscriptsDir: config.meetingTranscriptsDir });
+        worthProcessing, { cycleDate: summaryDate, quoteVerify: config.quoteVerify, sinceByTranscript, signal: opts.signal, grounding, committedOutputs, privatePaths, meetingTranscriptsDir: config.meetingTranscriptsDir });
       [writtenRefs, finalizedRefs, summaryExcludedSlugs] = [processed.writtenRefs, processed.finalizedRefs, processed.summaryExcludedSlugs ?? new Set<string>()];
       [publishPending, postprocessConflicts, postprocessDeferral] = [processed.pending, processed.conflicts, processed.deferral];
       quoteVerifyStats = config.quoteVerify ? processed.stats : null;
@@ -1170,7 +1173,7 @@ async function runPhaseSynthesizeInner(
       }
     }
 
-    if (!maintenance) writtenRefs = await withTranscriptTaint(engine, writtenRefs, worthProcessing, config.meetingTranscriptsDir);
+    if (!maintenance) writtenRefs = await withPrivateSources(engine, await withTranscriptTaint(engine, writtenRefs, worthProcessing, config.meetingTranscriptsDir), worthProcessing, privatePaths);
     if (!maintenance) await stampDreamProvenance(engine, writtenRefs, summaryDate, opts.signal);
     if (!maintenance) for (const r of finalizedRefs) if (await isNonPublicOutput(engine, r.source_id, r.slug)) summaryExcludedSlugs.add(r.slug);
 
@@ -2750,12 +2753,15 @@ async function loadPriorContradictionsBlock(engine: BrainEngine): Promise<string
         b: { slug: string };
       }>;
     }> | undefined) ?? [];
-    const findings: Array<{ severity: string; axis: string; a: string; b: string }> = [];
+    const all: Array<{ severity: string; axis: string; a: string; b: string }> = [];
     for (const q of perQuery) {
       for (const c of q.contradictions) {
-        findings.push({ severity: c.severity, axis: c.axis, a: c.a.slug, b: c.b.slug });
+        all.push({ severity: c.severity, axis: c.axis, a: c.a.slug, b: c.b.slug });
       }
     }
+    // The block goes into every child's prompt, so it names no page that some reader doesn't get.
+    const closed = await closedSlugs(engine, all.flatMap(f => [f.a, f.b]));
+    const findings = all.filter(f => !closed.has(f.a) && !closed.has(f.b));
     if (findings.length === 0) return '';
     // Sort by severity DESC (high first); take top 5 to keep prompt bounded.
     const rank: Record<string, number> = { high: 3, medium: 2, low: 1 };

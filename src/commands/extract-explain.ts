@@ -171,7 +171,7 @@ export async function runExtractExplain(
          SUM(round_completed_count)::text AS round_completed_count,
          MAX(updated_at) AS last_updated_at
        FROM extract_rollup_7d
-       WHERE day >= CURRENT_DATE - 7 AND kind = $1`,
+       WHERE day >= (now() AT TIME ZONE 'UTC')::date - 7 AND kind = $1`,
       [kindArg],
     );
     rollup = rows[0] ?? null;
