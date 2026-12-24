@@ -109,7 +109,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       }
     }
     // facts_in_place (#13031): this version changes a facts table line by line. An effect without it may have left a rendered table (unimported-file.ts).
-    queue('git', { version: 2, targets: opts.pageTargets, facts_in_place: true, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
+    // A connector's page that only gained or lost a database fact has nothing to commit and may have no file at all.
+    const untouched = !prepared?.file && prepared?.databaseOnlyReason === 'connector_page';
+    queue('git', { version: 2, targets: untouched ? opts.pageTargets.filter(target => target.slug !== row.slug) : opts.pageTargets, facts_in_place: true, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
