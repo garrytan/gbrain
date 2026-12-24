@@ -15,7 +15,7 @@ import {
 } from './shadow-observer.ts';
 import { isBlanketSendRule, matchesSingleTargetSendRule } from '../policy/draft-only-narrow.ts';
 import { classifyOpenClawSessionKeyClass } from '../context/session-scope.ts';
-import { resolveOwnerDirectRules } from '../facts/scoped-correction-capture.ts';
+import { DISPOSITION_STRICTNESS, resolveOwnerDirectRules } from '../facts/scoped-correction-capture.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -105,7 +105,7 @@ export async function resolveDraftOnlyCorrectionLines(
       resolved = await resolvePromise;
     }
     const items = resolved.flatMap(r => r.wire.outcome === 'items' ? r.wire.items : [])
-      .sort((a, b) => Number(b.action_class !== 'guidance') - Number(a.action_class !== 'guidance'));
+      .sort((a, b) => (DISPOSITION_STRICTNESS[b.disposition] ?? 0) - (DISPOSITION_STRICTNESS[a.disposition] ?? 0));
     if (items.length === 0) return [];
     const explicitProject = Boolean(opts.project?.trim());
     const promptHasSendSignal = hasExplicitSendSignal(prompt);

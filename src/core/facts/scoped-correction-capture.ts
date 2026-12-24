@@ -42,7 +42,7 @@ const REFUSED_INSTRUCTION_FAMILIES = new Set(['override', 'exfiltration', 'crede
 export const UNTRUSTED_PROVENANCE_PREFIX_RE = /^(?:quote|transcript|import|connector):/i;
 const AUDIENCE_ROOM_SENTINELS = new Set(['world', 'project_shared', 'owner_direct']);
 
-const DISPOSITION_STRICTNESS: Readonly<Record<string, number>> = {
+export const DISPOSITION_STRICTNESS: Readonly<Record<string, number>> = {
   deny: 3,
   draft_only: 2,
   ask: 2,

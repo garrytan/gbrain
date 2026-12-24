@@ -297,12 +297,25 @@ export function hasExplicitSendSignal(text: string): boolean {
   });
 }
 
+const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/**
+ * Whether the text names a part of the identifier written outside a-z. Scripts without spaces, and names long enough to
+ * take an ending, match inside a longer word; a short name in a spaced script needs a word of its own.
+ */
+function namesInOwnScript(text: string, identifier: string): boolean {
+  const parts = (s: string) => s.toLowerCase().normalize('NFC').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  const names = parts(identifier).filter((t) => /[^\x00-\x7f]/.test(t));
+  if (names.length === 0) return false;
+  const written = text.toLowerCase().normalize('NFC');
+  const words = new Set(parts(text));
+  return names.some((t) => words.has(t) || ((UNSPACED_SCRIPT_RE.test(t) || t.length >= 4) && written.includes(t)));
+}
+
 export function matchesScopedIdentifier(text: string, identifier: string): boolean {
   const clean = text.trim();
   if (!clean) return false;
-  // A name outside a-z is matched as written: such scripts often leave no space around it.
-  const written = clean.toLowerCase().normalize('NFC');
-  if (identifier.toLowerCase().normalize('NFC').split(/[^\p{L}\p{N}]+/u).some((t) => t.length >= 2 && /[^\x00-\x7f]/.test(t) && written.includes(t))) return true;
+  if (namesInOwnScript(clean, identifier)) return true;
   const textTokens = new Set(
     clean
       .toLowerCase()

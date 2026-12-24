@@ -188,6 +188,9 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
       ['\u6bcf\u6b21\u90fd\u7528\u4e2d\u6587\u56de\u7b54\u3002', undefined, 'every prompt', '\u4eca\u5929\u6709\u4ec0\u4e48\u4f1a\u8bae\uff1f', ''],
       ['Never call her the CTO.', 'people/dana-example', 'prompts that name people/dana-example', 'Write a bio for Dana', 'Write a bio for Erin'],
       ['Always keep it short.', 'people/\u5f20\u4f1f', 'prompts that name people/\u5f20\u4f1f', '\u7ed9\u5f20\u4f1f\u5199\u5c01\u4fe1', '\u7ed9\u674e\u5a1c\u5199\u5c01\u4fe1'],
+      ['Always keep it formal.', 'people/\u4e3d', 'prompts that name people/\u4e3d', '\u7ed9\u4e3d\u5199\u5c01\u4fe1', '\u7ed9\u674e\u5a1c\u5199\u5c01\u4fe1'],
+      ['Always keep it friendly.', 'people/\u0930\u093e\u0939\u0941\u0932', 'prompts that name people/\u0930\u093e\u0939\u0941\u0932', '\u0930\u093e\u0939\u0941\u0932 \u0915\u094b \u0932\u093f\u0916\u094b', '\u0938\u0940\u0924\u093e \u0915\u094b \u0932\u093f\u0916\u094b'],
+      ['Always keep it kind.', 'people/\u044f\u043d-\u043f\u0440\u0438\u043c\u0435\u0440', 'prompts that name people/\u044f\u043d-\u043f\u0440\u0438\u043c\u0435\u0440', '\u041d\u0430\u043f\u0438\u0448\u0438 \u042f\u043d', '\u0434\u0435\u0440\u0435\u0432\u044f\u043d\u043d\u044b\u0439 \u0441\u0442\u043e\u043b'],
       ['Always sign off warmly.', 'People/Hana-Example', 'prompts that name people/hana-example', 'Tell Hana we are late', 'Tell Ida we are late'],
     ];
     for (const [rule, entity, shown, hit, miss] of cases) {
@@ -255,7 +258,7 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     const strict = await at('Always keep it short.', 'default', 'people/fern-example', 'never');
     expect(await ownTurn('What did Fern say?')).toContain('[deny] Always keep it short.');
     const many = [];
-    for (let i = 0; i < 13; i++) many.push(await at(`\u7528\u4e2d\u6587\u56de\u7b54${String.fromCharCode(0x4e00 + i)}`, 'side-notes'));
+    for (let i = 0; i < 13; i++) many.push(await at(`\u7528\u4e2d\u6587\u56de\u7b54${String.fromCharCode(0x4e00 + i)}`, 'side-notes', undefined, 'ask-first'));
     const turn = await ownTurn('What did Fern say?', { remote: false, ownerBrainAllowed: true }, 'side-notes');
     expect(turn).toContain('[deny] Always keep it short.');
     expect(turn).toMatch(/- \d+ more apply to this prompt; gbrain correct explain lists them\./);
@@ -276,6 +279,13 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     expect((await factsWith('pinenut')).some(f => f.live)).toBe(false);
     const wrong = await quiet(() => runCorrect(localRulesCtx(engine), { rule: 'Keep it brief.', entity: '/people/gwen-example' }, { probe: OWNER_TTY, scoped: {} }).catch(e => e)) as any;
     expect(wrong.code).toBe('invalid_params');
+    const about = await save('Keep the pistachio memo brief.');
+    const page = (await engine.readPageSnapshot(`rules/${about.rule_id}`, { sourceId: 'default' }))!;
+    const was = readRule({ ...page.page, source_id: 'default' })!;
+    const edited = renderRulePage({ scope: 'me', status: 'active', text: was.text, corrects: '/people/gwen-example', attribution: was.attribution, receipt: was.receipt!, checks: [], visibility: 'private', scoped: was.scoped });
+    await submitPageMutation(localRulesCtx(engine), { operation: 'put_page', params: { slug: `rules/${about.rule_id}`, source_id: 'default', content: edited, expected_revision: String(page.revision) } });
+    const at = (await engine.readPageSnapshot(`rules/${about.rule_id}`, { sourceId: 'default' }))!.revision;
+    expect(((await quiet(() => approveRule(engine, `${about.rule_id}@${at}`, { probe: OWNER_TTY }).catch(e => e))) as any).code).toBe('invalid_params');
   }, 60_000);
 
   test('it takes only the choices it names: no other scope, and no place that marks quoted text', async () => {

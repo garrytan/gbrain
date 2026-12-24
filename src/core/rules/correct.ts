@@ -768,8 +768,15 @@ async function foreignOnHost(ctx: OperationContext, r: CorrectReceipt): Promise<
 
 const intentOf = (i: CorrectInput, scoped?: ScopedTreatment) => digestOf([i.rule, i.scope, i.fact_id, i.corrected_fact, i.entity, i.checks, i.source_id, ...(scoped ? [scoped] : [])]);
 
+/** The page a scoped correction is about, in the form pages are stored under. */
+function aboutPage(entity: string | null): string | null {
+  if (!entity) return null;
+  try { return validateSlug(entity); }
+  catch (e) { throw opError('invalid_params', `entity is not a page slug, so nothing was written. ${e instanceof Error ? e.message : String(e)}`, 'Name the page the correction is about, for example people/alice-example.'); }
+}
+
 const scopedRule = (rule: { slug: string; text: string; corrects: string | null; scoped?: ScopedTreatment }, sourceId: string) =>
-  ({ id: ruleIdOf(rule.slug), source_id: sourceId, text: rule.text, entity: rule.corrects, treatment: rule.scoped! });
+  ({ id: ruleIdOf(rule.slug), source_id: sourceId, text: rule.text, entity: aboutPage(rule.corrects), treatment: rule.scoped! });
 
 /** The owner's or his agent's own choices about a scoped correction; nothing is read out of its words. */
 function scopedChoices(p: { sends?: unknown; replaces?: unknown }): Pick<ScopedTreatment, 'disposition' | 'action_class' | 'replaces'> {
@@ -805,10 +812,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
   if (opts.scoped && UNTRUSTED_PROVENANCE_PREFIX_RE.test(input.provenance)) {
     throw opError('invalid_params', `provenance "${oneLine(input.provenance).slice(0, 60)}" marks text the user didn't say himself, so nothing was written.`, 'Say where the user said it, for example "Monday 1:1".');
   }
-  if (opts.scoped && input.entity) {
-    try { input.entity = validateSlug(input.entity); }
-    catch (e) { throw opError('invalid_params', `entity is not a page slug, so nothing was written. ${e instanceof Error ? e.message : String(e)}`, 'Pass the page the correction is about, for example people/alice-example.'); }
-  }
+  if (opts.scoped) input.entity = input.corrects = aboutPage(input.entity);
   const scoped: ScopedTreatment | undefined = opts.scoped
     ? { ...scopedChoices(opts.scoped), provenance: typeof p.provenance === 'string' && p.provenance.trim() ? oneLine(p.provenance).slice(0, 200) : `your correction, saved by ${author.client}` }
     : undefined;
