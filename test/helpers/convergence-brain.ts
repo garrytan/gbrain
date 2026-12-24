@@ -345,7 +345,14 @@ export class Brain {
           WHERE source_id=$1 AND kind='git' AND state IN ('queued','running')) AS git_effects`,
       [SOURCE],
     );
-    return { openRequests: Number(row?.open_requests ?? 0), gitEffects: Number(row?.git_effects ?? 0) };
+    const snapshot = { openRequests: Number(row?.open_requests ?? 0), gitEffects: Number(row?.git_effects ?? 0) };
+    if (!snapshot.openRequests && !snapshot.gitEffects) return snapshot;
+    const open = await this.engine!.executeRaw<{ row: string }>(
+      `SELECT concat_ws(' ', 'request', slug, state, blocked_reason, error_code) AS row FROM persistence_requests
+        WHERE source_id=$1 AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)
+      UNION ALL SELECT concat('git effect ', left((to_jsonb(e)-'data')::text, 600)) FROM persistence_effects e
+        WHERE source_id=$1 AND kind='git' AND state IN ('queued','running') LIMIT 10`, [SOURCE]);
+    return { ...snapshot, detail: open.map(o => o.row).join('; ') };
   }
 
   /** A fresh resident serve and at most MAX_RECOVERY_RUNS plain syncs, no operator step; a synced run that HEAD has moved past since (a queued write's Git commit landing during or after it) is followed by the next. */
@@ -359,7 +366,8 @@ export class Brain {
       this.recoveryRuns.push({ ...r, envelope });
       this.keepLog(`recovery-${run}-client.log`, `${r.out}\n${r.err}`);
       if (r.code === 0 && envelope?.outcome === 'synced') {
-        await waitForPendingRecoveryWork(() => this.pendingRecoveryWork(), { timeoutMs: Math.min(this.knobs.syncTimeoutMs, 120_000) });
+        await waitForPendingRecoveryWork(() => this.pendingRecoveryWork(), { timeoutMs: Math.min(this.knobs.syncTimeoutMs, 120_000) })
+          .finally(() => this.keepLog('recovery-serve.log', serve.stderr));
       }
       const [source] = await this.engine!.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [SOURCE]);
       const head = this.git('rev-parse', 'HEAD');
@@ -612,6 +620,8 @@ export function classifyMcpWriteResult(
 export interface PendingRecoverySnapshot {
   openRequests: number;
   gitEffects: number;
+  /** What is still open, for the timeout's message. */
+  detail?: string;
 }
 
 /** Waits until no open persistence_requests or queued/running git persistence_effects remain in one database snapshot. */
@@ -619,10 +629,12 @@ export async function waitForPendingRecoveryWork(
   readSnapshot: () => Promise<PendingRecoverySnapshot>,
   opts: { timeoutMs?: number; pollMs?: number } = {},
 ): Promise<void> {
+  let last: PendingRecoverySnapshot | undefined;
   await until(async () => {
-    const s = await readSnapshot();
-    return s.openRequests === 0 && s.gitEffects === 0;
-  }, 'in-flight persistence requests and git effects to settle after recovery sync', opts.timeoutMs ?? 120_000, opts.pollMs ?? 250);
+    last = await readSnapshot();
+    return last.openRequests === 0 && last.gitEffects === 0;
+  }, 'in-flight persistence requests and git effects to settle after recovery sync', opts.timeoutMs ?? 120_000, opts.pollMs ?? 250)
+    .catch(error => { throw last?.detail ? new Error(`${(error as Error).message}: ${last.detail}`) : error; });
 }
 
 /** Oracle tests are named by the persistence gate's violation class (scripts/persistence/model.ts) they would report. */
