@@ -23,8 +23,9 @@
  * Slug resolution (in order):
  *   1. `job.data.slug` if caller provided one
  *   2. `job.data.metadata.slug` if event metadata carried one
- *   3. Generated default: `inbox/YYYY-MM-DD-<hash6>` using the event's
- *      content_hash prefix. Stable for the same content.
+ *   3. Generated default: `inbox/YYYY-MM-DD-<hash16>` using the event's
+ *      content_hash prefix. Stable for the same content; 16 digits, so two
+ *      captures of one day don't share a page.
  *
  * The default slug deliberately lives under `inbox/` — that's the
  * triage convention the user will discover when reviewing recent
@@ -38,6 +39,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { IngestionEvent } from '../../ingestion/types.ts';
 import { validateIngestionEvent } from '../../ingestion/types.ts';
 import { importFromContent } from '../../import-file.ts';
+import { contentRefusalError } from '../../import-screen.ts';
 import { maintenanceTransaction } from '../../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../../persistence/ownership.ts';
 import { privateRequestRefusal } from '../../persistence/visibility-request.ts';
@@ -74,7 +76,7 @@ export function defaultSlugForEvent(event: IngestionEvent, now: Date = new Date(
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, '0');
   const d = String(now.getUTCDate()).padStart(2, '0');
-  const hashPrefix = event.content_hash.slice(0, 6);
+  const hashPrefix = event.content_hash.slice(0, 16);
   return `inbox/${y}-${m}-${d}-${hashPrefix}`;
 }
 
@@ -522,23 +524,28 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
       }
     }
     if (result === null) return (await readAppliedCapture<IngestCaptureResult>(engine, appliedKey!))!;
-    const refused = result.refusal?.code === 'visibility_noncanonical' || result.refusal?.code === 'readers_noncanonical';
+    const refused = result.refusal !== undefined || result.status === 'error';
     if (sourceFallback) {
       console.error(
         `[WARN] ingest_capture: requested source '${sourceFallback.requested}' unavailable ` +
         `(${sourceFallback.reason}); ${refused ? 'refused' : 'wrote'} under default`,
       );
     }
-    // #7880: nothing was stored; the job refuses without a retry (visibility_not_applied, or readers_noncanonical for a readers key page access does not read), as the door's put_page refuses it on a managed brain.
+    // Nothing was stored, so the job refuses without a retry and says why, as the door's put_page does on a managed brain: a completed job would
+    // hide the loss from a sender who already has a 202, and keep the idempotency key (#13500). #7880: visibility_not_applied for a private request page
+    // privacy does not read, readers_noncanonical for a readers key page access does not read.
     if (refused) {
       const refusedAs = { slug: result.slug, source_id: sourceFallback ? 'default' : sourceId ?? 'default' };
       if (result.refusal?.code === 'readers_noncanonical') throw readersNoncanonicalRefusal(refusedAs, [], false);
-      throw privateRequestRefusal(refusedAs, parseMarkdown(effectiveContent, `${result.slug}.md`).frontmatter);
+      if (result.refusal?.code === 'visibility_noncanonical') throw privateRequestRefusal(refusedAs, parseMarkdown(effectiveContent, `${result.slug}.md`).frontmatter);
+      const next = `Nothing was stored for ${slug}. Correct the content as the message says, then send the capture again; the same content refuses again.`;
+      throw result.refusal ? contentRefusalError(result.refusal, next, { legacy_error: 'invalid_params' })
+        : opError('invalid_params', result.error ?? `The capture for ${slug} was refused and nothing was stored.`, next);
     }
 
     // The final result replaces the provisional one; an import that wrote nothing (no transaction ran) inserts the row here.
     const final = captured(result.status, result.chunks);
-    if (appliedKey && result.status !== 'error') await saveAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, final);
+    if (appliedKey) await saveAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, final);
     return final;
   };
 }

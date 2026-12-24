@@ -683,7 +683,7 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   const seedOpToken = hasFlag(opts.args, '--seed-operator-token') || useMockDriver || withLocalWorker;
   const v2DbPath = readFlagValue(opts.args, '--v2-db-path') ?? resolveDefaultRelayV2DbPath();
 
-  const store = openRelayV2Store({ dbPath: v2DbPath });
+  const store = openRelayV2Store({ dbPath: v2DbPath, sanitizeOpts: { env: process.env, extraNeedles: opts.tls ? [opts.tls.key] : [] } });
   const pubsub = new RelayV2PubSub();
   const driverBridges = new Map<string, RelayV2DriverExecutionBridge>();
   let advisoryNotice: string | null = null;
@@ -880,7 +880,7 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   if (readFlagValue(args, '--release-sha')) {
     throw new Error('--release-sha override is not permitted on relay serve; admission always certifies the running build digest');
   }
-  const store = openRelayV2Store({ dbPath });
+  const store = openRelayV2Store({ dbPath, sanitizeOpts: { env: process.env, extraNeedles: tls ? [tls.key] : [] } });
   const pubsub = new RelayV2PubSub();
   const driverBridges = new Map<string, RelayV2DriverExecutionBridge>();
   let advisoryNotice: string | null = null;
