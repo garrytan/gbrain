@@ -105,7 +105,7 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
     const details = { count, releasable: releasableRows.length, by_reason: byReason, repair: 'generations', docs: DOCS };
 
     const orphanedFences = await listOrphanedFenceHolds(engine, sources);
-    const fences = await fenceHoldEntries(engine, sources, { excludeOrphaned: true });
+    const fences = await fenceHoldEntries(engine, sources);
     const orphanedOrigins = await listOrphanedOriginHoldRows(engine.executeRaw.bind(engine), sources, ORPHANED_ORIGIN_KINDS);
     const orphanDetails = {
       ...(orphanedFences.length ? {

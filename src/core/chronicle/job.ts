@@ -14,7 +14,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { rowMaxAttempts } from './campaign.ts';
 import { defaultJudge, type ChronicleJudge } from './extract-events.ts';
 import { readChronicleRow, upsertChronicleRow } from './ledger.ts';
-import { takeOverRenamedChronicle } from './rename-takeover.ts';
+import { takeOverRenamedChronicle } from '../engine-sql/chronicle-rename-takeover.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 
 export interface ChronicleJobResult {

@@ -13,7 +13,7 @@
  * - Only generation and ledger rows change: no event page, timeline row, fact or date.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { lockGenerationKey } from './fence-holds.ts';
 import { CHRONICLE_EVENT_KIND, chronicleOwnerKey } from '../generations/adapters/chronicle-events.ts';
 import { generationKeyLock, itemSetHash } from '../generations/publish.ts';
 

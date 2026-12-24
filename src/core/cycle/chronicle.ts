@@ -37,7 +37,7 @@ import {
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES } from '../chronicle/eligibility.ts';
 import { claimChronicleRow, executeChronicleRow } from '../chronicle/execute.ts';
 import { retireOrphanedChronicleEvents } from '../chronicle/publish.ts';
-import { takeOverRenamedChronicle } from '../chronicle/rename-takeover.ts';
+import { takeOverRenamedChronicle } from '../engine-sql/chronicle-rename-takeover.ts';
 import { failExhaustedCampaignRows } from '../chronicle/campaign.ts';
 import { defaultJudge, type ChronicleDropReason, type ChronicleJudge } from '../chronicle/extract-events.ts';
 import {
