@@ -82,6 +82,13 @@ function keepStoredTableAsRead(incoming: string, stored: string, held?: Readonly
   return sent.text.replace(/\r\n/g, '\n') === renderFactsRegion(kept.text, true, held) ? incoming.slice(0, sent.start) + kept.text + incoming.slice(sent.end) : null;
 }
 
+/** Reads leave a person's own line out of the table, so a writer that sends a table with one put it there and can move it. */
+function sentTextRefusal(error: OperationError, slug: string): OperationError {
+  const where = error.message.slice(0, error.message.indexOf('. ') + 2);
+  error.message = `${where}Page ${slug} was not saved: the Facts table you sent contains a line that is not a fact. Move that line outside the table, below its end marker, and save the page again.`;
+  return error;
+}
+
 /** The same words whether or not the table also holds rows this writer cannot read. */
 function typedTextRefusal(error: OperationError, slug: string): OperationError {
   const where = error.message.slice(0, error.message.indexOf('. ') + 2);
@@ -151,9 +158,9 @@ function mergeHiddenFactRowsIntoBody(
     const incomingLossy = (incomingFacts.rewriteWarnings?.length ?? 0) > 0;
     const existingLossy = (existingFacts.rewriteWarnings?.length ?? 0) > 0;
     if (!ownerRemoteWriter) {
-      if (incomingLossy) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
+      if (incomingLossy && (!existingLossy || existingDeleted)) throw sentTextRefusal(fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId), slug);
       if (existingLossy && !existingDeleted) {
-        const kept = keepStoredTableAsRead(incomingBody, existingBody, held);
+        const kept = incomingLossy ? null : keepStoredTableAsRead(incomingBody, existingBody, held);
         if (kept === null) throw typedTextRefusal(targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId), slug);
         return kept;
       }

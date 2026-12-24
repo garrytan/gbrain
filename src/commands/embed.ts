@@ -7,7 +7,8 @@ import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedP
 import { embedStaleFacts, refusedFactsLine, type EmbedFactsResult } from '../core/embed-facts.ts';
 import { embedTakesForStaleDrain, type EmbedTakesResult } from '../core/embed-takes.ts';
 import { parseFactEmbedArgs } from './embed-facts-delegate.ts';
-import { readProjectionSnapshot, installPageProjection, installPageEmbeddings, PageProjectionConflictError, retryProjectionConflict } from '../core/page-state/projections.ts';
+import { readProjectionSnapshot, installPageProjection, installPageEmbeddings, PageProjectionConflictError, resealSafeChunks, retryProjectionConflict } from '../core/page-state/projections.ts';
+import { rebuildDue } from '../core/search/safe-chunks.ts';
 import { projectionConflictLine } from '../core/agent-output.ts';
 import { withChunkStatisticsRefresh } from '../core/search/projection-statistics.ts';
 import { PageRevisionConflictError } from '../core/page-state/types.ts';
@@ -1124,6 +1125,8 @@ async function embedPage(
     await embedSegmented(engine, segmented, result, { dryRun, signal, signature: currentEmbeddingSignature() ?? undefined, approvedCapUsd: approvedPageCapUsd });
     return;
   }
+  // #13556: a page whose rebuild is due is rebuilt from its unchanged body first; the vectors of unchanged chunks are kept.
+  if (!dryRun && rebuildDue(initial.page)) await resealSafeChunks(engine, slug, initial.page.source_id).catch(error => { if (!(error instanceof PageRevisionConflictError)) throw error; });
   const origin = await readProjectionSnapshot(engine, slug, initial.page.source_id, { allowUnsealed: true, requireLiveSource: !dryRun });
   if (!origin || origin.snapshot.revision !== initial.revision || origin.snapshot.page.id !== initial.page.id
     || origin.snapshot.sourceIncarnation !== initial.sourceIncarnation) {
@@ -1137,7 +1140,7 @@ async function embedPage(
   // Get existing chunks or create new ones.
   // In dryRun, we still chunk the text locally to count what WOULD be
   // embedded — but we never write chunks or call the embedding model.
-  let chunks = page.text_projection_revision === snapshot.revision ? origin.chunks : [];
+  let chunks = page.text_projection_revision === snapshot.revision || rebuildDue(page) ? origin.chunks : [];
   if (chunks.length === 0) {
     // #4530: the active embedding model's per-input token limit; #5575 ENG-1: the page's fence overlay.
     const inputs = await prepareProseChunks(page, origin.maxChunkTokens, origin.fenceOverlay);
@@ -1158,7 +1161,7 @@ async function embedPage(
           const prepared = attempt++ === 0 ? origin : await readProjectionSnapshot(engine, slug, page.source_id, { allowUnsealed: true, requireLiveSource: true });
           if (!prepared || prepared.snapshot.revision !== snapshot.revision || prepared.snapshot.page.id !== page.id
             || prepared.snapshot.sourceIncarnation !== snapshot.sourceIncarnation) throw new PageRevisionConflictError(snapshot.revision, prepared?.snapshot.revision ?? null);
-          if (prepared.snapshot.page.text_projection_revision !== snapshot.revision || !prepared.chunks.length) await installPageProjection(engine, prepared, inputs, { seal: true });
+          if (prepared.snapshot.page.text_projection_revision !== snapshot.revision || !prepared.chunks.length) await installPageProjection(engine, prepared, prepared === origin ? inputs : await prepareProseChunks(prepared.snapshot.page, prepared.maxChunkTokens, prepared.fenceOverlay), { seal: true });
         });
       } catch (error) {
         if (!(error instanceof PageRevisionConflictError)) throw error;
