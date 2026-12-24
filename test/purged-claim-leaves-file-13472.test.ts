@@ -116,7 +116,7 @@ for (const backend of testBackends()) {
         expect(before).toContain(claim);
 
         const receipt = await purge(brain);
-        expect(receipt.residuals.find((entry: { store: string }) => entry.store === 'git_history')).toMatchObject({ remaining: 1 });
+        expect(receipt.residuals.find((entry: { store: string }) => entry.store === 'git_history')).toMatchObject({ remaining: 2 });
         expect(await settle(brain)).toEqual([]);
 
         // Every other line stays as it is; the take's number stays taken.

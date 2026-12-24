@@ -14,5 +14,6 @@ important: data-loss
 ### Known limits
 - When a file gets the name of a deleted page, that page is kept as `<name>~purged-<number>`. Bring its copy back with `gbrain pages kept restore <id> --to <new name>`; without `--to` the restore refuses.
 - Copies of other pages still name that deleted page by its old name. If you then purge the page that has the name now, links to the deleted page and timeline entries it made can go from those copies. The text of the copied pages stays.
+- If gbrain uses a restricted Postgres role that doesn't own its tables, give that role rights on `kept_pages` and `kept_page_rows` after the upgrade. Until then, renaming a page or purging one fails with `permission denied` and changes nothing. If row-level security applies to the role, the nightly cleanup erases nothing and says so.
 
 Reported by @DaCal90.
