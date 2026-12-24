@@ -211,6 +211,27 @@ export async function confirmedText(engine: BrainEngine): Promise<{ chunks: unkn
   };
 }
 
+const setFactTrust = (engine: BrainEngine, tier: string) => engine.transaction(async (tx) => {
+  await tx.executeRaw("SELECT set_config('gbrain.write_trust_backfill', 'on', true), set_config('gbrain.write_trust_promotion', 'user_confirmed', true)");
+  await tx.executeRaw('UPDATE facts SET trust_tier = $1', [tier]);
+});
+const rebuildPagesWithFacts = async (engine: BrainEngine) => {
+  for (const slug of ['notes/short', 'notes/long']) await queuePageProjection(engine, 'default', slug, 'trust_tier_changed');
+  await drainProjections(engine);
+};
+/** Confirms every fact on those pages, and takes that back while the next move runs, once it has read how far the pages are trusted. */
+export async function lowerFactsDuringMove(source: BrainEngine, tier: string): Promise<void> {
+  await seedConfirmedPagesWithAgentFacts(source);
+  await setFactTrust(source, 'user_confirmed');
+  await rebuildPagesWithFacts(source);
+  const run = source.executeRaw;
+  source.executeRaw = async function (this: BrainEngine, ...call: Parameters<typeof run>) {
+    const rows = await run.apply(this, call);
+    if (/'slug', slug, 'hash'/.test(call[0])) { source.executeRaw = run; await setFactTrust(source, tier); await rebuildPagesWithFacts(source); }
+    return rows;
+  } as typeof run;
+}
+
 /** Saves a fact and deletes it for good, so only the counter knows its number. */
 export async function goneFactId(engine: BrainEngine): Promise<number> {
   const { id } = await engine.insertFact({ fact: 'deleted for good', kind: 'fact', source: 'test' }, { source_id: 'default' });

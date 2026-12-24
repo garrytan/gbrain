@@ -464,7 +464,7 @@ async function pageLevels(source: BrainEngine): Promise<string | undefined> {
  * text changed on the target, or that was given a level there, is only ever lowered to what the source says. `given` has
  * the level this gave each page so far, unless the page was copied again since, so a retry can tell a level that was set
  * there. Runs before the text projections are rebuilt, because a chunk shows which facts are trusted less than their page,
- * and queues a rebuilt page that changes for another one. Returns the source's levels, so the switch can tell whether they changed since.
+ * and queues a rebuilt page that changes, or has facts, for another one. Returns the source's levels, so the switch can tell whether they changed since.
  */
 export async function copyPageTrust(source: BrainEngine, tx: BrainEngine, given: Record<string, string>, key: CopiedPages['key']): Promise<string | undefined> {
   const levels = await pageLevels(source);
@@ -490,6 +490,12 @@ export async function copyPageTrust(source: BrainEngine, tx: BrainEngine, given:
        ON CONFLICT (source_incarnation, slug) DO NOTHING`, [JSON.stringify(changed)]);
     for (const page of changed) given[key(page.source_id, page.slug)] = page.given;
   }
+  // Facts are copied again on every run, and the text an earlier run rebuilt still marks them by the levels they had then.
+  await tx.executeRaw(
+    `INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
+     SELECT s.incarnation, t.slug, t.knowledge_revision, 'trust_tier_changed' FROM pages t JOIN sources s ON s.id = t.source_id
+      WHERE t.deleted_at IS NULL AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id = t.source_id AND f.source_markdown_slug = t.slug)
+     ON CONFLICT (source_incarnation, slug) DO NOTHING`);
   return levels;
 }
 

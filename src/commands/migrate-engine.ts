@@ -705,7 +705,7 @@ export async function copyMigrationPages(
         const key = makeManifestKey(page.source_id, page.slug);
         const { counts, digest, reset } = await targetEngine.transaction(async tx => {
           await assertCopyUnchanged(sourceEngine, tx, page, digests[key]);
-          const ours = key in levels && await pageTier(tx, page) === levels[key];
+          const ours = key in levels && (await pageTier(tx, page) ?? levels[key]) === levels[key]; // a page that is gone there has no level of its own
           const counts = await copyPageToTarget(sourceEngine, tx, page);
           if (deleted) await copyDeletedAt(sourceEngine, tx, page);
           return { counts, digest: await pageDigest(tx, page), reset: ours && await pageTier(tx, page) !== levels[key] };

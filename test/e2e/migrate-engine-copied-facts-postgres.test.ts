@@ -9,7 +9,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cl
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
-import { afterNewConcept, confirmedText, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedConfirmedPagesWithAgentFacts, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from '../helpers/migrate-copied-facts.ts';
+import { afterNewConcept, confirmedText, goneFactId, LEFT_BEHIND, lowerFactsDuringMove, newFactId, readAsEveryone, seedConfirmedPagesWithAgentFacts, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from '../helpers/migrate-copied-facts.ts';
 import { seedTakes } from '../helpers/migrate-takes-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -175,6 +175,17 @@ const DB_URL = process.env.DATABASE_URL ?? '';
     } finally { spy.mockRestore(); log.mockRestore(); }
     await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
     expect(await local!.executeRaw(read)).toEqual([{ now }]);
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: facts lowered while the move runs are not served as confirmed after the next run', async (_direction, down) => {
+    const source = await start(down);
+    await lowerFactsDuringMove(source, 'agent_written');
+    expect(await move(source, down)).toEqual({ exit: 1, engine: down ? 'postgres' : 'pglite' });
+    const before = await confirmedText(source);
+    expect(before).toMatchObject({ approval: ['notes/long', 'notes/short'], zebra: [], waiting: 0 });
+    expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+    if (down) await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    expect(await confirmedText(down ? local! : brain!.engine)).toEqual(before);
   }, 300_000);
 
   test('the move waits for a decision about a take that is being saved, and stops', async () => {
