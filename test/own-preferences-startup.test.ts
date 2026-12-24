@@ -69,7 +69,7 @@ const prefer = (fact: string, days: number, extra: Record<string, unknown> = {},
 async function news(n = 12) {
   for (let i = 0; i < n; i++) await save(`The ${WORDS[i % 12]} build number ${100 + i * 13} finished on runner ${WORDS[(i * 5 + 1) % 12]}`, 0.1 + i * 0.1);
 }
-interface Listed { id: number; fact: string; lane: string; created_at: string; confidence: number; own_preference?: true; unmarked_preference?: true }
+interface Listed { id: number; fact: string; lane: string; trust_tier?: string; created_at: string; confidence: number; own_preference?: true; unmarked_preference?: true }
 async function list(opts: GetBrainHotMemoryOpts = {}, ctx: Partial<OperationContext> = {}): Promise<Listed[]> {
   __resetHotMemoryCacheForTests();
   const meta = await getBrainHotMemoryMeta('context_pack', { engine, remote: true, sourceId, ...ctx } as OperationContext,
@@ -116,6 +116,14 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     expect(after.filter(f => f.own_preference)).toHaveLength(1);
     const pack = await assembleTurnContext(engine, { mode: 'pack', sourceId, entities: [PROJECT] } as never);
     expect(pack.text).toContain(`${PREF} [${PROJECT}] (saved ${after[2].created_at.slice(0, 10)}, `);
+    // The tool's JSON tells them apart too.
+    for (const [marks, origin] of [[{ unmarked_preference: true }, '{"channel":"mcp:remember"}'], [{ own_preference: true }, '{"channel":"mcp:remember","content_origin":"user_said"}']] as const) {
+      await edit('UPDATE facts SET write_origin=$2::text::jsonb WHERE id=$1', [id, origin]);
+      __resetHotMemoryCacheForTests();
+      const { facts } = await call('context_pack', { entities: [PROJECT] }) as { facts: Array<Record<string, unknown>> };
+      const { own_preference, unmarked_preference } = facts.find(f => f.fact_id === String(id))!;
+      expect({ ...(own_preference ? { own_preference } : {}), ...(unmarked_preference ? { unmarked_preference } : {}) } as object).toEqual(marks);
+    }
   }), 60_000);
 
   test('two places: the newest two, and more only when the list has room', () => run(async () => {
@@ -222,12 +230,19 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     expect(await own()).toEqual([]);
   }), 60_000);
 
-  test('a copy in a file the owner trusts does not cost the preference its place', () => run(async () => {
-    await prefer(PREF, 200);
+  test('a copy in a file the owner trusts keeps the place of the preference and is shown as what it is', () => run(async () => {
+    const id = await prefer(PREF, 200);
     await news();
-    await edit(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source,trust_tier,created_at)
-      VALUES($1,$2,$3,'fact','world','fence:sync','operator_curated',now()-interval '60 days')`, [sourceId, PROJECT, PREF]);
-    expect(await own()).toEqual([PREF]);
+    await edit(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source,created_at)
+      VALUES($1,$2,$3,'fact','world','fence:sync',now()-interval '60 days')`, [sourceId, PROJECT, PREF]);
+    const [copy] = await engine.executeRaw<{ id: number }>(`SELECT id::int AS id FROM facts WHERE source_id=$1 AND source='fence:sync'`, [sourceId]);
+    expect(await setRowTier(engine, { table: 'facts', id: copy.id, sourceId, tier: 'operator_curated', ceiling: 'user_confirmed' })).toBe(true);
+    for (const origin of ['{"channel":"mcp:remember","content_origin":"user_said"}', '{"channel":"mcp:remember"}']) {
+      await edit('UPDATE facts SET write_origin=$2::text::jsonb WHERE id=$1', [id, origin]);
+      const shown = (await list())[2];
+      expect(shown).toMatchObject({ fact: PREF, lane: 'kept_preference', trust_tier: 'operator_curated' });
+      expect([shown.own_preference, shown.unmarked_preference]).toEqual([undefined, undefined]);
+    }
   }), 60_000);
 
   test('a newer copy that differs only in its symbols never speaks for the user', () => run(async () => {

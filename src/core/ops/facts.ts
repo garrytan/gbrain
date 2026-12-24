@@ -960,6 +960,7 @@ const context_pack: Operation = {
         ...(f.trust_tier ? { trust_tier: f.trust_tier, origin: f.origin } : {}),
         ...(f.quoted ? { quoted: f.quoted } : {}),
         ...(f.lane ? { lane: f.lane } : {}),
+        ...(f.own_preference ? { own_preference: true } : f.unmarked_preference ? { unmarked_preference: true } : {}),
         ...(f.reinforced_days ? { reinforced_days: f.reinforced_days } : {}),
       })),
       entity_facts: entityFacts.map((f) => ({
