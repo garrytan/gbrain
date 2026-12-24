@@ -243,8 +243,9 @@ For a brain over the cap or in a flat or symlinked layout, the supported
 recovery artifact is a physical copy of the stopped data directory. Ask the
 user before step 1: it stops their memory service.
 
-1. **Stop every writer.** Stop `gbrain serve`, autopilot and jobs workers, and
-   any agent session using this brain. Then run `gbrain doctor --json`: doctor
+1. **Stop every writer.** Stop `gbrain serve`, autopilot and jobs workers, the
+   OpenClaw gateway (it opens the brain at a chat's next question), and any agent
+   session using this brain. Then run `gbrain doctor --json`: doctor
    opens the brain only when no other gbrain process holds its PGLite lock, so
    a `pglite_data_dir` warning that names a live PID means a writer is still
    running.

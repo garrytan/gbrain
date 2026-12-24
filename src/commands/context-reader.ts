@@ -12,11 +12,13 @@
  * are written. It ends with its parent: stdin is a pipe whose end is the parent's.
  */
 import type { Server } from 'node:net';
-import { dirname } from 'node:path';
+import { statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { resolveBrainId } from '../core/brain-resolver.ts';
 import { loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
 import type { IpcRequest } from '../core/context/resolve-ipc.ts';
-import { heldLockFor, pgliteLockDirFor } from '../core/pglite-lock.ts';
+import { brainFolder, heldLockFor, pgliteLockDirFor } from '../core/pglite-lock.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { askedToLeave, READER_ANSWER_CAP_MS, READER_CLOSE_CAP_MS, someoneWaits } from '../core/pglite-reader-turn.ts';
 
@@ -27,8 +29,8 @@ const ASK_POLL_MS = 100;
 export type ReaderReply = 'ready' | 'busy' | 'closed';
 /** Page pointers, and the two session lookups that only read. */
 const answers = (req: IpcRequest): boolean => {
-  const { kind = 'resolve', coreOnly, manifestOnly } = req as { kind?: string; coreOnly?: boolean; manifestOnly?: boolean };
-  return kind === 'resolve' || (kind === 'context_pack' && (coreOnly === true || manifestOnly === true));
+  const { kind = 'resolve', coreOnly, manifestOnly, librarySlugsOnly } = req as { kind?: string; coreOnly?: boolean; manifestOnly?: boolean; librarySlugsOnly?: boolean };
+  return kind === 'resolve' || (kind === 'context_pack' && (coreOnly === true || manifestOnly === true) && !librarySlugsOnly);
 };
 class StayClosed extends Error {
   constructor(readonly reply: Exclude<ReaderReply, 'ready'>, message: string) { super(message); }
@@ -40,6 +42,7 @@ type QuietOpen = { connectForRestore(config: EngineConfig, opts: { keepRepairEpi
 async function assertMayOpen(cfg: GBrainConfig | null): Promise<string> {
   const dataDir = cfg?.engine === 'pglite' && typeof cfg.database_path === 'string' ? cfg.database_path.trim() : '';
   if (!dataDir) throw new StayClosed('closed', 'no PGLite brain is configured');
+  if (resolveBrainId(null) !== 'host') throw new StayClosed('closed', 'gbrain\'s tools use a mounted brain here, and page pointers come from the host brain');
   const { probeStatus } = await import('../mcp/status-mode.ts');
   const { graduationHandoffRequested } = await import('../core/persistence/graduation-serve-guard.ts');
   const status = probeStatus();
@@ -51,6 +54,11 @@ async function assertMayOpen(cfg: GBrainConfig | null): Promise<string> {
   return dataDir;
 }
 const canonicalOf = (dataDir: string): string => dirname(pgliteLockDirFor(dataDir));
+/** The control file as it is on disk. Nothing but a close writes it while a brain is open. */
+function controlFile(canonical: string): string {
+  try { const { ino, mtimeMs } = statSync(join(canonical, 'global', 'pg_control')); return `${ino}:${mtimeMs}`; }
+  catch { return 'gone'; }
+}
 
 export async function runContextReader(reply: (word: ReaderReply) => Promise<void> = word => new Promise(done => { process.stdout.write(`${word}\n`, () => done()); })): Promise<number> {
   const leaving = Promise.withResolvers<string>();
@@ -73,14 +81,21 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
     const config = { ...toEngineConfig(fixed), pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
     const engine = await constructEngine(config);
     // Runs under the brain's lock, before anything is written: what the checks above saw must still hold.
+    let folder: string | undefined;
     const removeGuard = installPgliteCreateGuard(() => {
       if (someoneWaits(canonical)) throw new StayClosed('busy', 'another gbrain process waits for the brain');
       if (!servedBrainUnchanged(canonical)) throw new StayClosed('closed', 'the brain was moved or replaced');
+      folder = brainFolder(canonical);
     });
     try { await (engine as unknown as QuietOpen).connectForRestore(config, { keepRepairEpisode: true }); } finally { removeGuard(); }
     let server: Server | null = null, close = (): void => {}, lastAsked = Date.now();
     const token = heldLockFor(canonical)?.ownerToken ?? '';
+    // PGLite writes by path. Once the owner puts another brain in this place, one more write or a close would mix the old
+    // brain into it, so the reader ends without either. That loses nothing but its last statistics.
+    const control = controlFile(canonical);
+    const endIfReplaced = (): void => { if (brainFolder(canonical) !== folder || controlFile(canonical) !== control) process.exit(1); };
     const poll = setInterval(() => {
+      endIfReplaced();
       if (askedToLeave(canonical, token)) leaving.resolve('another gbrain process asked for the brain');
       else if (moved()) leaving.resolve('the configured path leads to another folder');
       else if (Date.now() - lastAsked > IDLE_MS) leaving.resolve('nobody asked for ten minutes');
@@ -91,7 +106,7 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       if (await hasPendingMigrations(engine) || schemaVersionSeen(engine) !== LATEST_SCHEMA_VERSION) throw new StayClosed('closed', 'the brain\'s schema is not the one this gbrain needs');
       const { resolveMcpStdioSourceScope } = await import('../mcp/server.ts');
       const { bindResolveIpcForServe } = await import('../mcp/resolve-ipc-binding.ts');
-      const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true, config: fixed, accepts: answers });
+      const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true, config: fixed, accepts: req => { endIfReplaced(); return answers(req); } });
       ({ server, close } = { server: binding.server, close: binding.close });
       if (!server) throw new StayClosed('busy', 'the brain\'s socket is taken');
       server.on('connection', () => { lastAsked = Date.now(); });
@@ -103,6 +118,7 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       close();
       await Promise.race([answered, Bun.sleep(READER_ANSWER_CAP_MS)]);
       setTimeout(() => process.exit(1), READER_CLOSE_CAP_MS);
+      endIfReplaced();
       await engine.disconnect();
     }
     return 0;

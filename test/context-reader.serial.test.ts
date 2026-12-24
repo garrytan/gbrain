@@ -11,7 +11,7 @@
  *
  * Serial: real processes on one temp GBRAIN_HOME.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -69,6 +69,14 @@ async function serve(...flags: string[]) {
   await client.connect(transport);
   return client;
 }
+/** A gbrain server opens the brain once, which lets the reader open that folder from then on. */
+async function openWithServer() {
+  rmSync(sidecar, { force: true });
+  const client = await serve('--surface', 'core');
+  await client.callTool({ name: 'search', arguments: { query: 'Amber Kiln' } });
+  for (let i = 0; i < 100 && !existsSync(sidecar); i++) await Bun.sleep(50);
+  await client.close();
+}
 async function inBrain<T>(work: (engine: PGLiteEngine) => Promise<T>): Promise<T> {
   const engine = new PGLiteEngine();
   await engine.connect({ engine: 'pglite', database_path: brain });
@@ -97,10 +105,7 @@ describe('when the reader opens the brain', () => {
     const child = start(['context-reader']);
     expect(await firstLine(child)).toBe('closed');
     expect(await child.exited).toBe(1);
-    const client = await serve('--surface', 'core');
-    await client.callTool({ name: 'search', arguments: { query: 'Amber Kiln' } });
-    for (let i = 0; i < 100 && !existsSync(sidecar); i++) await Bun.sleep(50);
-    await client.close();
+    await openWithServer();
     await openReader();
     expect(JSON.stringify(await ask())).toContain('companies/amber-kiln');
   }, 60_000);
@@ -170,7 +175,7 @@ describe('when the reader opens the brain', () => {
     for (const kind of ['pushed_block', 'memory_outcome', 'sync_start', 'sync_nudge', 'sweep_start', 'policy_hook', 'no_such_kind', '', null, 7]) {
       expect(await raw({ ...base, kind }), String(kind)).toBeUndefined();
     }
-    for (const flags of [{}, { coreOnly: 'yes' }, { manifestOnly: 1 }]) expect(await raw({ ...base, kind: 'context_pack', ...flags })).toBeUndefined();
+    for (const flags of [{}, { coreOnly: true, librarySlugsOnly: true, libraryAccess: true }, { coreOnly: 'yes' }, { manifestOnly: 1 }]) expect(await raw({ ...base, kind: 'context_pack', ...flags })).toBeUndefined();
     expect(await raw({ ...base, kind: 'context_pack', manifestOnly: true })).toContain('"ok":true');
     expect(await raw({ kind: 'resolve', candidates: [{ display: 'Amber Kiln', query: 'Amber Kiln' }] })).toContain('companies/amber-kiln');
   }, 60_000);
@@ -198,6 +203,11 @@ describe('when the reader opens the brain', () => {
       expect(await firstLine(start(['context-reader']))).toBe('closed');
       expect(await inBrain(async e => { const v = await e.getConfig('version'); await e.setConfig('version', version); return v; })).toBe('300');
     } finally { writeFileSync(sidecar, vouched); }
+  }, 60_000);
+
+  test('not when gbrain\'s tools use a mounted brain here', async () => {
+    env.GBRAIN_BRAIN_ID = 'team-example';
+    try { expect(await firstLine(start(['context-reader']))).toBe('closed'); } finally { delete env.GBRAIN_BRAIN_ID; }
   }, 60_000);
 
   test('not a brain that is missing or was replaced, and it creates nothing there', async () => {
@@ -292,6 +302,40 @@ describe('while the reader has the brain, everyone else gets it', () => {
     expect(await reader.exited).toBe(0);
     const answered = (await Promise.all(asked)).filter(a => a !== IPC_UNAVAILABLE && a !== null).length;
     expect(await shown()).toBe(before + 1 + answered);
+  }, 60_000);
+});
+
+describe('when the owner puts another brain in its place', () => {
+  beforeEach(openWithServer, 30_000);
+  afterAll(openWithServer, 30_000);
+  const files = (root: string) => Object.fromEntries((readdirSync(root, { recursive: true }) as string[])
+    .filter(name => !name.startsWith('.gbrain') && statSync(join(root, name)).isFile()).sort().map(name => [name, Bun.hash(readFileSync(join(root, name))).toString()]));
+  const sh = (command: string) => expect(Bun.spawnSync(['bash', '-c', command]).exitCode, command).toBe(0);
+
+  test.each([
+    ['moved away and replaced', () => sh(`mv ${brain} ${brain}.old && cp -a ${brain}.backup ${brain}`)],
+    ['deleted and replaced', () => sh(`rm -rf ${brain} && cp -a ${brain}.backup ${brain}`)],
+    ['copied over', () => sh(`cp -a ${brain}.backup/. ${brain}/`)],
+  ])('%s: the reader writes nothing into it', async (_how, replace) => {
+    sh(`rm -rf ${brain}.backup ${brain}.old && cp -a ${brain} ${brain}.backup`);
+    const put = await cli(['put', `notes/${crypto.randomUUID()}`], `---\ntitle: Newer\n---\n\n${'Newer than the backup. '.repeat(200)}\n`);
+    expect(put.code, put.err).toBe(0);
+    const reader = await openReader();
+    expect(JSON.stringify(await ask())).toContain('companies/amber-kiln');
+    replace();
+    const placed = files(`${brain}.backup`);
+    reader.stdin.end();
+    await reader.exited;
+    expect(files(brain)).toMatchObject(placed);
+    const read = await cli(['get', 'companies/amber-kiln']);
+    expect(read.code, read.err).toBe(0);
+    expect(read.err).not.toMatch(/WAL|repair/i);
+  }, 60_000);
+
+  test('it stays open while nobody touches the folder, statistics included', async () => {
+    const reader = await openReader();
+    for (let i = 0; i < 20; i++) { expect(await ask()).not.toBeNull(); await Bun.sleep(100); }
+    expect(reader.exitCode).toBeNull();
   }, 60_000);
 });
 
