@@ -15,13 +15,11 @@
  *     Nothing connects to a database.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { codeEntry, codeRetryable, exitCodeForCode } from '../src/core/error-catalogue.ts';
-import { errorCodeRow } from '../src/core/error-docs.ts';
+import { errorCodeRow, renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
 
-const GUIDE = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'error-codes.md'), 'utf8');
-const CATALOG = readFileSync(join(import.meta.dir, '..', 'docs', 'reference', 'error-codes-catalog.md'), 'utf8');
+const GUIDE = renderErrorCodesMarkdown();
+const CATALOG = renderErrorCodesCatalogMarkdown();
 
 describe('brain_missing registry entry matches what doctor does', () => {
   const entry = codeEntry('brain_missing')!;

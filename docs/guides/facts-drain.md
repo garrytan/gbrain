@@ -32,7 +32,9 @@ paid chat call to the configured facts model (`facts.extraction_model`). Unset,
 that is `anthropic:claude-haiku-5-5` when the reasoning tier resolves through
 Anthropic, and the reasoning tier's default otherwise (`gbrain models` shows
 which); `gbrain config set facts.extraction_model <provider:model>` picks
-another.
+another. Changing the model doesn't make any page due again: the new model gets
+what is written or changed from then on. To have a conversation read again by the
+new model, run `gbrain extract-conversation-facts --source-id <source> --slug <page> --force`.
 
 To turn it off:
 

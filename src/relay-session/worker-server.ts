@@ -755,7 +755,13 @@ export class RelayV2WorkerServer {
             invalidateAprIfNeeded(cmd.kind, cmd.command_id);
             continue;
           }
-          if (!(Date.parse(sess.lease_expires_at) >= nowMs)) continue;
+          if (!(Date.parse(sess.lease_expires_at) >= nowMs)) {
+            // A rolled-back session has no process to renew its lease, so the message that starts it again does.
+            if (cmd.kind !== 'resume' || sess.status !== 'idle' || sess.workspace_meta.quiesced_after_rollback !== true) continue;
+            store
+              .prepareStatement("UPDATE relay_v2_sessions SET lease_expires_at = ?, updated_at = ? WHERE session_id = ? AND lease_epoch = ? AND lease_owner_target_id = ?")
+              .run(new Date(nowMs + RELAY_V2_WORKER_LEASE_TTL_MS).toISOString(), nowIso, sess.session_id, sess.lease_epoch, targetId);
+          }
           if (cmd.kind !== 'steer' && (sess.status === 'reconciling' || sess.status === 'handing_off')) continue;
           if (cmd.kind === 'approve') {
             const aprId = typeof cmd.payload.approval_id === 'string' ? cmd.payload.approval_id : '';
