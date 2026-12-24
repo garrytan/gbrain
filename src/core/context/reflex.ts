@@ -37,6 +37,8 @@ import { join } from 'node:path';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { OWNER_ONLY_READ_MODE_SINCE } from '../access/owner-only.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withReadDeadline } from '../read-deadline.ts';
 import {
   extractCandidates,
@@ -397,34 +399,52 @@ export async function getDirectPostgresEngine(cfg: GBrainConfig | null): Promise
 // ── Postgres process-singleton ──────────────────────────────────────────
 // One connection per process, reused across sessions/turns. Avoids the
 // connection-multiplication a per-session open would cause (Codex finding).
-let _pgEngine: BrainEngine | null = null;
-let _pgPending: Promise<BrainEngine | null> | null = null;
-let _pgFailedUntil = 0; // cooldown so a transient connect failure doesn't storm
+/** One database's connection: the engine, the one still connecting, and a cooldown so a transient connect failure doesn't storm. */
+interface PgConnection { url: string | undefined; engine: BrainEngine | null; pending: Promise<BrainEngine | null> | null; failedUntil: number }
+let _pg: PgConnection | null = null;
 
+/**
+ * The connection with its schema version recorded: connectEngine records it for every other command, and without it a
+ * brain that has held an owner-only source shows no page at all. This connection never migrates the brain, and before
+ * OWNER_ONLY_READ_MODE_SINCE the brain's own functions miss some pages made from owner-only ones, so an older version
+ * counts as unknown. An unknown version is read again on the next turn.
+ */
 async function getPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
-  if (_pgEngine) return _pgEngine;
-  if (Date.now() < _pgFailedUntil) return null;
-  if (_pgPending) return _pgPending;
-  _pgPending = (async () => {
+  const engine = await connectPostgresEngine(cfg);
+  if (engine && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine, OWNER_ONLY_READ_MODE_SINCE);
+  return engine;
+}
+
+/** The connection to the database the settings name. One for another database is closed, and a caller still waiting for it gets null. */
+async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
+  const url = cfg?.database_url;
+  if (_pg?.url !== url) void disposeReflex();
+  const conn = _pg ??= { url, engine: null, pending: null, failedUntil: 0 };
+  if (conn.engine) return conn.engine;
+  if (Date.now() < conn.failedUntil) return null;
+  return conn.pending ??= (async () => {
     try {
       const { createEngine } = await loadContextModule('src/core/engine-factory.ts', () => import('../engine-factory.ts'));
       const engineConfig = {
         engine: 'postgres' as const,
-        database_url: cfg?.database_url,
+        database_url: url,
         database_path: cfg?.database_path,
+        // A pool of its own: db.ts's shared one would move a turn still reading this brain to the next brain. The plugin's
+        // adapter sizes its own (GBRAIN_POOL_SIZE, else 4).
+        poolSize: 4,
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
-      _pgEngine = engine;
+      if (_pg !== conn) { await engine.disconnect(); return null; }
+      conn.engine = engine;
       return engine;
     } catch {
-      _pgFailedUntil = Date.now() + 60_000; // 60s cooldown
+      conn.failedUntil = Date.now() + 60_000; // 60s cooldown
       return null;
     } finally {
-      _pgPending = null;
+      conn.pending = null;
     }
   })();
-  return _pgPending;
 }
 
 /**
@@ -442,13 +462,9 @@ export function warmReflex(): void {
 
 /** Dispose the cached Postgres connection (tests + clean shutdown). */
 export async function disposeReflex(): Promise<void> {
-  const e = _pgEngine;
-  _pgEngine = null;
-  _pgPending = null;
-  _pgFailedUntil = 0;
-  if (e) {
-    try { await e.disconnect(); } catch { /* noop */ }
-  }
+  const old = _pg;
+  _pg = null;
+  try { await old?.engine?.disconnect(); } catch { /* noop */ } // one still connecting closes itself
 }
 
 function writeHeartbeat(cfg: GBrainConfig | null, count: number): void {
