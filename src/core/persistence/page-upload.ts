@@ -19,6 +19,8 @@
  * applies; a larger one streams through upload-streamed.ts.
  */
 import { createHash } from 'node:crypto';
+import { stripNul } from '../batch-rows.ts';
+import { frontmatterBodyOffset } from '../markdown.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -278,13 +280,26 @@ export const stagedUploadWork = { wholeTexts: 0, streamed: 0, largestPart: 0 };
 
 /** The staged parts of a body reference in order, one part at a time; null at a gap. */
 export async function* stagedUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<Uint8Array | null> {
-  for (let part = 0, at = 0; at < ref.bytes; part++) {
-    const [stored] = await engine.executeRaw<{ byte_start: unknown; body: Uint8Array }>(
-      'SELECT byte_start, body FROM page_body_staging_parts WHERE staging_id = $1::uuid AND part_no = $2', [ref.staging_id, part]);
-    if (!stored || Number(stored.byte_start) !== at) { yield null; return; }
-    stagedUploadWork.largestPart = Math.max(stagedUploadWork.largestPart, stored.body.byteLength);
-    at += stored.body.byteLength;
-    yield stored.body;
+  let at = 0, next = 0;
+  if (ref.bytes > 0) for await (const part of remainingUploadParts(engine, ref)) {
+    if (part.part !== next++ || part.at !== at) break;
+    stagedUploadWork.largestPart = Math.max(stagedUploadWork.largestPart, part.body.byteLength);
+    at += part.body.byteLength;
+    yield part.body;
+    if (at >= ref.bytes) return;
+  }
+  if (at < ref.bytes) yield null;
+}
+
+/** Every staged part of a body reference that is still there, with its place in the text; a missing part is passed over. */
+export async function* remainingUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<{ part: number; at: number; body: Uint8Array }> {
+  for (let next = 0; ;) {
+    const [stored] = await engine.executeRaw<{ part_no: unknown; byte_start: unknown; body: Uint8Array }>(
+      'SELECT part_no, byte_start, body FROM page_body_staging_parts WHERE staging_id = $1::uuid AND part_no >= $2 ORDER BY part_no LIMIT 1', [ref.staging_id, next]);
+    if (!stored) return;
+    const part = Number(stored.part_no);
+    next = part + 1;
+    yield { part, at: Number(stored.byte_start), body: stored.body };
   }
 }
 
@@ -343,8 +358,15 @@ export async function withStagedBodyIf<T extends Publishable>(engine: BrainEngin
 export async function prepareStagedUpload<T extends Publishable>(engine: BrainEngine, row: WriteRequest, prepare: (row: WriteRequest) => Promise<T>): Promise<T> {
   return withStagedUpload(engine, row, async ref => {
     if (ref.bytes > PAGE_MAX_BYTES) return (await import('./upload-streamed.ts')).prepareStreamedUpload(engine, row, ref) as unknown as Promise<T>;
-    const content = await stagedUploadText(engine, ref);
-    if (content === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    const sent = await stagedUploadText(engine, ref);
+    if (sent === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    // #13054: put_page admission takes U+0000 and a read's quote fences off its content; an upload's text is first read here.
+    if (row.authority.remote) await (await import('./page-visibility.ts')).authorizePageVisibility(engine, row.authority, row.slug);
+    const content = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, stripNul(sent), 'commit_page_upload') : sent;
+    if (row.authority.remote && content.includes(', arguments omitted]')) {
+      const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
+      await (await import('./read-quote-guard.ts')).assertToolCallsKept(engine, row, snapshot?.page, 'commit_page_upload', async function* () { yield content.slice(frontmatterBodyOffset(content)); });
+    }
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
     return prepare({ ...row, intent: { ...rest, content,
       ...(rest.kind === undefined && rest.timeline_section === undefined ? { timeline_section: timelineSectionOf(content, row.slug) } : {}) } });

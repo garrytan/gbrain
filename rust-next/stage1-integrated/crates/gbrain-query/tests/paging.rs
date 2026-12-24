@@ -11,15 +11,10 @@ use std::collections::BTreeMap;
 mod common;
 
 /// How often each page came, over all pages of results.
-fn paged(b: &Brain, lookup: Option<&Lookup>, text: &str, mode: Mode, limit: usize) -> BTreeMap<String, usize> {
+fn paged(b: &Brain, lookup: Option<&Lookup>, asked: &Ask) -> BTreeMap<String, usize> {
     let mut came = BTreeMap::new();
-    for offset in (0..).step_by(limit) {
-        let ask = Ask {
-            limit,
-            offset,
-            today: Day::new(2026, 12, 22),
-            ..ask(text, mode)
-        };
+    for offset in (0..).step_by(asked.limit) {
+        let ask = Ask { offset, ..asked.clone() };
         let search = Search { lookup, ..b.search() };
         let answer = search.query(&Caller::member("bob"), &ask).unwrap();
         if answer.results.is_empty() {
@@ -44,20 +39,19 @@ fn paging_through_a_list_shows_every_page_once() {
         let page = b.put(new.field("date", json!(format!("2025-{:02}-01", i % 12 + 1))));
         lookup.put(page, &b.page(page));
     }
+    let march = |ask: Ask| Ask { since: Day::parse("2025-03-01"), until: Day::parse("2025-03-31"), ..ask };
     for mode in [Mode::Keyword, Mode::Vector, Mode::Hybrid] {
-        for (text, limit, lookup) in [
-            ("List every robot part", 10, None),
-            ("robot part", 50, Some(&lookup)),
-            ("Every robot part", 10, Some(&lookup)),
-            // The steps move up what is from that month, and they mustn't move it past a page of results.
-            ("robot part in March 2025", 10, Some(&lookup)),
-            // Pages of a type that was looked through to its end come first, newest first.
-            ("List every note in March 2025", 10, Some(&lookup)),
+        for (asked, lookup, least) in [
+            (ask("robot part", mode), None, 160),
+            (Ask { limit: 50, ..ask("robot part", mode) }, Some(&lookup), 160),
+            (march(ask("robot part", mode)), Some(&lookup), 14),
+            // Without words, the pages of the set, newest first.
+            (Ask { limit: 7, kinds: vec!["note".into()], ..ask("", mode) }, Some(&lookup), 160),
+            (march(Ask { limit: 5, ..ask("", mode) }), Some(&lookup), 14),
         ] {
-            let came = paged(&b, lookup, text, mode, limit);
+            let came = paged(&b, lookup, &asked);
             let wrong: Vec<_> = came.iter().filter(|(_, n)| **n != 1).collect();
-            let least = if text.contains("note") { 14 } else { 160 };
-            assert!(wrong.is_empty() && came.len() >= least, "{text}, {mode:?}, limit {limit}: {} pages, {wrong:?}", came.len());
+            assert!(wrong.is_empty() && came.len() == least, "{asked:?}: {} pages, {wrong:?}", came.len());
         }
     }
 }

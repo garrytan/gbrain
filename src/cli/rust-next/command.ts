@@ -4,7 +4,6 @@ import { configureGateway } from '../../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { noticesOf, runRustNextQuery, type QueryRow } from './query.ts';
-import { opError } from '../../core/ops/contract.ts';
 import { searchCostSnapshot, withSearchCost } from '../../core/search/search-cost.ts';
 import { searchTimingsDocument, searchTimingsLine } from '../search-timings.ts';
 import { writeStdoutFinal } from '../../core/cli-force-exit.ts';
@@ -27,8 +26,7 @@ export async function runRustNextOperation(name: string, config: GBrainConfig, p
     const got = await runRustNextQuery(config, o.as === undefined ? { local: true } : { member: o.as }, { ...asked, ...(o.explain ? { explain: true } : {}) });
     return { ...got, cost: searchCostSnapshot() };
   });
-  const { rows, meta, callerKnown, timings, cost } = answer;
-  if (o.as !== undefined && !callerKnown) throw opError('invalid_params', `There is no enabled member "${o.as}" in this brain.`, 'Name an enabled member. Only one can be previewed.');
+  const { rows, meta, timings, cost } = answer;
   for (const notice of noticesOf(answer)) process.stderr.write(`${notice}\n`);
   if (json === true) {
     // As on the other engines: the bare rows, or with --timings a document that has room for the rest.

@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { GBrainConfig } from '../../core/config.ts';
+import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
@@ -17,32 +17,41 @@ import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { armsOf, noticesOf, runRustNextQuery, type Caller } from './query.ts';
 
-const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. After a question for a list, the list_coverage notice says whether this is all of it.';
+const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates.';
 const TOOL = {
-  name: 'query', description: 'Search the brain for a question or topic. Returns passages with their citations, best first.', annotations: { readOnlyHint: true },
-  inputSchema: { type: 'object' as const, additionalProperties: false, required: ['query'], properties: {
-    query: { type: 'string', description: 'Question or topic.' },
+  name: 'query', description: 'Search the brain for a question, a topic or a name. Returns passages with their citations, best first. Without query, lists the pages of the given types and dates, newest first.', annotations: { readOnlyHint: true },
+  inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+    query: { type: 'string', description: 'Question, topic or name. Leave it out to list every page of types, since and until.' },
     limit: { type: 'integer', description: 'Most results to return, up to 100. Default 10.' },
     offset: { type: 'integer', description: 'Results to skip.' },
     types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
+    since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. Turn "last year" into since and until.' },
+    until: { type: 'string', description: 'Only pages about this day or earlier.' },
     fields: { type: 'string', enum: ['lean', 'full'], description: 'lean (default) or full.' },
     explain: { type: 'boolean', description: 'Show which search found each result, and at which rank.' },
     include_meta: { type: 'boolean', description: 'false leaves only the mode and what is degraded.' },
     token_budget: { type: 'integer', description: 'Most tokens of evidence.' },
     snippet_chars: { type: 'integer', description: 'Characters per result. 0 for all.' },
     expand: { type: 'boolean', description: 'Only false: this engine never rewrites the question.' },
+    cross_modal: { type: 'string', enum: ['text', 'auto'], description: 'Text only: this engine has no images.' },
   } },
 };
 
+/** What a harness sends when the answer isn't for the caller alone, in `_meta` or as a header. */
+const FOR_OTHERS = ['on_behalf_of', 'room', 'guest'];
+const FOR_OTHERS_HEADERS = ['x-gbrain-on-behalf-of', 'x-gbrain-room', 'x-gbrain-guest', 'x-qm-actor', 'x-qm-audience'];
+
 let running = 0;
 
-function server(config: GBrainConfig, caller: Caller): Server {
+function server(config: GBrainConfig, caller: Caller, header?: string): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     running++;
     try {
       if (params.name !== TOOL.name) throw rustNextRefusal(`the tool ${params.name}`);
+      const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
+      if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
       const answer = await runRustNextQuery(config, caller, params.arguments ?? {});
       return { content: [JSON.stringify(answer.rows), ...noticesOf(answer)].map(text => ({ type: 'text' as const, text })), _meta: { retrieval: answer.meta } };
     } catch (e) {
@@ -68,16 +77,18 @@ function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string }> {
 }
 
 async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
-  const known = tokens(config);
+  tokens(config);
   const http = createServer(async (req, res) => {
     try {
+      // Read for every request: a token that was taken out of config.json opens nothing from then on.
+      const known = tokens(loadConfigFileOnly() ?? {} as GBrainConfig);
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member });
+      const mcp = server(config, { member: token.member }, FOR_OTHERS_HEADERS.find(name => name in req.headers));
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
@@ -92,7 +103,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
 }
 
 /** Flags that change nothing here: there is one tool, it only reads, and it never starts half open. */
-const VALUED = ['--surface', '--advertise', '--access', '--stdio-member', '--port'];
+const VALUED = ['--surface', '--advertise', '--access', '--stdio-member', '--port', '--bind'];
 const BARE = ['--http', '--fail-fast'];
 
 export async function runRustNextServe(config: GBrainConfig, args: string[]): Promise<null> {
@@ -104,11 +115,13 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     else if (VALUED.includes(flag)) values.set(flag, inline ?? args[++i] ?? '');
     else throw rustNextRefusal(`gbrain serve ${flag}`);
   }
+  if ((values.get('--bind') ?? '127.0.0.1') !== '127.0.0.1') throw rustNextRefusal('gbrain serve --bind with another address than 127.0.0.1');
   const member = parseStdioMemberFlag(args);
   armsOf(config);
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
-  const release = await hold(rustNextConfig(config));
+  const engine = rustNextConfig(config);
+  const release = await hold(engine);
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');

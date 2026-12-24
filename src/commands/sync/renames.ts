@@ -168,7 +168,7 @@ export async function runRenamesPhase(
     const fromSlugByPath = new Map<string, string>();
     if (opts.sourceId) {
       const sid = opts.sourceId;
-      const fromPaths = renamesToDo.map(r => r.from);
+      const fromPaths = renamesToDo.map(r => r.from).filter(from => !outsideSource(from));
       for (let i = 0; i < fromPaths.length; i += DELETE_BATCH_SIZE) {
         if (opts.signal?.aborted) {
           progress.finish();
@@ -203,6 +203,9 @@ export async function runRenamesPhase(
   return undefined;
 }
 
+/** #12406: a from-path outside the source's folder (preflight.ts spells it `../…`) names no page of the source. */
+const outsideSource = (from: string): boolean => from.startsWith('../');
+
 /** One rename: cheap updateSlug, destination re-import, reconcile, sentinel and checkpoint bookkeeping. */
 async function applyRename(
   run: SyncRun,
@@ -235,7 +238,7 @@ async function applyRename(
   // could otherwise return a DIFFERENT source's row sharing this
   // source_path, licensing the wrong (or a foreign) slug for a
   // default-scoped rename.
-  const oldSlug = opts.sourceId
+  const oldSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
     : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr);
   // The new path doesn't yet have a row, so resolve from path only.
@@ -371,8 +374,7 @@ async function applyRename(
  * #5431: the stale old row's identity follows the page to the row now live at
  * `newSlug`, in one transaction: `old -> new` is recorded as a slug alias so
  * `[[old]]` keeps resolving, slug-keyed rows (facts, withdrawals, declared
- * aliases) move, and page-id-keyed rows (edges, timeline, versions) move with
- * duplicates on their unique keys dropped from the stale side.
+ * aliases) move, and every other record of the page moves (engine-sql/page-move.ts).
  */
 export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<void> {
   const rows = await engine.executeRaw<{ slug: string; id: number | string }>(

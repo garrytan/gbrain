@@ -13,9 +13,9 @@
 //! those in full. Each step weighs a vector by the query and that vector alone, so the pages a caller may not read can't change what it
 //! finds. An index that learns where vectors lie, by grouping or linking them, can't promise that.
 
-use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unseal};
+use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unreadable, unseal};
 use crate::quantize::{Code, Piece, Probe, Rotation, dot, from_f16_bytes, pieces, to_f16};
-use crate::{Hit, Pages, best_first};
+use crate::{Hit, Pages, best_first, check_put};
 use gbrain_contract::crc32c;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind};
@@ -24,12 +24,15 @@ use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: &[u8; 8] = b"GBVEC002";
 const HEAD: &str = "head";
+/// What `slots` holds before the first entry. It's on disk before any vector is, so `vectors` beside an empty `slots` is always a loss, never a
+/// first put that didn't finish.
+const STARTED: &[u8] = &[0];
 const SECTOR: usize = 512;
 /// How many vectors go on from the first step to the second, and from the second to the third. More of either finds more of the true nearest
 /// vectors and takes longer.
 const KEEP: usize = 20_000;
 const COMPARE: usize = 300;
-/// A search looks again at pages put while it ran, up to this many.
+/// A search looks again at pages put while it ran. It finds this many without going through every page.
 const RECENT: usize = 4096;
 /// Slots in a block. A search holds up the puts to one block at a time.
 const SLOTS: usize = 1024;
@@ -43,6 +46,8 @@ struct Item {
 
 struct Held {
     text_lsn: u64,
+    /// Which put since `open` it came from.
+    put: u64,
     items: Vec<Item>,
 }
 
@@ -143,35 +148,55 @@ impl Entry {
 }
 
 impl Vectors {
-    /// Opens the index, or starts an empty one if the files are missing, unreadable, or belong to another brain or embedding size.
+    /// Opens the index, or starts an empty one. These can be the only copies, so if there are vectors for another brain or embedding size, or
+    /// a damaged `head` leaves that open, or `slots` no longer says whose they are, it refuses and changes nothing.
     pub fn open(dir: &Dir, brain: u128, dims: usize) -> io::Result<Self> {
         let rotation = Rotation::new(dims);
         let mut head = MAGIC.to_vec();
         head.extend_from_slice(&brain.to_le_bytes());
         head.extend_from_slice(&(dims as u32).to_le_bytes());
         let head = seal(head);
-        let mut found = vec![0; head.len()];
-        let known = dir.file(HEAD)?.read_at(&mut found, 0).is_ok() && found == head;
-        let used = dir.file(HEAD)?.size()? > 0 || dir.names()?.iter().any(|n| n == "slots" || n == "vectors");
-        if !known {
-            for name in ["slots", "vectors"] {
-                dir.remove(name)?;
+        let mut found = vec![0; dir.size(HEAD)?.min(64) as usize];
+        if !found.is_empty() && let Err(e) = dir.file(HEAD)?.read_at(&mut found, 0) {
+            if !unreadable(&e) {
+                return Err(e);
             }
-            dir.sync()?;
+            found.clear();
+        }
+        let (vectors, slots) = (dir.size("vectors")?, dir.size("slots")?);
+        if vectors > 0 && slots == 0 || found != head && vectors.max(slots) > STARTED.len() as u64 {
+            let why = match unseal(&found).filter(|b| b.len() == 28) {
+                None => "damaged: its file `head` can't be read".to_owned(),
+                Some(b) if b[..8] != MAGIC[..] => "made by another version".to_owned(),
+                Some(b) if b[8..24] != brain.to_le_bytes() => "made for another brain".to_owned(),
+                Some(_) if found == head => "damaged: its file `slots` is missing or empty".to_owned(),
+                Some(b) => format!("made with {} dimensions, not {dims}", u32_at(b, 24)),
+            };
+            let what = format!("{} holds embeddings and is {why}. None were changed. To start without them, move it elsewhere", dir.path().display());
+            return Err(io::Error::new(ErrorKind::InvalidInput, what));
+        }
+        if found != head {
             dir.replace(HEAD, &head)?;
+        }
+        let file = dir.file("slots")?;
+        if slots == 0 {
+            file.write_at(STARTED, 0)?;
         }
         let index = Self {
             vectors: dir.file("vectors")?,
-            slots: dir.file("slots")?,
+            slots: file,
             known: RwLock::default(),
             blocks: RwLock::default(),
             writer: Mutex::default(),
             upkeep: Mutex::default(),
             unsure: AtomicBool::new(false),
-            damage: AtomicBool::new(used && !known),
+            damage: AtomicBool::new(false),
             rotation,
         };
         dir.sync()?;
+        // A process that died can have left writes that only the system's memory has. What `load` reads has to be what the disk holds.
+        index.vectors.sync()?;
+        index.slots.sync()?;
         index.load()?;
         Ok(index)
     }
@@ -210,7 +235,7 @@ impl Vectors {
 
     fn load(&self) -> io::Result<()> {
         let mut w = self.writer.lock().unwrap();
-        let slots_len = self.slots.size()?;
+        let slots_len = Some(self.slots.size()?).filter(|n| *n != STARTED.len() as u64).unwrap_or(0);
         let mut pages: HashMap<u32, Held> = HashMap::new();
         let mut unused = Vec::new();
         let mut buf = Vec::new();
@@ -226,7 +251,7 @@ impl Vectors {
                 if bytes.iter().all(|b| *b == 0) {
                     unused.push(slot);
                 } else if let Some(e) = Entry::read(bytes) {
-                    let held = pages.entry(e.page).or_insert(Held { text_lsn: e.text_lsn, items: Vec::with_capacity(2) });
+                    let held = pages.entry(e.page).or_insert(Held { text_lsn: e.text_lsn, put: 0, items: Vec::with_capacity(2) });
                     if held.text_lsn < e.text_lsn {
                         w.given_up.extend(held.items.drain(..).map(|i| (i.slot, Some(e.page))));
                         held.text_lsn = e.text_lsn;
@@ -246,16 +271,9 @@ impl Vectors {
         }
         w.end = slot.max(self.vectors.size()?.div_ceil(self.vector_bytes() as u64) as u32);
         unused.extend(slot..w.end);
-
-        // A put that never got its entry can have left its vector behind.
-        let mut buf = vec![0; self.vector_bytes()];
-        for slot in unused {
-            buf.fill(0);
-            let left = self.vectors.size()?.saturating_sub(self.vector_at(slot)).min(buf.len() as u64) as usize;
-            self.vectors.read_at(&mut buf[..left], self.vector_at(slot))?;
-            if buf.iter().all(|b| *b == 0) { w.free.push(slot) } else { w.given_up.push((slot, None)) }
-        }
-        w.free.reverse();
+        // A put that never got its entry can have left its vector behind. And where a sync failed, zeros can be all that the system shows of a
+        // slot that still has its old content on the disk. So the next flush or purge fills each of them again.
+        w.given_up.extend(unused.into_iter().map(|slot| (slot, None)));
         w.given_up.iter().for_each(|(slot, _)| self.block(*slot).write().unwrap().clear(*slot as usize % SLOTS));
         pages.shrink_to_fit();
         let highest = pages.keys().max().copied().unwrap_or(0);
@@ -293,6 +311,7 @@ impl Vectors {
 
     /// Adds a page's vectors. A newer `text_lsn` replaces what the page had, an older one changes nothing, and the same one adds to it.
     pub fn put(&self, page: u32, text_lsn: u64, items: &[(u32, &[f32])]) -> io::Result<()> {
+        check_put(page, text_lsn, items.iter().map(|i| i.0))?;
         let mut ready = Vec::with_capacity(items.len());
         for (number, vector) in items {
             let v = self.rotation.unit(vector).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, format!("page {page}, item {number}: not a vector of this column")))?;
@@ -330,9 +349,10 @@ impl Vectors {
         let gone: Vec<Item> = old.into_iter().filter(|o| kept.iter().all(|k| k.slot != o.slot)).collect();
         {
             let mut known = self.known.write().unwrap();
-            known.pages.insert(page, Held { text_lsn, items: kept });
-            known.highest = known.highest.max(page);
             known.puts += 1;
+            let put = known.puts;
+            known.pages.insert(page, Held { text_lsn, put, items: kept });
+            known.highest = known.highest.max(page);
             known.recent.push_back(page);
             if known.recent.len() > RECENT {
                 known.recent.pop_front();
@@ -356,7 +376,7 @@ impl Vectors {
 
     fn sure(&self) -> io::Result<()> {
         if self.unsure.load(SeqCst) {
-            return Err(io::Error::other("a disk sync failed earlier; open the index again"));
+            return Err(io::Error::other("a disk sync failed earlier; close the index, then open it again"));
         }
         Ok(())
     }
@@ -442,89 +462,58 @@ impl Vectors {
         Ok(())
     }
 
-    /// The vectors with the highest cosine to `query`, best first, among the pages in `within`.
+    /// The vectors with the highest cosine to `query`, best first, among the pages in `within`, or among every page with `None`.
     pub fn search(&self, query: &[f32], within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
         let query = self.rotation.unit(query).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "not a query for this column"))?;
-        self.nearest_to(&query, within, count)
-    }
-
-    /// The vectors nearest to any of a page's own, best first. Empty if the page has none.
-    pub fn like(&self, page: u32, within: &Pages, count: usize) -> io::Result<Vec<Hit>> {
-        let mut own = Vec::new();
-        {
-            // Nothing can take the slots while `known` is held.
-            let known = self.known.read().unwrap();
-            let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
-            for item in known.pages.get(&page).map_or(&[][..], |h| &h.items) {
-                self.read_vector(item.slot, &mut bytes, &mut v)?;
-                if crc32c(&bytes) == item.sum {
-                    own.push(v.clone());
-                } else {
-                    self.damage.store(true, SeqCst);
-                }
-            }
-        }
-        let mut hits = Vec::new();
-        for v in &own {
-            hits.extend(self.nearest_to(v, Some(within), count)?);
-        }
-        hits.sort_unstable_by(best_first);
-        let mut seen = HashSet::new();
-        hits.retain(|h| seen.insert((h.page, h.number)));
-        hits.truncate(count);
-        Ok(hits)
-    }
-
-    /// `query` is a unit vector in the index's own rotation.
-    fn nearest_to(&self, query: &[f32], within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
+        let before = self.known.read().unwrap().puts;
+        // No step needs room for more than every slot.
+        let slots = self.blocks.read().unwrap().len() * SLOTS;
+        let count = count.min(slots);
         if count == 0 {
             return Ok(Vec::new());
         }
-        let before = self.known.read().unwrap().puts;
-        let mut look = self.promising(query, within, KEEP.max(count * 64), COMPARE.max(count * 10));
-        {
-            let known = self.known.read().unwrap();
-            let since = known.recent.iter().rev().take((known.puts - before) as usize);
-            look.extend(since.filter(|p| within.is_none_or(|w| w.contains(**p))).filter_map(|p| Some((p, known.pages.get(p)?))).flat_map(|(p, h)| h.items.iter().map(|i| (i.slot, *p))));
-        }
+        let mut look = self.promising(&query, within, KEEP.max(count * 64).min(slots), COMPARE.max(count * 10).min(slots));
+        look.sort_unstable();
 
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
-        let mut hits: Vec<Hit> = Vec::new();
-        while !look.is_empty() {
-            look.sort_unstable();
-            look.dedup();
-            let mut scored = Vec::with_capacity(look.len());
-            for (slot, page) in look.drain(..) {
-                self.read_vector(slot, &mut bytes, &mut v)?;
-                scored.push((f64::from(dot(query, &v)), page, slot));
+        let mut compare = |page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, &mut bytes, &mut v) {
+            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)), share: 1.0 })),
+            Err(e) if !unreadable(&e) => Err(e),
+            _ => {
+                self.damage.store(true, SeqCst);
+                Ok(None)
             }
-            scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-
-            let mut good: Vec<Hit> = Vec::with_capacity(count + 1);
-            for (score, page, slot) in scored {
-                // Past the last place, only equal scores can still matter.
-                if good.len() >= count && good[count - 1].score > score {
-                    break;
-                }
-                let known = self.known.read().unwrap();
-                let Some(held) = known.pages.get(&page) else { continue };
-                let Some(item) = held.items.iter().find(|i| i.slot == slot) else {
-                    // The page was put again while this search ran. Look at what it has now.
-                    look.extend(held.items.iter().map(|i| (i.slot, page)));
-                    continue;
-                };
-                // Read again: nothing can take the slot while `known` is held.
-                self.read_vector(slot, &mut bytes, &mut v)?;
-                if crc32c(&bytes) == item.sum {
-                    good.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(query, &v)) });
-                } else {
-                    self.damage.store(true, SeqCst);
-                }
+        };
+        let mut hits: Vec<Hit> = Vec::with_capacity(look.len());
+        for (slot, page) in look {
+            // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
+            let known = self.known.read().unwrap();
+            let held = known.pages.get(&page).filter(|h| h.put <= before);
+            if let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == slot)?))) {
+                hits.extend(compare(page, held, item)?);
             }
-            hits.append(&mut good);
         }
+
+        // Pages purged or put again since the search began count as they are now. `known` stays held, so every hit is from what its page has at
+        // this one moment.
+        let known = self.known.read().unwrap();
+        hits.retain(|h| known.pages.get(&h.page).is_some_and(|held| held.put <= before));
+        let since = (known.puts - before) as usize;
+        let mut again: Vec<u32> = if since <= known.recent.len() {
+            known.recent.iter().rev().take(since).copied().collect()
+        } else {
+            known.pages.iter().filter(|(_, held)| held.put > before).map(|(page, _)| *page).collect()
+        };
+        again.sort_unstable();
+        again.dedup();
+        for page in again.into_iter().filter(|p| within.is_none_or(|w| w.contains(*p))) {
+            let Some(held) = known.pages.get(&page) else { continue };
+            for item in &held.items {
+                hits.extend(compare(page, held, item)?);
+            }
+        }
+        drop(known);
         hits.sort_unstable_by(best_first);
-        hits.dedup_by_key(|h| (h.page, h.number));
         hits.truncate(count);
         Ok(hits)
     }

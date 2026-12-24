@@ -1,8 +1,8 @@
-//! Optional: a model on this machine puts the first results in a better order. Any trouble with it leaves the order as it was.
+//! Optional: a model that the owner names puts the first results in a better order. Any trouble with it leaves the order as it was.
 
 use crate::fuse::{Entry, never_rising};
 use crate::gate::Gate;
-use crate::{Answer, shown_text};
+use crate::Answer;
 use gbrain_records::store::{Error, Result};
 use gbrain_steps::rerank::{Reranked, Reranker, order};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ const REPLY_MOST: u64 = 1 << 20;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
-    /// `http://` on this machine. Notes don't leave it.
+    /// `http://`: this program has no TLS yet.
     pub url: String,
     pub name: String,
     pub wait_ms: u64,
@@ -49,12 +49,9 @@ struct Endpoint {
 impl Model {
     fn endpoint(&self) -> Result<Endpoint> {
         let no = |why: &str| Error::Refused(format!("rerank_url: {why}"));
-        let rest = self.url.strip_prefix("http://").ok_or_else(|| no("it must start with http://"))?;
+        let rest = self.url.strip_prefix("http://").ok_or_else(|| no("it must start with http://, because this engine has no TLS yet"))?;
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         let at: Vec<SocketAddr> = host.to_socket_addrs().map_err(|_| no("it must name a host and a port"))?.collect();
-        if at.is_empty() || at.iter().any(|a| !a.ip().is_loopback()) {
-            return Err(no("the reranker must run on this machine"));
-        }
         if self.url.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(no("it has a space in it"));
         }
@@ -106,8 +103,7 @@ pub fn rerank(gate: &Gate, question: &str, model: Option<&Model>, ranked: &mut [
         if places.len() == DEPTH {
             break;
         }
-        let chunks = gate.chunks(e.page)?;
-        if let Some(text) = chunks.get(e.chunk as usize).and_then(|c| shown_text(c, gate.local())) {
+        if let Some(text) = gate.passages(e.page)?.get(e.chunk as usize) {
             places.push(place);
             texts.push(text[..text.floor_char_boundary(TEXT_MOST)].to_owned());
         }

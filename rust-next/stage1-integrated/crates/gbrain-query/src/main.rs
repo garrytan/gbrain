@@ -7,6 +7,7 @@
 
 use gbrain_query::Ask;
 use gbrain_query::brain::{Brain, Embeddings};
+use gbrain_query::gate;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::Change;
 use gbrain_records::store::{Error, Result};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "gbrain-engine create <dir> --columns <json>       a new brain; {\"name\": dimensions} of its embeddings
 gbrain-engine serve <dir> [--idle-seconds <n>]
 gbrain-engine load <dir> --changes <file> --vectors <file>       also while the brain is served
+gbrain-engine waiting <dir>       how many pages and vectors are saved, indexed and still waiting
+gbrain-engine finish <dir>       returns once all of them are indexed, and fails with their names if any can't be
 gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
@@ -31,8 +34,11 @@ const SOCKET: &str = "engine.sock";
 /// The exit code when another engine has the brain: worth another try.
 const BRAIN_IN_USE: i32 = 75;
 const PROTOCOL: u32 = 1;
+const TICK: Duration = Duration::from_millis(500);
+const FLUSH_SAVES: u64 = 1000;
+const FLUSH_AFTER: Duration = Duration::from_secs(10);
 
-/// Who asks. Without one, or with an empty one, it is nobody.
+/// Who asks. Without one, or with an empty one, it is nobody in particular.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Who {
@@ -40,12 +46,12 @@ struct Who {
     member: Option<String>,
 }
 
-impl From<Who> for Caller {
-    fn from(w: Who) -> Self {
-        Self {
-            local: w.local && w.member.is_none(),
-            member: w.member,
-            ..Self::default()
+impl Who {
+    fn caller(&self, brain: &Brain) -> Caller {
+        match self {
+            Self { member: Some(member), .. } => Caller::member(member),
+            Self { local: true, .. } => Caller::local(),
+            _ => brain.unnamed(),
         }
     }
 }
@@ -68,11 +74,19 @@ enum Request {
         source: String,
         slug: String,
     },
+    FinishPurges,
     Status,
+    /// Whether a member is in the brain, before anything is done for him.
+    Knows {
+        caller: Who,
+    },
+    Waiting,
+    Finish,
     Stop,
 }
 
 /// One line of a file to load: a change, and for a page the SHA-256 of what was embedded for each of its chunks. Or a page to purge.
+/// A file can't know the numbers that facts will get, so a fact may have a `label`, and a later one `replaces` those of the labels it names.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 enum Line {
@@ -80,6 +94,9 @@ enum Line {
         change: Box<Change>,
         #[serde(default)]
         embedded: Vec<Option<String>>,
+        label: Option<String>,
+        #[serde(default)]
+        replaces: Vec<String>,
     },
     Purge {
         purge: Name,
@@ -150,17 +167,21 @@ fn run(args: &[String]) -> Result<()> {
         (Some("load"), Some(dir)) => {
             let dir = Path::new(dir);
             let (changes, vectors) = (need("--changes")?, need("--vectors")?);
-            let done = if let Ok(running) = UnixStream::connect(dir.join(SOCKET)) {
-                load(changes, vectors, |request| send(&running, request))?
-            } else {
-                let brain = Brain::open(dir)?;
-                let done = load(changes, vectors, |request| {
-                    act(&brain, serde_json::from_value(request.clone())?)
-                })?;
-                brain.flush()?;
-                done
-            };
+            let done = with(dir, |ask| {
+                let mut purged = false;
+                let done = load(changes, vectors, ask, &mut purged);
+                // What was purged before a line that failed is purged.
+                let purges = purged.then(|| ask(&json!({ "op": "finish_purges" }))).transpose()?;
+                let mut done = done?;
+                if let Some(purges) = purges {
+                    done["purges"] = purges["purges"].clone();
+                }
+                Ok(done)
+            })?;
             println!("{done}");
+        }
+        (Some(op @ ("waiting" | "finish")), Some(dir)) => {
+            println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": op })))?);
         }
         _ => return Err(Error::Refused(format!("usage:\n{USAGE}"))),
     }
@@ -183,6 +204,17 @@ fn failure(e: &Error) -> Value {
     }
 }
 
+/// Works through the engine that has the brain open, or opens it for as long as the work takes.
+fn with(dir: &Path, work: impl FnOnce(&dyn Fn(&Value) -> Result<Value>) -> Result<Value>) -> Result<Value> {
+    if let Ok(running) = UnixStream::connect(dir.join(SOCKET)) {
+        return work(&|request| send(&running, request));
+    }
+    let brain = Brain::open(dir)?;
+    let done = work(&|request| act(&brain, serde_json::from_value(request.clone())?))?;
+    brain.flush()?;
+    Ok(done)
+}
+
 /// Asks the engine that has the brain open.
 fn send(mut running: &UnixStream, request: &Value) -> Result<Value> {
     running.write_all(format!("{request}\n").as_bytes())?;
@@ -191,15 +223,17 @@ fn send(mut running: &UnixStream, request: &Value) -> Result<Value> {
     let reply: Value = serde_json::from_str(&reply)?;
     match &reply["error"] {
         Value::Null => Ok(reply),
-        e => Err(Error::Refused(
-            e["message"].as_str().unwrap_or_default().into(),
-        )),
+        e => Err(Error::Refused(format!(
+            "{}: {}",
+            e["code"].as_str().unwrap_or_default(),
+            e["message"].as_str().unwrap_or_default()
+        ))),
     }
 }
 
 /// Loads the lines as they are: the same chunks, the same embeddings. A line that can't be saved, or whose embedding isn't in the file, stops
-/// the load, and what was saved before it stays.
-fn load(changes: &str, vectors: &str, ask: impl Fn(&Value) -> Result<Value>) -> Result<Value> {
+/// the load, and what was saved before it stays. Says of each purge what went with it.
+fn load(changes: &str, vectors: &str, ask: &dyn Fn(&Value) -> Result<Value>, purged: &mut bool) -> Result<Value> {
     let status = ask(&json!({ "op": "status" }))?;
     let columns = status["status"]["columns"].as_object();
     let mut columns = columns.into_iter().flat_map(|c| c.keys());
@@ -214,17 +248,38 @@ fn load(changes: &str, vectors: &str, ask: impl Fn(&Value) -> Result<Value>) -> 
         known.insert(v.sha256, v.vector);
     }
     let (mut done, mut embedded, mut without) = (0u64, 0u64, 0u64);
+    let mut facts: HashMap<String, u64> = HashMap::new();
     for (at, line) in BufReader::new(File::open(changes)?).lines().enumerate() {
         let bad = |why: String| Error::Refused(format!("bad_line: line {}: {why}", at + 1));
+        let mut labelled = None;
         let request = match serde_json::from_str(&line?).map_err(|e| bad(e.to_string()))? {
             Line::Purge { purge } => {
                 json!({ "op": "purge", "source": purge.source, "slug": purge.slug })
             }
             Line::Change {
-                change,
+                mut change,
                 embedded: hashes,
+                label,
+                replaces,
             } => {
-                let chunks = if let Change::PutPage { chunks, .. } = &*change {
+                labelled = label;
+                *purged |= change.is_purge();
+                if !replaces.is_empty() {
+                    let old = replaces
+                        .iter()
+                        .map(|l| {
+                            facts
+                                .get(l)
+                                .copied()
+                                .ok_or_else(|| bad(format!("no fact labelled {l}")))
+                        })
+                        .collect::<Result<_>>()?;
+                    let Change::ReplaceFact { replaces, .. } = &mut *change else {
+                        return Err(bad("only ReplaceFact can replace facts".into()));
+                    };
+                    *replaces = old;
+                }
+                let chunks = if let Change::PutPage { chunks, .. } = change.plain() {
                     chunks.len()
                 } else {
                     0
@@ -256,7 +311,15 @@ fn load(changes: &str, vectors: &str, ask: impl Fn(&Value) -> Result<Value>) -> 
                 json!({ "op": "save", "change": change, "embeddings": embeddings })
             }
         };
-        ask(&request).map_err(|e| bad(failure(&e)["error"]["message"].to_string()))?;
+        let saved = ask(&request).map_err(|e| bad(failure(&e)["error"]["message"].to_string()))?;
+        if request["op"] == "purge" {
+            *purged = true;
+            println!("{saved}");
+        }
+        if let Some(label) = labelled {
+            let fact = saved["saved"]["fact"].as_u64();
+            facts.insert(label, fact.ok_or_else(|| bad("only a fact has a label".into()))?);
+        }
         done += 1;
     }
     Ok(json!({ "changes": done, "chunks_embedded": embedded, "chunks_without_embedding": without }))
@@ -269,17 +332,26 @@ struct Activity {
     open: AtomicUsize,
 }
 
+/// The socket, which nobody but the owner of the folder can open.
+fn listen(dir: &Path) -> Result<(UnixListener, PathBuf)> {
+    let socket = dir.join(SOCKET);
+    let _ = std::fs::remove_file(&socket);
+    // Made in a folder that nobody else can enter, and moved here once only its owner can open it: a connection made before that would stay.
+    let making = dir.join(".engine");
+    let _ = std::fs::remove_dir_all(&making);
+    std::fs::DirBuilder::new().mode(0o700).create(&making)?;
+    let made = making.join("s");
+    let listener = UnixListener::bind(&made)?;
+    std::fs::set_permissions(&made, Permissions::from_mode(0o600))?;
+    std::fs::rename(&made, &socket)?;
+    std::fs::remove_dir(&making)?;
+    Ok((listener, socket))
+}
+
 fn serve(dir: &Path, idle: u64) -> Result<()> {
     // The store locks its file, so past this line no other engine has this brain, and a socket still there is a dead one's.
     let brain = Brain::open(dir)?;
-    let socket = dir.join(SOCKET);
-    let _ = std::fs::remove_file(&socket);
-    // Nobody can connect between the two steps: a socket under another name is moved here once only its owner can open it.
-    let private = dir.join("engine.new");
-    let _ = std::fs::remove_file(&private);
-    let listener = UnixListener::bind(&private)?;
-    std::fs::set_permissions(&private, Permissions::from_mode(0o600))?;
-    std::fs::rename(&private, &socket)?;
+    let (listener, socket) = listen(dir)?;
     let socket = Socket {
         file: std::fs::symlink_metadata(&socket)?.ino(),
         path: socket,
@@ -295,9 +367,23 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
         let (brain, activity, socket) = (&brain, &activity, &socket);
         // A file that can't be read shows in the answers of the searches that need it.
         threads.spawn(|| drop(brain.indexes.read_ahead()));
+        // Until a flush the log and the memory grow with every save, and the next start has more to do.
+        threads.spawn(move || {
+            let mut flushed = Instant::now();
+            loop {
+                std::thread::sleep(TICK);
+                let waiting = brain.unflushed.load(SeqCst);
+                if waiting >= FLUSH_SAVES || waiting > 0 && flushed.elapsed() >= FLUSH_AFTER {
+                    if let Err(e) = brain.flush() {
+                        eprintln!("{}", failure(&e));
+                    }
+                    flushed = Instant::now();
+                }
+            }
+        });
         threads.spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(TICK);
                 let since = activity
                     .started
                     .elapsed()
@@ -369,26 +455,62 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &Socket) -> std::io::Re
 
 fn act(brain: &Brain, request: Request) -> Result<Value> {
     Ok(match request {
-        Request::Query { caller, ask } => {
-            let caller = caller.into();
-            let answer = brain.search().query(&caller, &ask)?;
-            let known = brain.engine.store.newest().access.rights(&caller).is_some();
+        Request::Query {
+            caller,
+            ask,
+        } => {
+            let (caller, answer) = brain.search().query_as(|| caller.caller(brain), &ask)?;
+            let known = gate::knows(brain.records.store(), &caller);
             json!({ "engine": engine(), "caller_known": known, "took_us": answer.took, "answer": answer })
+        }
+        Request::Knows { caller } => {
+            json!({ "caller_known": gate::knows(brain.records.store(), &caller.caller(brain)) })
         }
         Request::Save { change, embeddings } => {
             json!({ "saved": brain.save(&change, &embeddings)? })
         }
         Request::Purge { source, slug } => {
-            let page = brain
-                .engine
-                .store
-                .snapshot()?
-                .unchecked()
-                .page_at(&source, &slug)?;
-            let page = page.ok_or_else(|| Error::Refused(format!("no_page: {source}/{slug}")))?;
-            json!({ "purged": brain.save(&Change::PurgePage { page }, &Embeddings::new())? })
+            serde_json::to_value(brain.purge(&source, &slug)?)?
         }
+        Request::FinishPurges => json!({ "purges": { "finished": brain.finish_purges()? } }),
+        Request::Waiting => json!({ "waiting": brain.waiting()? }),
+        Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
         Request::Stop => json!({ "stopping": true }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn the_socket_is_at_no_moment_open_to_others() {
+        let dir = std::env::temp_dir().join(format!("gbrain-socket-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (done, seen) = (AtomicBool::new(false), AtomicUsize::new(0));
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !done.load(SeqCst) {
+                    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                        let Ok(found) = std::fs::symlink_metadata(entry.path()) else { continue };
+                        seen.fetch_add(1, SeqCst);
+                        if found.permissions().mode() & 0o077 != 0 {
+                            done.store(true, SeqCst);
+                            panic!("{:?} has mode {:o}", entry.file_name(), found.permissions().mode());
+                        }
+                    }
+                }
+            });
+            for _ in 0..3000 {
+                if !done.load(SeqCst) {
+                    drop(listen(&dir).unwrap());
+                }
+            }
+            done.store(true, SeqCst);
+        });
+        assert!(seen.load(SeqCst) > 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

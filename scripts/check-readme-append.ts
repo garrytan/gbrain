@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveMergeBase } from './lib/git-merge-base.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export const README_FILE = 'README.md';
 export const CHANGELOG_FRAGMENT_DIR = 'changelog.d';
@@ -152,6 +153,7 @@ export function main(
   log('Why:  feature PRs must not append lines to README.md; keep feature documentation in docs/ and release notes in changelog.d/.');
   log(`Fix:  remove the added lines from ${README_FILE} (or trim existing lines so net line growth is <= 0). For an intentional README edit, add \`<!-- readme-edit: <reason> -->\` to your ${CHANGELOG_FRAGMENT_DIR}/<slug>.md fragment, then rerun bun run check:readme-append.`);
   log(`See:  ${CHANGELOG_FRAGMENT_DIR}/README.md`);
+  log(shownLine('move the added README.md lines to docs/, then bun run check:readme-append'));
   return 1;
 }
 

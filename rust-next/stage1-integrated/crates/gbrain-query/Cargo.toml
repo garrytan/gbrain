@@ -19,3 +19,6 @@ gbrain-steps = { workspace = true }
 roaring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+redb = { workspace = true }

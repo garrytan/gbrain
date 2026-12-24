@@ -1,4 +1,4 @@
-//! Calendar days, and the spans of days a question can mean. Nothing here reads a clock.
+//! Calendar days, and spans of days. Nothing here reads a clock.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -47,11 +47,6 @@ impl Day {
     pub fn plus(self, days: i32) -> Self {
         Self(self.0 + days)
     }
-
-    /// 0 for Monday to 6 for Sunday.
-    pub fn weekday(self) -> i32 {
-        (self.0 + 3).rem_euclid(7)
-    }
 }
 
 impl fmt::Display for Day {
@@ -74,7 +69,7 @@ impl From<Day> for String {
     }
 }
 
-pub fn month_length(year: i32, month: u32) -> u32 {
+fn month_length(year: i32, month: u32) -> u32 {
     match month {
         2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
         2 => 28,
@@ -95,21 +90,9 @@ impl Span {
         Self { from: Some(from), to: Some(to) }
     }
 
-    pub fn year(year: i32) -> Option<Self> {
-        Some(Self::of(Day::new(year, 1, 1)?, Day::new(year, 12, 31)?))
-    }
-
-    pub fn month(year: i32, month: u32) -> Option<Self> {
-        Some(Self::of(Day::new(year, month, 1)?, Day::new(year, month, month_length(year, month))?))
-    }
-
     /// Every day of `other` is in this span.
     pub fn holds(&self, other: &Self) -> bool {
         self.from.is_none_or(|a| other.from.is_some_and(|b| a <= b)) && self.to.is_none_or(|a| other.to.is_some_and(|b| b <= a))
-    }
-
-    pub fn touches(&self, other: &Self) -> bool {
-        self.from.is_none_or(|a| other.to.is_none_or(|b| a <= b)) && other.from.is_none_or(|a| self.to.is_none_or(|b| a <= b))
     }
 }
 
@@ -175,7 +158,6 @@ mod tests {
             }
         }
         assert_eq!(Day::new(1970, 1, 1), Some(Day(0)));
-        assert_eq!(Day::new(2026, 12, 22).unwrap().weekday(), 1);
         assert_eq!(Day::new(2025, 2, 29), None);
     }
 

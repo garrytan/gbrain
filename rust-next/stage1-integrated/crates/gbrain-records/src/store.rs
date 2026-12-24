@@ -1,40 +1,60 @@
-//! The record store: one redb table of encrypted rows, one of lookups (numbers and keyed hashes only), one of counters.
+//! The record store: one redb file with a row for each record, keyed lookups that hold numbers and hashes, and what a start needs of each page.
 
-use crate::access::{self, Access, Called, Caller, Labels, Moved, Name, Newest, Pages, Rights};
-use crate::backup::{Copies, set_aside};
-use crate::disk::{Backend, Io, open_private};
-use crate::keys::{Header, Key, KeyFile, LOG, STORE, Slot, brain_of, part};
-use crate::rows::*;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use redb::{
-    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, Table, TableDefinition,
+use crate::access::{Access, Caller, Rights};
+use crate::disk::{Backend, Io, Shared, open_private};
+use crate::log;
+use crate::rows::{
+    Body, Change, Chunk, Link, Loading, Member, Page, Row, Settings, Source, TimelineEntry,
 };
+use crate::saved::{self, Saved, State};
+use redb::{
+    Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable, Table,
+    TableDefinition, TableHandle, WriteTransaction,
+};
+use roaring::RoaringBitmap;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs::{File, TryLockError};
 use std::io;
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::time::{Duration, Instant};
 
 pub(crate) const ROWS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
 pub(crate) const LOOKUP: TableDefinition<&[u8], u64> = TableDefinition::new("lookup");
+/// `Saved` for each page, by its number.
+pub(crate) const ACCESS: TableDefinition<u64, &[u8]> = TableDefinition::new("access");
 pub(crate) const COUNTERS: TableDefinition<&str, u64> = TableDefinition::new("counters");
+pub(crate) const IDENTITY: TableDefinition<&str, &[u8]> = TableDefinition::new("identity");
+/// What was purged, in its order, and when.
+pub(crate) const PURGES: TableDefinition<u64, (&str, u64)> = TableDefinition::new("purges");
+/// Followed by a number.
+const FILLER: &str = "filler";
 
-pub(crate) const SLUG: u8 = 1;
+/// A name and what has it: a value of `Called`.
+pub(crate) const NAME: u8 = 1;
 pub(crate) const LINK_IN: u8 = 2;
 pub(crate) const FACT_OF_PAGE: u8 = 3;
 pub(crate) const FACT_TEXT: u8 = 4;
-const WITHDRAWN: u8 = 5;
-const PURGED: u8 = 6;
+pub(crate) const WITHDRAWN: u8 = 5;
+/// A purged text, for an import.
+pub(crate) const PURGED: u8 = 6;
 const REQUEST: u8 = 7;
-const ERASE: u8 = 8;
-/// A name a page had or was given, for what was made from it. A deleted page keeps its last one here.
-pub(crate) const OTHER_NAME: u8 = 9;
-/// A name and a page made from whatever has it, and a synthesized page and its inputs.
-pub(crate) const TAKEN: u8 = 10;
-pub(crate) const INPUT: u8 = 11;
+/// A page, and a row the brain made from its words.
+pub(crate) const MADE_FROM: u8 = 8;
+/// A name no page had yet, and the same.
+pub(crate) const MADE_FROM_NAME: u8 = 9;
+/// A name no page had yet, and a fact written on it.
+pub(crate) const FACT_ON_NAME: u8 = 10;
+/// The same, for a fact about it.
+pub(crate) const FACT_ABOUT_NAME: u8 = 11;
+
+/// The store itself, as the owner of rows. Pages and facts are numbered from 1.
+pub(crate) const STORE: u64 = 0;
+const FORMAT: u64 = 7;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -43,48 +63,99 @@ pub enum Error {
     Storage(String),
     Refused(String),
 }
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => e.fmt(f),
+            Self::Storage(why) | Self::Refused(why) => why.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {}
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
     }
 }
-impl From<serde_json::Error> for Error {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Storage(e.to_string())
-    }
+macro_rules! storage {
+    ($($t:ty),*) => {$( impl From<$t> for Error { fn from(e: $t) -> Self { Self::Storage(e.to_string()) } } )*};
 }
-macro_rules! storage { ($($t:ty),*) => {$( impl From<$t> for Error { fn from(e: $t) -> Self { Self::Storage(e.to_string()) } } )*}; }
 storage!(
+    serde_json::Error,
     redb::StorageError,
     redb::TableError,
     redb::TransactionError,
     redb::CommitError,
     redb::DatabaseError,
-    redb::SetDurabilityError,
-    redb::CompactionError,
-    gbrain_wal::WalError
+    redb::SetDurabilityError
 );
 pub(crate) fn refuse<T>(why: impl Into<String>) -> Result<T> {
     Err(Error::Refused(why.into()))
 }
 
-/// Page rows stand alone so a start reads only them. Everything else a page owns lies together, so one save changes few disk pages
-/// and one purge removes one range.
-const PAGES: u8 = 1;
-const CONTENT: u8 = 2;
-const FACTS: u8 = 3;
-pub(crate) const REQUESTS: u8 = 6;
-fn group(kind: u8) -> u8 {
-    match kind {
-        1 => PAGES,
-        2..=9 => CONTENT,
-        20 => FACTS,
-        22 => 4,
-        30..=35 => 5,
-        _ => unreachable!(),
+/// How a name belongs to a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u64)]
+pub enum Called {
+    Now = 0,
+    /// Its own, and the page is deleted.
+    Deleted = 1,
+    /// Another one: it had it before, or was given it.
+    Also = 2,
+}
+impl Called {
+    fn of(n: u64) -> Self {
+        match n {
+            0 => Self::Now,
+            1 => Self::Deleted,
+            _ => Self::Also,
+        }
     }
 }
-fn row_key(kind: u8, owner: u64, id: u64) -> [u8; 18] {
+
+/// Keyed hash of a name.
+pub(crate) type Name = [u8; 16];
+
+/// The same name in the same brain always gives the same bytes, and nobody without the brain's file can tell which name it was.
+#[derive(Clone)]
+pub(crate) struct Names([u8; 32]);
+impl Names {
+    pub fn hash(&self, parts: &[&str]) -> Name {
+        let mut h = Sha256::new_with_prefix(self.0);
+        for p in parts {
+            h.update((p.len() as u64).to_le_bytes());
+            h.update(p);
+        }
+        h.finalize()[..16].try_into().expect("16 of 32 bytes")
+    }
+    pub fn salt(&self) -> &[u8; 32] {
+        &self.0
+    }
+    pub fn name(&self, source: &str, slug: &str) -> Name {
+        self.hash(&["name", source, slug])
+    }
+}
+pub(crate) fn hex(b: &[u8]) -> String {
+    use std::fmt::Write;
+    b.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// Page rows stand alone, so reading all of them reads no text. Everything else a page owns lies together, so one save changes few disk pages and
+/// one purge removes one range.
+fn group(kind: u8) -> u8 {
+    match kind {
+        1 => 1,
+        2..=9 => 2,
+        20 => 3,
+        30..=39 => 5,
+        _ => 6,
+    }
+}
+const REQUESTS: u8 = 6;
+pub(crate) fn row_key(kind: u8, owner: u64, id: u64) -> [u8; 18] {
     let mut k = [0; 18];
     k[0] = group(kind);
     k[1..9].copy_from_slice(&owner.to_be_bytes());
@@ -93,7 +164,7 @@ fn row_key(kind: u8, owner: u64, id: u64) -> [u8; 18] {
     k
 }
 pub(crate) fn number(b: &[u8]) -> u64 {
-    u64::from_be_bytes(b.try_into().unwrap())
+    u64::from_be_bytes(b.try_into().expect("8 bytes"))
 }
 pub(crate) fn key(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     let mut k = vec![kind];
@@ -102,15 +173,16 @@ pub(crate) fn key(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
     }
     k
 }
-pub(crate) fn called(how: u64) -> Called {
-    match how {
-        0 => Called::Alias,
-        1 => Called::Before,
-        _ => Called::Deleted,
-    }
+/// By which it's known that a request was made.
+fn request_key(names: &Names, request: &str) -> Vec<u8> {
+    key(REQUEST, &[&names.hash(&["request", request])])
+}
+pub(crate) fn link_key(to: u64, from: u64, id: u64) -> Vec<u8> {
+    let parts = [to.to_be_bytes(), from.to_be_bytes(), id.to_be_bytes()];
+    key(LINK_IN, &[&parts.concat()])
 }
 /// The end of the range of keys that start with `prefix`.
-pub(crate) fn after(prefix: &[u8]) -> Vec<u8> {
+fn after(prefix: &[u8]) -> Vec<u8> {
     let mut e = prefix.to_vec();
     while let Some(b) = e.pop() {
         if b < 255 {
@@ -121,6 +193,8 @@ pub(crate) fn after(prefix: &[u8]) -> Vec<u8> {
     e
 }
 
+/// The parser stops at 128.
+const DEEPEST: u32 = 100;
 /// Refuses what couldn't be read back: a number that isn't finite, and nesting past what the parser takes.
 pub(crate) fn json(row: &impl Serialize) -> Result<Vec<u8>> {
     let out = serde_json::to_vec(row).map_err(|e| Error::Refused(format!("not_storable: {e}")))?;
@@ -145,89 +219,83 @@ pub(crate) fn json(row: &impl Serialize) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-/// The parser stops at 128.
-const DEEPEST: u32 = 100;
-
-/// The first byte of the plain text says how the rest is packed. 0 is not at all, the only way so far.
-fn seal(cipher_key: &Key, nonce: [u8; 24], at: &[u8], row: &impl Serialize) -> Result<Vec<u8>> {
-    let mut plain = vec![0];
-    plain.extend(json(row)?);
-    let sealed = XChaCha20Poly1305::new(cipher_key.into())
-        .encrypt(
-            &XNonce::from(nonce),
-            Payload {
-                msg: &plain,
-                aad: at,
-            },
-        )
-        .map_err(|_| Error::Storage("encrypt".into()))?;
-    let mut out = Vec::with_capacity(24 + sealed.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&sealed);
-    Ok(out)
+/// FNV-1a. One damaged byte always changes it.
+fn sum(b: &[u8]) -> [u8; 4] {
+    let add = |n: u32, b: &u8| (n ^ u32::from(*b)).wrapping_mul(0x0100_0193);
+    b.iter().fold(0x811c_9dc5, add).to_be_bytes()
 }
-pub(crate) fn unseal<R: DeserializeOwned>(cipher_key: &Key, at: &[u8], value: &[u8]) -> Result<R> {
-    let damaged = || Error::Storage("damaged row".into());
-    let (nonce, body) = value.split_first_chunk::<24>().ok_or_else(damaged)?;
-    let plain = XChaCha20Poly1305::new(cipher_key.into())
-        .decrypt(&XNonce::from(*nonce), Payload { msg: body, aad: at })
-        .map_err(|_| damaged())?;
-    match plain.split_first() {
+/// Puts a checksum at the end of a row, so a damaged one is never read as something else.
+pub(crate) fn seal(mut row: Vec<u8>) -> Vec<u8> {
+    row.extend(sum(&row));
+    row
+}
+pub(crate) fn unseal(row: &[u8]) -> Option<&[u8]> {
+    let (row, end) = row.split_last_chunk()?;
+    (sum(row) == *end).then_some(row)
+}
+/// The first byte says how the rest is packed. 0 is not at all, the only way so far.
+fn pack(row: &impl Serialize) -> Result<Vec<u8>> {
+    let mut out = vec![0];
+    out.extend(json(row)?);
+    Ok(seal(out))
+}
+fn unpack<R: DeserializeOwned>(value: &[u8]) -> Result<R> {
+    match unseal(value).and_then(<[u8]>::split_first) {
         Some((0, json)) => Ok(serde_json::from_slice(json)?),
-        _ => Err(damaged()),
+        _ => Err(Error::Storage("damaged row".into())),
     }
 }
 
-/// Text normalised the way withdrawals compare it. The product's `fact_fingerprint_v2` goes here.
-fn normal(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+/// The three tables that reads go to, open for reading or for writing.
+pub trait Tables {
+    type Rows: ReadableTable<&'static [u8], &'static [u8]>;
+    type Lookup: ReadableTable<&'static [u8], u64>;
+    type Access: ReadableTable<u64, &'static [u8]>;
+    fn rows(&self) -> &Self::Rows;
+    fn lookup(&self) -> &Self::Lookup;
+    fn access(&self) -> &Self::Access;
+}
+macro_rules! tables {
+    ($name:ident $(<$l:lifetime>)?, $bytes:ty, $lookup:ty, $access:ty) => {
+        pub struct $name $(<$l>)? {
+            pub(crate) rows: $bytes,
+            pub(crate) lookup: $lookup,
+            pub(crate) access: $access,
+        }
+        impl $(<$l>)? Tables for $name $(<$l>)? {
+            type Rows = $bytes;
+            type Lookup = $lookup;
+            type Access = $access;
+            fn rows(&self) -> &Self::Rows { &self.rows }
+            fn lookup(&self) -> &Self::Lookup { &self.lookup }
+            fn access(&self) -> &Self::Access { &self.access }
+        }
+    };
+}
+tables!(
+    ReadTables,
+    ReadOnlyTable<&'static [u8], &'static [u8]>,
+    ReadOnlyTable<&'static [u8], u64>,
+    ReadOnlyTable<u64, &'static [u8]>
+);
+tables!(
+    WriteTables<'t>,
+    Table<'t, &'static [u8], &'static [u8]>,
+    Table<'t, &'static [u8], u64>,
+    Table<'t, u64, &'static [u8]>
+);
+
+/// Reads shared by snapshots and writers. None of them asks who may read; those in `reads.rs` do.
+pub struct Reader<T> {
+    pub(crate) names: Names,
+    pub(crate) t: T,
 }
 
-pub struct Store {
-    pub(crate) db: Database,
-    pub(crate) keys: KeyFile,
-    pub(crate) copies: Mutex<Copies>,
-    /// Held while the copies of the keys are written. Saves don't wait for it.
-    pub(crate) copying: Mutex<()>,
-    salt: Key,
-    pub io: Arc<Io>,
-    /// Every nonce is this, random at each open, and a counter. A restored copy that shares keys with the original still never repeats one.
-    opened: [u8; 16],
-    nonce: AtomicU64,
-    /// How many of the newest changes keep the answer they gave. That a request was made is kept for good.
-    pub answers_kept: u64,
-    newest: RwLock<Newest>,
-    writer: Mutex<()>,
-}
-
-/// Reads shared by snapshots and writers. None of them asks who may read; `Snapshot::read_page` and those beside it do.
-pub struct Reader<
-    'a,
-    T: ReadableTable<&'static [u8], &'static [u8]>,
-    L: ReadableTable<&'static [u8], u64>,
-> {
-    pub(crate) store: &'a Store,
-    pub(crate) rows: T,
-    pub(crate) lookup: L,
-}
-
-impl<T: ReadableTable<&'static [u8], &'static [u8]>, L: ReadableTable<&'static [u8], u64>>
-    Reader<'_, T, L>
-{
-    /// `None` when there is no such row, or its owner has been purged since this snapshot was taken.
+impl<T: Tables> Reader<T> {
     pub fn get<R: Row>(&self, owner: u64, id: u64) -> Result<Option<R>> {
         let at = row_key(R::KIND, owner, id);
-        let Some(value) = self.rows.get(&at[..])? else {
-            return Ok(None);
-        };
-        self.store
-            .keys
-            .get(owner)?
-            .map(|k| unseal(&k, &at, value.value()))
-            .transpose()
+        let row = self.t.rows().get(&at[..])?;
+        row.map(|v| unpack(v.value())).transpose()
     }
     /// Rows of one kind in key order, from `(owner, id)` on. `visit` returns false to stop.
     pub fn scan<R: Row>(
@@ -242,7 +310,7 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>, L: ReadableTable<&'static [
             Some(o) => row_key(R::KIND, o + 1, 0).to_vec(),
             None => after(&start[..1]),
         };
-        let (mut last, mut rows) = (None, self.rows.range(&start[..]..&end[..])?);
+        let mut rows = self.t.rows().range(&start[..]..&end[..])?;
         while let Some(item) = rows.next() {
             let (k, v) = item?;
             let (owner, kind, id) = (
@@ -252,19 +320,12 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>, L: ReadableTable<&'static [
             );
             if kind != R::KIND {
                 // Jump over the page's other rows, which hold most of the text, to the next row of this kind.
-                let to = row_key(R::KIND, if kind < R::KIND { owner } else { owner + 1 }, 0);
+                let to = row_key(R::KIND, owner + u64::from(kind > R::KIND), 0);
                 if to[..] >= end[..] {
                     break;
                 }
-                rows = self.rows.range(&to[..]..&end[..])?;
-                continue;
-            }
-            if last.is_none_or(|(o, _)| o != owner) {
-                last = Some((owner, self.store.keys.get(owner)?));
-            }
-            if let Some((_, Some(cipher_key))) = &last
-                && !visit(owner, id, unseal(cipher_key, k.value(), v.value())?)?
-            {
+                rows = self.t.rows().range(&to[..]..&end[..])?;
+            } else if !visit(owner, id, unpack(v.value())?)? {
                 break;
             }
         }
@@ -278,1408 +339,579 @@ impl<T: ReadableTable<&'static [u8], &'static [u8]>, L: ReadableTable<&'static [
         })?;
         Ok(out)
     }
-    fn found(&self, at: &[u8]) -> Result<Option<u64>> {
-        Ok(self.lookup.get(at)?.map(|v| v.value()))
+    pub(crate) fn found(&self, at: &[u8]) -> Result<Option<u64>> {
+        Ok(self.t.lookup().get(at)?.map(|v| v.value()))
     }
-    pub(crate) fn under(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
-        let end = after(prefix);
-        self.lookup
-            .range(prefix..&end[..])?
-            .map(|i| Ok(i?.0.value().to_vec()))
-            .collect()
-    }
-    pub fn page_at(&self, source: &str, slug: &str) -> Result<Option<u64>> {
-        self.found(&key(SLUG, &[&self.store.hash(&[source, slug])]))
-    }
-    pub fn backlinks(&self, page: u64) -> Result<Vec<(u64, u64)>> {
-        Ok(self
-            .under(&key(LINK_IN, &[&page.to_be_bytes()]))?
-            .iter()
-            .map(|k| (number(&k[9..17]), number(&k[17..25])))
-            .collect())
-    }
-    /// Every link as (to, from, id), without its text.
-    pub fn each_link(&self, mut visit: impl FnMut(u64, u64, u64)) -> Result<()> {
-        for item in self.lookup.range(&[LINK_IN][..]..&[LINK_IN + 1][..])? {
-            let (k, _) = item?;
-            let k = k.value();
-            visit(number(&k[1..9]), number(&k[9..17]), number(&k[17..25]));
-        }
-        Ok(())
-    }
-    pub fn facts_of(&self, page: u64) -> Result<Vec<u64>> {
-        Ok(self
-            .under(&key(FACT_OF_PAGE, &[&page.to_be_bytes()]))?
-            .iter()
-            .map(|k| number(&k[9..17]))
-            .collect())
-    }
-    pub fn is_purged(&self, source: &str, content_hash: &str) -> Result<bool> {
-        Ok(self
-            .found(&key(PURGED, &[&self.store.hash(&[source, content_hash])]))?
-            .is_some())
-    }
-    pub(crate) fn pending_erases(&self) -> Result<Vec<u64>> {
-        Ok(self
-            .under(&[ERASE])?
-            .iter()
-            .map(|k| number(&k[1..9]))
-            .collect())
-    }
-    fn read_access(&self) -> Result<Access> {
-        fn all<R>(rows: Vec<(u64, R)>) -> Vec<R> {
-            rows.into_iter().map(|r| r.1).collect()
-        }
-        Ok(Access::new(
-            all(self.children(STORE)?),
-            all(self.children(STORE)?),
-            all(self.children(STORE)?),
-            self.get(STORE, 0)?.unwrap_or_default(),
-        ))
-    }
-    pub(crate) fn labels_of(&self, page: &Page) -> Labels {
-        Labels::of(page, |slug| self.store.hash(&[&page.source, slug]))
-    }
-}
-impl<T: ReadableTable<&'static [u8], &'static [u8]>, L: ReadableTable<&'static [u8], u64>> Pages
-    for Reader<'_, T, L>
-{
-    fn labels(&self, page: u64) -> Result<Option<Arc<Labels>>> {
-        if let Some(p) = self.get::<Page>(page, 0)? {
-            return Ok(Some(self.labels_of(&p).into()));
-        }
-        if let Some(l) = self.get::<Left>(STORE, page)?.and_then(|l| l.labels) {
-            return Ok(Some(l.into()));
-        }
-        // Purged after this snapshot was taken: its row is here, and the key is gone.
-        Ok(self
-            .rows
-            .get(&row_key(Page::KIND, page, 0)[..])?
-            .map(|_| Labels::closed().into()))
-    }
-    fn called(&self, name: &Name) -> Result<Vec<(u64, Called)>> {
-        let mut out: Vec<_> = self
-            .found(&key(SLUG, &[name]))?
-            .map(|p| (p, Called::Now))
-            .into_iter()
-            .collect();
-        let prefix = key(OTHER_NAME, &[name]);
-        for item in self.lookup.range(&prefix[..]..&after(&prefix)[..])? {
-            let (k, how) = item?;
-            out.push((number(&k.value()[17..]), called(how.value())));
-        }
-        Ok(out)
-    }
-    fn inputs(&self, page: u64) -> Result<Vec<u64>> {
-        Ok(self
-            .under(&key(INPUT, &[&page.to_be_bytes()]))?
-            .iter()
-            .map(|k| number(&k[9..17]))
-            .collect())
-    }
-}
-
-pub type SnapshotReader<'a> = Reader<
-    'a,
-    redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
-    redb::ReadOnlyTable<&'static [u8], u64>,
->;
-type WriteReader<'a, 't> =
-    Reader<'a, Table<'t, &'static [u8], &'static [u8]>, Table<'t, &'static [u8], u64>>;
-
-/// A fixed point in time. Holding one never blocks a writer.
-pub struct Snapshot<'a> {
-    reader: SnapshotReader<'a>,
-    pub applied: u64,
-    access_version: u64,
-    access: OnceLock<Arc<Access>>,
-    pub(crate) counters: redb::ReadOnlyTable<&'static str, u64>,
-    _tx: ReadTransaction,
-}
-impl<'a> Snapshot<'a> {
-    /// Everything, whoever asks: for importing, building indexes and tests. Nothing read this way may be given to a caller.
-    pub fn unchecked(&self) -> &SnapshotReader<'a> {
-        &self.reader
-    }
-    /// Allowed only if this snapshot and the newest committed state both allow it.
-    pub fn read_page(&self, caller: &Caller, id: u64) -> Result<Option<Page>> {
-        Ok(self.readable(caller, id)?.map(|r| r.1))
-    }
-    fn readable(&self, caller: &Caller, id: u64) -> Result<Option<(Rights, Page)>> {
-        let Some(page) = self.reader.get::<Page>(id, 0)? else {
-            return Ok(None);
-        };
-        let access = self.access()?;
-        let Some(rights) = access.rights(caller) else {
-            return Ok(None);
-        };
-        if !access.may_read(&rights, id, &self.reader.labels_of(&page), &self.reader)? {
-            return Ok(None);
-        }
-        let now = self.reader.store.newest();
-        Ok(match now.access.rights(caller) {
-            Some(r) if now.may_read(&r, id)? => Some((rights, page)),
-            _ => None,
-        })
-    }
-    pub fn read_body(&self, caller: &Caller, id: u64) -> Result<Option<Body>> {
-        if self.readable(caller, id)?.is_some() {
-            self.reader.get(id, 0)
-        } else {
-            Ok(None)
-        }
-    }
-    pub fn read_chunks(&self, caller: &Caller, id: u64) -> Result<Vec<Chunk>> {
-        if self.readable(caller, id)?.is_some() {
-            Ok(self.reader.children(id)?.into_iter().map(|c| c.1).collect())
-        } else {
-            Ok(Vec::new())
-        }
-    }
-    pub fn read_versions(&self, caller: &Caller, id: u64) -> Result<Vec<(u64, Version)>> {
-        let Some((rights, page)) = self.readable(caller, id)? else {
-            return Ok(Vec::new());
-        };
-        let (access, own) = (self.access()?, self.reader.labels_of(&page));
-        let now = self.reader.store.newest();
-        let (now_rights, now_own) = (now.access.rights(caller), now.labels(id)?);
-        let mut out = Vec::new();
-        for (n, v) in self.reader.children::<Version>(id)? {
-            let labels = self.reader.labels_of(&Page {
-                source: page.source.clone(),
-                slug: page.slug.clone(),
-                kind: v.kind.clone(),
-                frontmatter: v.frontmatter.clone(),
-                ..Page::default()
-            });
-            let (Some(r), Some(p)) = (&now_rights, &now_own) else {
-                break;
-            };
-            if access.may_read_version(&rights, id, &own, &labels, &self.reader)?
-                && now.access.may_read_version(r, id, p, &labels, &*now)?
-            {
-                out.push((n, v));
-            }
-        }
-        Ok(out)
-    }
-    fn access(&self) -> Result<Arc<Access>> {
-        if let Some(a) = self.access.get() {
-            return Ok(a.clone());
-        }
-        let newest = self.reader.store.newest.read().unwrap();
-        let a = if newest.version == self.access_version {
-            newest.access.clone()
-        } else {
-            drop(newest);
-            Arc::new(self.reader.read_access()?)
-        };
-        Ok(self.access.get_or_init(|| a).clone())
-    }
-}
-
-pub struct Writer<'a, 't> {
-    pub(crate) r: WriteReader<'a, 't>,
-    pub(crate) counters: Table<'t, &'static str, u64>,
-    moved: Vec<Moved>,
-    access: bool,
-    /// Who asked for the change, if it isn't the brain's own.
-    by: Option<Caller>,
-    /// Set while a page is saved as a whole: whether anything written on it changed.
-    saved: Option<bool>,
-}
-
-impl<'a> Writer<'a, '_> {
-    fn next(&mut self, counter: &'static str) -> Result<u64> {
-        let n = self.counters.get(counter)?.map_or(1, |v| v.value());
-        self.counters.insert(counter, n + 1)?;
-        Ok(n)
-    }
-    pub fn count(&mut self, name: &'static str, value: u64) -> Result<()> {
-        self.counters.insert(name, value)?;
-        Ok(())
-    }
-    /// A new owner. Its number and key are never used again.
-    pub fn new_owner(&mut self) -> Result<u64> {
-        let o = self.next("owner")?;
-        self.r.store.keys.create(o)?;
-        Ok(o)
-    }
-    pub fn put<R: Row>(&mut self, owner: u64, id: u64, row: &R) -> Result<()> {
-        let store = self.r.store;
-        let at = row_key(R::KIND, owner, id);
-        let Some(cipher_key) = store.keys.get(owner)? else {
-            return Err(Error::Storage("row for a purged owner".into()));
-        };
-        let value = seal(&cipher_key, store.nonce(), &at, row)?;
-        self.r.rows.insert(&at[..], &value[..])?;
-        Ok(())
-    }
-    /// Writes a page's row, the names it is found under and those it was made from.
-    pub(crate) fn put_page(&mut self, id: u64, old: Option<&Page>, new: &Page) -> Result<()> {
-        self.put(id, 0, new)?;
-        let (page, new) = (new, self.r.labels_of(new));
-        // The brain's own jobs may set a field without taking the page over from its writer. Somebody else's words do.
-        let changed = self.saved == Some(true)
-            || (self.saved.is_some() || self.by.as_ref().is_some_and(|c| !c.local))
-                && old.is_some_and(|o| {
-                    (&o.title, &o.frontmatter) != (&page.title, &page.frontmatter)
-                });
-        let old = old.map(|p| self.r.labels_of(p));
-        self.index(id, old.as_ref(), Some(&new))?;
-        // Records of purged pages that it names, or named until now.
-        for n in new.origin_names() {
-            for (r, _) in self.r.called(&n)? {
-                let Some(l) = self.record(r)?.filter(|_| r != id) else {
-                    continue;
-                };
-                if l.kept_for().is_some_and(|p| p.contains(&id)) {
-                    let me = self
-                        .by
-                        .as_ref()
-                        .filter(|_| changed)
-                        .map_or(Ok(None), |c| self.r.read_access().map(|a| a.rights(c)))?;
-                    if changed
-                        && let Some(ended) = l.end_writer(id, me.as_ref().and_then(|r| r.me()))
-                    {
-                        self.put_record(r, Some(&l), Some(ended))?;
-                    }
-                    continue;
-                }
-                // It didn't count when the page was saved, and a rename or a new tag doesn't change that.
-                if self.saved.is_none()
-                    && old
-                        .as_ref()
-                        .is_some_and(|o| o.origin_names().any(|m| m == n))
-                {
-                    continue;
-                }
-                self.join(r, l, id, &page.source, &new)?;
-            }
-        }
-        for r in self.records_of(id, old.iter().flat_map(|o| o.origin_names()))? {
-            self.release(r, id)?;
-        }
-        self.moved.push(Moved {
-            page: id,
-            labels: Some(new),
-            inputs: None,
-        });
-        Ok(())
-    }
-    fn index(&mut self, id: u64, old: Option<&Labels>, new: Option<&Labels>) -> Result<()> {
-        let keys = |p: &Labels| -> Vec<(Vec<u8>, u64)> {
-            let (at, id) = (|kind, n: Name| key(kind, &[&n, &id.to_be_bytes()]), id);
-            p.names()
-                .map(|(n, how)| match how {
-                    Called::Now => (key(SLUG, &[&n]), id),
-                    Called::Alias => (at(OTHER_NAME, n), 0),
-                    Called::Before => (at(OTHER_NAME, n), 1),
-                    Called::Deleted => (at(OTHER_NAME, n), 2),
-                })
-                .chain(p.origin_names().map(|n| (at(TAKEN, n), 0)))
-                .collect()
-        };
-        let (was, is) = (
-            old.map(keys).unwrap_or_default(),
-            new.map(keys).unwrap_or_default(),
-        );
-        for (k, _) in was.iter().filter(|w| !is.contains(w)) {
-            self.r.lookup.remove(&k[..])?;
-        }
-        for (k, v) in is.iter().filter(|i| !was.contains(i)) {
-            self.r.lookup.insert(&k[..], v)?;
-        }
-        Ok(())
-    }
-    /// Import: a page whose number the importer chose, without the rest of `PutPage`.
-    pub fn load_page(&mut self, id: u64, page: &Page) -> Result<()> {
-        self.put_page(id, None, page)
-    }
-    pub fn put_access<R: Row>(&mut self, id: &[&str], row: &R) -> Result<()> {
-        self.access = true;
-        self.put(STORE, self.access_id(id), row)
-    }
-    pub(crate) fn put_key_copy(&mut self, c: &KeyCopy) -> Result<()> {
-        let id = self.access_id(&["key copy", &c.path]);
-        self.put(STORE, id, c)
-    }
-    pub(crate) fn drop_key_copy(&mut self, path: &str) -> Result<()> {
-        let id = self.access_id(&["key copy", path]);
-        self.drop_row::<KeyCopy>(STORE, id)
-    }
-    fn access_id(&self, id: &[&str]) -> u64 {
-        if id.is_empty() {
-            0
-        } else {
-            number(&self.r.store.hash(id)[..8])
-        }
-    }
-    pub(crate) fn drop_row<R: Row>(&mut self, owner: u64, id: u64) -> Result<()> {
-        self.r.rows.remove(&row_key(R::KIND, owner, id)[..])?;
-        Ok(())
-    }
-    pub(crate) fn drop_owner(&mut self, owner: u64) -> Result<()> {
-        // Its key is erased after the next checkpoint. The rows remember which purge that was, so keys from before it are never taken for the current ones.
-        let purges = self.r.store.keys.header()?.map_or(0, |h| h.purges) + 1;
-        self.count("purges", purges)?;
-        self.drop_rows(owner)?;
-        self.r
-            .lookup
-            .insert(&key(ERASE, &[&owner.to_be_bytes()])[..], 0)?;
-        Ok(())
-    }
-    pub(crate) fn drop_rows(&mut self, owner: u64) -> Result<()> {
-        for group in [PAGES, CONTENT, FACTS, 4] {
-            let (from, to) = (
-                key(group, &[&owner.to_be_bytes()]),
-                key(group, &[&(owner + 1).to_be_bytes()]),
-            );
-            self.r.rows.retain_in(&from[..]..&to[..], |_, _| false)?;
-        }
-        Ok(())
-    }
-    pub fn add_link(&mut self, from: u64, id: u64, link: &Link) -> Result<()> {
-        self.put(from, id, link)?;
-        if link.is_input() {
-            self.add_input(from, link.to, id)?;
-        }
-        self.link_in(link.to, from, id)
-    }
-    pub fn add_input(&mut self, from: u64, to: u64, id: u64) -> Result<()> {
-        self.r.lookup.insert(
-            &key(
-                INPUT,
-                &[&from.to_be_bytes(), &to.to_be_bytes(), &id.to_be_bytes()],
-            )[..],
-            0,
-        )?;
-        Ok(())
-    }
-    pub fn link_in(&mut self, to: u64, from: u64, id: u64) -> Result<()> {
-        self.r.lookup.insert(
-            &key(
-                LINK_IN,
-                &[&to.to_be_bytes(), &from.to_be_bytes(), &id.to_be_bytes()],
-            )[..],
-            0,
-        )?;
-        Ok(())
-    }
-    fn drop_link(&mut self, from: u64, id: u64, to: u64) -> Result<()> {
-        self.drop_row::<Link>(from, id)?;
-        self.r.lookup.remove(
-            &key(
-                LINK_IN,
-                &[&to.to_be_bytes(), &from.to_be_bytes(), &id.to_be_bytes()],
-            )[..],
-        )?;
-        self.r.lookup.remove(
-            &key(
-                INPUT,
-                &[&from.to_be_bytes(), &to.to_be_bytes(), &id.to_be_bytes()],
-            )[..],
-        )?;
-        Ok(())
-    }
-    fn fact_keys(&self, id: u64, f: &Fact) -> Vec<Vec<u8>> {
-        let mut out = vec![key(
-            FACT_TEXT,
-            &[
-                &self.r.store.hash(&[&f.source, &normal(&f.text)]),
-                &id.to_be_bytes(),
-            ],
-        )];
-        for p in [f.page, f.about] {
-            if p != 0 {
-                out.push(key(FACT_OF_PAGE, &[&p.to_be_bytes(), &id.to_be_bytes()]));
-            }
-        }
-        out
-    }
-    pub fn add_fact(&mut self, f: &Fact) -> Result<u64> {
-        let id = self.new_owner()?;
-        self.put(id, 0, f)?;
-        for k in self.fact_keys(id, f) {
-            self.r.lookup.insert(&k[..], 0)?;
-        }
-        Ok(id)
-    }
-    pub(crate) fn drop_fact(&mut self, id: u64) -> Result<()> {
-        if let Some(f) = self.r.get::<Fact>(id, 0)? {
-            for k in self.fact_keys(id, &f) {
-                self.r.lookup.remove(&k[..])?;
-            }
-        }
-        self.drop_owner(id)
-    }
-    fn matching_facts(&self, source: &str, subject: &str, text: &str) -> Result<Vec<u64>> {
-        let mut out = Vec::new();
-        for k in self.r.under(&key(
-            FACT_TEXT,
-            &[&self.r.store.hash(&[source, &normal(text)])],
-        ))? {
-            let id = number(&k[17..25]);
-            if self
-                .r
-                .get::<Fact>(id, 0)?
-                .is_some_and(|f| subject == "*" || f.subject == subject)
-            {
-                out.push(id);
-            }
-        }
-        Ok(out)
-    }
-    fn existing(&self, source: &str, slug: &str) -> Result<(u64, Page)> {
-        let Some(id) = self.r.page_at(source, slug)? else {
-            return refuse(format!("no page {slug}"));
-        };
-        self.r
-            .get(id, 0)?
-            .map_or_else(|| refuse("purged"), |p| Ok((id, p)))
-    }
-
-    /// Drops a link to a page that is purged. That a page was made from it stays, as two numbers.
-    pub(crate) fn unlink(&mut self, to: u64, from: u64, id: u64) -> Result<()> {
-        if self.r.get::<Link>(from, id)?.is_some_and(|l| l.is_input()) {
-            self.add_input(from, to, 0)?;
-        }
-        self.drop_link(from, id, to)
-    }
-    fn record(&self, id: u64) -> Result<Option<Labels>> {
-        Ok(self.r.get::<Left>(STORE, id)?.and_then(|l| l.labels))
-    }
-    /// The records that count for a page under the names it says it was made from.
-    fn records_of(&self, page: u64, names: impl Iterator<Item = Name>) -> Result<Vec<u64>> {
-        let mut out = Vec::new();
-        for n in names {
-            for (id, _) in self.r.called(&n)? {
-                if self
-                    .record(id)?
-                    .is_some_and(|l| l.kept_for().is_some_and(|p| p.contains(&page)))
-                {
-                    out.push(id);
-                }
-            }
-        }
-        Ok(out)
-    }
-    pub(crate) fn put_record(
-        &mut self,
-        id: u64,
-        old: Option<&Labels>,
-        new: Option<Labels>,
+    /// The numbers at the end of the keys that start with this, and their values. `visit` returns false to stop.
+    pub(crate) fn each_under(
+        &self,
+        prefix: &[u8],
+        mut visit: impl FnMut(u64, u64) -> Result<bool>,
     ) -> Result<()> {
-        self.index(id, old, new.as_ref())?;
-        match &new {
-            Some(l) => self.put(
-                STORE,
-                id,
-                &Left {
-                    labels: Some(l.clone()),
-                },
-            )?,
-            None => self.drop_row::<Left>(STORE, id)?,
-        }
-        self.moved.push(Moved {
-            page: id,
-            labels: new,
-            inputs: Some(Vec::new()),
-        });
-        Ok(())
-    }
-    /// Drops a record that no page needs any more, and then looks at those before it. A page depends on what it was made from and one step further.
-    pub(crate) fn review(&mut self, id: u64, steps: u32) -> Result<()> {
-        let Some(l) = self.record(id)? else {
-            return Ok(());
-        };
-        let mut needed = false;
-        for p in l.kept_for().into_iter().flatten() {
-            needed |= self.r.get::<Page>(*p, 0)?.is_some();
-            for q in self
-                .record(*p)?
-                .iter()
-                .filter_map(|l| l.kept_for())
-                .flatten()
-            {
-                needed |= self.r.get::<Page>(*q, 0)?.is_some();
-            }
-        }
-        let before = self.records_of(id, l.origin_names())?;
-        if !needed {
-            self.put_record(id, Some(&l), None)?;
-        }
-        for b in before {
-            if !needed {
-                self.release(b, id)?;
-            } else if steps > 0 {
-                self.review(b, steps - 1)?;
+        for item in self.t.lookup().range(prefix..&after(prefix)[..])? {
+            let (k, v) = item?;
+            let k = k.value();
+            if !visit(number(&k[k.len() - 8..]), v.value())? {
+                break;
             }
         }
         Ok(())
     }
-    /// Keeps the record for a page that names the purged one, if it counts for whoever saves the page.
-    fn join(
-        &mut self,
-        record: u64,
-        l: Labels,
-        page: u64,
-        source: &str,
-        new: &Labels,
-    ) -> Result<bool> {
-        let mut was_made = false;
-        for (p, _) in self.r.called(&new.names().next().unwrap().0)? {
-            was_made |= l.kept_for().is_some_and(|k| k.contains(&p));
-        }
-        let Some(unseen_by) = self.r.read_access()?.counts_for(
-            record,
-            &l,
-            source,
-            self.by.as_ref(),
-            was_made,
-            &self.r,
-        )?
-        else {
-            return Ok(false);
-        };
-        let mut with = l.clone();
-        with.keep_for(page, unseen_by.as_deref());
-        self.put_record(record, Some(&l), Some(with))?;
-        Ok(true)
+    pub(crate) fn keys_under(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let all = self.t.lookup().range(prefix..&after(prefix)[..])?;
+        all.map(|item| Ok(item?.0.value().to_vec())).collect()
     }
-    /// Lets a page go from a record, unless the page, or what is left of it, still says in any way that it was made from the purged one.
-    pub(crate) fn release(&mut self, record: u64, page: u64) -> Result<()> {
-        if self.purged_inputs(page)?.contains(&record) {
-            return Ok(());
-        }
-        if let Some(l) = self.r.labels(page)? {
-            for n in l.origin_names() {
-                if self.r.called(&n)?.iter().any(|(p, _)| *p == record) {
-                    return Ok(());
-                }
-            }
-        }
-        let Some(old) = self.record(record)? else {
-            return Ok(());
-        };
-        let mut new = old.clone();
-        new.release(page);
-        self.put_record(record, Some(&old), Some(new))?;
-        self.review(record, 2)
-    }
-    /// Purged pages that a synthesized page was made from. Nothing links to them.
-    fn purged_inputs(&self, page: u64) -> Result<Vec<u64>> {
-        Ok(self
-            .r
-            .under(&key(INPUT, &[&page.to_be_bytes()]))?
-            .iter()
-            .filter(|k| number(&k[17..25]) == 0)
-            .map(|k| number(&k[9..17]))
-            .collect())
-    }
-    fn drop_purged_input(&mut self, page: u64, record: u64) -> Result<()> {
-        self.r.lookup.remove(
-            &key(
-                INPUT,
-                &[&page.to_be_bytes(), &record.to_be_bytes(), &[0; 8]],
-            )[..],
-        )?;
-        Ok(())
-    }
-    /// Every page made from this one, while it is still there.
-    fn made_from(&self, id: u64, p: &Labels) -> Result<BTreeSet<u64>> {
-        let mut out = BTreeSet::new();
-        for (n, _) in p.names() {
-            out.extend(
-                self.r
-                    .under(&key(TAKEN, &[&n]))?
-                    .iter()
-                    .map(|k| number(&k[17..])),
-            );
-        }
-        for (from, link) in self.r.backlinks(id)? {
-            if self
-                .r
-                .get::<Link>(from, link)?
-                .is_some_and(|l| l.is_input())
-            {
-                out.insert(from);
-            }
-        }
-        out.remove(&id);
+    pub(crate) fn under(&self, prefix: &[u8]) -> Result<Vec<u64>> {
+        let mut out = Vec::new();
+        self.each_under(prefix, |n, _| {
+            out.push(n);
+            Ok(true)
+        })?;
         Ok(out)
     }
-
-    /// The live page of that name, if any. For what a page is made from, every page that has or had the name counts, so nobody has to guess which one
-    /// was meant: deleted, renamed and purged ones restrict like the live one.
-    fn link_targets(
+    /// Everything that a name stands for: live and deleted pages, and those that had it before or were given it.
+    pub fn called(&self, source: &str, slug: &str) -> Result<Vec<(u64, Called)>> {
+        self.called_by(&self.names.name(source, slug))
+    }
+    pub(crate) fn called_by(&self, name: &Name) -> Result<Vec<(u64, Called)>> {
+        let mut out = Vec::new();
+        self.each_under(&key(NAME, &[name]), |page, how| {
+            out.push((page, Called::of(how)));
+            Ok(true)
+        })?;
+        Ok(out)
+    }
+    /// The live page that was meant by this name: the one that has it, or else one that had it or was given it. A deleted page that is newer had it after that one, so then
+    /// it was that. With `also_deleted`, a deleted one is given too.
+    pub(crate) fn page_meant(
         &self,
         source: &str,
         slug: &str,
-        link: &Link,
-        made_from: &[u64],
-        page: Option<u64>,
-    ) -> Result<Vec<u64>> {
-        let mut to: Vec<u64> = self.r.page_at(source, slug)?.into_iter().collect();
-        if link.is_input() {
-            let mut found = !to.is_empty();
-            for (p, _) in self.r.called(&self.r.store.hash(&[source, slug]))? {
-                if to.contains(&p) || page == Some(p) {
-                    continue;
-                }
-                found |= made_from.contains(&p) || self.r.get::<Page>(p, 0)?.is_some();
-                to.push(p);
-            }
-            // A purged page alone is as if it had never been, except to what was made from it.
-            if !found {
-                return refuse(format!("input_missing: {slug}"));
+        also_deleted: bool,
+    ) -> Result<Option<u64>> {
+        let all = self.called(source, slug)?;
+        if let Some(now) = all.iter().find(|c| c.1 == Called::Now) {
+            return Ok(Some(now.0));
+        }
+        let (mut live, mut deleted) = (None, None);
+        for (p, how) in all {
+            match self.state(p)? {
+                State::Live => live = Some(p),
+                _ if how == Called::Deleted || also_deleted => deleted = Some(p),
+                _ => {}
             }
         }
-        Ok(to)
+        let live = live.filter(|_| live > deleted);
+        Ok(live.or(deleted.filter(|_| also_deleted)))
+    }
+    /// No page has this name now, and one that had it is private. Whoever still uses the name may not know that.
+    pub(crate) fn was_private(&self, source: &str, slug: &str) -> Result<bool> {
+        let mut private = false;
+        for (p, how) in self.called(source, slug)? {
+            if how == Called::Now {
+                return Ok(false);
+            }
+            private |= self.saved(p)?.is_some_and(|s| s.private);
+        }
+        Ok(private)
+    }
+    /// The live page of that name.
+    pub fn page_at(&self, source: &str, slug: &str) -> Result<Option<u64>> {
+        let all = self.called(source, slug)?;
+        Ok(all.into_iter().find(|c| c.1 == Called::Now).map(|c| c.0))
+    }
+    /// Links to a page, as page and number.
+    pub fn backlinks(&self, page: u64) -> Result<Vec<(u64, u64)>> {
+        let prefix = key(LINK_IN, &[&page.to_be_bytes()]);
+        let mut out = Vec::new();
+        for item in self.t.lookup().range(&prefix[..]..&after(&prefix)[..])? {
+            let (k, _) = item?;
+            out.push((number(&k.value()[9..17]), number(&k.value()[17..])));
+        }
+        Ok(out)
+    }
+    /// Every link as (to, from, id), without its text.
+    pub fn each_link(&self, mut visit: impl FnMut(u64, u64, u64)) -> Result<()> {
+        for item in self.t.lookup().range(&[LINK_IN][..]..&[LINK_IN + 1][..])? {
+            let (k, _) = item?;
+            let k = k.value();
+            visit(number(&k[1..9]), number(&k[9..17]), number(&k[17..]));
+        }
+        Ok(())
+    }
+    /// Facts written on a page or about it.
+    pub fn facts_of(&self, page: u64) -> Result<Vec<u64>> {
+        self.under(&key(FACT_OF_PAGE, &[&page.to_be_bytes()]))
+    }
+    pub(crate) fn saved(&self, id: u64) -> Result<Option<Saved>> {
+        let row = self.t.access().get(id)?;
+        row.map(|v| saved::decode(v.value())).transpose()
+    }
+    pub(crate) fn state(&self, id: u64) -> Result<State> {
+        let row = self.t.access().get(id)?;
+        row.map_or(Ok(State::Gone), |v| Ok(saved::decode(v.value())?.state))
+    }
+    /// Reads the disk pages that a save of a page will read or change, so that they are in memory when it does.
+    pub(crate) fn warm(&self, change: &Change, request: Option<&str>) -> Result<()> {
+        if let Some(r) = request {
+            self.found(&request_key(&self.names, r))?;
+        }
+        let Change::PutPage { page, links, .. } = change else {
+            return Ok(());
+        };
+        let id = self.page_at(&page.source, &page.slug)?.unwrap_or(0);
+        let mut wanted = HashSet::new();
+        for (slug, _) in links {
+            if let Some(to) = self.page_at(&page.source, slug)? {
+                wanted.insert(to);
+                self.found(&link_key(to, id, 0))?;
+            }
+        }
+        for o in &page.taken_from {
+            self.called(&o.source, &o.slug)?;
+        }
+        if id == 0 {
+            return Ok(());
+        }
+        for (n, l) in self.children::<Link>(id)? {
+            if !wanted.contains(&l.to) {
+                self.get::<Page>(l.to, 0)?;
+                self.found(&link_key(l.to, id, n))?;
+            }
+        }
+        for kind in [Page::KIND, Body::KIND, Chunk::KIND, TimelineEntry::KIND] {
+            let from = row_key(kind, id, 0);
+            for row in self.t.rows().range(&from[..]..&after(&from[..10])[..])? {
+                row?;
+            }
+        }
+        Ok(())
+    }
+    fn read_access(&self) -> Result<Access> {
+        fn all<R>(rows: Vec<(u64, R)>) -> impl Iterator<Item = R> {
+            rows.into_iter().map(|r| r.1)
+        }
+        let members = all(self.children::<Member>(STORE)?);
+        Ok(Access {
+            members: members.map(|m: Member| (m.id.clone(), m)).collect(),
+            sources: all(self.children::<Source>(STORE)?).collect(),
+            settings: self.get::<Settings>(STORE, 0)?.unwrap_or_default(),
+        })
+    }
+}
+
+/// What a save changed about a page.
+pub(crate) struct Moved {
+    pub page: u64,
+    pub was: Option<Saved>,
+    pub now: Option<Saved>,
+}
+
+/// The newest committed state, for search: who may read what, and the live pages by kind and by source.
+#[derive(Default)]
+pub struct Newest {
+    pub access: Arc<Access>,
+    pub by_kind: HashMap<String, RoaringBitmap>,
+    by_source: HashMap<String, RoaringBitmap>,
+    private: RoaringBitmap,
+    quarantined: RoaringBitmap,
+}
+impl Newest {
+    /// The numbers of all pages an answer to this caller may use.
+    pub fn readable(&self, caller: &Caller) -> Arc<RoaringBitmap> {
+        let rights = self.access.rights(caller);
+        rights.map_or_else(Arc::default, |r| self.readable_by(&r))
+    }
+    pub fn readable_by(&self, rights: &Rights) -> Arc<RoaringBitmap> {
+        let mut all = RoaringBitmap::new();
+        for (source, pages) in &self.by_source {
+            if self.access.is_archived(source) {
+                continue;
+            }
+            if self.access.may_read(rights, source, true) {
+                all |= pages;
+            } else if self.access.may_read(rights, source, false) {
+                all |= pages - &self.private;
+            }
+        }
+        all -= &self.quarantined;
+        Arc::new(all)
+    }
+    /// The same for one page.
+    pub fn may_read(&self, rights: &Rights, page: u64) -> bool {
+        u32::try_from(page).is_ok_and(|p| {
+            let mut sources = self.by_source.iter().filter(|(_, pages)| pages.contains(p));
+            !self.quarantined.contains(p)
+                && sources.any(|(source, _)| {
+                    let private = self.private.contains(p);
+                    !self.access.is_archived(source)
+                        && self.access.may_read(rights, source, private)
+                })
+        })
+    }
+    fn put(&mut self, page: u64, s: &Saved, is_there: bool) {
+        if s.state != State::Live {
+            return;
+        }
+        for (pages, marked) in [
+            (self.by_kind.entry(s.kind.clone()).or_default(), true),
+            (self.by_source.entry(s.source.clone()).or_default(), true),
+            (&mut self.private, s.private),
+            (&mut self.quarantined, s.quarantined),
+        ] {
+            if marked && is_there {
+                pages.insert(small(page));
+            } else if marked {
+                pages.remove(small(page));
+            }
+        }
+    }
+}
+fn small(page: u64) -> u32 {
+    u32::try_from(page).expect("fewer than four billion pages")
+}
+
+pub struct Store {
+    db: Database,
+    file: Arc<Backend>,
+    path: PathBuf,
+    pub(crate) names: Names,
+    instance: u128,
+    pub io: Arc<Io>,
+    pub(crate) answers_kept: u64,
+    newest: RwLock<Newest>,
+    /// The same access as in `newest`, and its version. A read that holds `newest` can ask for it without waiting for a save.
+    access: Mutex<(u64, Arc<Access>)>,
+    /// Every open read holds the current one. A purge makes a new one, and waits until nobody has the old.
+    reads: Mutex<Arc<()>>,
+    /// Reads from before a purge that was given up waiting for.
+    waiting: Mutex<Vec<Arc<()>>>,
+    pub(crate) writer: Mutex<()>,
+    /// The keys of rows dropped since the last checkpoint.
+    dropped: Mutex<BTreeSet<Vec<u8>>>,
+    /// Last, so it is let go of when everything else is closed.
+    _only: File,
+}
+
+/// Held until the file is dropped. `busy` says that somebody else has it.
+pub(crate) fn lock(at: &Path, busy: &str) -> Result<File> {
+    let file = open_private(at)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => refuse(busy),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+/// One process at a time works in a brain's folder, also while its files are first made or replaced, so the lock is on a file that never is.
+pub(crate) fn only_one(dir: &Path) -> Result<File> {
+    std::fs::create_dir_all(dir)?;
+    lock(&dir.join("lock"), "another process has this brain open")
+}
+pub(crate) fn rows_in(dir: &Path) -> PathBuf {
+    dir.join("records.redb")
+}
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut b = [0; N];
+    io::Read::read_exact(&mut File::open("/dev/urandom")?, &mut b)?;
+    Ok(b)
+}
+pub(crate) fn brain_name(instance: u128) -> String {
+    format!("{instance:032x}")
+}
+
+/// Makes an empty file with all tables, and a salt and number of its own.
+pub(crate) fn make(at: &Path, io: &Arc<Io>, salt: &[u8; 32], instance: u128) -> Result<Database> {
+    if at.exists() {
+        std::fs::remove_file(at)?;
+    }
+    let file = Shared(Arc::new(Backend::new(open_private(at)?, io.clone())));
+    let db = Database::builder().create_with_backend(file)?;
+    let tx = db.begin_write()?;
+    {
+        tx.open_table(ROWS)?;
+        tx.open_table(LOOKUP)?;
+        tx.open_table(ACCESS)?;
+        tx.open_table(PURGES)?;
+        tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
+        let mut identity = tx.open_table(IDENTITY)?;
+        identity.insert("salt", &salt[..])?;
+        identity.insert("instance", &instance.to_be_bytes()[..])?;
+    }
+    tx.commit()?;
+    Ok(db)
+}
+
+/// A fixed point in time. Holding one never blocks a save, but it holds up the end of a purge.
+pub struct Snapshot<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) reader: Reader<ReadTables>,
+    pub applied: u64,
+    access_version: u64,
+    tx: ReadTransaction,
+    _read: Arc<()>,
+}
+
+impl Snapshot<'_> {
+    /// Everything, whoever asks: for importing, building indexes and tests. Nothing read this way may be given to a caller.
+    pub fn unchecked(&self) -> &Reader<ReadTables> {
+        &self.reader
+    }
+    pub(crate) fn access(&self) -> Result<Arc<Access>> {
+        let (version, access) = self.store.access.lock().unwrap().clone();
+        if version == self.access_version {
+            Ok(access)
+        } else {
+            Ok(Arc::new(self.reader.read_access()?))
+        }
+    }
+}
+
+/// One change to the store, wholly there or not at all.
+pub struct Writer<'t> {
+    pub(crate) r: Reader<WriteTables<'t>>,
+    pub(crate) counters: Table<'t, &'static str, u64>,
+    pub(crate) purges: Table<'t, u64, (&'static str, u64)>,
+    pub(crate) access: Arc<Access>,
+    pub(crate) access_changed: bool,
+    pub(crate) instance: u128,
+    pub(crate) moved: Vec<Moved>,
+    dropped: Vec<Vec<u8>>,
+    /// Something has been written since this was last set to false.
+    pub(crate) wrote: bool,
+}
+
+impl Writer<'_> {
+    pub fn reader(&self) -> &Reader<WriteTables<'_>> {
+        &self.r
+    }
+    pub(crate) fn counter(&self, name: &str) -> Result<u64> {
+        Ok(self.counters.get(name)?.map_or(0, |v| v.value()))
+    }
+    pub(crate) fn count(&mut self, name: &'static str, value: u64) -> Result<()> {
+        self.wrote = true;
+        self.counters.insert(name, value)?;
+        Ok(())
+    }
+    pub(crate) fn next(&mut self, name: &'static str) -> Result<u64> {
+        let n = self.counter(name)? + 1;
+        self.count(name, n)?;
+        Ok(n)
+    }
+    /// The number of the newest change in the store.
+    pub fn applied(&self) -> Result<u64> {
+        self.counter("applied")
+    }
+    pub(crate) fn put<R: Row>(&mut self, owner: u64, id: u64, row: &R) -> Result<()> {
+        let (at, row) = (row_key(R::KIND, owner, id), pack(row)?);
+        self.wrote = true;
+        self.r.t.rows.insert(&at[..], &row[..])?;
+        Ok(())
+    }
+    /// Whether it was there.
+    pub(crate) fn drop_row<R: Row>(&mut self, owner: u64, id: u64) -> Result<bool> {
+        let at = row_key(R::KIND, owner, id);
+        self.wrote = true;
+        let was_there = self.r.t.rows.remove(&at[..])?.is_some();
+        self.dropped.push(at.into());
+        Ok(was_there)
+    }
+    /// Every row a page or fact owns.
+    pub(crate) fn drop_rows(&mut self, owner: u64) -> Result<()> {
+        for group in [1, 2, 3] {
+            let from = key(group, &[&owner.to_be_bytes()]);
+            let rows = &mut self.r.t.rows;
+            rows.retain_in(&from[..]..&after(&from)[..], |_, _| false)?;
+            self.dropped.push(from);
+        }
+        self.wrote = true;
+        Ok(())
+    }
+    pub(crate) fn note(&mut self, at: &[u8], value: u64) -> Result<()> {
+        self.wrote = true;
+        self.r.t.lookup.insert(at, value)?;
+        Ok(())
+    }
+    pub(crate) fn unnote(&mut self, at: &[u8]) -> Result<()> {
+        self.wrote = true;
+        self.r.t.lookup.remove(at)?;
+        Ok(())
+    }
+    pub(crate) fn reread_access(&mut self) -> Result<()> {
+        self.access = Arc::new(self.r.read_access()?);
+        self.access_changed = true;
+        Ok(())
     }
 
-    pub fn applied(&self) -> Result<u64> {
-        Ok(self.counters.get("applied")?.map_or(0, |v| v.value()))
-    }
     /// The answer already given to this request, if it was made before.
-    pub fn answered(&self, id: &str, change: &Change) -> Result<Option<serde_json::Value>> {
-        let hash = self.r.store.hash(&[id]);
-        let Some(lsn) = self.r.found(&key(REQUEST, &[&hash]))? else {
+    pub(crate) fn answered(
+        &self,
+        request: &str,
+        payload: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        let known = request_key(&self.r.names, request);
+        let Some(lsn) = self.r.found(&known)? else {
             return Ok(None);
         };
-        let from = key(REQUESTS, &[&lsn.to_be_bytes()]);
+        let at = key(REQUESTS, &[&lsn.to_be_bytes(), &known[1..]]);
         // Applied once already, so it is never applied again, even when its answer is gone.
-        let Some(row) = self.r.rows.range(&from[..]..&after(&from)[..])?.next() else {
+        let Some(row) = self.r.t.rows.get(&at[..])? else {
             return refuse(format!("already_applied: change {lsn}"));
         };
-        let (at, row) = row?;
-        let at = at.value();
-        let Some(cipher_key) = self.r.store.keys.get(number(&at[9..17]))? else {
-            return refuse("page_purged");
-        };
-        let row: Request = unseal(&cipher_key, at, row.value())?;
-        if row.payload_sha256 == payload_sha256(change)? {
+        let row: crate::rows::Request = unpack(row.value())?;
+        if row.payload == payload {
             Ok(Some(row.result))
         } else {
             refuse("idempotency_conflict")
         }
     }
-
-    /// Applies one change. Every refusal comes before the first write, so a refused change leaves the transaction as it was. The same change on the same state always gives the same rows, so replaying the log is safe.
-    pub fn apply(
+    pub(crate) fn answer(
         &mut self,
-        change: &Change,
+        request: &str,
+        payload: &str,
         lsn: u64,
-        request: Option<&str>,
-    ) -> Result<serde_json::Value> {
-        let mut owner = STORE;
-        let (by, what) = match change {
-            Change::By { caller, change } => (Some(caller.clone()), &**change),
-            c => (None, c),
+        result: &serde_json::Value,
+    ) -> Result<()> {
+        let known = request_key(&self.r.names, request);
+        let row = crate::rows::Request {
+            payload: payload.into(),
+            result: result.clone(),
         };
-        self.by = by;
-        self.saved = None;
-        let result = match what {
-            Change::By { .. } => return refuse("asked_for_twice"),
-            Change::PutPage {
-                page: new,
-                body,
-                chunks,
-                links,
-                entries,
-                expected_revision,
-                at,
-            } => {
-                let mut new = Page {
-                    updated_lsn: lsn,
-                    deleted_at: None,
-                    ..new.clone()
-                };
-                let found = self.r.page_at(&new.source, &new.slug)?;
-                let old = found.map_or(Ok(None), |id| self.r.get::<Page>(id, 0))?;
-                if expected_revision.is_some()
-                    && *expected_revision != old.as_ref().map(|p| p.revision.clone())
-                {
-                    return refuse("revision_conflict");
-                }
-                if self.r.is_purged(&new.source, &new.content_hash)? {
-                    return refuse("page_purged");
-                }
-                if !new.frontmatter.is_object() && !new.frontmatter.is_null() {
-                    return refuse("frontmatter_not_a_map");
-                }
-                let made_from = found.map_or(Ok(Vec::new()), |id| self.r.inputs(id))?;
-                let to = links
-                    .iter()
-                    .map(|(slug, link)| {
-                        self.link_targets(&new.source, slug, link, &made_from, found)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let page = match found {
-                    Some(id) => id,
-                    None => self.new_owner()?,
-                };
-                if let Some(old) = &old {
-                    // What only the command that set it, or a move, may change.
-                    new.other_names = old.other_names.clone();
-                    new.owner_only |= old.owner_only;
-                    let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
-                    new.versions = old.versions + 1;
-                    self.saved = Some(was != *body);
-                    if was != *body {
-                        let v = Version {
-                            revision: old.revision.clone(),
-                            title: old.title.clone(),
-                            kind: old.kind.clone(),
-                            frontmatter: old.frontmatter.clone(),
-                            content_hash: old.content_hash.clone(),
-                            at: at.clone(),
-                            reason: String::new(),
-                            truth: was.truth,
-                            timeline: was.timeline,
-                        };
-                        let id = self.next("version")?;
-                        self.put(page, id, &v)?;
-                        self.put(page, 0, body)?;
-                    }
-                } else {
-                    self.saved = Some(true);
-                    self.put(page, 0, body)?;
-                }
-                let had = self.r.children::<Chunk>(page)?;
-                let same_text = old.as_ref().is_some_and(|o| o.title == new.title)
-                    && had.len() == chunks.len()
-                    && had.iter().zip(chunks).all(|((_, h), c)| h == c);
-                new.text_lsn = if same_text {
-                    old.as_ref().map_or(lsn, |o| o.text_lsn)
-                } else {
-                    lsn
-                };
-                self.saved = self.saved.map(|new| {
-                    new || had.len() != chunks.len()
-                        || had.iter().zip(chunks).any(|((_, h), c)| h.text != c.text)
-                });
-                for (i, c) in chunks.iter().enumerate() {
-                    if had.get(i).is_none_or(|(_, h)| h != c) {
-                        self.put(page, i as u64, c)?;
-                    }
-                }
-                for (id, _) in had.iter().skip(chunks.len()) {
-                    self.drop_row::<Chunk>(page, *id)?;
-                }
-                let mut had = self.r.children::<Link>(page)?;
-                let (mut purged, mut linked) = (self.purged_inputs(page)?, false);
-                for (to, link) in to
-                    .into_iter()
-                    .zip(links)
-                    .flat_map(|(to, (_, link))| to.into_iter().map(move |to| (to, link)))
-                {
-                    if purged.contains(&to) {
-                        purged.retain(|p| *p != to);
-                        continue;
-                    }
-                    if let Some(l) = self.record(to)? {
-                        let labels = self.r.labels_of(&new);
-                        if l.kept_for().is_some_and(|p| p.contains(&page))
-                            || self.join(to, l, page, &new.source, &labels)?
-                        {
-                            self.add_input(page, to, 0)?;
-                        }
-                        continue;
-                    }
-                    let link = Link { to, ..link.clone() };
-                    if let Some(i) = had.iter().position(|(_, h)| *h == link) {
-                        had.swap_remove(i);
-                    } else {
-                        let id = self.next("link")?;
-                        self.add_link(page, id, &link)?;
-                        linked = true;
-                    }
-                }
-                self.saved = self.saved.map(|new| new || linked || !had.is_empty());
-                for (id, l) in had {
-                    self.drop_link(page, id, l.to)?;
-                }
-                for p in &purged {
-                    self.drop_purged_input(page, *p)?;
-                }
-                let mut had = self.r.children::<TimelineEntry>(page)?;
-                for e in entries {
-                    if let Some(i) = had.iter().position(|(_, h)| h == e) {
-                        had.swap_remove(i);
-                    } else {
-                        let id = self.next("entry")?;
-                        self.put(page, id, e)?;
-                        self.saved = self.saved.map(|_| true);
-                    }
-                }
-                self.saved = self.saved.map(|new| new || !had.is_empty());
-                for (id, _) in had {
-                    self.drop_row::<TimelineEntry>(page, id)?;
-                }
-                let out = serde_json::json!({ "page": page, "revision": new.revision, "lsn": lsn });
-                let inputs = self.r.inputs(page)?;
-                self.put_page(page, old.as_ref(), &new)?;
-                if let Some(m) = self.moved.last_mut() {
-                    m.inputs = Some(inputs);
-                }
-                for p in purged {
-                    self.release(p, page)?;
-                }
-                owner = page;
-                out
-            }
-            Change::Rename { source, from, to } => {
-                let (id, old) = self.existing(source, from)?;
-                let name = self.r.store.hash(&[source, to]);
-                if self.r.page_at(source, to)?.is_some() {
-                    return refuse("slug_taken");
-                }
-                // A page that was only given this name now loses it to the page that takes it, and what was made from it has to follow.
-                for (other, _) in self
-                    .r
-                    .called(&name)?
-                    .into_iter()
-                    .filter(|(p, how)| *how == Called::Alias && *p != id)
-                {
-                    let Some(p) = self.r.get::<Page>(other, 0)? else {
-                        continue;
-                    };
-                    let mut new = p.clone();
-                    for n in &mut new.other_names {
-                        n.moved |= n.slug == *to;
-                    }
-                    self.put_page(other, Some(&p), &new)?;
-                }
-                let mut new = Page {
-                    slug: to.clone(),
-                    updated_lsn: lsn,
-                    ..old.clone()
-                };
-                new.other_names.retain(|n| n.slug != *from && n.slug != *to);
-                new.other_names.push(OtherName {
-                    slug: from.clone(),
-                    moved: true,
-                });
-                self.put_page(id, Some(&old), &new)?;
-                owner = id;
-                serde_json::json!({ "page": id, "lsn": lsn })
-            }
-            Change::SetFields {
-                source,
-                slug,
-                fields,
-            } => {
-                let (id, old) = self.existing(source, slug)?;
-                let mut new = Page {
-                    updated_lsn: lsn,
-                    ..old.clone()
-                };
-                let mut map = match new.frontmatter {
-                    serde_json::Value::Object(m) => m,
-                    _ => serde_json::Map::new(),
-                };
-                for (k, v) in fields {
-                    if v.is_null() {
-                        map.remove(k);
-                    } else {
-                        map.insert(k.clone(), v.clone());
-                    }
-                }
-                new.frontmatter = map.into();
-                self.put_page(id, Some(&old), &new)?;
-                owner = id;
-                serde_json::json!({ "page": id, "lsn": lsn })
-            }
-            Change::AddAlias {
-                source,
-                slug,
-                alias,
-            } => {
-                let (id, old) = self.existing(source, slug)?;
-                if self
-                    .r
-                    .called(&self.r.store.hash(&[source, alias]))?
-                    .into_iter()
-                    .any(|(p, _)| self.r.get::<Page>(p, 0).is_ok_and(|p| p.is_some()))
-                {
-                    return refuse("slug_taken");
-                }
-                let mut new = Page {
-                    updated_lsn: lsn,
-                    ..old.clone()
-                };
-                new.other_names.push(OtherName {
-                    slug: alias.clone(),
-                    moved: false,
-                });
-                self.put_page(id, Some(&old), &new)?;
-                owner = id;
-                serde_json::json!({ "page": id, "lsn": lsn })
-            }
-            Change::DeletePage { source, slug, at } => {
-                let (id, old) = self.existing(source, slug)?;
-                self.put_page(
-                    id,
-                    Some(&old),
-                    &Page {
-                        deleted_at: Some(at.clone()),
-                        updated_lsn: lsn,
-                        ..old.clone()
-                    },
-                )?;
-                owner = id;
-                serde_json::json!({ "page": id, "lsn": lsn })
-            }
-            Change::RestorePage { page: id } => {
-                let Some(old) = self
-                    .r
-                    .get::<Page>(*id, 0)?
-                    .filter(|p| p.deleted_at.is_some())
-                else {
-                    return refuse("not_deleted");
-                };
-                if self.r.page_at(&old.source, &old.slug)?.is_some() {
-                    return refuse("slug_taken");
-                }
-                self.put_page(
-                    *id,
-                    Some(&old),
-                    &Page {
-                        deleted_at: None,
-                        updated_lsn: lsn,
-                        ..old.clone()
-                    },
-                )?;
-                owner = *id;
-                serde_json::json!({ "page": id, "lsn": lsn })
-            }
-            Change::PurgePage { page: id } => {
-                let Some(old) = self.r.get::<Page>(*id, 0)? else {
-                    return Ok(serde_json::json!({ "purged": id, "lsn": lsn }));
-                };
-                let labels = self.r.labels_of(&old);
-                let (made, before) = (
-                    self.made_from(*id, &labels)?,
-                    self.records_of(*id, labels.origin_names())?,
-                );
-                let left = self.r.read_access()?.left_by(&labels, made);
-                let mut hashes = vec![old.content_hash.clone()];
-                self.r.scan((*id, 0), Some(*id), |_, _, v: Version| {
-                    hashes.push(v.content_hash);
-                    Ok(true)
-                })?;
-                for h in hashes {
-                    let k = key(PURGED, &[&self.r.store.hash(&[&old.source, &h])]);
-                    self.r.lookup.insert(&k[..], lsn)?;
-                }
-                for (link, l) in self.r.children::<Link>(*id)? {
-                    self.drop_link(*id, link, l.to)?;
-                }
-                let inputs = self.purged_inputs(*id)?;
-                for p in &inputs {
-                    self.drop_purged_input(*id, *p)?;
-                }
-                for (from, link) in self.r.backlinks(*id)? {
-                    self.unlink(*id, from, link)?;
-                }
-                // A fact belongs to the page it was written on, or to the page it is about if it was written on none.
-                for f in self.r.facts_of(*id)? {
-                    let fact = self.r.get::<Fact>(f, 0)?.unwrap_or_default();
-                    if fact.page == *id || fact.page == 0 {
-                        self.drop_fact(f)?;
-                        continue;
-                    }
-                    self.r
-                        .lookup
-                        .remove(&key(FACT_OF_PAGE, &[&id.to_be_bytes(), &f.to_be_bytes()])[..])?;
-                    self.put(f, 0, &Fact { about: 0, ..fact })?;
-                }
-                self.drop_owner(*id)?;
-                self.put_record(*id, Some(&labels), Some(left))?;
-                self.review(*id, 2)?;
-                for p in inputs {
-                    self.release(p, *id)?;
-                }
-                for b in before {
-                    self.review(b, 1)?;
-                }
-                serde_json::json!({ "purged": id, "access_record_left": self.record(*id)?.is_some(), "lsn": lsn })
-            }
-            Change::PutFact {
-                fact,
-                page: origin,
-                about,
-            } => {
-                let mut f = fact.clone();
-                for (slot, slug) in [(&mut f.page, origin), (&mut f.about, about)] {
-                    if let Some(s) = slug {
-                        *slot = self.r.page_at(&f.source, s)?.unwrap_or(0);
-                    }
-                }
-                for subject in [&f.subject, "*"] {
-                    if self
-                        .r
-                        .found(&key(
-                            WITHDRAWN,
-                            &[&self.r.store.hash(&[&f.source, subject, &normal(&f.text)])],
-                        ))?
-                        .is_some()
-                    {
-                        return refuse("fact_withdrawn");
-                    }
-                }
-                owner = self.add_fact(&f)?;
-                serde_json::json!({ "fact": owner, "lsn": lsn })
-            }
-            Change::WithdrawFact {
-                source,
-                subject,
-                text,
-            }
-            | Change::PurgeFact {
-                source,
-                subject,
-                text,
-            } => {
-                let k = key(
-                    WITHDRAWN,
-                    &[&self.r.store.hash(&[source, subject, &normal(text)])],
-                );
-                self.r.lookup.insert(&k[..], lsn)?;
-                let ids = self.matching_facts(source, subject, text)?;
-                for id in &ids {
-                    self.drop_fact(*id)?;
-                }
-                serde_json::json!({ "facts": ids.len(), "lsn": lsn })
-            }
-            Change::PutMember(m) => {
-                if !access::is_id(&m.id) || !m.groups.iter().all(|g| access::is_id(g)) {
-                    return refuse("invalid_member");
-                }
-                self.put_access(&["member", &m.id], m)?;
-                serde_json::json!({ "lsn": lsn })
-            }
-            Change::PutRule(r) => {
-                if !access::is_id(&r.id) || !access::is_prefix(&r.prefix) {
-                    return refuse("invalid_rule");
-                }
-                let readers = access::readers(&serde_json::json!(r.readable_by));
-                self.put_access(
-                    &["rule", &r.source, &r.id],
-                    &Rule {
-                        readable_by: readers,
-                        ..r.clone()
-                    },
-                )?;
-                serde_json::json!({ "lsn": lsn })
-            }
-            Change::DropRule { source, id } => {
-                self.access = true;
-                let id = self.access_id(&["rule", source, id]);
-                self.drop_row::<Rule>(STORE, id)?;
-                serde_json::json!({ "lsn": lsn })
-            }
-            Change::PutSource(x) => {
-                if !x
-                    .closed
-                    .iter()
-                    .all(|c| c.is_empty() || access::is_prefix(c))
-                {
-                    return refuse("invalid_source");
-                }
-                self.put_access(&["source", &x.id], x)?;
-                serde_json::json!({ "lsn": lsn })
-            }
-            Change::PutSettings(x) => {
-                self.put_access(&[], x)?;
-                serde_json::json!({ "lsn": lsn })
-            }
-        };
-        if let Some(id) = request {
-            let hash = self.r.store.hash(&[id]);
-            let at = key(REQUESTS, &[&lsn.to_be_bytes(), &owner.to_be_bytes(), &hash]);
-            let row = Request {
-                payload_sha256: payload_sha256(change)?,
-                result: result.clone(),
-            };
-            let cipher_key = self
-                .r
-                .store
-                .keys
-                .get(owner)?
-                .ok_or(Error::Storage("request for a purged owner".into()))?;
-            self.r.rows.insert(
-                &at[..],
-                &seal(&cipher_key, self.r.store.nonce(), &at, &row)?[..],
-            )?;
-            self.r.lookup.insert(&key(REQUEST, &[&hash])[..], lsn)?;
-        }
-        Ok(result)
-    }
-}
-
-pub fn payload_sha256(change: &Change) -> Result<String> {
-    Ok(Sha256::digest(serde_json::to_vec(change)?)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
-}
-
-/// Keys written since the last checkpoint reach the disk.
-impl Drop for Store {
-    fn drop(&mut self) {
-        if self.keys.sync().is_err() {
-            self.io.fail_after.store(0, Relaxed);
-        }
+        let at = key(REQUESTS, &[&lsn.to_be_bytes(), &known[1..]]);
+        self.r.t.rows.insert(&at[..], &pack(&row)?[..])?;
+        self.note(&known, lsn)
     }
 }
 
 impl Store {
     pub fn open(dir: &Path, cache_bytes: usize) -> Result<Self> {
-        Self::open_with(dir, cache_bytes, Arc::new(Io::default()))
+        Self::open_with(dir, cache_bytes, Arc::default())
     }
-
-    pub fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
-        Self::open_as(dir, cache_bytes, io, false)
+    /// For an import: makes a brain that opens in no other way until `Writer::loading(None)`, or opens one again and gives what was noted with
+    /// `Writer::loading`. That's empty at first, and `None` for a brain that isn't being loaded.
+    pub fn open_loading(dir: &Path, cache_bytes: usize) -> Result<(Self, Option<String>)> {
+        let store = Self::open_any(dir, cache_bytes, Arc::default(), true)?;
+        let loading = store.snapshot()?.reader.get::<Loading>(STORE, 0)?;
+        Ok((store, loading.map(|l| l.text)))
     }
-    /// `restoring`: the rows may come from another brain made from the same backup. If its keys differ, a row doesn't open.
-    pub(crate) fn open_as(
-        dir: &Path,
-        cache_bytes: usize,
-        io: Arc<Io>,
-        restoring: bool,
-    ) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let (rows_at, keys_at) = (dir.join("records.redb"), dir.join("keys.bin"));
-        let has_rows = rows_at.exists();
-        let keys = match KeyFile::open(&keys_at, io.clone()) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !has_rows => {
-                KeyFile::create_new(&keys_at, io.clone())?
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return refuse(format!(
-                    "keys_missing: {} holds a brain's rows but no keys.bin. The rows can't be read without it, so they are not a backup on their own. Put a current copy of keys.bin back; a new one would not open them",
-                    dir.display()
-                ));
-            }
-            k => k?,
-        };
-        if keys.file.try_lock().is_err() {
-            return refuse("another process has this brain open");
-        }
-        let damaged = |what: String| {
-            refuse(format!(
-                "keys_damaged: {} {what}. No key was changed. Put a current copy back",
-                keys_at.display()
-            ))
-        };
-        let (Some(header), Slot::Key(salt)) = (keys.header()?, keys.read(STORE)?) else {
-            return damaged("has no readable beginning".into());
-        };
-        if (brain_of(&salt) >> 64) as u64 != header.brain {
-            return damaged("has the beginning of another brain's".into());
-        }
-        if !has_rows && keys.owners()? > 0 {
-            return refuse(format!(
-                "rows_missing: {} holds a brain's keys but not its rows. Restore the rows from a backup",
-                dir.display()
-            ));
-        }
-        if !has_rows {
-            // Made beside its place, so a crash can't leave a half-made one there.
-            let tmp = part(&rows_at);
-            if tmp.exists() {
-                std::fs::remove_file(&tmp)?;
-            }
-            let db = Database::builder().create_with_backend(Backend {
-                file: open_private(&tmp)?,
-                io: io.clone(),
-            })?;
-            let tx = db.begin_write()?;
-            tx.open_table(ROWS)?;
-            tx.open_table(LOOKUP)?;
-            let mut counters = tx.open_table(COUNTERS)?;
-            counters.insert("brain", header.brain)?;
-            counters.insert("instance", header.instance)?;
-            drop(counters);
-            tx.commit()?;
-            drop(db);
-            std::fs::rename(&tmp, &rows_at)?;
-            gbrain_wal::fs::sync_dir_strict(dir)?;
-        }
-        let db = Database::builder()
-            .set_cache_size(cache_bytes)
-            .create_with_backend(Backend {
-                file: open_private(&rows_at)?,
-                io: io.clone(),
-            })?;
-        let opened = keys.random()?;
-        let store = Self {
-            db,
-            keys,
-            copies: Mutex::default(),
-            copying: Mutex::default(),
-            salt,
-            io,
-            opened,
-            nonce: AtomicU64::new(0),
-            answers_kept: 250_000,
-            newest: RwLock::default(),
-            writer: Mutex::new(()),
-        };
-        let view = store.snapshot()?;
-        let counter = |name| Ok::<_, Error>(view.counters.get(name)?.map_or(0, |v| v.value()));
-        if header.brain != counter("brain")?
-            || !restoring && header.instance != counter("instance")?
-        {
-            return refuse(format!(
-                "keys_of_another_brain: {} doesn't belong to the rows beside it",
-                keys_at.display()
-            ));
-        }
-        let (newest, unfinished) = (
-            counter("owner")?.saturating_sub(1),
-            view.reader.pending_erases()?,
-        );
-        if store.keys.owners()? < newest
-            || header.purges + u64::from(!unfinished.is_empty()) < counter("purges")?
-        {
-            return refuse(format!(
-                "keys_too_old: {} is older than the rows, or cut short",
-                keys_at.display()
-            ));
-        }
-        let bad = store.keys.check(newest, &unfinished)?;
-        if let Some(first) = bad.first() {
-            return damaged(format!(
-                "has {} damaged keys, the first for page or fact {first}",
-                bad.len()
-            ));
-        }
-        *store.copies.lock().unwrap() = Copies::new(
-            view.reader
-                .children(STORE)?
-                .into_iter()
-                .map(|r| r.1)
-                .collect(),
-            Header {
-                instance: counter("instance")?,
-                purges: header.purges + u64::from(!unfinished.is_empty()),
-                ..header
-            },
-            &store.io,
-        )?;
-        let mut state = Newest::default();
-        state.version = view.access_version;
-        state.access = Arc::new(view.reader.read_access()?);
-        let mut inputs = std::collections::HashMap::<u64, Vec<u64>>::new();
-        for k in view.reader.under(&[INPUT])? {
-            inputs
-                .entry(number(&k[1..9]))
-                .or_default()
-                .push(number(&k[9..17]));
-        }
-        view.reader.scan((0, 0), None, |page, _, p: Page| {
-            state.set(Moved {
-                page,
-                labels: Some(view.reader.labels_of(&p)),
-                inputs: inputs.remove(&page),
-            });
-            Ok(true)
-        })?;
-        for (page, l) in view.reader.children::<Left>(STORE)? {
-            state.set(Moved {
-                page,
-                labels: l.labels,
-                inputs: None,
-            });
-        }
-        drop(view);
-        *store.newest.write().unwrap() = state;
-        // These keys open the brain, so what a crash left of others can go.
-        for old in [part(&keys_at), set_aside(dir)] {
-            if old.exists() {
-                KeyFile::destroy(&old)?;
-            }
+    pub(crate) fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
+        let store = Self::open_any(dir, cache_bytes, io, false)?;
+        if store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_some() {
+            return refuse("half_loaded: an import into this brain hasn't finished");
         }
         Ok(store)
     }
-
-    fn nonce(&self) -> [u8; 24] {
-        let mut out = [0; 24];
-        out[..16].copy_from_slice(&self.opened);
-        out[16..].copy_from_slice(&self.nonce.fetch_add(1, Relaxed).to_le_bytes());
-        out
-    }
-
-    /// A log record: which brain it belongs to and the number of its last change, readable, and the changes, encrypted with the log's key.
-    pub fn seal_log(&self, last: u64, changes: &impl Serialize) -> Result<String> {
-        let key = self
-            .keys
-            .get(LOG)?
-            .ok_or(Error::Storage("the log key is missing".into()))?;
-        Ok(format!("{:032x} {last} ", self.id())
-            + &seal(&key, self.nonce(), &last.to_be_bytes(), changes)?
-                .into_iter()
-                .map(char::from)
-                .collect::<String>())
-    }
-    /// `None` for a record whose changes are all in the store. After a purge those can't be read, and needn't be.
-    pub fn unseal_log<T: DeserializeOwned>(&self, record: &str, applied: u64) -> Result<Option<T>> {
-        let damaged = || Error::Storage("damaged log record".into());
-        let (brain, rest) = record.split_once(' ').ok_or_else(damaged)?;
-        if brain != format!("{:032x}", self.id()) {
-            return refuse("this log belongs to another brain");
+    fn open_any(dir: &Path, cache_bytes: usize, io: Arc<Io>, loading: bool) -> Result<Self> {
+        let only = only_one(dir)?;
+        let at = rows_in(dir);
+        if !at.exists() {
+            // The store's file is made before its log. So this is what is left of a brain, and its last saves are in there.
+            if log::FILES.iter().any(|f| dir.join(f).exists()) {
+                return refuse(format!(
+                    "records_missing: {} holds a brain's log but not its records.redb. Put that back, or restore a backup into an empty folder",
+                    dir.display()
+                ));
+            }
+            // Made beside its place, so a crash can't leave a half-made one there.
+            let new = dir.join("records.new");
+            let instance = u128::from_be_bytes(random()?);
+            let db = make(&new, &io, &random()?, instance)?;
+            if loading {
+                let tx = db.begin_write()?;
+                let at = row_key(Loading::KIND, STORE, 0);
+                (tx.open_table(ROWS)?).insert(&at[..], &pack(&Loading::default())?[..])?;
+                tx.commit()?;
+            }
+            drop(db);
+            io.put_in_place(&new, &at)?;
         }
-        let (last, sealed) = rest.split_once(' ').ok_or_else(damaged)?;
-        let last: u64 = last.parse().map_err(|_| damaged())?;
-        if last <= applied {
-            return Ok(None);
-        }
-        let sealed: Vec<u8> = sealed.chars().map(|c| c as u8).collect();
-        unseal(
-            &self.keys.get(LOG)?.ok_or_else(damaged)?,
-            &last.to_be_bytes(),
-            &sealed,
-        )
-        .map(Some)
+        Self::open_file(&at, cache_bytes, io, only)
     }
 
+    pub(crate) fn open_file(
+        at: &Path,
+        cache_bytes: usize,
+        io: Arc<Io>,
+        only: File,
+    ) -> Result<Self> {
+        let file = lock(at, "another process has this brain open")?;
+        let file = Shared(Arc::new(Backend::new(file, io.clone())));
+        let walked = AtomicBool::new(false);
+        let seen = io.clone();
+        let db = Database::builder()
+            .set_cache_size(cache_bytes)
+            .set_repair_callback(move |_| {
+                if !walked.swap(true, Relaxed) {
+                    seen.walks.fetch_add(1, Relaxed);
+                }
+            })
+            .create_with_backend(file.clone())?;
+        let tx = db.begin_read()?;
+        let counters = tx.open_table(COUNTERS)?;
+        let format = counters.get("format")?.map_or(0, |v| v.value());
+        if format != FORMAT {
+            return refuse(format!(
+                "other_format: this brain's file has format {format}, and this version reads {FORMAT}"
+            ));
+        }
+        let identity = tx.open_table(IDENTITY)?;
+        let bytes = |name| -> Result<Vec<u8>> {
+            let row = identity.get(name)?;
+            row.map(|v| v.value().to_vec())
+                .ok_or_else(|| Error::Storage(format!("the brain's file has no {name}")))
+        };
+        let size = |_| Error::Storage("the brain's file has a damaged identity".into());
+        let names = Names(bytes("salt")?.try_into().map_err(size)?);
+        let instance = u128::from_be_bytes(bytes("instance")?.try_into().map_err(size)?);
+        let reader = Reader {
+            names: names.clone(),
+            t: read_tables(&tx)?,
+        };
+        let version = counters.get("access")?.map_or(0, |v| v.value());
+        let newest = load(&reader)?;
+        drop((identity, counters, reader, tx));
+        Ok(Self {
+            db,
+            file: file.0,
+            path: at.into(),
+            names,
+            instance,
+            io,
+            answers_kept: 250_000,
+            access: Mutex::new((version, newest.access.clone())),
+            newest: RwLock::new(newest),
+            reads: Mutex::default(),
+            waiting: Mutex::default(),
+            writer: Mutex::default(),
+            dropped: Mutex::default(),
+            _only: only,
+        })
+    }
+
+    /// This brain and no other. One restored from a backup gets a new one.
     pub fn id(&self) -> u128 {
-        brain_of(&self.salt)
+        self.instance
     }
 
-    fn hash(&self, parts: &[&str]) -> [u8; 16] {
-        let mut h = Sha256::new_with_prefix(self.salt);
-        for p in parts {
-            h.update((p.len() as u64).to_le_bytes());
-            h.update(p);
-        }
-        h.finalize()[..16].try_into().unwrap()
-    }
-
-    /// The newest committed pages and rules, for search and for the check every read passes.
-    pub fn newest(&self) -> std::sync::RwLockReadGuard<'_, Newest> {
+    pub fn newest(&self) -> RwLockReadGuard<'_, Newest> {
         self.newest.read().unwrap()
     }
 
     pub fn snapshot(&self) -> Result<Snapshot<'_>> {
+        let read = self.reads.lock().unwrap().clone();
         let tx = self.db.begin_read()?;
         let counters = tx.open_table(COUNTERS)?;
         let counter = |name| Ok::<_, Error>(counters.get(name)?.map_or(0, |v| v.value()));
         let (applied, access_version) = (counter("applied")?, counter("access")?);
         Ok(Snapshot {
+            store: self,
             reader: Reader {
-                store: self,
-                rows: tx.open_table(ROWS)?,
-                lookup: tx.open_table(LOOKUP)?,
+                names: self.names.clone(),
+                t: read_tables(&tx)?,
             },
             applied,
             access_version,
-            access: OnceLock::new(),
-            counters,
-            _tx: tx,
+            tx,
+            _read: read,
         })
     }
 
@@ -1689,101 +921,325 @@ impl Store {
         durability: Durability,
         change: impl FnOnce(&mut Writer) -> Result<T>,
     ) -> Result<T> {
-        let _one = self.writer.lock().unwrap();
+        let one = self.writer.lock().unwrap();
+        self.write_in(&one, durability, change, |_| Ok(()))
+    }
+    fn write_in<T>(
+        &self,
+        _one: &MutexGuard<()>,
+        durability: Durability,
+        change: impl FnOnce(&mut Writer) -> Result<T>,
+        also: impl FnOnce(&WriteTransaction) -> Result<()>,
+    ) -> Result<T> {
         let mut tx = self.db.begin_write()?;
         tx.set_durability(durability)?;
         // Saves redb's free-page map with each durable commit, so a restart after a kill doesn't walk the whole file.
-        if matches!(durability, Durability::Immediate) {
-            tx.set_quick_repair(true);
-        }
+        tx.set_quick_repair(matches!(durability, Durability::Immediate));
         let mut w = Writer {
             r: Reader {
-                store: self,
-                rows: tx.open_table(ROWS)?,
-                lookup: tx.open_table(LOOKUP)?,
+                names: self.names.clone(),
+                t: WriteTables {
+                    rows: tx.open_table(ROWS)?,
+                    lookup: tx.open_table(LOOKUP)?,
+                    access: tx.open_table(ACCESS)?,
+                },
             },
             counters: tx.open_table(COUNTERS)?,
+            purges: tx.open_table(PURGES)?,
+            access: self.access.lock().unwrap().1.clone(),
+            access_changed: false,
+            instance: self.instance,
             moved: Vec::new(),
-            access: false,
-            by: None,
-            saved: None,
+            dropped: Vec::new(),
+            wrote: false,
         };
+        // What a commit to the disk leaves in the file has to be right by itself, because the process can die right after it.
+        let dropped = if matches!(durability, Durability::Immediate) {
+            self.dropped.lock().unwrap().clone()
+        } else {
+            BTreeSet::new()
+        };
+        write_neighbours_again(&mut w.r.t.rows, &dropped)?;
         let out = change(&mut w)?;
-        let moved = std::mem::take(&mut w.moved);
-        let access = if w.access {
-            Some((w.next("access")? + 1, w.r.read_access()?))
+        let access = if w.access_changed {
+            Some((w.next("access")?, w.access.clone()))
         } else {
             None
         };
+        let moved = std::mem::take(&mut w.moved);
+        let new = std::mem::take(&mut w.dropped);
         drop(w);
-        // Keys go first: a durable row must never point at a key that a crash can lose.
-        if matches!(durability, Durability::Immediate) {
-            self.keys.sync()?;
-        }
+        also(&tx)?;
         tx.commit()?;
-        // The next writer waits for this, and this change isn't confirmed until it is done, so no confirmed change is missing from a search or a read.
+        let mut all = self.dropped.lock().unwrap();
+        all.retain(|k| !dropped.contains(k));
+        all.extend(new);
+        drop(all);
+        // The next writer waits for this, and this change isn't confirmed until it is done, so no confirmed change is missing from a search.
         if access.is_some() || !moved.is_empty() {
-            let mut newest = self.newest.write().unwrap();
-            let access = access.map(|(version, a)| {
-                newest.version = version;
-                a
-            });
-            newest.update(moved, access)?;
+            self.update_newest(access, &moved);
         }
         Ok(out)
     }
+    fn update_newest(&self, access: Option<(u64, Arc<Access>)>, moved: &[Moved]) {
+        let mut newest = self.newest.write().unwrap();
+        if let Some(new) = access {
+            *self.access.lock().unwrap() = new.clone();
+            newest.access = new.1;
+        }
+        for m in moved {
+            for (s, is_there) in [(&m.was, false), (&m.now, true)] {
+                if let Some(s) = s {
+                    newest.put(m.page, s, is_there);
+                }
+            }
+        }
+    }
 
-    /// Makes everything applied so far durable. Costs the disk pages changed since the last one.
-    pub fn checkpoint(&self) -> Result<u64> {
-        self.write(Durability::Immediate, |w| {
+    /// Makes everything applied so far durable. Costs the disk pages changed since the last one. `first` runs with no save under way. Saves wait while
+    /// the pages are written, but not while the disk takes them in. One at a time.
+    pub fn checkpoint(&self, first: impl FnOnce() -> Result<()>) -> Result<u64> {
+        let one = self.writer.lock().unwrap();
+        let applied = self.checkpoint_in(&one, first, |_| Ok(()));
+        drop(one);
+        self.file.finish()?;
+        applied
+    }
+    /// All of it but what `finish` does.
+    fn checkpoint_in(
+        &self,
+        one: &MutexGuard<()>,
+        first: impl FnOnce() -> Result<()>,
+        also: impl FnOnce(&WriteTransaction) -> Result<()>,
+    ) -> Result<u64> {
+        let change = |w: &mut Writer| {
+            first()?;
             let applied = w.applied()?;
             let old = key(
                 REQUESTS,
                 &[&applied.saturating_sub(self.answers_kept).to_be_bytes()],
             );
-            w.r.rows
+            w.r.t
+                .rows
                 .retain_in(&[REQUESTS][..]..&old[..], |_, _| false)?;
-            for c in self.copies.lock().unwrap().unsaved() {
-                w.put_key_copy(&c)?;
-            }
+            self.file.hold();
             Ok(applied)
-        })
+        };
+        self.write_in(one, Durability::Immediate, change, also)
+            .inspect_err(|_| self.file.let_go())
     }
 
-    pub fn pending_erases(&self) -> Result<Vec<u64>> {
-        self.snapshot()?.reader.pending_erases()
-    }
-
-    /// Destroys the keys of purged owners, and replaces the log's key. Runs after the checkpoint that removed their rows, and again at start if it was cut short.
-    pub fn erase(&self) -> Result<usize> {
-        let owners = self.pending_erases()?;
-        for o in &owners {
-            self.keys.erase(*o)?;
+    /// Waits until every read that began before now is closed. `false` if one still isn't after `wait`.
+    fn reads_closed(&self, wait: Duration) -> bool {
+        let old = std::mem::take(&mut *self.reads.lock().unwrap());
+        self.waiting.lock().unwrap().push(old);
+        let until = Instant::now() + wait;
+        loop {
+            let mut waiting = self.waiting.lock().unwrap();
+            waiting.retain(|a| Arc::strong_count(a) > 1);
+            if waiting.is_empty() {
+                return true;
+            }
+            drop(waiting);
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        self.keys.replace(LOG)?;
-        let purges = self
-            .snapshot()?
-            .counters
-            .get("purges")?
-            .map_or(0, |v| v.value());
-        self.keys.set_header(Header {
-            purges,
-            ..self.keys.whole_header()?
-        })?;
-        self.keys.sync()?;
-        Ok(owners.len())
     }
-    pub fn erased(&self) -> Result<()> {
-        self.write(Durability::Immediate, |w| {
-            let end = [ERASE + 1];
-            w.r.lookup.retain_in(&[ERASE][..]..&end[..], |_, _| false)?;
-            Ok(())
-        })
+
+    /// Writes zeros over all free space in the file: fills it with rows of zeros until one no longer fits and the file grows, then drops them.
+    /// `false`: a read that began before is still open after `wait`, and what it can see can't be overwritten. Each step is a checkpoint, so the
+    /// log doesn't fill up meanwhile and a restart is quick. `turn` comes at the start of each, and `taken` once it's on disk.
+    pub fn scrub(
+        &self,
+        wait: Duration,
+        turn: impl Fn() -> Result<()>,
+        taken: impl Fn(u64),
+    ) -> Result<bool> {
+        /// Rows for each step, and for each table. Saves wait while one step is written or one table dropped.
+        const STEP: u64 = 400;
+        const TABLE: u64 = 4000;
+        if !self.reads_closed(wait) {
+            return Ok(false);
+        }
+        type Also<'a> = &'a dyn Fn(&WriteTransaction) -> Result<()>;
+        let lock = || self.writer.lock().unwrap();
+        let table = |n: u64| format!("{FILLER}{n}");
+        let nothing: Also = &|_| Ok(());
+        let step = |one: &MutexGuard<()>, also: Also| {
+            let applied = self.checkpoint_in(one, &turn, also);
+            self.file.finish()?;
+            applied.map(&taken)
+        };
+        // As long a pause as it held up the saves, or it would take its next turn before they get theirs.
+        let rest = |held: Duration, applied: Result<u64>| {
+            self.file.finish()?;
+            std::thread::sleep(held);
+            applied.map(&taken)
+        };
+        let step_and_rest = |also: Also| {
+            let one = lock();
+            let began = Instant::now();
+            let applied = self.checkpoint_in(&one, &turn, also);
+            drop(one);
+            rest(began.elapsed(), applied)
+        };
+        let len = || std::fs::metadata(&self.path).map(|m| m.len());
+        let drop_filler = || {
+            let read = self.db.begin_read()?;
+            let all: Vec<_> = read.list_tables()?.collect();
+            drop(read);
+            for t in all.iter().filter(|t| t.name().starts_with(FILLER)) {
+                step_and_rest(&|tx| Ok(tx.delete_table(t.clone()).map(|_| ())?))?;
+            }
+            // What was freed can be used again only after two more commits. With each, the file gives back half of what is free at its end.
+            let mut before = 0;
+            for n in 0..40 {
+                step_and_rest(nothing)?;
+                let now = len()?;
+                if n > 1 && now >= before {
+                    break;
+                }
+                before = now;
+            }
+            Ok::<_, Error>(())
+        };
+        // Up to here a round got before something else made the file grow, and how many rows its last step has.
+        let (mut fits, mut last) = (u64::MAX, TABLE);
+        'round: loop {
+            drop_filler()?;
+            let (mut rows, mut long) = (0, len()?);
+            loop {
+                let one = lock();
+                let began = Instant::now();
+                let before = len()?;
+                let full = Cell::new(false);
+                let mut grew = before > long;
+                if !grew {
+                    let most = if rows + last < fits { STEP } else { last };
+                    let applied = self.checkpoint_in(&one, &turn, |tx| {
+                        let name = table(rows / TABLE);
+                        let filler = TableDefinition::<u64, &[u8]>::new(&name);
+                        let mut filler = tx.open_table(filler)?;
+                        for i in 0..most {
+                            filler.insert(rows + i, &[0; 3500][..])?;
+                            if i % 16 == 15 && len()? > before {
+                                full.set(true);
+                                break;
+                            }
+                        }
+                        Ok(())
+                    });
+                    rows += most;
+                    long = len()?;
+                    grew = long > before;
+                    if !grew {
+                        drop(one);
+                        rest(began.elapsed(), applied)?;
+                        continue;
+                    }
+                    self.file.finish()?;
+                    taken(applied?);
+                }
+                // The file has grown. Room is made further down before a save comes, or what it writes would keep the file as long as it is now.
+                step(&one, &|tx| {
+                    let first = table(0);
+                    let first = TableDefinition::<u64, &[u8]>::new(&first);
+                    Ok(tx.delete_table(first).map(|_| ())?)
+                })?;
+                (0..3).try_for_each(|_| step(&one, nothing))?;
+                if full.get() {
+                    break 'round;
+                }
+                // It wasn't for a row: a save or a commit needed more in one piece than was left. The next round fills the last of it at once, so
+                // that none can come first.
+                if rows > 0 {
+                    last *= if fits == u64::MAX { 1 } else { 2 };
+                    fits = rows;
+                }
+                continue 'round;
+            }
+        }
+        drop_filler()?;
+        Ok(true)
     }
-    pub fn compact(&mut self) -> Result<bool> {
-        Ok(self.db.compact(redb::CompactionMode::Balanced)?)
+}
+
+impl Snapshot<'_> {
+    pub(crate) fn tx(&self) -> &ReadTransaction {
+        &self.tx
     }
-    pub fn stats(&self) -> Result<String> {
-        Ok(format!("{:?}", self.db.begin_write()?.stats()?))
+}
+
+/// A disk page that is changed twice in one transaction keeps, behind its last row, bytes of rows that were dropped from it. To take a row out and
+/// put it back in a new transaction writes its disk page from nothing. The rows on both sides of a dropped one are on every page it was on.
+fn write_neighbours_again(
+    rows: &mut Table<&'static [u8], &'static [u8]>,
+    dropped: &BTreeSet<Vec<u8>>,
+) -> Result<()> {
+    let mut done = HashSet::new();
+    for at in dropped {
+        let sides = [
+            rows.range(..&at[..])?.next_back(),
+            rows.range(&at[..]..)?.next(),
+        ];
+        let mut again = Vec::new();
+        for side in sides.into_iter().flatten() {
+            let (k, v) = side?;
+            if done.insert(k.value().to_vec()) {
+                again.push((k.value().to_vec(), v.value().to_vec()));
+            }
+        }
+        for (k, v) in again {
+            rows.remove(&k[..])?;
+            rows.insert(&k[..], &v[..])?;
+        }
+    }
+    Ok(())
+}
+
+fn read_tables(tx: &ReadTransaction) -> Result<ReadTables> {
+    Ok(ReadTables {
+        rows: tx.open_table(ROWS)?,
+        lookup: tx.open_table(LOOKUP)?,
+        access: tx.open_table(ACCESS)?,
+    })
+}
+
+/// What a start reads.
+fn load(r: &Reader<ReadTables>) -> Result<Newest> {
+    let mut newest = Newest {
+        access: Arc::new(r.read_access()?),
+        ..Newest::default()
+    };
+    for item in r.t.access.iter()? {
+        let (page, row) = item?;
+        newest.put(page.value(), &saved::decode(row.value())?, true);
+    }
+    Ok(newest)
+}
+
+pub use crate::reads::{Part, Replaced, Way};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Otherwise the next one, which nobody finishes, would be told as done before it is on disk.
+    #[test]
+    fn a_checkpoint_that_fails_holds_no_other_commit() {
+        let d = std::env::temp_dir().join(format!("held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = Store::open(&d, 16 << 20).unwrap();
+        let failed = s.checkpoint_in(&s.writer.lock().unwrap(), || Ok(()), |_| refuse("no"));
+        assert!(failed.is_err());
+        let before = s.io.syncs.load(Relaxed);
+        s.write(Durability::Immediate, |w| w.count("log", 1))
+            .unwrap();
+        let done = s.io.syncs.load(Relaxed);
+        s.file.finish().unwrap();
+        assert!(done > before && s.io.syncs.load(Relaxed) == done);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -1,5 +1,5 @@
-//! Search indexes for a brain's pages, facts and takes. The record store holds the text and the embeddings; everything here can be
-//! rebuilt from it.
+//! Search indexes for a brain's pages, facts and takes. The record store holds the text, so the keyword index can be rebuilt from it at any
+//! time. It doesn't have to hold the embeddings: the ones here can be the only ones, and making them again costs money.
 //!
 //! - **An entry names a page by its number and `text_lsn`,** the save that last changed its text. The caller checks both against the page's
 //!   row before it shows a hit.
@@ -21,10 +21,10 @@ mod segment;
 pub mod vectors;
 pub mod words;
 
-use files::{Dir, Watch};
+use files::{Dir, Handle, Watch};
 use keywords::Keywords;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -40,6 +40,8 @@ pub struct Hit {
     /// The chunk or take within the page.
     pub number: u32,
     pub score: f64,
+    /// How much of the question's words the chunk has, a rare word counting for more: 1 if it has them all. A vector hit always has 1.
+    pub share: f64,
 }
 
 pub(crate) fn best_first(a: &Hit, b: &Hit) -> Ordering {
@@ -61,32 +63,37 @@ pub struct Indexes {
     text: Keywords,
     columns: BTreeMap<String, Vectors>,
     checked: AtomicBool,
+    /// Held for as long as the indexes are open.
+    _lock: Handle,
 }
 
 impl Indexes {
     /// Opens the indexes in `dir`, or starts empty ones. `columns` names each embedding column and its number of dimensions: one for every
-    /// column of chunks, and one each for facts and takes. Columns found on disk but not named are removed.
+    /// column of chunks, and one each for facts and takes. Only one process can have them open.
+    ///
+    /// No embedding is ever removed here. A column on disk that isn't named, or that was made for another brain or number of dimensions, is an
+    /// error: it can't stay unnoticed either, because no purge would reach it. To drop a column, delete its directory while nothing has it open.
     pub fn open(dir: &Path, brain: u128, columns: &[(&str, usize)]) -> io::Result<Self> {
         Self::open_watched(dir, brain, columns, None)
     }
 
     pub fn open_watched(dir: &Path, brain: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
-        let dir = Dir::open(dir, watch)?;
-        for name in dir.names()? {
-            if let Some(column) = name.strip_prefix("vectors-")
-                && !columns.iter().any(|(c, _)| *c == column)
-            {
-                dir.remove_dir(&name)?;
+        let mut named = HashSet::new();
+        for (column, _) in columns {
+            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !named.insert(format!("vectors-{column}")) {
+                return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}, or named twice")));
             }
+        }
+        let dir = Dir::open(dir, watch)?;
+        let lock = dir.lock()?;
+        if let Some(name) = dir.names()?.iter().find(|n| n.starts_with("vectors-") && !named.contains(*n)) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't one of the columns named. Name it, or move it elsewhere")));
         }
         let mut opened = BTreeMap::new();
         for (column, dims) in columns {
-            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}")));
-            }
             opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, brain, *dims)?);
         }
-        Ok(Self { text: Keywords::open(&dir.inside("text")?, brain)?, columns: opened, dir, checked: AtomicBool::new(false) })
+        Ok(Self { text: Keywords::open(&dir.inside("text")?, brain)?, columns: opened, dir, checked: AtomicBool::new(false), _lock: lock })
     }
 
     pub fn text(&self) -> &Keywords {
@@ -97,22 +104,24 @@ impl Indexes {
         self.columns.get(name).ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("no embedding column {name:?}")))
     }
 
-    pub fn put_text(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
-        self.text.put(page, text_lsn, chunks);
+    pub fn put_text(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) -> io::Result<()> {
+        self.text.put(page, text_lsn, chunks)
     }
 
     pub fn put_vectors(&self, column: &str, page: u32, text_lsn: u64, vectors: &[(u32, &[f32])]) -> io::Result<()> {
         self.column(column)?.put(page, text_lsn, vectors)
     }
 
-    pub fn search_text(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Found> {
-        let hits = self.text.search(query, within, count)?;
+    /// The `count` best chunks for `query` among the pages in `within`, which the caller always has to name: an access rule that couldn't be
+    /// read must never turn into "every page".
+    pub fn search_text(&self, query: &str, within: &Pages, count: usize) -> io::Result<Found> {
+        let hits = self.text.search(query, Some(within), count)?;
         Ok(Found { hits, complete: self.checked.load(SeqCst) && self.text.whole() })
     }
 
-    pub fn search_vectors(&self, column: &str, query: &[f32], within: Option<&Pages>, count: usize) -> io::Result<Found> {
+    pub fn search_vectors(&self, column: &str, query: &[f32], within: &Pages, count: usize) -> io::Result<Found> {
         let column = self.column(column)?;
-        let hits = column.search(query, within, count)?;
+        let hits = column.search(query, Some(within), count)?;
         Ok(Found { hits, complete: self.checked.load(SeqCst) && column.whole() })
     }
 
@@ -144,4 +153,13 @@ impl Indexes {
     pub fn written(&self) -> u64 {
         self.dir.written()
     }
+}
+
+/// Refuses a put that would leave something no purge can find: one without a version, or with two items under one number.
+fn check_put(page: u32, text_lsn: u64, mut numbers: impl Iterator<Item = u32>) -> io::Result<()> {
+    let mut seen = HashSet::new();
+    if text_lsn > 0 && numbers.all(|n| seen.insert(n)) {
+        return Ok(());
+    }
+    Err(io::Error::new(ErrorKind::InvalidInput, format!("page {page}: text_lsn is 0, or two items have the same number")))
 }

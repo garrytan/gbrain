@@ -180,6 +180,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
   }, { ...trusted, ...(spendAuthorization ? { spendAuthorization } : {}) });
   // GST-4183: a purge's policy guard runs last, so a refusal above never spends the owner's approval.
   const { APPROVED_PURGE_JOB } = await import('../../core/minions/handlers/purge.ts');
+  if (name === 'unify-types') name = (await import('../../core/minions/handlers/unify-types.ts')).CHECKED_UNIFY_TYPES_JOB;
   const job = name === 'purge' || name === APPROVED_PURGE_JOB
     ? await (await import('../../core/persistence/purge-deleted.ts')).enqueueGuardedPurge(engine, data, (n, d) => { name = n; data = d; return enqueue(n, d); })
     : await enqueue(name, data);
@@ -234,7 +235,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     // no-listener fallback and call process.exit(1) from inside the
     // library, killing the user's CLI session.
     const worker = new MinionWorker(engine, {
-      queue: queueName, pollInterval: 100, healthCheckInterval: 0,
+      queue: queueName, pollInterval: 100, healthCheckInterval: 0, onlyJobTree: job.id,
     });
 
     // Register built-in handlers

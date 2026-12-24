@@ -1,8 +1,8 @@
 mod common;
 
-use common::{Random, Recorder, Temp, all_bytes, find};
+use common::{Done, Random, Recorder, Temp, all_bytes, every, find};
 use gbrain_search::files::{Step, Watch};
-use gbrain_search::quantize::{Rotation, to_f16};
+use gbrain_search::quantize::{Code, Rotation, to_f16};
 use gbrain_search::{Indexes, words};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -28,7 +28,7 @@ impl Version {
     }
 
     fn put(&self, index: &Indexes, page: u32) -> io::Result<()> {
-        index.put_text(page, self.lsn, &self.text.iter().enumerate().map(|(i, t)| (i as u32, t.as_str())).collect::<Vec<_>>());
+        index.put_text(page, self.lsn, &self.text.iter().enumerate().map(|(i, t)| (i as u32, t.as_str())).collect::<Vec<_>>())?;
         index.put_vectors("chunks", page, self.lsn, &self.vectors.iter().enumerate().map(|(i, v)| (i as u32, v.as_slice())).collect::<Vec<_>>())
     }
 
@@ -45,11 +45,11 @@ impl Version {
     }
 
     fn check_found(&self, index: &Indexes, page: u32) {
-        let hits = index.search_text(&format!("only{page}v{}", self.lsn), None, 9).unwrap().hits;
+        let hits = index.search_text(&format!("only{page}v{}", self.lsn), every(), 9).unwrap().hits;
         assert!(hits.len() == self.text.len() && hits.iter().all(|h| h.page == page && h.text_lsn == self.lsn));
         let within = [page].into_iter().collect();
         for (i, v) in self.vectors.iter().enumerate() {
-            let hit = index.search_vectors("chunks", v, Some(&within), 1).unwrap().hits[0];
+            let hit = index.search_vectors("chunks", v, &within, 1).unwrap().hits[0];
             assert!(hit.number == i as u32 && hit.text_lsn == self.lsn && hit.score > 0.999);
         }
     }
@@ -143,11 +143,11 @@ impl Expected {
             let (page, version) = self.now.iter().nth(r.below(self.now.len())).unwrap();
             version.check_found(index, *page);
             for old in self.all[page].iter().filter(|v| v.lsn != version.lsn) {
-                assert!(index.search_text(&format!("only{page}v{}", old.lsn), None, 9).unwrap().hits.is_empty());
+                assert!(index.search_text(&format!("only{page}v{}", old.lsn), every(), 9).unwrap().hits.is_empty());
             }
         }
         let chunks: usize = self.now.values().map(|v| v.text.len()).sum();
-        assert_eq!(index.search_text("everywhere", None, 100_000).unwrap().hits.len(), chunks);
+        assert_eq!(index.search_text("everywhere", every(), 100_000).unwrap().hits.len(), chunks);
     }
 }
 
@@ -174,9 +174,9 @@ fn check_cut(ops: &[Op], ends: &[usize], count: usize, dir: &Path, r: &mut Rando
             expected.check_purged(dir, &turn);
         }
     }
-    assert!(!index.search_text("everywhere", None, 1).unwrap().complete);
+    assert!(!index.search_text("everywhere", every(), 1).unwrap().complete);
     expected.repair(&index);
-    assert!(index.search_text("everywhere", None, 1).unwrap().complete);
+    assert!(index.search_text("everywhere", every(), 1).unwrap().complete);
     expected.check_all(&index, r);
     index.flush().unwrap();
     drop(index);
@@ -265,5 +265,135 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
         index.flush().unwrap();
         drop(index);
         expected.check_all(&Indexes::open(&temp.0, 1, COLUMNS).unwrap(), &mut r);
+    }
+}
+
+/// A purge that lists its new files, loses power, and is called again after the start: its old file has to be gone for good by then.
+#[test]
+fn a_purge_called_again_after_a_power_cut_leaves_nothing_to_a_second_one() {
+    let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
+    let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap();
+    index.put_text(1, 1, &[(0, "keep")]).unwrap();
+    index.put_text(2, 1, &[(0, "secret")]).unwrap();
+    index.flush().unwrap();
+    let before = recorder.count();
+    index.purge(&[2]).unwrap();
+    let last = recorder.count();
+    drop(index);
+    let mut left = 0;
+    for count in before..=last {
+        let cut = Temp::new();
+        recorder.cut(&temp.0, count, 1, &cut.0);
+        let again = Arc::new(Recorder::default());
+        Indexes::open_watched(&cut.0, 1, COLUMNS, Some(again.watch())).unwrap().purge(&[2]).unwrap();
+        let steps = again.steps.lock().unwrap();
+        let removed = steps.iter().rposition(|(p, d)| matches!(d, Done::Remove) && p.file_name().unwrap().to_string_lossy().starts_with("words-"));
+        if let Some(at) = removed {
+            left += 1;
+            assert!(steps[at..].iter().any(|(p, d)| matches!(d, Done::SyncDir) && p.ends_with("text/")), "step {count}");
+        }
+    }
+    assert!(left > 0);
+}
+
+/// The process dies in a purge, or the disk fails a sync. After the start the caller purges again, and then the power fails. Until a sync, zeros
+/// can be all that the system shows of a vector that is still on the disk.
+#[test]
+fn a_purge_repeated_after_a_start_outlasts_a_power_cut() {
+    let v = Random(5).vector(DIMS);
+    let unit = Rotation::new(DIMS).unit(&v).unwrap();
+    let traces = [unit[..16].iter().flat_map(|x| to_f16(*x).to_le_bytes()).collect(), Code::new(&unit).pieces[0][0].to_le_bytes().to_vec()];
+    for (flushed, lost) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut stopped = 0;
+        for stop in 0.. {
+            let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
+            let left = Arc::new(AtomicUsize::new(usize::MAX));
+            let watch: Watch = {
+                let (recorder, watch, left) = (recorder.clone(), recorder.watch(), left.clone());
+                Arc::new(move |path, step| {
+                    if left.load(SeqCst) == 0 {
+                        // Where a sync fails, the system may drop the writes and still show them.
+                        if lost && matches!(step, Step::Sync) {
+                            let mut steps = recorder.steps.lock().unwrap();
+                            let synced = steps.iter().rposition(|(p, d)| p == path && matches!(d, Done::Sync)).unwrap_or(0);
+                            let mut at = 0;
+                            steps.retain(|(p, d)| {
+                                at += 1;
+                                at <= synced || p != path || !matches!(d, Done::Write { .. })
+                            });
+                        }
+                        return Err(io::Error::other("stopped"));
+                    }
+                    left.fetch_sub(1, SeqCst);
+                    watch(path, step)
+                })
+            };
+            let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch)).unwrap();
+            index.put_vectors("chunks", 2, 1, &[(0, &v)]).unwrap();
+            if flushed {
+                index.flush().unwrap();
+            } else {
+                // The system wrote the vector to the disk by itself.
+                recorder.steps.lock().unwrap().push((temp.0.join("vectors-chunks/vectors"), Done::Sync));
+            }
+            left.store(stop, SeqCst);
+            if index.purge(&[2]).is_ok() {
+                break;
+            }
+            stopped += 1;
+            drop(index);
+            Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap().purge(&[2]).unwrap();
+            for seed in 0..8 {
+                let cut = Temp::new();
+                recorder.cut(&temp.0, recorder.count(), seed, &cut.0);
+                assert_eq!(find(&all_bytes(&cut.0), &traces), None, "flushed {flushed}, lost {lost}, stopped at {stop}");
+                assert!(Indexes::open(&cut.0, 1, COLUMNS).unwrap().column("chunks").unwrap().version(2).is_none());
+            }
+        }
+        assert!(stopped >= 4, "{stopped}");
+    }
+}
+
+/// The process dies while it saves a page's new version. The next one must not take away the old version before the new one is on the disk.
+#[test]
+fn a_flush_after_a_killed_one_keeps_the_page_through_a_power_cut() {
+    let mut r = Random(6);
+    let versions = [r.vector(DIMS), r.vector(DIMS)];
+    for stop in 0.. {
+        let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
+        let left = Arc::new(AtomicUsize::new(usize::MAX));
+        let watch: Watch = {
+            let (watch, left) = (recorder.watch(), left.clone());
+            Arc::new(move |path, step| {
+                if left.load(SeqCst) == 0 {
+                    return Err(io::Error::other("stopped"));
+                }
+                left.fetch_sub(1, SeqCst);
+                watch(path, step)
+            })
+        };
+        let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch)).unwrap();
+        index.put_vectors("chunks", 2, 1, &[(0, &versions[0])]).unwrap();
+        index.flush().unwrap();
+        index.put_vectors("chunks", 2, 2, &[(0, &versions[1])]).unwrap();
+        left.store(stop, SeqCst);
+        if index.flush().is_ok() {
+            assert!(stop >= 4, "{stop}");
+            break;
+        }
+        drop(index);
+        let before = recorder.count();
+        Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap().flush().unwrap();
+        for count in before..=recorder.count() {
+            for seed in 0..8 {
+                let cut = Temp::new();
+                recorder.cut(&temp.0, count, seed, &cut.0);
+                let index = Indexes::open(&cut.0, 1, COLUMNS).unwrap();
+                let (lsn, _) = index.column("chunks").unwrap().version(2).unwrap_or_else(|| panic!("lost, stopped at {stop}, cut at {count}"));
+                let found = index.search_vectors("chunks", &versions[lsn as usize - 1], every(), 1).unwrap().hits;
+                assert!(found.len() == 1 && found[0].score > 0.999, "stopped at {stop}, cut at {count}: {found:?}");
+                assert!(index.column("chunks").unwrap().whole());
+            }
+        }
     }
 }

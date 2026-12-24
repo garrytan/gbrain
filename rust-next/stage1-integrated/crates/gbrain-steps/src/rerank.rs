@@ -1,11 +1,11 @@
-//! Optional reordering of the first results by a local model. It can only change their order.
+//! Optional reordering of the first results by a model. It can only change their order.
 
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-/// A local model that says how well each text answers the question. Higher is better.
+/// A model that says how well each text answers the question. Higher is better.
 pub trait Reranker: Send + Sync + 'static {
     /// One score for each text, or in a word why there are none.
     fn scores(&self, question: &str, texts: &[String]) -> Result<Vec<f64>, &'static str>;

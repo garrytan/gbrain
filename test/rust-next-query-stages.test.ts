@@ -4,14 +4,11 @@ import { offsetsOf, rerankOf, stagesOf } from '../src/cli/rust-next/query.ts';
 
 const config = (more: object = {}) => ({ engine: 'rust-next', ...more }) as unknown as GBrainConfig;
 
-test('all stages run unless some are listed, and a wrong name is an error', () => {
+test('other names are searched unless that is turned off, and any other stage is an error', () => {
   expect(stagesOf(config(), {})).toBeUndefined();
-  expect(stagesOf(config({ search_stages: ['links', 'time'] }), {})).toEqual(['links', 'time']);
-  expect(stagesOf(config({ search_stages: ['links'] }), { GBRAIN_SEARCH_STAGES: 'names, beliefs' })).toEqual(['names', 'beliefs']);
-  expect(stagesOf(config(), { GBRAIN_SEARCH_STAGES: 'none' })).toEqual([]);
-  for (const wrong of ['link', 'none,links', 'links;time']) {
-    expect(() => stagesOf(config(), { GBRAIN_SEARCH_STAGES: wrong })).toThrow('search_stages');
-  }
+  expect(stagesOf(config({ search_stages: 'none' }), {})).toEqual([]);
+  expect(stagesOf(config({ search_stages: ['none'] }), { GBRAIN_SEARCH_STAGES: 'names' })).toEqual(['names']);
+  for (const wrong of ['name', 'links', 'none,names']) expect(() => stagesOf(config(), { GBRAIN_SEARCH_STAGES: wrong })).toThrow('search_stages');
 });
 
 test('the offsets give the same local day as the time zone itself', () => {
@@ -27,10 +24,11 @@ test('the offsets give the same local day as the time zone itself', () => {
   }
 });
 
-test('a reranker is off until a model on this machine is named, and a wrong name is refused', () => {
+test('a reranker is off until a model is named, and a wrong name is refused', () => {
   expect(rerankOf({ engine: 'rust-next' } as never, {})).toBeUndefined();
   expect(rerankOf({ search_rerank: 'none' } as never, {})).toBeUndefined();
   const config = { search_rerank: 'llama-server-reranker:tiny', provider_base_urls: { 'llama-server-reranker': 'http://127.0.0.1:9000/v1/' } };
   expect(rerankOf(config as never, {})).toMatchObject({ url: 'http://127.0.0.1:9000/v1/rerank', name: 'tiny' });
+  expect(rerankOf(config as never, { LLAMA_SERVER_RERANKER_BASE_URL: 'http://192.0.2.1:8081/v1' })).toMatchObject({ url: 'http://192.0.2.1:8081/v1/rerank' });
   for (const name of ['tiny', 'llama-server-reranker:', 'voyage:rerank-2.5']) expect(() => rerankOf({ search_rerank: name } as never, {})).toThrow('search_rerank must be');
 });

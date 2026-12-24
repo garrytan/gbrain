@@ -241,11 +241,11 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
   },
   'atom-fence-rows': {
     handler: atomFenceRowsRepair, embeds: 'effect', checks: ['atom_fence_rows'], explicit_only: true, preview_bound: true,
-    summary: 'Narrow to private the world atoms whose title, body or source_quote carries the claim of a fence row their source page shows only to the owner '
-      + '(a facts row whose visibility is not world, a takes row whose holder is not world), copied by an extraction that read the whole page. The preview lists '
-      + 'each atom with its source page and the row kinds and numbers, never the row text, and changes nothing. Preview-bound: --apply --expect <hash> sets '
-      + 'visibility: private on exactly the previewed set through a revision-bound put_page; an atom that changed since reports changed_since_preview. '
-      + 'Source pages stored in segments are not read (origin_unread). Runs only when named; never on upgrade.',
+    summary: 'Narrow what gbrain wrote for other readers (world atoms, timeline events, open loops, syntheses, brainstorm pages and drift reports) when its text or saved versions carry '
+      + 'the claim of a fence row its source page shows only to the owner (a facts row whose visibility is not world, a takes row whose holder is not world), or when it was written from such a row. '
+      + 'The preview lists each one with its source page and the row kinds and numbers, never the row text, and changes nothing. Preview-bound: --apply --expect <hash> sets '
+      + 'visibility: private on exactly the previewed pages through a revision-bound put_page and hides the loops (gbrain loops share <id> undoes one); one that changed since reports changed_since_preview. '
+      + 'Source pages stored in segments are not read (origin_unread); what may hold such a row in other words is named (events_unmatched), and so are deleted events that carry a row (events_deleted). Runs only when named; never on upgrade.',
   },
   'extractor-facts': {
     handler: extractorFactsRepair, embeds: 'none', checks: ['extractor_facts_expired'], explicit_only: true,
@@ -520,13 +520,13 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
     consentText: {
       what: 'Resolve the previewed stuck publication recovery by keeping the chosen version of each blocked file',
       why: 'The preview listed each blocked file with its recorded prior and its bytes on disk and wrote their diff; the apply keeps the version the user chose so the owner can finish the recovery.',
-      risk: 'Both the disk bytes and the prior bytes are backed up under ~/.gbrain/backups/stuck-recovery/ before anything changes. --keep prior overwrites the edited file and lets the accepted write publish again; --keep disk keeps the edit and abandons the write (it ends conflict). Terminal requests are never changed.',
-      user_message: 'Resolve the stuck recovery as previewed? The other version is kept only in the backup directory',
+      risk: 'The disk bytes, the prior bytes and the write\'s request are backed up under ~/.gbrain/backups/stuck-recovery/ before anything changes. --keep prior overwrites the edited file and lets the accepted write publish again; --keep disk keeps the edit and abandons the write (it ends conflict). Terminal requests are never changed.',
+      user_message: 'Resolve the stuck recovery as previewed? The versions you do not keep, and what an abandoned write was given, stay only in the backup directory',
     },
     summary: 'Resolve a page publication recovery blocked on unexpected_file_bytes (#6650): a file that matches neither its recorded prior nor its '
       + 'published bytes, which stops every write on its worktree. The preview starts from the head blocker, lists each file of each blocked record '
       + '(prior and disk hash, size and mode) and writes a private diff to ~/.gbrain/backups/stuck-recovery/. --request-id <uuid> selects one request. '
-      + 'Apply on the owner host with --apply --expect <hash> --keep prior|disk --yes (no default): both versions are backed up first; prior writes the recorded '
+      + 'Apply on the owner host with --apply --expect <hash> --keep prior|disk --yes (no default): both versions and the write\'s request are backed up first; prior writes the recorded '
       + 'bytes back and the accepted write publishes again, disk keeps the edit and abandons the write (reconcile the page afterwards). A file over 24 MiB is '
       + 'hashed, copied and compared in pieces, and its diff is a bounded summary. A terminal request is '
       + 'refused (recovery_choice_refused). Runs only when named.',

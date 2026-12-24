@@ -5,33 +5,37 @@ import { dayInZone, isValidTimeZone } from '../../core/effective-date.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { noticeBlock } from '../../core/agent-output.ts';
 import { degradedStampFor, degradedStampLine } from '../../core/degraded-stamp.ts';
+import { isRelativeDateDuration, resolveDateBoundary } from '../../core/search/date-bounds.ts';
 import type { SearchTimingsMeta } from '../../core/search/stage-timings.ts';
 import type { SearchResult } from '../../core/types.ts';
+import { SAVED_FACTS_NOTICE_MAX_CHARS, wholeItemsWithin } from '../../mcp/saved-facts-notice.ts';
 import { ask, rustNextConfig } from './client.ts';
 
 /** Who asks, as the host has verified it: the command line on the brain's own machine, a member, or nobody. Never from a request's text. */
 export type Caller = { local: true } | { member?: string };
 export type Arms = 'hybrid' | 'keyword' | 'vector';
 
-const STAGES = ['links', 'names', 'time', 'beliefs'];
 const DEFAULT_LIMIT = 10;
 const LIMIT_MOST = 100;
 const EMBED_MS = 8_000;
 const RERANK_MS = 5_000;
-const PARAMS = ['query', 'limit', 'offset', 'types', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand'];
+const PARAMS = ['query', 'limit', 'offset', 'types', 'since', 'until', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand', 'cross_modal'];
 
-interface Vote { arm: 'vector' | 'keyword'; [k: string]: unknown }
+interface Vote { arm: 'vector' | 'keyword'; /** The other name of what the question names, if the page was found by that. */ called?: string; [k: string]: unknown }
 interface Row {
   citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
   title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
-  /** The row belongs to the set the question asks for. */
-  listed?: boolean;
+  /** The day or moment the page is about, as written. */
+  date?: string;
+  /** Saved facts of the page that another one replaced, with the one that holds now. */
+  replaced?: Replaced[]; more_replaced?: boolean;
 }
-/** For a question that asks for a list. Without a `set` that was checked to the end, nothing can say that these are all. */
-interface List { set?: string; total?: number; shown?: number; why?: string[] }
+interface Replaced { fact: string; valid_from: string; superseded_by: { fact: string; valid_from: string } }
+/** For a request with types or dates: how many pages they name, how many of those are in the answer, and why not all. */
+interface List { set: string; total: number; shown: number; why: string[] }
 interface Answer {
-  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object; rerank: object;
-  /** The search ran to its end. It doesn't say that everything asked for is here: `complete` does, and only a question for a list has it. */
+  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; names?: object[]; rerank: object;
+  /** The search ran to its end. Whether every page of the types and dates is here, `complete` says. */
   finished: boolean; complete?: boolean; list?: List;
 }
 
@@ -49,19 +53,18 @@ export function armsOf(config: GBrainConfig): Arms {
   return arms;
 }
 
-/** The stages after search. All run unless `search_stages` in config.json or GBRAIN_SEARCH_STAGES lists the ones that may; `none` is none. */
+/** Beside the search, `names` looks for notes that use another name of what the question names. `search_stages` in config.json or GBRAIN_SEARCH_STAGES can turn it off with `none`. */
 export function stagesOf(config: GBrainConfig, env: Record<string, string | undefined> = process.env): string[] | undefined {
   const given = env.GBRAIN_SEARCH_STAGES || (config as { search_stages?: string | string[] }).search_stages;
   if (given === undefined) return undefined;
-  const names = (Array.isArray(given) ? given : given.split(',')).map(n => n.trim()).filter(Boolean);
-  const unknown = names.find(n => !STAGES.includes(n) && n !== 'none');
-  if (unknown !== undefined || (names.includes('none') && names.length > 1)) throw opError('config_error', `search_stages must be none, or some of ${STAGES.join(', ')}.`, 'Correct search_stages in config.json, or GBRAIN_SEARCH_STAGES.');
-  return names.filter(n => n !== 'none');
+  const stage = String(given).trim();
+  if (stage !== 'names' && stage !== 'none') throw opError('config_error', 'search_stages must be names or none.', 'Correct search_stages in config.json, or GBRAIN_SEARCH_STAGES.');
+  return stage === 'none' ? [] : [stage];
 }
 
 const RERANKER = 'llama-server-reranker:';
 
-/** `search_rerank` in config.json or GBRAIN_SEARCH_RERANK names a model that this machine serves, and it reads the first results again. Off if unset. */
+/** `search_rerank` in config.json or GBRAIN_SEARCH_RERANK names a model on a llama-server, on this machine or another, and it reads the first results again. Off if unset. */
 export function rerankOf(config: GBrainConfig, env: Record<string, string | undefined> = process.env): { url: string; name: string; wait_ms: number } | undefined {
   const given = env.GBRAIN_SEARCH_RERANK || (config as { search_rerank?: string }).search_rerank;
   if (given === undefined || given === 'none') return undefined;
@@ -93,23 +96,31 @@ export function offsetsOf(timeZone: string, now: Date): Array<[number, number]> 
   return out;
 }
 
-/** "Last year" needs the caller's day. GBRAIN_SEARCH_NOW stands in for the clock when a question has to be asked again as of then. */
-function clock(config: GBrainConfig): { today: string; zone: Array<[number, number]> } {
+/** The first and last day asked for, in the brain's time zone. GBRAIN_SEARCH_NOW stands in for the clock when "7d" has to mean what it meant then. */
+function daysOf(config: GBrainConfig, params: Record<string, unknown>): { since?: string; until?: string; zone: Array<[number, number]> } {
   const given = process.env.GBRAIN_SEARCH_NOW;
   const now = given ? new Date(given) : new Date();
   if (Number.isNaN(now.getTime())) throw opError('config_error', 'GBRAIN_SEARCH_NOW must be a date and time.', 'Use a form like 2026-01-31T00:00:00Z.');
   const timeZone = (config as { timezone?: string }).timezone ?? 'UTC';
   if (!isValidTimeZone(timeZone)) throw opError('config_error', 'timezone must be the name of a time zone.', 'Correct timezone in config.json, for example "Europe/Lisbon".');
-  return { today: dayInZone(now, timeZone), zone: offsetsOf(timeZone, now) };
+  const day = (name: 'since' | 'until') => {
+    const given = resolveDateBoundary(params[name] as string | undefined, name);
+    if (given === undefined) return {};
+    const text = String(params[name]).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return { [name]: text };
+    return { [name]: dayInZone(new Date(Date.parse(given) + (isRelativeDateDuration(text) ? now.getTime() - Date.now() : 0)), timeZone) };
+  };
+  return { ...day('since'), ...day('until'), zone: offsetsOf(timeZone, now) };
 }
 
 function checked(params: Record<string, unknown>) {
   const given = Object.keys(params).filter(k => params[k] !== undefined && params[k] !== null);
   const unknown = given.filter(k => !PARAMS.includes(k));
   if (params.expand === true) unknown.push('expand: true');
+  if (given.includes('cross_modal') && params.cross_modal !== 'text' && params.cross_modal !== 'auto') unknown.push(`cross_modal: ${String(params.cross_modal)}`);
   if (unknown.length > 0) throw invalid(`The rust-next engine doesn't support ${unknown.join(', ')} yet.`, `Leave it out. Supported: ${PARAMS.join(', ')}.`);
-  const text = params.query;
-  if (typeof text !== 'string' || !text.trim()) throw invalid('query must be a question or some words.', 'Pass the question in query.');
+  const text = params.query ?? '';
+  if (typeof text !== 'string') throw invalid('query must be a question or some words.', 'Pass the question in query.');
   const whole = (name: string, most: number, otherwise: number) => {
     const v = params[name] ?? otherwise;
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > most) throw invalid(`${name} must be a whole number from 0 to ${most}.`, `Correct ${name}.`);
@@ -122,6 +133,7 @@ function checked(params: Record<string, unknown>) {
   };
   const types = params.types ?? [];
   if (!Array.isArray(types) || types.some(t => typeof t !== 'string')) throw invalid('types must be a list of page types.', 'Pass types as ["note"].');
+  if (!text.trim() && types.length === 0 && !params.since && !params.until) throw invalid('query must be a question or some words.', 'Pass the question in query. To list pages without one, pass types, since or until.');
   const fields = params.fields ?? 'lean';
   if (fields !== 'lean' && fields !== 'full') throw invalid('fields must be lean or full.', 'Correct fields.');
   return {
@@ -153,46 +165,53 @@ async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
 export type QueryRow = Pick<SearchResult, 'slug' | 'title' | 'chunk_text' | 'score'> & Record<string, unknown>;
 export interface QueryAnswer {
   rows: QueryRow[]; meta: Record<string, unknown>;
-  /** False if the caller names a member the brain doesn't have, or a disabled one. It got nothing. */
-  callerKnown: boolean;
   limit: number;
   timings: SearchTimingsMeta;
 }
 
-/** `complete` and `list` for what is left of the answer once the token budget and the snippet length have cut it. */
-function afterCuts(answer: Answer, found: QueryRow[], rows: QueryRow[], listed: (r: QueryRow) => boolean, shortened: boolean): { complete?: boolean; list?: List } {
-  if (answer.complete === undefined) return {};
-  const wanted = found.filter(listed);
-  const left = new Map(rows.map(r => [r.citation, r.chunk_text]));
-  const why = [...(answer.list?.why ?? [])];
-  if (shortened || wanted.some(r => !left.has(r.citation))) why.push('token_budget');
-  // Where the items are the pages themselves, a shortened passage hides none of them.
-  if (!shortened && !answer.list?.set && wanted.some(r => left.has(r.citation) && left.get(r.citation) !== r.chunk_text)) why.push('snippet_chars');
-  const shown = answer.list?.shown === undefined ? {} : { shown: new Set(rows.filter(listed).map(r => `${r.source_id}\n${r.slug}`)).size };
-  return { complete: answer.complete && why.length === 0, list: { ...answer.list, ...shown, ...(why.length > 0 ? { why } : {}) } };
+type SavedFact = Replaced & { source_id: string; slug: string };
+
+/** The replaced facts of the pages that are still in the answer once the token budget has cut it, in the fields of `query` on the other engines. */
+function replacedFacts(answer: Answer, rows: QueryRow[]): { saved_facts?: SavedFact[]; saved_facts_more?: string[] } {
+  const here = new Set(rows.map(r => `${r.source_id}:${r.slug}`));
+  const left = answer.results.filter(r => here.has(`${r.citation.source}:${r.citation.slug}`));
+  const facts = left.flatMap(r => (r.replaced ?? []).map(f => ({ source_id: r.citation.source, slug: r.citation.slug, ...f })));
+  const more = left.filter(r => r.more_replaced).map(r => `${r.citation.source}:${r.citation.slug}`);
+  return { ...(facts.length > 0 ? { saved_facts: facts } : {}), ...(more.length > 0 ? { saved_facts_more: more } : {}) };
 }
 
-const LEFT_OUT: Record<string, (p: { limit: number }) => string> = {
-  limit: p => `the limit of ${p.limit} left out pages that fit (ask again with a higher limit, up to ${LIMIT_MOST}, or with an offset)`,
+/** `complete` and `list` for what is left of the answer once the token budget has cut it. */
+function afterCuts(answer: Answer, rows: QueryRow[]): { complete?: boolean; list?: List } {
+  if (!answer.list) return {};
+  const cut = rows.length < answer.results.length;
+  const shown = new Set(rows.map(r => `${r.source_id}\n${r.slug}`)).size;
+  return { complete: answer.complete === true && !cut, list: { ...answer.list, shown, why: [...answer.list.why, ...(cut ? ['token_budget'] : [])] } };
+}
+
+const NOT_ALL: Record<string, (p: { limit: number }) => string> = {
+  best_only: () => 'only the best matches are here (leave out query to list all of them, newest first)',
+  limit: p => `the limit is ${p.limit} (ask again with a higher limit, up to ${LIMIT_MOST}, or with an offset)`,
   offset: () => 'the results before the offset are not here',
   token_budget: () => 'the token budget left some out (ask again with a higher token_budget)',
-  snippet_chars: () => 'passages were cut short (ask again with snippet_chars 0)',
-  other_passages: () => 'a page shown here has another passage that fits',
-  quarantined_pages: () => 'some pages are quarantined and never shown',
-  meetings_in_other_pages: () => 'notes of another type record meetings too',
+  no_such_type: () => 'no page has one of these types',
   not_finished: () => 'the search did not finish',
   undated_pages: () => 'some pages have no date, so they could belong here',
-  no_checked_set: () => 'these are the best matches, and a search cannot show that there are no others',
 };
 
 /** What an agent must read next to the results. Most of them never show `_meta` to the model. */
 export function noticesOf(answer: QueryAnswer): string[] {
-  const { complete, list } = answer.meta as { complete?: boolean; list?: List };
+  const { complete, list, saved_facts: facts = [], saved_facts_more: more = [] } = answer.meta as { complete?: boolean; list?: List; saved_facts?: SavedFact[]; saved_facts_more?: string[] };
   const out: string[] = [];
-  if (complete !== undefined) {
-    const why = complete ? `This is the whole list: all ${list?.total} of the ${list?.set}.`
-      : `This may not be the whole list: ${(list?.why ?? []).map(w => LEFT_OUT[w]?.(answer) ?? w).join('; ')}. Say so if you answer from it.`;
+  if (list) {
+    const why = `Count of ${list.set}: ${list.total}. ${complete ? 'All of them are here.' : `${list.shown} of them are here: ${list.why.map(w => NOT_ALL[w]?.(answer) ?? w).join('; ')}.`}`;
     out.push(noticeBlock({ code: 'list_coverage', kind: 'info', why, contract_version: 1 }));
+  }
+  if (facts.length > 0) {
+    const since = (day: string) => (day ? ` (since ${day.slice(0, 10)})` : '');
+    const items = facts.map(f => `"${f.fact}"${since(f.valid_from)} was replaced by "${f.superseded_by.fact}"${since(f.superseded_by.valid_from)} [${f.source_id}:${f.slug}]`);
+    const told = wholeItemsWithin('Saved facts of these pages that no longer hold: ', items, '; ', SAVED_FACTS_NOTICE_MAX_CHARS);
+    const rest = told.more || more.length > 0 ? ` There are more${more.length > 0 ? ` on ${more.join(', ')}` : ' in _meta.retrieval.saved_facts'}.` : '';
+    out.push(noticeBlock({ code: 'replaced_facts', kind: 'info', why: `${told.text}.${rest}`, contract_version: 1 }));
   }
   const stamp = degradedStampFor('query', answer.rows, { retrieval: answer.meta });
   if (stamp) out.push(degradedStampLine(stamp));
@@ -205,32 +224,39 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const p = checked(params);
   const arms = armsOf(config);
   const stages = stagesOf(config);
-  const when = clock(config);
+  const days = daysOf(config, params);
+  const lists = !p.text.trim();
   const rerank = rerankOf(config);
-  const question: Embedded = arms === 'keyword' ? { column: '' } : await embedded(config, p.text);
+  // Nothing is sent to an embedding model for somebody who isn't in the brain, and an empty answer would read as "no notes".
+  const member = 'member' in caller ? caller.member : undefined;
+  const known = (reply: Record<string, unknown>) => {
+    if (member !== undefined && reply.caller_known !== true) throw opError('access_member_disabled', `There is no enabled member "${member}" in this brain.`, 'Ask the brain\'s owner to add or enable this member.');
+  };
+  if (member !== undefined) known(await ask(engine, { op: 'knows', caller }));
+  const embedAt = performance.now();
+  const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await embedded(config, p.text);
   const embeddedAt = performance.now();
   const reply = await ask(engine, { op: 'query', caller, ask: {
-    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...when, ...(stages ? { stages } : {}), ...(rerank ? { rerank } : {}),
+    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...days, ...(stages ? { stages } : {}), ...(rerank ? { rerank } : {}),
     ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
   } });
+  known(reply);
   const answer = reply.answer as Answer;
   const took = reply.took_us as { vector: number; keyword: number; total: number };
   // The engine names itself. An answer that doesn't say where it comes from isn't one.
   const from = reply.engine as { name?: string; commit?: string } | undefined;
   if (!from?.name || !from.commit || !answer) throw opError('internal_error', 'The rust-next engine sent an answer without its name and commit.', 'Check that gbrain and gbrain-engine are of the same release.');
   const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d));
-  const listed = new Set<unknown>();
   let rows: QueryRow[] = answer.results.map(r => {
-    const row = {
-      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source,
+    const alias = r.votes.every(v => v.called) ? r.votes[0]?.called : undefined;
+    return {
+      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source, ...(r.date ? { effective_date: r.date } : {}),
       citation: { source: r.citation.source, slug: r.citation.slug, revision: r.citation.revision, chunk: r.citation.chunk, part: r.citation.part, bytes: r.citation.bytes ? [r.citation.bytes.start, r.citation.bytes.end] : null },
       ...(p.full ? { chunk_index: r.citation.chunk, content_hash: r.citation.content_hash, title_matched: r.title_matched } : {}),
+      ...(alias ? { matched_alias: alias } : {}),
       votes: r.votes,
     };
-    if (r.listed || !answer.list?.set) listed.add(row.citation);
-    return row;
   });
-  const found = rows;
   let budget: object | undefined;
   if (p.budget > 0) {
     const { enforceTokenBudget } = await import('../../core/search/token-budget.ts');
@@ -239,18 +265,18 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
     rows = packed.results as unknown as QueryRow[];
   }
   if (p.snippet > 0) rows = (await import('../../core/search/snippet-cap.ts')).applySnippetCap(rows, p.snippet);
-  const list = afterCuts(answer, found, rows, r => listed.has(r.citation), (budget as { truncated?: boolean } | undefined)?.truncated === true);
-  const status = (arm: 'vector' | 'keyword') => (answer.asked !== 'hybrid' && answer.asked !== arm ? 'off' : answer.mode === 'hybrid' || answer.mode === arm ? 'ok' : 'failed');
+  const list = afterCuts(answer, rows);
+  const status = (arm: 'vector' | 'keyword') => (lists || (answer.asked !== 'hybrid' && answer.asked !== arm) ? 'off' : answer.mode === 'hybrid' || answer.mode === arm ? 'ok' : 'failed');
   const gave = (arm: Vote['arm']) => rows.filter(r => (r.votes as Vote[]).some(v => v.arm === arm)).length;
   const counts = { vector: gave('vector'), keyword: gave('keyword') };
   if (!p.full && !p.explain) for (const r of rows) delete r.votes;
   const ms = (us: number) => Math.round(us / 1000);
-  const took_ms = { embed: Math.round(embeddedAt - started), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
+  const took_ms = { embed: Math.round(embeddedAt - embedAt), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
   const total = Math.round(performance.now() - started);
   const timings: SearchTimingsMeta = { total_ms: total, stages_ms: took_ms, other_ms: Math.max(0, total - Object.values(took_ms).reduce((a, b) => a + b, 0)) };
-  return { rows, limit: p.limit, callerKnown: reply.caller_known === true, timings, meta: {
+  return { rows, limit: p.limit, timings, meta: {
     engine: from, asked: answer.asked, mode: answer.mode, finished: answer.finished, ...list, degraded, vector_enabled: status('vector') === 'ok',
-    ...(answer.steps ? { steps: answer.steps } : {}), rerank: answer.rerank,
+    ...replacedFacts(answer, rows), ...(answer.names ? { names: answer.names } : {}), rerank: answer.rerank,
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
   } };

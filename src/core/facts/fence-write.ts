@@ -51,6 +51,7 @@ import { isDurabilityHardened, commitWriteThroughFile } from '../brain-repo-dura
 import { upsertFactRow, parseAllFactsFencesFor, formatFenceDate, hasRepeatedSectionFactsFence } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
+import { addFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
@@ -69,6 +70,7 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 /** Resolved source binding for the entity page. */
@@ -90,6 +92,8 @@ export interface FenceTarget {
   resolutionSource: ResolutionSource | null;
   /** Automatic extraction (the facts backstop): a claim withdrawn at any visibility is skipped, not only at the fact's own. */
   automatic?: boolean;
+  /** Another automatic writer: like `automatic`, it adds its row beside a person's own text in the table; an explicit write refuses there. */
+  besideText?: boolean;
   /** Caller trust posture for original-subject read-only dedup inside the locked fence transaction. */
   remote?: boolean;
   excludePrivate?: boolean;
@@ -131,8 +135,8 @@ export interface FenceWriteResult {
   ids: number[];
   /** True when the path fell through to DB-only: local_path unset, `sync.write_through` off, or a read-only checkout (`databaseOnlyReason`). */
   legacyFallback?: true;
-  /** Why a `legacyFallback` is expected: `mirror_read_only` (#7098) or `url_clone` (#6946, a clone gbrain owns and pulls), so the checkout is never written. */
-  databaseOnlyReason?: 'mirror_read_only' | 'url_clone' | 'file_database_drift';
+  /** Why a `legacyFallback` is expected: `mirror_read_only` (#7098) or `url_clone` (#6946, a clone gbrain owns and pulls), so the checkout is never written; `connector_page` for a page a connector writes. */
+  databaseOnlyReason?: 'mirror_read_only' | 'url_clone' | 'file_database_drift' | 'connector_page';
   /** A held file mirror's typed diagnostic and repair instructions; facts take the DB-only fallback. */
   warning?: string;
   /** True when fence parse-validate failed; rows were NOT inserted, .tmp quarantined. */
@@ -200,6 +204,19 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
   }
 }
 
+const addsBesideText = (target: Pick<FenceTarget, 'automatic' | 'besideText'>): boolean => target.automatic === true || target.besideText === true;
+
+function fenceUnparsed(body: string, target: Pick<FenceTarget, 'slug' | 'automatic' | 'besideText'>): boolean {
+  if (addsBesideText(target) && factsTableHoldsText(body, { slug: target.slug })) return false;
+  return hasRepeatedSectionFactsFence(body) || fenceRewriteWarnings(parseAllFactsFencesFor(body, { slug: target.slug })).length > 0;
+}
+
+/** Whether the page's file, on an unmanaged brain, holds a facts table an automatic write refuses. */
+export async function factsFileUnparsed(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const resolved = await resolvePageWriteTarget(engine, slug, sourceId);
+  return resolved.ok && existsSync(resolved.filePath) && fenceUnparsed(readFileSync(resolved.filePath, 'utf-8'), { slug, automatic: true });
+}
+
 /**
  * #6385 R12: rows are appended by re-rendering the fence, which would drop
  * every row the parser skipped, so a fence that parses with warnings is
@@ -207,7 +224,7 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
  * Returns the typed refusal (recorded to the failure log), or null.
  */
 function refuseUnparsedFence(body: string, target: FenceTarget, filePath: string): OperationError | null {
-  if (!hasRepeatedSectionFactsFence(body) && fenceRewriteWarnings(parseAllFactsFencesFor(body, { slug: target.slug })).length === 0) return null;
+  if (!fenceUnparsed(body, target)) return null;
   const refusal = unparsedFenceRefusal({ ...parseMarkdown(body, `${target.slug}.md`), slug: target.slug }, 'facts', target.slug, target.sourceId);
   recordWriteFailure(target.slug, target.sourceId, [`fence_input_unparsed: ${refusal.message}`], filePath);
   return refusal;
@@ -411,6 +428,7 @@ export async function writeFactsToFence(
   // path still records the facts.
   if (await isWriteThroughDisabled(engine)) return { inserted: 0, ids: [], legacyFallback: true };
   const readOnly = await readOnlyCheckout(engine, target.sourceId); if (readOnly) return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: readOnly };
+  if (await isConnectorPage(engine, target.sourceId, target.slug)) return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'connector_page' };
 
   // #4204: compute the SAME path writePageThrough computes for this
   // (source, slug) — the fence appends to the page's file, so the two writers
@@ -584,7 +602,7 @@ export async function writeFactsToFence(
 
       const assignedRowNums: number[] = [];
       for (const f of facts) {
-        const { body: updated, rowNum } = upsertFactRow(body, {
+        const row = {
           rowNum:      nextRowNum++,
           claim:       f.fact,
           kind:        (f.kind ?? 'fact') as FactKind,
@@ -599,9 +617,9 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
-        }, { slug: target.slug });
-        body = updated;
-        assignedRowNums.push(rowNum);
+        };
+        body = addsBesideText(target) ? addFactRow(body, row, { slug: target.slug }) : upsertFactRow(body, row, { slug: target.slug }).body;
+        assignedRowNums.push(row.rowNum);
       }
 
       // Snapshot the prewrite git state INSIDE the lock, immediately before

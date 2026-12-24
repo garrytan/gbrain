@@ -7,7 +7,7 @@ use gbrain_search::Pages;
 use gbrain_steps::day::{Day, Span, Zone};
 use gbrain_steps::name_key;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{PoisonError, RwLock};
 
 #[derive(Default)]
@@ -17,6 +17,11 @@ pub struct Lookup(RwLock<Held>);
 struct Held {
     names: HashMap<String, Pages>,
     days: BTreeMap<Day, Pages>,
+    /// Pages that are never to be embedded.
+    words_only: Pages,
+    /// Every source that has had a page.
+    sources: BTreeSet<String>,
+    never_searched: Pages,
     /// Each page's names, and its day with the date as written.
     of: HashMap<u32, (Vec<String>, Option<Dated>)>,
 }
@@ -40,6 +45,12 @@ pub fn aliases(page: &Page) -> Vec<String> {
     }
 }
 
+/// The owner wants nothing of this page sent to an embedding model: not its text, and not a fact or take made from it. Whatever is built to make
+/// embeddings has to ask this first. Until then such a page is found by its words alone, and nothing is missing.
+pub fn never_embedded(page: &Page) -> bool {
+    page.frontmatter.get("embed_skip").is_some()
+}
+
 /// The day a page says it is about. The day it was saved isn't one.
 pub fn date(page: &Page) -> Option<&str> {
     let field = |name| page.frontmatter.get(name).and_then(Value::as_str).filter(|d| Day::parse(d).is_some());
@@ -61,6 +72,15 @@ impl Lookup {
         if let Some((day, _)) = &day {
             held.days.entry(*day).or_default().insert(number);
         }
+        if never_embedded(page) {
+            held.words_only.insert(number);
+        }
+        if !held.sources.contains(&page.source) {
+            held.sources.insert(page.source.clone());
+        }
+        if crate::never_searched(page) {
+            held.never_searched.insert(number);
+        }
         held.of.insert(number, (keys, day));
     }
 
@@ -68,8 +88,39 @@ impl Lookup {
         self.0.write().unwrap_or_else(PoisonError::into_inner).forget(number);
     }
 
+    pub fn sources(&self) -> BTreeSet<String> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).sources.clone()
+    }
+
     pub fn named(&self, key: &str, within: &Pages) -> Pages {
         self.0.read().unwrap_or_else(PoisonError::into_inner).names.get(key).map_or_else(Pages::new, |p| p & within)
+    }
+
+    pub fn words_only(&self, within: &Pages) -> Pages {
+        &self.0.read().unwrap_or_else(PoisonError::into_inner).words_only & within
+    }
+
+    pub fn never_searched(&self, within: &Pages) -> Pages {
+        &self.0.read().unwrap_or_else(PoisonError::into_inner).never_searched & within
+    }
+
+    /// Up to `count` pages by the day they are about, the newest first. Those without a date come last, and of two alike the later page is first.
+    pub fn newest(&self, within: &Pages, count: usize) -> Vec<u32> {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let (mut out, mut left) = (Vec::new(), within.clone());
+        for pages in held.days.values().rev() {
+            if out.len() >= count {
+                break;
+            }
+            let pages = pages & within;
+            left -= &pages;
+            let mut day: Vec<(&str, u32)> = pages.iter().map(|p| (held.of[&p].1.as_ref().map_or("", |(_, d)| d), p)).collect();
+            day.sort_unstable_by(|a, b| b.cmp(a));
+            out.extend(day.into_iter().map(|(_, p)| p));
+        }
+        out.extend(left.iter().rev().take(count.saturating_sub(out.len())));
+        out.truncate(count);
+        out
     }
 
     /// Pages dated in the span, in the caller's time zone.
@@ -96,6 +147,9 @@ impl Lookup {
 
 impl Held {
     fn forget(&mut self, number: u32) {
+        for set in [&mut self.words_only, &mut self.never_searched] {
+            set.remove(number);
+        }
         let Some((keys, day)) = self.of.remove(&number) else { return };
         for key in keys {
             if let Some(pages) = self.names.get_mut(&key) {

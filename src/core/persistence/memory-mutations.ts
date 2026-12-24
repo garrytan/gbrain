@@ -34,7 +34,7 @@ import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
-import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
+import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
@@ -44,6 +44,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { startClaimPhase } from './claim-phase.ts';
 
@@ -176,7 +177,9 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   // An inferred link is optional: a canonical file it could not publish (missing,
   // or carrying an uncoordinated edit) falls back to the unattributed save
   // instead of failing the whole remember at preparation.
-  if (inferred && binding && snapshot) {
+  // A fact about a page a connector writes puts no row into its file, so an edit waiting there does not matter to it.
+  const connectorPage = snapshot !== null && !held && await isConnectorPage(ctx.engine, sourceId, slug);
+  if (inferred && binding && snapshot && !connectorPage) {
     const { prepareFileTarget } = await import('./page-prepare.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
     try {
@@ -186,8 +189,8 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
       throw new InferredTargetRejected('ENTITY_LINK_FAILED');
     }
   }
-  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, heldFor: entitySlug }
-    : { slug, authority, snapshot, fence, binding, writeThrough, heldFor: null };
+  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, connectorPage, heldFor: entitySlug }
+    : { slug, authority, snapshot, fence, binding, writeThrough, connectorPage, heldFor: null };
 }
 
 /** The caller's remember parameters and whether it named a visibility (the verb fills the v1 default otherwise). */
@@ -389,8 +392,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
     }
   }
-  const { slug, authority, snapshot, fence, binding, writeThrough } = plan;
-  if (writeThrough && binding && snapshot && fence) {
+  const { slug, authority, snapshot, fence, binding, writeThrough, connectorPage } = plan;
+  if (writeThrough && binding && snapshot && fence && !connectorPage) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {
       operation: 'remember',
@@ -493,7 +496,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       }));
     }
   }
-  return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
+  return { ...response, ...(intent?.fence === true && response.database_only !== true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
 }
 
 /**
@@ -517,10 +520,11 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  * not written yet); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
- * A name no page resembles keeps its slugified key, as a fact about an entity
- * with no page yet always has.
+ * `./notes.md` has no folder either. A name no page resembles keeps its
+ * slugified key, as a fact about an entity with no page yet always has.
  */
-async function resolveRememberEntity(ctx: OperationContext, sourceId: string, entity: string): Promise<{ slug: string }> {
+async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
+  const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
   const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
@@ -566,6 +570,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   if (!Number.isSafeInteger(id) || id <= 0) throw verbError(operation === 'forget' ? 'not_found' : 'fact_not_found',
     `No fact with id "${rawId}".`, 'Pass the fact id returned by remember or recall.');
   const remote = ctx.remote !== false;
+  if (!remote) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, id);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   // GST-359 D: a remote caller that is one member (an attested person or a member-bound credential) withdraws only facts
   // on its own member page, and only there (the page is the withdrawal's subject), so another member's copy of the same
@@ -620,13 +625,18 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     // guardRemoteForget reads shared facts only: a more trusted private fact the owner reaches asks the owner the same way.
     throw ownerReach ? await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: storedTrustTier(fact.trust_tier), writerTier: 'agent_written' }) : remoteForgetRaced(id);
   }
-  if (!ownPage) await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
+  if (ownPage) await refuseMemberForgetReachingOtherCopies(ctx.engine, sourceId, id, targetHidden, ownPage);
+  else await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
+  // A copy of the claim the withdrawal would also end counts like the fact named: a more trusted one asks the owner.
+  const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id) : null;
+  if (copyTier) throw await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: copyTier, writerTier: 'agent_written', copy: true });
   const slug = fact.source_markdown_slug ?? fact.entity_slug ?? UNATTRIBUTED_MEMORY_SLUG;
   enforceClientSlugFence(ctx, slug, operation); enforceSubagentSlugFence(ctx, slug, operation);
   // A page the fact is about that turned private since is one this credential may not write: the brain host withdraws that fact.
   const authority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug)
     .catch((error: unknown) => { throw ownerReach && error instanceof OperationError && error.code === 'page_not_found' ? hostWithdraws() : error; });
   if (ownerReach && !await storedOwnerSpeaksForItself(ctx.engine, authority)) throw hostWithdraws();
+  if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   // The pages a withdrawal strikes publish through the source's canonical worktree, as remember's do. A source whose

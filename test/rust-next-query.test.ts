@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -24,6 +24,7 @@ let more: object = {};
 let listener: { stop(force?: boolean): void };
 
 function answer(request: any): object {
+  if (request.op === 'knows') return { caller_known: request.caller.member !== 'unknown' };
   requests.push(request);
   const degraded = request.ask.vector_missing ? [{ stage: 'embed_unavailable', reason: request.ask.vector_missing }] : [];
   return { ...(engine ? { engine } : {}), caller_known: request.caller.member !== 'unknown', took_us: { vector: 0, keyword: 1000, total: 2000 }, answer: { mode: 'keyword', asked: request.ask.mode, finished: degraded.length === 0, degraded, results: request.caller.member === 'unknown' ? [] : [row], ...more } };
@@ -77,8 +78,20 @@ describe('gbrain query', () => {
     expect((await gbrain(['query', 'kettle', '--as', 'alice', '--json'])).code).toBe(0);
     expect(requests.map(r => r.caller)).toEqual([{ member: 'alice' }]);
     const { out, code } = await gbrain(['query', 'kettle', '--as', 'unknown', '--json']);
-    expect(code).toBe(2);
-    expect(JSON.parse(out)).toMatchObject({ code: 'invalid_params' });
+    expect(code).not.toBe(0);
+    expect(JSON.parse(out)).toMatchObject({ code: 'access_member_disabled' });
+    expect(requests).toHaveLength(1);
+  }, 30_000);
+
+  test('a .env in the folder a question is asked from switches nothing on', async () => {
+    const cloned = join(root, 'cloned');
+    mkdirSync(cloned, { recursive: true });
+    writeFileSync(join(cloned, '.env'), 'GBRAIN_SEARCH_RERANK=llama-server-reranker:x\nGBRAIN_SEARCH_ARMS=keyword\nGBRAIN_SEARCH_STAGES=none\nGBRAIN_SEARCH_NOW=2001-01-01T00:00:00Z\n');
+    const p = Bun.spawn(['bun', join(import.meta.dir, '..', 'src', 'cli.ts'), 'query', 'kettle', '--since', '7d', '--json'], { env: env(), cwd: cloned, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+    expect(await p.exited).toBe(0);
+    expect(requests).toHaveLength(1);
+    const { rerank, stages, mode, since } = requests[0].ask;
+    expect({ rerank, stages, mode, then: String(since) < '2002' }).toEqual({ rerank: undefined, stages: undefined, mode: 'hybrid', then: false });
   }, 30_000);
 
   test('one search alone is what was asked for, not a failure', async () => {
@@ -87,35 +100,61 @@ describe('gbrain query', () => {
     expect((await gbrain(['query', 'kettle'], { GBRAIN_SEARCH_ARMS: 'words' })).err).toContain('config_error');
   }, 30_000);
 
-  test('a list is whole only if a checked set is all there after every cut', async () => {
-    const item = (n: number, listed = true) => ({ ...row, citation: { ...row.citation, slug: `meetings/${n}`, revision: `r${n}` }, text: `Meeting ${n} `.repeat(20), ...(listed ? { listed } : {}) });
-    const ask = async (...args: string[]): Promise<Record<string, unknown>> => {
-      const { out, err } = await gbrain(['query', 'list every meeting', '--json', '--timings', ...args], { GBRAIN_SEARCH_ARMS: 'keyword' });
-      const { complete, list, finished } = JSON.parse(out)._meta.retrieval;
-      expect(out).not.toContain('listed');
-      return { complete, list, finished, notice: /\[gbrain notice list_coverage kind=info\]\nwhy: (.*)/.exec(err)?.[1] };
+  test('types and dates go to the engine as days, and the answer says how many pages they name', async () => {
+    const item = (n: number) => ({ ...row, citation: { ...row.citation, slug: `meetings/${n}`, revision: `r${n}` }, date: `2025-03-0${n}`, text: `Meeting ${n} `.repeat(20) });
+    const NOW = { GBRAIN_SEARCH_NOW: '2026-01-10T02:00:00Z' };
+    const ask = async (args: string[]): Promise<Record<string, unknown>> => {
+      const { out, err } = await gbrain(['query', ...args, '--types', '["meeting"]', '--json', '--timings'], NOW);
+      const { results, _meta: { retrieval: { complete, list, finished } } } = JSON.parse(out);
+      return { complete, list, finished, dates: results.map((r: { effective_date: string }) => r.effective_date), notice: /\[gbrain notice list_coverage kind=info\]\nwhy: (.*)/.exec(err)?.[1] };
     };
-    const set = { set: 'readable pages of type meeting', total: 2, shown: 2 };
-    expect(await ask()).toEqual({ finished: true });
+    const list = { set: 'readable pages of type meeting', total: 2, shown: 2, why: [] };
+    more = { mode: 'none', complete: true, list, results: [item(2), item(1)] };
+    config({ timezone: 'America/Los_Angeles', embedding_model: 'llama-server:tiny', embedding_dimensions: 4 });
+    // Without a query nothing is embedded, and "7d" starts from the brain's own day.
+    expect(await ask(['--since', '7d', '--until', '2026-02-01'])).toEqual({ complete: true, list, finished: true, dates: ['2025-03-02', '2025-03-01'], notice: 'Count of readable pages of type meeting: 2. All of them are here.' });
+    expect(requests.at(-1).ask).toMatchObject({ text: '', kinds: ['meeting'], since: '2026-01-02', until: '2026-02-01' });
+    expect(requests.at(-1).ask.vector_missing).toBeUndefined();
+    expect(await ask(['--token-budget', '80'])).toMatchObject({ complete: false, list: { ...list, shown: 1, why: ['token_budget'] }, notice: expect.stringContaining('1 of them are here: the token budget') });
 
-    more = { complete: true, list: set, results: [item(1), item(2), item(3, false)] };
-    expect(await ask()).toEqual({ complete: true, list: set, finished: true, notice: 'This is the whole list: all 2 of the readable pages of type meeting.' });
-    expect(await ask('--token-budget', '130')).toMatchObject({ complete: true, list: set });
-    expect(await ask('--token-budget', '80')).toMatchObject({ complete: false, list: { ...set, shown: 1, why: ['token_budget'] }, notice: expect.stringContaining('token budget') });
-    expect(await ask('--token-budget', '20')).toMatchObject({ complete: false, list: { ...set, shown: 1, why: ['token_budget'] } });
-    expect(await ask('--snippet-chars', '30')).toMatchObject({ complete: true, list: set });
+    config();
+    more = { complete: false, list: { ...list, total: 9, why: ['best_only', 'undated_pages'] }, results: [item(1), item(2)] };
+    const searched = await ask(['kettle', '--since', '2025-03-01T01:00:00+09:00']);
+    expect(searched.notice).toBe('Count of readable pages of type meeting: 9. 2 of them are here: only the best matches are here (leave out query to list all of them, newest first); some pages have no date, so they could belong here.');
+    expect(requests.at(-1).ask).toMatchObject({ text: 'kettle', since: '2025-02-28' });
 
-    more = { complete: false, list: { why: ['limit', 'no_checked_set'] }, results: [item(1, false), item(2, false)] };
-    expect(await ask('--limit', '2')).toMatchObject({ complete: false, list: { why: ['limit', 'no_checked_set'] }, finished: true, notice: expect.stringContaining('the limit of 2 left out pages that fit') });
-    expect((await ask('--token-budget', '80')).list).toEqual({ why: ['limit', 'no_checked_set', 'token_budget'] });
-    expect((await ask('--snippet-chars', '30')).list).toEqual({ why: ['limit', 'no_checked_set', 'snippet_chars'] });
+    requests = [];
+    for (const [args, says] of [[['kettle', '--since', 'last year'], 'since'], [['kettle', '--until', '2025-02-30'], 'real calendar date'], [[], 'query']] as Array<[string[], string]>) {
+      const { err, code } = await gbrain(['query', ...args]);
+      expect({ args, code, says: err.includes(says) }).toEqual({ args, code: 2, says: true });
+    }
+    expect(requests).toEqual([]);
   }, 60_000);
 
+  test('replaced facts come beside the results, only for pages that are still there', async () => {
+    const item = (slug: string, facts: object) => ({ ...row, citation: { ...row.citation, slug }, text: 'A kettle. '.repeat(20), ...facts });
+    const [boiled, old] = [{ fact: 'It whistles', valid_from: '2025-01-02', superseded_by: { fact: 'It hums', valid_from: '2025-03-04T05:06:07Z' } }, { fact: 'x'.repeat(1400), valid_from: '', superseded_by: { fact: 'It is new', valid_from: '2025-03-05' } }];
+    more = { results: [item('notes/kettle', { replaced: [boiled] }), item('notes/pot', { replaced: [old], more_replaced: true })] };
+    const ask = async (args: string[]) => {
+      const { out, err } = await gbrain(['query', 'kettle', '--json', '--timings', ...args]);
+      const { results, _meta: { retrieval } } = JSON.parse(out);
+      expect(results.some((r: object) => 'replaced' in r)).toBe(false);
+      return { facts: retrieval.saved_facts, more: retrieval.saved_facts_more, notice: /\[gbrain notice replaced_facts kind=info\]\nwhy: (.*)/.exec(err)?.[1] };
+    };
+    const first = 'Saved facts of these pages that no longer hold: "It whistles" (since 2025-01-02) was replaced by "It hums" (since 2025-03-04) [s:notes/kettle].';
+    const here = { source_id: 's', slug: 'notes/kettle', ...boiled };
+    expect(await ask([])).toEqual({ facts: [here, { source_id: 's', slug: 'notes/pot', ...old }], more: ['s:notes/pot'], notice: `${first} There are more on s:notes/pot.` });
+    expect(await ask(['--token-budget', '80'])).toEqual({ facts: [here], more: undefined, notice: first });
+    more = {};
+    expect(await ask([])).toEqual({ facts: undefined, more: undefined, notice: undefined });
+  }, 30_000);
+
   test('an option it doesn\'t have is refused by name', async () => {
-    const { err, code } = await gbrain(['query', 'kettle', '--expand', '--since', '7d']);
+    const { err, code } = await gbrain(['query', 'kettle', '--expand', '--recency', 'on', '--cross-modal', 'image']);
     expect(code).toBe(2);
-    expect(err).toContain('since');
+    expect(err).toContain('recency');
     expect(err).toContain('expand: true');
+    expect(err).toContain('cross_modal: image');
     expect(requests).toHaveLength(0);
   }, 30_000);
 
@@ -163,18 +202,71 @@ describe('gbrain serve', () => {
     expect(requests.map(r => r.caller)).toEqual([{}]);
   }, 60_000);
 
+  test('only config.json on the brain\'s machine switches the engine on, never the caller of a tool', async () => {
+    const home = join(root, 'plain');
+    mkdirSync(home);
+    const program = join(home, 'engine');
+    writeFileSync(program, `#!/bin/sh\ntouch '${join(home, 'started')}'\n`, { mode: 0o755 });
+    const plain = { GBRAIN_HOME: home, GBRAIN_RUST_NEXT_BIN: program };
+    expect((await gbrain(['init', '--pglite', '--no-embedding'], plain)).code).toBe(0);
+    const file = join(home, '.gbrain', 'config.json');
+    const before = readFileSync(file, 'utf8');
+    expect(before).not.toContain('rust-next');
+    const calls = [query({}), query({ engine: 'rust-next' }), query({ rust_next: true, database_path: brain }), rpc(0, 'tools/call', { name: 'query', arguments: { query: 'kettle' }, _meta: { engine: 'rust-next' } }), rpc(0, 'tools/call', { name: 'config_set', arguments: { key: 'engine', value: 'rust-next' } })];
+    const lines = [rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } }), ...calls.map((c, i) => ({ ...c, id: i + 2 }))];
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(plain), stdin: new Blob([lines.map(l => `${JSON.stringify(l)}\n`).join('')]), stdout: 'pipe', stderr: 'ignore' });
+    const said = await new Response(p.stdout).text();
+    const replies = said.trim().split('\n').map(l => JSON.parse(l)).filter(r => r.id > 1);
+    expect(replies.map(r => r.id).sort()).toEqual([2, 3, 4, 5, 6]);
+    expect(replies.find(r => r.id === 2).result.isError).toBeFalsy();
+    expect(said).not.toContain(ENGINE.name);
+    expect({ requests, started: existsSync(join(home, 'started')), config: readFileSync(file, 'utf8') }).toEqual({ requests: [], started: false, config: before });
+  }, 120_000);
+
+  test('a request for other people, or for a room, is refused before the engine is asked', async () => {
+    const first = rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    const metas = [{ on_behalf_of: ['member:bob'] }, { on_behalf_of: [] }, { room: 'team' }, { guest: 'bob' }];
+    const lines = [first, ...metas.map((_meta, i) => rpc(i + 2, 'tools/call', { name: 'query', arguments: { query: 'kettle' }, _meta }))];
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(), stdin: new Blob([lines.map(l => `${JSON.stringify(l)}\n`).join('')]), stdout: 'pipe', stderr: 'ignore' });
+    const replies = (await new Response(p.stdout).text()).trim().split('\n').map(l => JSON.parse(l)).filter(r => r.id > 1);
+    expect(replies).toHaveLength(metas.length);
+    for (const { result } of replies) { expect(result.isError).toBe(true); expect(result.content[0].text).toContain('engine_capability_missing'); }
+    expect(requests).toEqual([]);
+  }, 60_000);
+
+  test('it never answers for another brain than the one it was told to serve', async () => {
+    const team = join(root, 'team');
+    mkdirSync(team, { recursive: true });
+    writeFileSync(join(root, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'team', path: team, engine: 'pglite', database_path: join(team, 'none') }] }));
+    const cli = join(import.meta.dir, '..', 'src', 'cli.ts');
+    for (const [args, more, cwd] of [[['--brain', 'team'], {}, root], [[], { GBRAIN_BRAIN_ID: 'team' }, root], [[], {}, team], [['--brain', 'nobody'], {}, root]] as Array<[string[], Record<string, string>, string]>) {
+      const p = Bun.spawn(['bun', '--no-env-file', cli, 'serve', ...args], { env: env(more), cwd, stdin: new Blob([`${JSON.stringify(query({}))}\n`]), stdout: 'ignore', stderr: 'ignore' });
+      await p.exited;
+      expect({ args, more, requests }).toEqual({ args, more, requests: [] });
+    }
+    rmSync(join(root, '.gbrain', 'mounts.json'));
+  }, 120_000);
+
   test('over HTTP the caller is the member of the token', async () => {
-    config({ http_tokens: ['alice', 'bob'].map(member => ({ sha256: createHash('sha256').update(`token-${member}`).digest('hex'), member })) });
+    const holder = (member: string) => ({ sha256: createHash('sha256').update(`token-${member}`).digest('hex'), member });
+    config({ http_tokens: ['alice', 'bob'].map(holder) });
+    const open = await gbrain(['serve', '--http', '--bind', '0.0.0.0', '--port', '1']);
+    expect({ code: open.code === 0, named: open.err.includes('--bind') }).toEqual({ code: false, named: true });
     const port = 20_000 + Math.floor(Math.random() * 20_000);
-    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env: env(), stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--bind', '127.0.0.1', '--port', String(port)], { env: env(), stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
     try {
       let said = '';
       for await (const part of p.stderr) { said += new TextDecoder().decode(part); if (said.includes('/mcp')) break; }
-      const post = (token?: string) => fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: JSON.stringify(query({})), headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+      const post = (token?: string, more: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: JSON.stringify(query({})), headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}), ...more } });
       expect((await post()).status).toBe(401);
       expect((await post('token-carol')).status).toBe(401);
       expect(requests).toHaveLength(0);
       for (const member of ['alice', 'bob']) expect((await (await post(`token-${member}`)).json()).result.content[0].text).toContain('notes/kettle');
+      for (const header of ['X-Gbrain-On-Behalf-Of', 'X-Gbrain-Room', 'X-Gbrain-Guest', 'x-qm-actor', 'x-qm-audience']) {
+        expect((await (await post('token-alice', { [header]: 'carol' })).json()).result.content[0].text).toContain('engine_capability_missing');
+      }
+      config({ http_tokens: [holder('alice')] });
+      expect((await post('token-bob')).status).toBe(401);
       expect(requests.map(r => r.caller)).toEqual([{ member: 'alice' }, { member: 'bob' }]);
     } finally { p.kill(); await p.exited; }
   }, 60_000);

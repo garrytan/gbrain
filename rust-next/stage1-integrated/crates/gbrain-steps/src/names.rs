@@ -59,15 +59,12 @@ pub enum Meant {
 }
 
 /// Exact spelling first, then the shared key. Within each: titles and slugs before aliases.
-pub fn resolve(view: &dyn View, name: &str, kinds: &[&str]) -> io::Result<Meant> {
+pub fn resolve(view: &dyn View, name: &str) -> io::Result<Meant> {
     let key = name_key(name);
     if key.is_empty() {
         return Ok(Meant::Unknown);
     }
     let mut found = view.named(&key)?;
-    if !kinds.is_empty() {
-        found.retain(|n| kinds.contains(&n.kind.as_str()));
-    }
     let exact = |n: &Name| same_letters(&n.text, name);
     if found.iter().any(exact) {
         found.retain(exact);

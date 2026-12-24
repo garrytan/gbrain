@@ -1,10 +1,10 @@
-//! "List every ..." says whether that is all, and why not.
+//! Types and dates are arguments. The answer says how many pages they name, and whether all of them are there.
 
 use gbrain_query::brain::Brain;
 use gbrain_query::{Answer, Ask, Mode, Step};
 use gbrain_records::access::Caller;
-use gbrain_records::rows::{Body, Change, Chunk, Member, Page, Rule};
-use gbrain_steps::day::Day;
+use gbrain_records::rows::{Body, Change, Chunk, Member, Page, Settings, Source};
+use gbrain_steps::day::{Day, Zone};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -26,21 +26,34 @@ impl Test {
         let dir = std::env::temp_dir().join(format!("gbrain-list-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         let brain = Brain::create(&dir, &[("m".to_owned(), 2)].into()).unwrap();
+        brain.save(&Change::PutSource(Source { id: "s".into(), ..Source::default() }), &[].into()).unwrap();
         for id in ["alice", "bob"] {
             brain.save(&Change::PutMember(Member { id: id.into(), ..Member::default() }), &[].into()).unwrap();
         }
-        let test = Self { brain, dir };
-        test.close("private/");
-        test
+        // What is private is bob's.
+        brain.save(&Change::PutSettings(Settings { owner: "bob".into() }), &[].into()).unwrap();
+        Self { brain, dir }
     }
 
-    /// Only Bob may read what is under `prefix`.
-    fn close(&self, prefix: &str) {
-        let (id, readable_by) = (prefix.trim_end_matches('/').into(), ["member:bob".into()].into());
-        self.brain.save(&Change::PutRule(Rule { id, source: "s".into(), prefix: prefix.into(), readable_by, raw_only: false }), &[].into()).unwrap();
+    /// Only bob reads what is in this folder from now on.
+    fn hide(&self, folder: &str) {
+        let mut there = Vec::new();
+        self.brain.records.now().unwrap().each_page(|_, p| {
+            if p.deleted_at.is_none() && p.slug.starts_with(folder) {
+                there.push(p.slug);
+            }
+            Ok(())
+        }).unwrap();
+        for slug in there {
+            let fields = [("visibility".to_owned(), json!("private"))].into_iter().collect();
+            self.brain.save(&Change::SetFields { source: "s".into(), slug, fields }, &[].into()).unwrap();
+        }
     }
 
-    fn put(&self, slug: &str, kind: &str, fields: Value, chunks: &[&str]) {
+    fn put(&self, slug: &str, kind: &str, mut fields: Value, chunks: &[&str]) {
+        if slug.starts_with("private/") {
+            fields["visibility"] = json!("private");
+        }
         let text = chunks.join("\n\n");
         let change = Change::PutPage {
             page: Page {
@@ -70,113 +83,114 @@ impl Test {
         }
     }
 
-    fn ask(&self, text: &str, limit: usize) -> Answer {
-        self.brain.search().query(&Caller::member("alice"), &ask(text, limit)).unwrap()
+    fn ask(&self, ask: &Ask) -> Answer {
+        self.brain.search().query(&Caller::member("alice"), ask).unwrap()
     }
+}
 
-    fn why(&self, text: &str, limit: usize) -> String {
-        why(&self.ask(text, limit))
-    }
+/// No words: every page of the type.
+fn every(kind: &str, limit: usize) -> Ask {
+    Ask { kinds: vec![kind.into()], ..ask("", limit) }
+}
+
+fn march(ask: Ask) -> Ask {
+    Ask { since: Day::parse("2025-03-01"), until: Day::parse("2025-03-31"), ..ask }
 }
 
 fn ask(text: &str, limit: usize) -> Ask {
-    Ask { text: text.into(), vector: Some(vec![1.0, 0.0]), column: "m".into(), limit, today: Day::parse("2026-12-22"), ..Ask::default() }
+    Ask { text: text.into(), vector: Some(vec![1.0, 0.0]), column: "m".into(), limit, ..Ask::default() }
 }
 
-/// "complete", or what is missing.
-fn why(a: &Answer) -> String {
+/// "complete", or what is missing, with how many pages there are and how many are shown.
+fn state(a: &Answer) -> (String, usize, usize) {
     let list = a.list.as_ref().expect("no list");
     assert_eq!(a.complete, Some(list.why.is_empty()));
-    if list.why.is_empty() { "complete".into() } else { list.why.iter().copied().collect::<Vec<_>>().join(" ") }
+    let why = if list.why.is_empty() { "complete".into() } else { list.why.iter().copied().collect::<Vec<_>>().join(" ") };
+    (why, list.total, list.shown)
 }
 
-fn counts(a: &Answer) -> (Option<usize>, Option<usize>, usize) {
-    let list = a.list.as_ref().unwrap();
-    (list.total, list.shown, a.results.iter().filter(|r| r.listed).count())
+fn is(why: &str, total: usize, shown: usize) -> (String, usize, usize) {
+    (why.into(), total, shown)
+}
+
+fn slugs(a: &Answer) -> Vec<&str> {
+    a.results.iter().map(|r| r.citation.slug.as_str()).collect()
 }
 
 #[test]
-fn a_list_that_fits_is_complete_and_one_that_does_not_says_so() {
+fn every_page_of_a_type_comes_newest_first_and_is_counted() {
     let t = Test::new();
     t.many("food", "recipe", 12, "Stir the soup, pot");
     t.many("work", "project", 3, "Build the shed, part");
-    let a = t.ask("List every recipe", 10);
-    assert_eq!((why(&a).as_str(), counts(&a)), ("limit", (Some(12), Some(10), 10)));
-    assert_eq!(a.list.unwrap().set.unwrap(), "readable pages of type recipe");
-    let a = t.ask("List every recipe", 12);
-    assert_eq!((why(&a).as_str(), counts(&a)), ("complete", (Some(12), Some(12), 12)));
-    let a = t.ask("Show me all my projects", 10);
-    assert_eq!((why(&a).as_str(), counts(&a), a.results[0].citation.slug.as_str()), ("complete", (Some(3), Some(3), 3), "work/project-03"));
-    // The words say soup, and only the type counts.
-    let a = t.ask("How many projects are there?", 10);
-    assert_eq!(why(&a), "complete");
-    let second = t.brain.search().query(&Caller::member("alice"), &Ask { offset: 10, ..ask("List every recipe", 10) }).unwrap();
-    assert_eq!((why(&second).as_str(), counts(&second)), ("offset", (Some(12), Some(2), 2)));
-    // A type that no page has proves nothing.
-    assert!(t.why("List every invoice", 10).contains("no_checked_set"));
+    let a = t.ask(&every("recipe", 10));
+    assert_eq!((state(&a), a.list.as_ref().unwrap().set.as_str()), (is("limit", 12, 10), "readable pages of type recipe"));
+    assert_eq!(state(&t.ask(&every("recipe", 12))), is("complete", 12, 12));
+    assert_eq!(state(&t.ask(&Ask { offset: 10, ..every("recipe", 10) })), is("offset", 12, 2));
+    let a = t.ask(&every("project", 10));
+    assert_eq!((state(&a), slugs(&a)), (is("complete", 3, 3), vec!["work/project-03", "work/project-02", "work/project-01"]));
+    assert_eq!((a.mode, a.finished, a.results[0].date.as_deref(), a.results[0].text.as_str()), (Mode::None, true, Some("2025-03-03"), "Build the shed, part 3"));
+    let both = Ask { kinds: vec!["project".into(), "recipe".into()], ..ask("", 20) };
+    assert_eq!(state(&t.ask(&both)), is("complete", 15, 15));
+    // A misspelled type isn't an empty one.
+    assert_eq!(state(&t.ask(&every("recipes", 10))), is("no_such_type", 0, 0));
+    assert!(t.brain.search().query(&Caller::member("alice"), &ask(" ", 10)).is_err(), "nothing was asked for");
 }
 
 #[test]
-fn a_time_makes_a_set_only_if_every_page_has_a_date() {
+fn dates_are_days_in_the_callers_zone_and_both_ends_count() {
     let t = Test::new();
     t.many("met", "meeting", 5, "We spoke about the shed, talk");
-    assert_eq!(t.why("List every meeting in March 2025", 10), "complete");
-    assert_eq!(t.ask("List every meeting in March 2025", 10).list.unwrap().set.unwrap(), "readable pages of type meeting dated 2025-03-01 to 2025-03-31");
-    // Nothing says which day "last year" is.
-    let when = t.brain.search().query(&Caller::member("alice"), &Ask { today: None, ..ask("List every meeting last year", 10) }).unwrap();
-    assert!(why(&when).contains("no_checked_set"));
-    t.put("notes/porch", "note", json!({ "date": "2025-04-04" }), &["I met Carol Example on the porch."]);
-    assert_eq!(t.why("List every meeting in March 2025", 10), "complete");
-    t.put("notes/gate", "note", json!({ "date": "2025-03-09" }), &["I met Dan Example at the gate."]);
-    assert_eq!(t.why("List every meeting in March 2025", 10), "meetings_in_other_pages");
-    t.put("met/when", "meeting", json!({}), &["We spoke about the fence."]);
-    assert_eq!(t.why("List every meeting in March 2025", 10), "meetings_in_other_pages undated_pages");
-}
-
-#[test]
-fn search_alone_never_proves_a_list() {
-    let t = Test::new();
-    t.put("notes/rack", "note", json!({}), &["The green rack has tag A-1 and tag A-2."]);
-    t.many("notes", "note", 11, "The kettle needs water, pot");
-    let list = "List every tag on the green rack";
-    assert_eq!(t.why(list, 5), "no_checked_set");
-    // Nothing that is shown has these words, so what the limit left out may be just as good.
-    assert_eq!(t.why("List every zither tune", 5), "limit no_checked_set");
-    assert_eq!(t.why("List every zither tune", 20), "no_checked_set");
-    t.put("notes/more", "note", json!({}), &["The green rack was painted.", "A new green rack tag is A-3.", "Another tag, A-4, fell off the green rack."]);
-    assert_eq!(t.why(list, 5), "no_checked_set other_passages");
-    t.many("racks", "note", 6, "The green rack has a tag, number");
-    assert_eq!(t.why(list, 5), "limit no_checked_set other_passages");
-    assert_eq!(t.why(list, 20), "no_checked_set other_passages");
-}
-
-#[test]
-fn a_limit_inside_the_steps_is_a_reason_too() {
-    let t = Test::new();
-    let deals = |from: u32, to: u32| {
-        for i in from..to {
-            let slug = format!("companies/firm-{i}");
-            t.put(&slug, "company", json!({}), &["Makes boats."]);
-            t.put(&format!("notes/deal-{i}"), "note", json!({ "date": "2025-05-05" }), &[&format!("On 2025-05-05 we funded [firm-{i}](../{slug}.md).")]);
-        }
+    t.put("met/late", "meeting", json!({ "date": "2025-04-01T01:00:00Z" }), &["We spoke about the fence."]);
+    let days = |since: &str, until: &str, zone: i32| {
+        let a = t.ask(&Ask { since: Day::parse(since), until: Day::parse(until), zone: Zone::fixed(zone), ..every("meeting", 10) });
+        (a.list.unwrap().set, a.results.len())
     };
-    deals(0, 8);
-    let list = "Which companies did we fund in 2025?";
-    let a = t.ask(list, 100);
-    assert_eq!((a.steps.as_ref().unwrap().answers.len(), a.finished, why(&a).contains("not_finished")), (8, true, false));
-    // More answers than are followed.
-    deals(8, 60);
-    let a = t.ask(list, 100);
-    assert_eq!((a.steps.as_ref().unwrap().answers.len(), a.finished, why(&a).contains("not_finished")), (50, false, true));
+    assert_eq!(days("2025-03-02", "2025-03-04", 0), ("readable pages of type meeting dated 2025-03-02 to 2025-03-04".into(), 3));
+    assert_eq!(days("2025-03-04", "", 0), ("readable pages of type meeting dated 2025-03-04 or later".into(), 3));
+    assert_eq!(days("", "2025-03-01", 0), ("readable pages of type meeting dated 2025-03-01 or earlier".into(), 1));
+    // One in the morning in Greenwich is still March on the American west coast.
+    assert_eq!((days("2025-03-05", "2025-03-31", 0).1, days("2025-03-05", "2025-03-31", -480).1), (1, 2));
+    assert_eq!(days("2025-03-04", "2025-03-01", 0).1, 0);
+    // Any type, and a page that doesn't say its day.
+    t.put("notes/when", "note", json!({}), &["No day."]);
+    assert_eq!(state(&t.ask(&march(ask("", 10)))), is("undated_pages", 5, 5));
+    assert_eq!(state(&t.ask(&march(every("meeting", 10)))), is("complete", 5, 5));
 }
 
 #[test]
-fn a_question_with_one_answer_claims_neither() {
+fn a_search_keeps_to_the_types_and_dates_in_every_mode_and_says_what_it_left_out() {
     let t = Test::new();
-    t.many("food", "recipe", 3, "Stir the soup, pot");
-    let a = serde_json::to_value(t.ask("Which pot has the soup?", 2)).unwrap();
-    assert_eq!((a.get("complete"), a.get("list"), &a["finished"]), (None, None, &json!(true)));
-    assert!(!a.to_string().contains("listed"));
+    t.many("met", "meeting", 20, "We spoke about the shed, talk");
+    t.many("notes", "note", 20, "The shed shed shed, note");
+    t.put("met/old", "meeting", json!({ "date": "2024-03-01" }), &["The shed, the shed, the shed."]);
+    for mode in [Mode::Hybrid, Mode::Keyword, Mode::Vector] {
+        let a = t.ask(&march(Ask { mode, kinds: vec!["meeting".into()], ..ask("shed", 6) }));
+        assert_eq!((state(&a), a.mode), (is("best_only", 20, 6), mode));
+        assert!(slugs(&a).iter().all(|s| s.starts_with("met/meeting-")), "{:?}", slugs(&a));
+        // Neither the words of the question nor its form ask for a type, a date or a list.
+        for text in ["List every meeting about the shed in March 2025", "shed"] {
+            let a = t.ask(&Ask { mode, ..ask(text, 50) });
+            assert!(a.list.is_none() && a.complete.is_none() && slugs(&a).iter().any(|s| s.starts_with("notes/")), "{text}: {:?}", slugs(&a));
+        }
+    }
+}
+
+#[test]
+fn types_and_dates_that_fit_no_page_give_an_empty_answer_that_is_finished() {
+    let t = Test::new();
+    t.many("met", "meeting", 5, "We spoke about the shed, talk");
+    let later = |ask: Ask| Ask { since: Day::parse("2025-05-01"), ..ask };
+    for mode in [Mode::Hybrid, Mode::Keyword, Mode::Vector] {
+        // Without an embedding of the question nothing is missed either.
+        for vector in [Some(vec![1.0, 0.0]), None] {
+            let shed = || Ask { mode, vector: vector.clone(), ..ask("shed", 10) };
+            let of = |kind: &str| Ask { kinds: vec![kind.into()], ..shed() };
+            for (ask, why) in [(later(shed()), "complete"), (later(of("meeting")), "complete"), (of("recipe"), "no_such_type")] {
+                let a = t.ask(&ask);
+                assert_eq!((state(&a), a.mode, a.finished, a.degraded.len()), (is(why, 0, 0), mode, true, 0), "{ask:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -187,23 +201,26 @@ fn hidden_pages_change_no_count_and_no_reason() {
             t.many("private", "recipe", 20, "Stir the soup, pot");
             t.many("private", "meeting", 20, "The green rack has a tag, number");
             t.put("private/when", "meeting", json!({}), &["We spoke about the fence."]);
-            t.put("private/gate", "note", json!({ "date": "2025-03-09" }), &["I met Dan Example at the gate."]);
+            t.put("private/invoice", "invoice", json!({ "date": "2025-03-09" }), &["One soup."]);
             t.put("private/held", "recipe", json!({ "quarantine": true }), &["Stir."]);
         }
         t.many("food", "recipe", 9, "Stir the soup, pot");
         t.many("met", "meeting", 3, "We spoke about the shed, talk");
-        t.put("notes/rack", "note", json!({}), &["The green rack has tag A-1 and tag A-2."]);
+        t.put("notes/rack", "note", json!({ "date": "2025-03-05" }), &["The green rack has tag A-1 and tag A-2."]);
     }
     let mut complete = 0;
-    for text in ["List every recipe", "List every meeting in March 2025", "List every tag on the green rack", "Show me all pages"] {
-        for mode in [Mode::Hybrid, Mode::Keyword, Mode::Vector] {
-            for (stages, limit) in [(None, 10), (Some(vec![]), 10), (None, 2), (Some(vec!["time".to_owned()]), 5)] {
-                let show = |t: &Test| {
-                    let a = t.brain.search().query(&Caller::member("alice"), &Ask { mode, stages: stages.clone(), ..ask(text, limit) }).unwrap();
-                    (a.complete, serde_json::to_string_pretty(&a).unwrap())
-                };
-                assert_eq!(show(&alone), show(&among), "{text} {mode:?} {stages:?} {limit}");
-                complete += u32::from(show(&among).0 == Some(true));
+    for text in ["", "soup", "green rack"] {
+        for kinds in [vec![], vec!["recipe"], vec!["meeting", "note"], vec!["invoice"]] {
+            for mode in [Mode::Hybrid, Mode::Keyword, Mode::Vector] {
+                for limit in [2, 20] {
+                    let ask = march(Ask { mode, kinds: kinds.iter().map(|k| (*k).into()).collect(), ..ask(text, limit) });
+                    let show = |t: &Test| {
+                        let a = t.ask(&ask);
+                        (a.complete, serde_json::to_string_pretty(&a).unwrap())
+                    };
+                    assert_eq!(show(&alone), show(&among), "{ask:?}");
+                    complete += u32::from(show(&among).0 == Some(true));
+                }
             }
         }
     }
@@ -211,16 +228,16 @@ fn hidden_pages_change_no_count_and_no_reason() {
 }
 
 #[test]
-fn a_page_with_nothing_to_show_is_still_listed_and_a_held_one_is_named_as_missing() {
+fn a_page_without_text_is_still_listed_and_one_in_quarantine_is_not() {
     let t = Test::new();
     t.many("food", "recipe", 2, "Stir the soup, pot");
-    t.put("food/blank", "recipe", json!({}), &["<!-- gbrain:facts:begin --> The pot is hers."]);
-    let a = t.ask("List every recipe", 10);
-    assert_eq!((why(&a).as_str(), counts(&a)), ("complete", (Some(3), Some(3), 3)));
-    assert!(!serde_json::to_string(&a).unwrap().contains("hers"));
+    t.put("food/blank", "recipe", json!({}), &[]);
+    let a = t.ask(&every("recipe", 10));
+    assert_eq!((state(&a), slugs(&a)[2], a.results[2].text.as_str()), (is("complete", 3, 3), "food/blank", ""));
     t.put("food/held", "recipe", json!({ "quarantine": true }), &["Stir."]);
-    let a = t.ask("List every recipe", 10);
-    assert_eq!((why(&a).as_str(), counts(&a)), ("quarantined_pages", (Some(3), Some(3), 3)));
+    assert_eq!(state(&t.ask(&every("recipe", 10))), is("complete", 3, 3));
+    t.put("food/held", "recipe", json!({}), &["Stir."]);
+    assert_eq!(state(&t.ask(&every("recipe", 10))), is("complete", 4, 4));
 }
 
 #[test]
@@ -231,11 +248,11 @@ fn a_page_closed_meanwhile_leaves_the_count() {
     let times = AtomicU32::new(0);
     let close = |step: Step| {
         if step == Step::Read && times.fetch_add(1, Relaxed) == 0 {
-            t.close("other/");
+            t.hide("other/");
         }
     };
     let search = gbrain_query::Search { watch: Some(&close), ..t.brain.search() };
-    // The closed pages aren't among those shown, and still counted before.
-    let a = search.query(&Caller::member("alice"), &ask("List every recipe", 1)).unwrap();
-    assert_eq!((times.load(Relaxed), why(&a).as_str(), counts(&a)), (2, "limit", (Some(3), Some(1), 1)));
+    // The closed pages aren't among those shown, and were still counted before.
+    let a = search.query(&Caller::member("alice"), &every("recipe", 1)).unwrap();
+    assert_eq!((times.load(Relaxed), state(&a)), (2, is("limit", 3, 1)));
 }

@@ -6,17 +6,18 @@
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
 
-use crate::files::{Dir, seal, u32_at, u64_at, unseal};
+use crate::files::{Dir, seal, u32_at, u64_at, unreadable, unseal};
 use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Table};
-use crate::{Hit, Pages, best_first, words};
-use std::collections::{HashMap, HashSet};
-use std::io::{self, ErrorKind};
+use crate::{Hit, Pages, best_first, check_put, words};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const MAGIC: &[u8; 8] = b"GBLIST02";
+const MAGIC: &[u8; 8] = b"GBLIST04";
 const LIST: &str = "files";
 pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
@@ -31,6 +32,9 @@ const SAMPLE: u64 = 2048;
 const SURE: u64 = 32;
 /// If fewer than one page in this many may be returned, the search goes page by page.
 const FEW: u64 = 32;
+
+/// Different words in a query. The time a search takes grows faster than their number, and a purge waits for searches.
+const WORDS: usize = 128;
 
 const K1: f64 = 1.2;
 const B: f64 = 0.45;
@@ -208,16 +212,16 @@ impl Keywords {
         let known = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b[8..24] == brain.to_le_bytes() && b.len() == 28 + u32_at(b, 24) as usize * 8);
         let ids: Vec<u64> = known.map_or(Vec::new(), |b| (28..b.len()).step_by(8).map(|at| u64_at(b, at)).collect());
         let names = dir.names()?;
-        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| n.starts_with("words-")));
+        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
         let mut segments = Vec::new();
         for id in &ids {
             match Segment::open(dir, *id) {
                 Ok(s) => segments.push(Arc::new(s)),
-                Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof) => damage = true,
+                Err(e) if unreadable(&e) => damage = true,
                 Err(e) => return Err(e),
             }
         }
-        let highest = names.iter().filter_map(|n| u64::from_str_radix(n.strip_prefix("words-")?, 16).ok()).max().unwrap_or(0);
+        let highest = names.iter().filter_map(|n| segment::id(n)).max().unwrap_or(0);
         let index = Self {
             dir: dir.clone(),
             brain,
@@ -235,9 +239,10 @@ impl Keywords {
             index.list(&parts.segments)?;
         }
         let listed: HashSet<String> = parts.segments.iter().map(|s| segment::name(s.id)).collect();
-        for name in names.iter().filter(|n| n.starts_with("words-") && !listed.contains(*n)) {
+        for name in names.iter().filter(|n| segment::id(n).is_some() && !listed.contains(*n)) {
             dir.remove(name)?;
         }
+        dir.sync()?;
         index.count();
         Ok(index)
     }
@@ -253,8 +258,8 @@ impl Keywords {
                     *size = (lsn, 0, 0);
                 }
                 if lsn == size.0 {
-                    size.1 += s.table.chunks_of(p).len() as u64;
-                    size.2 += s.table.chunks_of(p).map(|c| u64::from(s.table.chunks[c as usize].length)).sum::<u64>();
+                    let (chunks, words) = s.table.size(p);
+                    (size.1, size.2) = (size.1 + chunks, size.2 + words);
                 }
             }
         }
@@ -293,7 +298,8 @@ impl Keywords {
 
     pub fn pages(&self) -> Pages {
         let current = self.current();
-        (0..(current.leaves.len() * LEAF) as u32).filter(|p| current.get(*p).0 > 0).collect()
+        let leaves = current.leaves.iter().enumerate().filter_map(|(at, leaf)| Some((at, leaf.as_ref()?)));
+        leaves.flat_map(|(at, leaf)| (0..LEAF).filter(|p| leaf.text_lsn[*p] > 0).map(move |p| (at * LEAF + p) as u32)).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -314,7 +320,8 @@ impl Keywords {
     }
 
     /// Adds a page's chunks. A newer `text_lsn` replaces what the page had, an older one changes nothing, and the same one adds what is missing.
-    pub fn put(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
+    pub fn put(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) -> io::Result<()> {
+        check_put(page, text_lsn, chunks.iter().map(|c| c.0))?;
         let count = |(number, text): &(u32, &str)| {
             let (length, words) = words::count(text);
             (*number, length.max(1), words)
@@ -324,13 +331,13 @@ impl Keywords {
         let old = self.version(page).filter(|(lsn, _)| *lsn >= text_lsn);
         if let Some((lsn, count)) = old {
             if lsn > text_lsn {
-                return;
+                return Ok(());
             }
             let there = self.numbers(page, lsn);
             debug_assert_eq!(there.len(), count);
             ready.retain(|(number, ..)| !there.contains(number));
             if ready.is_empty() {
-                return;
+                return Ok(());
             }
         }
         let (mut count, mut words) = (ready.len() as u64, ready.iter().map(|c| u64::from(c.1)).sum::<u64>());
@@ -342,6 +349,7 @@ impl Keywords {
         let mut buffer = parts.buffers.last().unwrap().write().unwrap();
         buffer.put(page, text_lsn, &ready);
         Arc::make_mut(&mut self.current.write().unwrap()).set(page, text_lsn, count, words);
+        Ok(())
     }
 
     fn numbers(&self, page: u32, text_lsn: u64) -> HashSet<u32> {
@@ -440,13 +448,35 @@ impl Keywords {
             if some.is_empty() {
                 return Ok(());
             }
-            let inputs: Vec<_> = some.iter().map(|s| Input::Segment(s)).collect();
-            self.swap(&inputs, &some, 0, upkeep).inspect_err(|e| self.note(e))?;
+            self.renew(&some, upkeep)?;
         }
     }
 
+    /// Writes files again without what is out of date. One that can't be read goes whole, or what it holds could never be purged.
+    fn renew(&self, some: &[Arc<Segment>], upkeep: &mut Upkeep) -> io::Result<()> {
+        let inputs: Vec<_> = some.iter().map(|s| Input::Segment(s)).collect();
+        let Err(e) = self.swap(&inputs, some, 0, upkeep) else { return Ok(()) };
+        self.note(&e);
+        let bad: Vec<_> = some.iter().filter(|s| s.all().is_err_and(|e| unreadable(&e))).cloned().collect();
+        if bad.is_empty() {
+            return Err(e);
+        }
+        self.swap(&[], &bad, 0, upkeep)?;
+        let _one = self.writer.lock().unwrap();
+        let mut current = self.current.write().unwrap();
+        for (s, p) in bad.iter().flat_map(|s| (0..s.table.page.len()).map(move |p| (s, p))) {
+            let (page, (chunks, words)) = (s.table.page[p], s.table.size(p));
+            let (lsn, all_chunks, all_words) = current.get(page);
+            if lsn == s.table.text_lsn[p] {
+                let left = all_chunks.saturating_sub(chunks);
+                Arc::make_mut(&mut current).set(page, if left > 0 { lsn } else { 0 }, left, all_words.saturating_sub(words));
+            }
+        }
+        Ok(())
+    }
+
     fn note(&self, e: &io::Error) {
-        if e.kind() == ErrorKind::InvalidData {
+        if unreadable(e) {
             self.damage.store(true, SeqCst);
         }
     }
@@ -466,13 +496,15 @@ impl Keywords {
         }
         let old: Vec<_> = self.parts().segments.iter().filter(|s| pages.iter().any(|p| s.pages.contains(*p))).cloned().collect();
         for s in &old {
-            self.swap(&[Input::Segment(s)], std::slice::from_ref(s), 0, &mut upkeep).inspect_err(|e| self.note(e))?;
+            self.renew(std::slice::from_ref(s), &mut upkeep)?;
         }
         for s in &old {
             while Arc::strong_count(s) > 1 {
                 std::thread::sleep(Duration::from_micros(200));
             }
         }
+        // Again: such a search can have kept a word list since.
+        self.cache.forget(&old.iter().map(|s| s.id).collect());
         Ok(())
     }
 
@@ -489,7 +521,7 @@ impl Keywords {
             let mut list: Vec<_> = buffers.iter().map(|(table, lists)| (table, lists[word].clone())).collect();
             for segment in &parts.segments {
                 match self.cache.get(segment, *hash) {
-                    Err(e) if e.kind() == ErrorKind::InvalidData => self.note(&e),
+                    Err(e) if unreadable(&e) => self.note(&e),
                     read => list.push((&segment.table, read?)),
                 }
             }
@@ -517,9 +549,10 @@ impl Keywords {
         Ok(left)
     }
 
-    /// The `count` best chunks for `query`, best first, among the pages in `within`.
+    /// The `count` best chunks for `query`, best first by BM25+ times `Hit::share`, among the pages in `within`, or among every page with `None`. Only the first
+    /// `WORDS` different words of `query` count.
     pub fn search(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
-        let words = words::count(query).1;
+        let words = words::count_first(query, WORDS).1;
         if words.is_empty() || count == 0 {
             return Ok(Vec::new());
         }
@@ -553,7 +586,7 @@ impl Keywords {
                 let list = match i.checked_sub(buffers.len()) {
                     None => buffers[i].1[word].clone(),
                     Some(s) => match self.cache.get(&parts.segments[s], *hash) {
-                        Err(e) if e.kind() == ErrorKind::InvalidData => {
+                        Err(e) if unreadable(&e) => {
                             self.note(&e);
                             Arc::default()
                         }
@@ -580,7 +613,8 @@ impl Keywords {
             weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
-        let mut best = Best { hits: Vec::with_capacity(count * 2), count, least: f64::MIN };
+        let all: f64 = weights.iter().sum();
+        let mut best = Best { hits: BinaryHeap::new(), count, least: f64::MIN };
         let few = within.filter(|w| w.len() * FEW < parts.segments.iter().map(|s| s.pages.len()).sum::<u64>());
         for (i, (table, lists)) in tables.iter().zip(&lists).enumerate() {
             let mut cursors: Vec<Cursor> = lists.iter().enumerate().filter(|(_, l)| l.count > 0).map(|(word, l)| Cursor::new(l, word, weights[word], average)).collect();
@@ -592,7 +626,9 @@ impl Keywords {
                     let mut on: Vec<_> = cursors.iter().filter(|x| x.chunk == chunk).collect();
                     on.sort_unstable_by_key(|x| x.word);
                     on.iter().for_each(|x| score += x.weight * worth(x.often[x.at], c.length, average));
-                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score });
+                    // What has all the words comes before what has some of them more often. A share is never above 1, so what `walk` skips is right.
+                    let share = on.iter().map(|x| x.weight).sum::<f64>() / all;
+                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score: score * share, share });
                 }
                 best.least
             };
@@ -721,8 +757,32 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// A hit that is less than another if it comes before it.
+struct Ranked(Hit);
+
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> Ordering {
+        best_first(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Ranked {}
+
+/// The best `count` hits so far, the last of them on top.
 struct Best {
-    hits: Vec<Hit>,
+    hits: BinaryHeap<Ranked>,
     count: usize,
     least: f64,
 }
@@ -730,16 +790,17 @@ struct Best {
 impl Best {
     fn add(&mut self, hit: Hit) {
         if hit.score >= self.least {
-            let at = self.hits.partition_point(|h| best_first(h, &hit).is_lt());
-            self.hits.insert(at, hit);
-            self.hits.truncate(self.count);
+            self.hits.push(Ranked(hit));
+            if self.hits.len() > self.count {
+                self.hits.pop();
+            }
             if self.hits.len() == self.count {
-                self.least = self.hits[self.count - 1].score;
+                self.least = self.hits.peek().unwrap().0.score;
             }
         }
     }
 
     fn done(self) -> Vec<Hit> {
-        self.hits
+        self.hits.into_sorted_vec().into_iter().map(|r| r.0).collect()
     }
 }

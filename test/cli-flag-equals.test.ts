@@ -428,6 +428,7 @@ describe('#7619 split rules', () => {
       'src/core/persistence/hosted-repo.ts': 'git child argv',
       'src/core/persistence/sync-freshness.ts': 'git child argv',
       'src/core/persistence/sync-origin-evidence.ts': 'git child argv',
+      'src/core/persistence/sync-undone-rename.ts': 'git child argv',
       'src/core/persistence/topology-filesystem.ts': 'git child argv',
       'src/core/persistence/worktree-refresh.ts': 'git child argv',
       'src/core/reason-trailers.ts': 'git child argv (the reason scan and its notice fix)',
@@ -454,6 +455,7 @@ describe('#7619 split rules', () => {
       'src/eval/longmemeval/via-operation.ts': 'git child argv',
       'src/core/backup/repository.ts': 'git child argv',
       'src/core/git/commit-guard.ts': 'git child argv',
+      'src/core/git/remote-copies.ts': 'git child argv',
       'src/commands/doctor/checks/foreign-writers.ts': 'git child argv',
       'src/commands/doctor/checks/secret-store.ts': 'git child argv (log --grep= for held-back publish commits)',
       'src/core/persistence/pending-import.ts': 'git child argv',
@@ -466,6 +468,8 @@ describe('#7619 split rules', () => {
       'src/relay-session/handoff-git.ts': 'git child argv',
       'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
+      'src/core/bun-start-flags.ts': 'bun child argv (--config=, --tsconfig-override=)',
+      'src/core/env-trust.ts': 'reads the flags Bun itself was started with (--env-file=), not a gbrain flag',
       'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
       'src/core/facts/write-promise-ops.ts': 'parses Bash gbrain write commands from transcript tool_use payloads, not CLI argv',
       'src/commands/transcripts-audit-unwritten.ts': 'own = parser (OWN_EQUALS_PARSERS: transcripts audit-unwritten)',
@@ -723,7 +727,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
 
   test('OWN_EQUALS_PARSERS and the = option parsers match in both directions', () => {
     const OWNERS: Record<string, string | null> = {
-      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect', 'src/commands/creds.ts': 'creds set',
+      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect', 'src/commands/creds.ts': 'creds set', 'src/commands/custody.ts': 'custody',
       'src/commands/eval-longmemeval.ts': 'eval longmemeval', 'src/commands/git.ts': 'git', 'src/commands/persistence-admin.ts': 'auth local-writer',
       'src/commands/repair.ts': 'repair', 'src/commands/schema-add-type.ts': 'schema add-type', 'src/commands/skillpack/harness.ts': 'skillpack remove',
       'src/commands/source-reconcile.ts': 'sources reconcile', 'src/commands/sources-reset-upstream.ts': 'sources reset-upstream',
@@ -735,7 +739,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
       'src/commands/sources-lifecycle-args.ts': null,
     };
     const PARSER_OF: Record<string, string> = {
-      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
+      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', custody: 'src/commands/custody.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
       git: 'src/commands/git.ts', 'google attachments': 'src/commands/google-attachments.ts', 'migrate embeddings': 'src/core/embedding-migration-cli.ts', 'retrieval-upgrade': 'src/core/embedding-migration-cli.ts',
       repair: 'src/commands/repair.ts', 'schema add-type': 'src/commands/schema-add-type.ts', 'skillpack remove': 'src/commands/skillpack/harness.ts',
       'sources connect': 'src/commands/company-brain-connect.ts', 'sources inspect': 'src/commands/company-brain-inspect.ts',

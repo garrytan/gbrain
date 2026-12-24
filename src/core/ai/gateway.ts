@@ -42,7 +42,7 @@ import { failedCallUsage, failedChatBudgetRecord, partialChatCostUsd, recordOnTr
 import { estimateChatInputTokens } from './chat-input-estimate.ts';
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, OCR_SYSTEM_PROMPT, ocrInputTokenCeiling } from './image-token-ceilings.ts';
 import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
-import { applyThinkingOff, setThinkingOffBaseUrls, thinkingOffMaxOutputTokens } from './thinking-off.ts';
+import { applyThinkingOff, normalizeAnthropicThinking, setThinkingOffBaseUrls, thinkingOffMaxOutputTokens } from './thinking-off.ts';
 import type {
   AIGatewayConfig,
   EmbedMultimodalOpts,
@@ -63,14 +63,13 @@ import { resolveModelDetailed, resolveEffectiveChatModel, resolveEffectiveExpans
 import { readLegacyModelPin } from './legacy-model-pin.ts';
 import { repairToolPairing, recordToolLoopResult, type ToolLoopDoomDecision, type ToolLoopDoomController } from './gateway-tool-pairing.ts';
 export { repairToolPairing, type ToolLoopDoomDecision, type ToolLoopDoomController };
-import { snapshotConfigReader } from '../config-snapshot.ts';
-import { clearGatewayModelSources, gatewayModelSource, setGatewayModelSource } from './gateway-model-sources.ts';
+import { clearGatewayModelSources, gatewayModelSource, gatewaySettings, getGatewayModelSource, setGatewayModelSource, type GatewaySettings } from './gateway-model-sources.ts';
 import { parseLlmJson } from '../llm-json.ts';
 import type { BrainEngine } from '../engine.ts';
 import { dimsProviderOptions } from './dims.ts';
 import { hasAnthropicKey, stashGatewayAnthropicKeyFromEnv } from './anthropic-key.ts';
 import { unscopedInEmbeddedProcess, withEngineScope } from '../engine-scope.ts';
-import { engineScopeMissing, freshGatewayState, refuseUnscoped, releasedKeyEnv, scopedGatewayState, type GatewayState } from './engine-gateway.ts';
+import { engineScopeMissing, freshGatewayState, pinGatewayState, pinnedGatewayState, refuseUnscoped, releasedKeyEnv, scopedGatewayState, type GatewayState } from './engine-gateway.ts';
 import { AIConfigError, AITransientError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
 import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-not-found-hint.ts';
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
@@ -79,6 +78,8 @@ import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
+import { savedKeySnapshot, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
+import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
@@ -88,6 +89,7 @@ import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationG
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
+import { CHAT_RETRIES, sendUntilAccepted } from './chat-retry.ts';
 installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
 const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand');
@@ -149,7 +151,9 @@ const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-5-5';
 const processState: GatewayState = freshGatewayState(null, '');
 /** A call with no scope in a process holding open embedded engines: no config and no provider, so every read of it refuses or reads as unavailable. */
 const unscopedState: GatewayState = freshGatewayState(null, '', new Set());
-const gw = (): GatewayState => scopedGatewayState(gatewayConfigOf) ?? (unscopedInEmbeddedProcess() ? unscopedState : processState);
+const gw = (): GatewayState => scopedGatewayState(gatewayConfigOf) ?? (unscopedInEmbeddedProcess() ? unscopedState : syncSavedProviderKeys(pinnedGatewayState() ?? processState));
+/** Runs one warm CLI request on the process gateway as it is now, whatever an MCP call or a background job installs meanwhile (engine-gateway.ts). */
+export const withPinnedGateway = <T>(fn: (release: () => void) => Promise<T>): Promise<T> => pinGatewayState(processState, fn);
 /** The config a call to `recipe` uses; an embedded engine not given that provider refuses `engine_scope_missing`. */
 function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   refuseUnscoped();
@@ -158,7 +162,7 @@ function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   return requireConfig();
 }
 /** #5137: provider auth errors echo keys; scrub every key in effect before the text leaves the gateway. */
-const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv() });
+const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...seenSavedKeys() });
 
 /**
  * Materialize `applyResolveAuth`'s SDK-shaped result ({apiKey}|{headers}) into
@@ -294,6 +298,9 @@ export class PerplexityResponseTooLargeError extends Error {
 // so existing recipes need zero code changes; only deviating recipes (Azure
 // with `api-key:` instead of `Authorization: Bearer`) override.
 
+const missingKeyError = (what: string, envName: string, recipe: Recipe): AIConfigError =>
+  Object.assign(new AIConfigError(`${what} requires ${envName}.${savedKeyNote(envName)}`, recipe.setup_hint), { savedKeyStopped: savedKeyStopped(envName) });
+
 /**
  * Default auth resolver: returns `{headerName: 'Authorization', token: 'Bearer
  * <key>'}` where `<key>` is the first present env var from `auth_env.required`,
@@ -329,10 +336,7 @@ export function defaultResolveAuth(
 
   const key = env[required[0]];
   if (!key) {
-    throw new AIConfigError(
-      `${recipe.name} ${touchpoint} requires ${required[0]}.`,
-      recipe.setup_hint,
-    );
+    throw missingKeyError(`${recipe.name} ${touchpoint}`, required[0], recipe);
   }
   return { headerName: 'Authorization', token: `Bearer ${key}` };
 }
@@ -479,9 +483,9 @@ export function recipeSupportsStructuredOutputs(recipe: Recipe): boolean {
 
 /** Configure the gateway. Called by cli.ts#connectEngine. Clears cached models. */
 export function configureGateway(config: AIGatewayConfig): void {
-  processState.config = gatewayConfigOf(config);
-  _discoveryEngine = null;
-  _discovery = null;
+  processState.config = withAllowedSavedKeys(gatewayConfigOf(config));
+  processState.savedKeys = savedKeySnapshot(processState.config.env);
+  _discoverySettings = _discovery = null;
   clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
@@ -533,6 +537,7 @@ function gatewayConfigOf(config: AIGatewayConfig): AIGatewayConfig {
  */
 export function refreshGatewayEnvFromFilePlane(): void {
   if (!processState.config) return;
+  syncSavedProviderKeys(processState);
   let cfg: GBrainConfig | null = null;
   try {
     cfg = loadConfig();
@@ -545,6 +550,7 @@ export function refreshGatewayEnvFromFilePlane(): void {
   // only (cfg is loadConfig() here), preserving the mount-safety rule that
   // DB-plane base_urls never steer native keys.
   processState.config = { ...processState.config, env: foldNativeBaseUrlsFromFilePlane(cfg, mergedProviderEnv(cfg, process.env)) };
+  processState.savedKeys = savedKeySnapshot(processState.config.env, processState.savedKeys?.modelsStale);
   processState.modelCache.clear();
   clearQueryEmbedCache();
 }
@@ -572,14 +578,23 @@ export async function reconfigureGatewayWithEngine(engine: BrainEngine): Promise
   return withEngineScope(engine, async () => {
     // An embedded engine's models are values in its settings: nothing to re-resolve, and its config stays its own.
     if (gw() !== processState) return requireConfig();
-    _discoveryEngine = engine;
+    _discoverySettings = gatewaySettings(engine);
     _discovery = null;
-    return resolveGatewayModels(engine);
+    return resolveGatewayModels(_discoverySettings);
   });
 }
 
-let _discoveryEngine: BrainEngine | null = null;
-let _discovery: Promise<void> | null = null;
+/** Re-resolve the default models when a saved key changed since they were resolved: which ones serve depends on the keys present. */
+export async function settleSavedKeyModels(engine: BrainEngine): Promise<void> {
+  if (processState.config && gw() === processState && processState.savedKeys?.modelsStale) await reconfigureGatewayWithEngine(engine);
+}
+
+/** The config a process connecting to `engine` now would give its gateway, from `config` (buildGatewayConfig of its merged config). Installs nothing. */
+export function freshGatewayConfig(engine: BrainEngine, config: AIGatewayConfig): Promise<AIGatewayConfig> {
+  return withEngineScope(engine, () => resolveModelsFrom(gatewaySettings(engine), gatewayConfigOf(config), false));
+}
+
+let _discoverySettings: GatewaySettings | null = null, _discovery: Promise<void> | null = null;
 
 /**
  * #6607: OpenAI model discovery runs once per reconfigure, just before an
@@ -598,7 +613,7 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
       const { refreshLatestOpenAIModels, latestOpenAITiers } = await import('./openai-latest.ts');
       const before = JSON.stringify(latestOpenAITiers());
       await refreshLatestOpenAIModels({ env: cfg.env ?? process.env, baseUrl: resolveNativeBaseUrl('openai', cfg) });
-      if (_discoveryEngine && JSON.stringify(latestOpenAITiers()) !== before) await resolveGatewayModels(_discoveryEngine);
+      if (_discoverySettings && processState.config && JSON.stringify(latestOpenAITiers()) !== before) await resolveModelsFrom(_discoverySettings, processState.config, 'openai');
     } catch {
       // Fail-open: the call proceeds on the models already resolved.
     }
@@ -606,13 +621,19 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
   await _discovery;
 }
 
-async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfig> {
-  const cfg = requireConfig();
+async function resolveGatewayModels(reader: GatewaySettings): Promise<AIGatewayConfig> {
+  const stale = processState.savedKeys?.modelsStale;
+  if (processState.savedKeys) processState.savedKeys.modelsStale = false; // a key that changes during the reads below sets it again
+  try { return await resolveModelsFrom(reader); } catch (err) {
+    if (stale && processState.savedKeys && !(err instanceof AIConfigError)) processState.savedKeys.modelsStale = true; // the settings could not be read: the next call tries again
+    throw err;
+  }
+}
 
+async function resolveModelsFrom(reader: GatewaySettings, cfg = requireConfig(), install: boolean | 'openai' = true): Promise<AIGatewayConfig> {
   // Resolve every model (each walks a 5-tier chain plus alias expansion, and
   // the legacy DB pins below) against ONE config snapshot: per-key reads add
-  // seconds of sequential round trips on a hosted brain.
-  const reader = await snapshotConfigReader(engine);
+  // seconds of sequential round trips on a hosted brain (gatewaySettings).
 
   // Resolve expansion (utility tier) and chat (reasoning tier). Embedding is
   // intentionally NOT re-resolved here — switching embedding models invalidates
@@ -639,14 +660,7 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   // OpenAI key is live, and stops freezing provider choice when it isn't.
   // Only with no pin does a DB-plane chat_model/expansion_model (#6795) apply.
   const needsFileCfg = (s: string) => s === 'tier_default' || s === 'fallback';
-  let fileCfg: GBrainConfig | null = null;
-  if (needsFileCfg(chatDetailed.source) || needsFileCfg(expansionDetailed.source)) {
-    try {
-      fileCfg = loadConfig();
-    } catch {
-      fileCfg = null;
-    }
-  }
+  const fileCfg = needsFileCfg(chatDetailed.source) || needsFileCfg(expansionDetailed.source) ? reader.file() : null;
   const env = cfg.env ?? process.env;
   const chatEffective = needsFileCfg(chatDetailed.source) ? resolveEffectiveChatModel(fileCfg, env) : null;
   const expansionEffective = needsFileCfg(expansionDetailed.source) ? resolveEffectiveExpansionModel(fileCfg, env) : null;
@@ -662,9 +676,16 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL, Boolean(dbExpansion || expansionDetailed.source === 'env' || expansionEffective?.source === 'file_pin' || expansionEffective?.source === 'env_model'));
   const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatDetailed.source === 'env' || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
 
-  processState.config = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
-  setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
-  setGatewayModelSource('chat', chat.full, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));
+  const expansionSource = dbExpansion ? { source: 'config_key' as const, origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective);
+  const chatSource = dbChat ? { source: 'config_key' as const, origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective);
+  // Discovery only moves a setting's own OpenAI model to a newer one: never to another provider, never to what another setting names.
+  const newer = (kind: 'expansion' | 'chat', now = '', next: string, origin: string) => now === next || (now.startsWith('openai:') && next.startsWith('openai:') && getGatewayModelSource(kind, now)?.origin === origin);
+  if (install === 'openai' && !(newer('expansion', cfg.expansion_model, expansion.full, expansionSource.origin) && newer('chat', cfg.chat_model, chat.full, chatSource.origin))) return cfg;
+  const resolved = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
+  if (!install) { if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error); return resolved; }
+  // A saved key can be replaced or removed while the reads above run, so keep the env the gateway has now.
+  processState.config = { ...resolved, env: processState.config?.env ?? cfg.env };
+  setGatewayModelSource('expansion', expansion.full, expansionSource); setGatewayModelSource('chat', chat.full, chatSource);
   processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear();
   if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error);
   return processState.config;
@@ -752,8 +773,9 @@ export function __setGatewayResetBaselineForTests(
 /** Clear every piece of module state. Shared by both reset flavors. */
 function clearGatewayState(): void {
   processState.config = null;
+  processState.savedKeys = null; setRedirectedKeys([]);
   setThinkingOffBaseUrls(undefined);
-  _discoveryEngine = null;
+  _discoverySettings = null;
   _discovery = null;
   clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(undefined); // gateway-owned snapshot dies with the config
@@ -1060,7 +1082,7 @@ export function diagnoseEmbedding(modelOverride?: string): EmbeddingDiagnosis {
   // keyless local OpenAI-compatible server, so the override satisfies the
   // key requirement — mirrors instantiateEmbedding's placeholder path.
   const keylessBaseUrl =
-    recipe.implementation === 'native-openai' && !!resolveNativeBaseUrl('openai', config);
+    recipe.implementation === 'native-openai' && !!resolveNativeBaseUrl('openai', config) && !savedKeyStopped('OPENAI_API_KEY');
   const missing = required.filter(
     k => !config!.env[k] && !(keylessBaseUrl && k === 'OPENAI_API_KEY'),
   );
@@ -1493,11 +1515,8 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
       // #4385: a base-URL override targets a local OpenAI-compatible server
       // (LM Studio, vLLM) that ignores auth — the SDK only requires a
       // non-empty key, so use the same placeholder as defaultResolveAuth.
-      const apiKey = cfg.env.OPENAI_API_KEY ?? (baseURL ? 'unauthenticated' : undefined);
-      if (!apiKey) throw new AIConfigError(
-        `OpenAI embedding requires OPENAI_API_KEY.`,
-        recipe.setup_hint,
-      );
+      const apiKey = cfg.env.OPENAI_API_KEY ?? (baseURL && !savedKeyStopped('OPENAI_API_KEY') ? 'unauthenticated' : undefined);
+      if (!apiKey) throw missingKeyError('OpenAI embedding', 'OPENAI_API_KEY', recipe);
       const client = createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), fetch: wrapEmbeddingResponseOrderFetch() });
       // AI SDK v6: use .textEmbeddingModel() for embeddings
       return (client as any).textEmbeddingModel
@@ -1506,10 +1525,7 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
     }
     case 'native-google': {
       const apiKey = cfg.env.GOOGLE_GENERATIVE_AI_API_KEY;
-      if (!apiKey) throw new AIConfigError(
-        `Google embedding requires GOOGLE_GENERATIVE_AI_API_KEY.`,
-        recipe.setup_hint,
-      );
+      if (!apiKey) throw missingKeyError('Google embedding', 'GOOGLE_GENERATIVE_AI_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('google', cfg);
       const client = createGoogleGenerativeAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
       return (client as any).textEmbeddingModel
@@ -1983,7 +1999,7 @@ async function embedMultimodalUnmetered(
   const apiKey = cfg.env[recipe.auth_env?.required[0] ?? 'VOYAGE_API_KEY'];
   if (!apiKey) {
     throw new AIConfigError(
-      `${recipe.name} requires ${recipe.auth_env?.required[0]} for multimodal embedding.`,
+      `${recipe.name} requires ${recipe.auth_env?.required[0]} for multimodal embedding.${savedKeyNote(recipe.auth_env?.required[0])}`,
       recipe.setup_hint,
     );
   }
@@ -2402,19 +2418,19 @@ function instantiateExpansion(recipe: Recipe, modelId: string, cfg: AIGatewayCon
   switch (recipe.implementation) {
     case 'native-openai': {
       const apiKey = cfg.env.OPENAI_API_KEY;
-      if (!apiKey) throw new AIConfigError(`OpenAI expansion requires OPENAI_API_KEY.`, recipe.setup_hint);
+      if (!apiKey) throw missingKeyError('OpenAI expansion', 'OPENAI_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('openai', cfg);
       return createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) }).languageModel(modelId);
     }
     case 'native-google': {
       const apiKey = cfg.env.GOOGLE_GENERATIVE_AI_API_KEY;
-      if (!apiKey) throw new AIConfigError(`Google expansion requires GOOGLE_GENERATIVE_AI_API_KEY.`, recipe.setup_hint);
+      if (!apiKey) throw missingKeyError('Google expansion', 'GOOGLE_GENERATIVE_AI_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('google', cfg);
       return createGoogleGenerativeAI({ apiKey, ...(baseURL ? { baseURL } : {}) }).languageModel(modelId);
     }
     case 'native-anthropic': {
       const apiKey = cfg.env.ANTHROPIC_API_KEY;
-      if (!apiKey) throw new AIConfigError(`Anthropic expansion requires ANTHROPIC_API_KEY.`, recipe.setup_hint);
+      if (!apiKey) throw missingKeyError('Anthropic expansion', 'ANTHROPIC_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('anthropic', cfg);
       return createAnthropic({ apiKey, ...(baseURL ? { baseURL } : {}) }).languageModel(modelId);
     }
@@ -3261,19 +3277,19 @@ function instantiateChat(recipe: Recipe, modelId: string, cfg: AIGatewayConfig):
   switch (recipe.implementation) {
     case 'native-openai': {
       const apiKey = cfg.env.OPENAI_API_KEY;
-      if (!apiKey) throw new AIConfigError(`OpenAI chat requires OPENAI_API_KEY.`, recipe.setup_hint);
+      if (!apiKey) throw missingKeyError('OpenAI chat', 'OPENAI_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('openai', cfg);
       return createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) }).languageModel(modelId);
     }
     case 'native-google': {
       const apiKey = cfg.env.GOOGLE_GENERATIVE_AI_API_KEY;
-      if (!apiKey) throw new AIConfigError(`Google chat requires GOOGLE_GENERATIVE_AI_API_KEY.`, recipe.setup_hint);
+      if (!apiKey) throw missingKeyError('Google chat', 'GOOGLE_GENERATIVE_AI_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('google', cfg);
       return createGoogleGenerativeAI({ apiKey, ...(baseURL ? { baseURL } : {}) }).languageModel(modelId);
     }
     case 'native-anthropic': {
       const apiKey = cfg.env.ANTHROPIC_API_KEY;
-      if (!apiKey) throw new AIConfigError(`Anthropic chat requires ANTHROPIC_API_KEY.`, recipe.setup_hint);
+      if (!apiKey) throw missingKeyError('Anthropic chat', 'ANTHROPIC_API_KEY', recipe);
       const baseURL = resolveNativeBaseUrl('anthropic', cfg);
       return createAnthropic({ apiKey, ...(baseURL ? { baseURL } : {}) }).languageModel(modelId);
     }
@@ -3589,6 +3605,7 @@ function resolveChatCachePolicy(opts: ChatOpts, model: string, cfg?: AIGatewayCo
   if (cfg && recipe) applyConfiguredChatProviderOptions(providerOptions, cfg, recipe.id, modelId);
   providerOptions = deepMergeRecords(providerOptions, opts.providerOptions);
   if (opts.thinking === 'off' && recipe) applyThinkingOff(providerOptions, `${recipe.id}:${modelId}`);
+  if (recipe) normalizeAnthropicThinking(providerOptions, `${recipe.id}:${modelId}`);
   const cacheControlValue = useCache ? providerOptions.anthropic?.cacheControl ?? { type: 'ephemeral' } : undefined;
   const controls = [providerOptions.anthropic?.cacheControl, cacheControlValue];
   for (const m of opts.messages) {
@@ -3705,7 +3722,8 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     : undefined;
 
   const effectiveMaxRetries = hasAIInvocationGuard() || tracker?.cap !== undefined ? 0 : opts.maxRetries ?? tracker?.providerRetries;
-  const generate = (out: typeof output) => (lane
+  const refusalRetries = tracker?.cap !== undefined && chatRecord.reservation && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
+  const generate = (out: typeof output, abortSignal = withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS)) => sendUntilAccepted(refusalRetries, { abortSignal, caller: opts.abortSignal }, () => (lane
     ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
     : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args, cacheWriteTtl))({
     model,
@@ -3716,14 +3734,12 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     output: out,
-    // v0.42.20.0 — default a chat timeout (composes with the caller's signal,
-    // shorter wins). Covers native-anthropic (the default provider + facts Haiku).
-    // Fresh signal per attempt so the schemaless retry gets its own timeout.
-    abortSignal: withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
+    // Always has a timeout (the caller's shorter signal wins); fresh per generate(), so the schemaless retry gets its own.
+    abortSignal,
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
     ...(effectiveMaxRetries !== undefined ? { maxRetries: effectiveMaxRetries } : {}),
-  });
+  }));
 
   try {
     let result: Awaited<ReturnType<GenerateTextFn>>;
@@ -4314,7 +4330,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
       noKeyOnce(modelStr, missingKey, input.query, input.documents.length);
       throw new RerankError(
         `Reranker ${modelStr} needs ${missingKey} (not set) — rerank skipped, results pass ` +
-          `through unreranked. Fix: export ${missingKey}=… or gbrain config set search.reranker.enabled false`,
+          `through unreranked.${savedKeyNote(missingKey)} Fix: export ${missingKey}=… or gbrain config set search.reranker.enabled false`,
         'no_key',
       );
     }
@@ -4419,7 +4435,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
       let msg = `rerank HTTP ${resp.status}`;
       try {
         const txt = await resp.text();
-        if (txt) msg = `${msg}: ${txt.slice(0, 500)}`;
+        if (txt) msg = `${msg}: ${redactKeys(txt).slice(0, 500)}`;
       } catch {
         // Body read failed — preserve status-only message.
       }
@@ -4461,7 +4477,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
     if (err && typeof err === 'object' && (err as any).name === 'AbortError') throw new RerankError((err as Error).message || 'rerank aborted', 'unknown');
     // No HTTP response at all (connection refused, DNS, reset) is `unreachable`; a provider 5xx is `network`.
     const msg = err instanceof Error ? err.message : String(err);
-    throw new RerankError(`rerank: ${msg}`, 'unreachable');
+    throw new RerankError(`rerank: ${redactKeys(msg)}`, 'unreachable');
   } finally {
     clearTimeout(t);
     tracker?.release(reservation);

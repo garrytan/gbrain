@@ -28,6 +28,7 @@ import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/
 import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
+import { SavedAdminSessions, type AdminSessions } from './serve-http-admin-sessions.ts';
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
 import { buildRelayAdminContext, closeRelayResources, createRequireAdmin, guardOAuthVerifierFromAdminToken, mountAdminApi, mountAdminLogin, mountRelayAdmin, type RelayStore } from './serve-http-admin-api.ts';
 import { mountSpa } from './serve-http-spa.ts';
@@ -494,7 +495,7 @@ export interface ServeHttpContext {
   resourceVerifier: OAuthTokenVerifier;
   bootstrapHash: string;
   /** Admin cookie sessions: sessionId -> expiresAt. */
-  adminSessions: Map<string, number>;
+  adminSessions: AdminSessions;
   adminCookie: (req: Request, maxAge: number) => CookieOptions;
   /** Magic-link nonces: nonce -> expiresAt. */
   magicLinkNonces: Map<string, number>;
@@ -736,7 +737,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     forcePrint: options.printAdminToken === true,
     isTty: process.stderr.isTTY === true,
   });
-  const adminSessions = new Map<string, number>(); // sessionId → expiresAt
+  const adminSessions = new SavedAdminSessions({ port, ownerCredential: bootstrapFromEnv ? bootstrapHash : null, home: options.usageGbrainHome });
 
   // SSE clients for live activity feed
   const sseClients = new Set<express.Response>();
@@ -761,7 +762,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   // ---------------------------------------------------------------------------
   // Cookie parsing — required for /admin auth (express 5 has no built-in)
   // ---------------------------------------------------------------------------
-  app.use(cookieParser());
+  app.use(cookieParser(), adminSessions.readOwnCookie);
   // Installed before every admin login, nonce and API handler.
   app.use((req, res, next) => {
     if (req.path === '/admin' || req.path.startsWith('/admin/')) {
@@ -921,8 +922,7 @@ ${bootstrapFromEnv
       ipcBinding.close();
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
-    const factsDrain = process.env.GBRAIN_SWEEP === '0' ? null
-      : (await import('../core/facts/drain-scheduler.ts')).startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
+    const factsDrain = await (await import('../core/facts/drain-signal.ts')).startHttpServeFactsDrain(engine, process.env.GBRAIN_SWEEP === '0');
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
@@ -938,6 +938,7 @@ ${bootstrapFromEnv
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
       await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
     try {

@@ -93,6 +93,23 @@ export async function mirrorFileBody(tx: BrainEngine, sourceId: string, slug: st
   return replaceStoredBody(tx, sourceId, slug, mirroredBody(fileBytes, slug), expected, hash);
 }
 
+/** Writes that leave a page's own text alone: labels and links, and facts, which outlive the page. */
+const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'confirm_memory', 'submit_job'];
+
+/**
+ * #13395: the id of the first request that may have put someone's own text into the page (`put_page`, a timeline entry, a
+ * restored version, ...), or null. From then on no state of the page tells their text from the text a connector rendered:
+ * a tag, a saved fact or a marker written afterwards carries it along under another writer.
+ */
+export async function firstTextWrite(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+  const [write] = await engine.executeRaw<{ id: string }>(
+    `SELECT r.id FROM persistence_requests r JOIN pages p ON p.source_id = r.source_id
+      WHERE p.source_id = $1 AND p.slug = $2 AND r.state = 'committed' AND r.operation <> ALL($3::text[])
+        AND (r.page_id = p.id OR r.id = p.revision_write_request_id
+          OR r.page_id IS NULL AND r.slug = p.slug AND COALESCE(r.completed_at, r.created_at) >= p.created_at) ORDER BY r.sequence LIMIT 1`, [sourceId, slug, NOT_TEXT]);
+  return write?.id ?? null;
+}
+
 /** Page states a checkout file is compared with: the live row, then its newest page_versions rows. */
 const HISTORY_ROWS = 20;
 
@@ -104,17 +121,18 @@ interface StoredState extends StoredBody {
 }
 
 /**
- * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside), its tags, and the title
- * and type its frontmatter declares equal `state`'s.
+ * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside, unless in `alsoCompare`), its tags, and the title
+ * and type its frontmatter declares equal `state`'s. With `fewerTags` the file may lack tags the state has.
  */
-function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolean {
+function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTags = false, alsoCompare: readonly string[] = []): boolean {
   if (!fileBodyMatchesStored(fileBytes, slug, state)) return false;
   const parsed = parseMarkdown(fileBytes, `${slug}.md`);
   const declared = parseMarkdownHead(fileBytes).frontmatter;
   if (declared.title !== undefined && sanitizeText(parsed.title).trim() !== (state.title ?? '').trim()) return false;
   if (parsed.typeExplicit && parsed.type !== state.type) return false;
   const storedTags = Array.isArray(state.tags) ? state.tags.map(String) : [];
-  if (JSON.stringify([...new Set(parsed.tags)].sort()) !== JSON.stringify([...new Set(storedTags)].sort())) return false;
+  if (fewerTags ? !parsed.tags.every(tag => storedTags.includes(tag)) : JSON.stringify([...new Set(parsed.tags)].sort()) !== JSON.stringify([...new Set(storedTags)].sort())) return false;
+  if (alsoCompare.some(key => parsed.frontmatter[key] !== undefined && (state.frontmatter?.[key] === undefined || stableJson(parsed.frontmatter[key]) !== stableJson(state.frontmatter[key])))) return false;
   const file = contentHashFrontmatterAndTags({ frontmatter: parsed.frontmatter });
   const stored = contentHashFrontmatterAndTags({ frontmatter: state.frontmatter ?? {} });
   return Object.entries(file.frontmatter).every(([key, value]) => stored.frontmatter[key] !== undefined && stableJson(value) === stableJson(stored.frontmatter[key]));
@@ -134,22 +152,31 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * connector passes the file with that state's `## Facts` fence put back: that fence is gbrain's own content, which the
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
+ *
+ * `leaving` (#13395): the page is about to be deleted for good. `textWrite` is what `firstTextWrite` found: when it is
+ * set, only the versions older than that write count, and the live page does not. A tag the brain has and the file lacks
+ * is no edit of the file.
+ *
+ * `alsoCompare` (#13720): ephemeral frontmatter keys that count as an edit too, for a caller that would lose what a person set there. A tag the
+ * file lacks is no edit then either: the page has it, and an import that cannot add it leaves the file so (#13398).
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null }; alsoCompare?: readonly string[] } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2)
+        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
      UNION ALL
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
-       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
-    [sourceId, slug]);
+       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
+         AND ($3::uuid IS NULL OR v.archived_write_request_id = $3::uuid OR v.snapshot_at < (SELECT r.created_at FROM persistence_requests r WHERE r.id = $3::uuid)) ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
+    [sourceId, slug, opts.leaving?.textWrite ?? null]);
+  const fewerTags = !!opts.leaving || !!opts.alsoCompare;
   return states.some(state => {
-    if (fileHeldBy(bytes, slug, state)) return true;
+    if (fileHeldBy(bytes, slug, state, fewerTags, opts.alsoCompare)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;
-    return candidate !== null && fileHeldBy(candidate, slug, state);
+    return candidate !== null && fileHeldBy(candidate, slug, state, fewerTags, opts.alsoCompare);
   }) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
 }

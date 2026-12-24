@@ -50,10 +50,13 @@ describe('remediation plan steps carry an Action with their effects', () => {
 });
 
 describe('doctor and embed fixes', () => {
-  test('the embedding probe is paid + egress for a billed provider and free for a local one', () => {
-    expect(embeddingProbeFix('openai:text-embedding-3-small').consent).toEqual(['paid', 'egress']);
-    expect(embeddingProbeFix('openai:text-embedding-3-small').argv).toContain('--yes');
-    expect(embeddingProbeFix('ollama:nomic-embed-text', true).consent).toEqual([]);
+  test('the embedding probe runs as given: no consent, no --yes, for a billed and a local provider', () => {
+    for (const model of ['openai:text-embedding-3-small', 'ollama:nomic-embed-text']) {
+      const fix = embeddingProbeFix(model);
+      expect(fix.consent).toEqual([]);
+      expect(fix.argv).not.toContain('--yes');
+      expect(renderAction(fix, cliRenderContext()).next).toBe('run');
+    }
   });
 
   test('the embedding backlog fix asks first and previews with --dry-run', () => {
@@ -98,17 +101,20 @@ describe('serve status reasons and the repair-failed marker', () => {
     expect(statusReasonForError(new Error('something else'))).toBeNull();
   });
 
-  test('the marker is a sibling file; unreadable counts as set; clear removes it', () => {
+  test('the marker is in the data dir, an older one beside it; unreadable counts as set; clear removes both', () => {
     const dataDir = join(dir, 'brain.pglite');
     mkdirSync(dataDir);
     expect(readRepairFailedMarker(dataDir)).toBeNull();
     writeRepairFailedMarker(dataDir, { ts: 1, repair: 'failed-restored', backup_path: `${dataDir}.wal-repair-backup-1` });
+    expect(existsSync(join(dataDir, '.repair-failed.json'))).toBe(true);
     expect(repairFailedMarkerPath(dataDir)).toBe(`${dataDir}.repair-failed.json`);
+    expect(existsSync(repairFailedMarkerPath(dataDir))).toBe(false);
     expect(readRepairFailedMarker(dataDir)).toEqual({ ts: 1, repair: 'failed-restored', backup_path: `${dataDir}.wal-repair-backup-1` });
     writeFileSync(repairFailedMarkerPath(dataDir), '{not json');
     expect(readRepairFailedMarker(dataDir)).toEqual({ ts: 0, repair: 'unknown' });
     clearRepairFailedMarker(dataDir);
     expect(existsSync(repairFailedMarkerPath(dataDir))).toBe(false);
+    expect(existsSync(join(dataDir, '.repair-failed.json'))).toBe(false);
   });
 
   test('the refusal is the exit-3 consent payload: destructive, the consented repair, the read-only preview, hands off the files', () => {

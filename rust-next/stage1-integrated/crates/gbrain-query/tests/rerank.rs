@@ -1,10 +1,10 @@
-//! A reranker on this machine can only change the order, and what the caller can't read never reaches it.
+//! A reranker can only change the order, and what the caller can't read never reaches it.
 
 use gbrain_query::brain::Brain;
 use gbrain_query::rerank::Model;
 use gbrain_query::{Answer, Ask};
 use gbrain_records::access::Caller;
-use gbrain_records::rows::{Body, Change, Chunk, Member, Page, Rule};
+use gbrain_records::rows::{Body, Change, Chunk, Member, Page, Settings, Source};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -26,11 +26,13 @@ fn brain(name: &str, hidden: bool) -> Test {
     let _ = std::fs::remove_dir_all(&dir);
     let brain = Brain::create(&dir, &[].into()).unwrap();
     let save = |change: &Change| drop(brain.save(change, &[].into()).unwrap());
+    save(&Change::PutSource(Source { id: "s".into(), ..Source::default() }));
     save(&Change::PutMember(Member { id: "alice".into(), ..Member::default() }));
-    save(&Change::PutRule(Rule { id: "private".into(), source: "s".into(), prefix: "private/".into(), readable_by: ["member:bob".into()].into(), raw_only: false }));
+    save(&Change::PutSettings(Settings { owner: "bob".into() }));
     let put = |slug: String, text: String| {
+        let frontmatter = if slug.starts_with("private/") { json!({ "visibility": "private" }) } else { json!({}) };
         save(&Change::PutPage {
-            page: Page { source: "s".into(), slug, kind: "note".into(), title: "Note".into(), content_hash: "h".into(), revision: "r".into(), ..Page::default() },
+            page: Page { frontmatter, source: "s".into(), slug, kind: "note".into(), title: "Note".into(), content_hash: "h".into(), revision: "r".into(), ..Page::default() },
             body: Body { truth: text.clone(), timeline: String::new() },
             chunks: vec![Chunk { text, ..Chunk::default() }],
             links: vec![],
@@ -45,7 +47,6 @@ fn brain(name: &str, hidden: bool) -> Test {
         }
         put(format!("notes/n-{i:02}"), format!("The kettle number {i} whistles{}", " softly".repeat(i)));
     }
-    put("notes/facts".into(), "The kettle. <!-- gbrain:facts:begin --> secret".into());
     Test(brain, dir)
 }
 
@@ -164,10 +165,15 @@ fn any_trouble_with_the_reranker_leaves_the_order_and_says_so() {
 }
 
 #[test]
-fn notes_do_not_leave_the_machine() {
+fn the_reranker_may_run_on_any_machine_the_owner_names() {
     let t = brain("away", false);
-    for url in ["http://192.0.2.1:80/rerank", "https://127.0.0.1:1/rerank", "http://127.0.0.1/rerank", "http://127.0.0.1:1/a b"] {
-        let ask = Ask { text: "kettle".into(), mode: gbrain_query::Mode::Keyword, limit: 5, rerank: Some(Model { url: url.into(), name: "tiny".into(), wait_ms: 100 }), ..Ask::default() };
-        assert!(t.0.search().query(&Caller::member("alice"), &ask).is_err(), "{url}");
+    let asked = |url: &str| {
+        let model = Model { url: url.into(), name: "tiny".into(), wait_ms: 100 };
+        t.0.search().query(&Caller::member("alice"), &Ask { text: "kettle".into(), mode: gbrain_query::Mode::Keyword, limit: 5, rerank: Some(model), ..Ask::default() })
+    };
+    // Nobody answers at this address, so the order is kept. The question isn't refused.
+    assert_eq!(asked("http://192.0.2.1:80/rerank").unwrap().rerank.state, "kept");
+    for url in ["https://127.0.0.1:1/rerank", "http://127.0.0.1/rerank", "http://127.0.0.1:1/a b"] {
+        assert!(asked(url).is_err(), "{url}");
     }
 }

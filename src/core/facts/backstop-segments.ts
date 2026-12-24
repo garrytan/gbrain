@@ -4,7 +4,8 @@
  * cap (meterPaidCall, facts:<model>: every attempt reserved, the provider-reported cost booked) around its extraction.
  *
  * Per occurrence a page_segment_derivations row (kind facts_backstop) records the segment sha, a context hash (region,
- * model, window cap, observation date) and the windows extracted (ordinal, text sha, facts inserted). A window an
+ * model, window cap, observation date), the model and the windows extracted (ordinal, text sha, facts inserted). A row
+ * an earlier facts model wrote counts as this one's (model-change.ts), so only new text goes to a new model. A window an
  * earlier run extracted under the same context is never extracted again: in the same occurrence (a partial run), or
  * verbatim in a retired one (a rewritten tail keeps its earlier windows), so an append pays for its new text plus the
  * one window it grew. Replaces planSegmentedExtraction's whole-body pass and its watermark for segmented pages; the
@@ -20,6 +21,7 @@ import { setExtractionReceipt } from '../extraction-watermark.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type SegmentDerivationInput, type SegmentDerivationRow } from '../page-body/derivations.ts';
 import { readConversationOccurrences, readOccurrenceExtractableText } from '../page-body/segment-conversation.ts';
 import { MAX_TURN_TEXT_CHARS, getFactsExtractionMaxTokens } from './extract.ts';
+import { contextsOfEarlierModels } from './model-change.ts';
 
 const KIND = 'facts_backstop';
 /** Bump when the windowing or the row output changes shape: every occurrence is extracted again once. */
@@ -51,13 +53,6 @@ export function lineWindows(text: string, cap: number): string[] {
   return out;
 }
 
-export interface SegmentedWindowMeta {
-  windowKey: string;
-  occurrenceId: number;
-  ordinal: number;
-  windowSha256: string;
-}
-
 export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reason?: unknown }> {
   engine: BrainEngine;
   page: { id: number; body_storage: 'segmented'; body_bytes?: number | null };
@@ -66,7 +61,7 @@ export interface SegmentedBackstopRun<R extends { inserted: number; skipped_reas
   observation: string | null;
   signal?: AbortSignal;
   /** One window through the backstop pipeline. A result with \`skipped_reason\` stops the run; that window stays unextracted. */
-  extract(text: string, meta: SegmentedWindowMeta): Promise<R>;
+  extract(text: string): Promise<R>;
 }
 
 /**
@@ -78,10 +73,14 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
   // PR 4 (Wave B incremental derivation, transcripts)
   const { engine, page } = run;
   const { body, occurrences } = await readConversationOccurrences(engine, page.id);
-  const context = { model: run.model, cap: MAX_TURN_TEXT_CHARS, observation: run.observation };
-  const live = occurrences.map(o => ({ occurrenceId: o.row.occurrenceId, sha256: o.row.sha256,
-    contextHash: segmentDerivationContextHash(KIND, { entryState: { region: o.row.region }, page: context }) }));
-  const prior = await engine.readSegmentDerivations(page.id, { kind: KIND });
+  const contextOf = (region: string, model: string) => segmentDerivationContextHash(KIND,
+    { entryState: { region }, page: { model, cap: MAX_TURN_TEXT_CHARS, observation: run.observation } });
+  const live = occurrences.map(o => ({ occurrenceId: o.row.occurrenceId, sha256: o.row.sha256, contextHash: contextOf(o.row.region, run.model) }));
+  const pricingOverrides = await loadPricingOverrides(engine);
+  const regions = [...new Set(occurrences.map(o => o.row.region))];
+  const stored = await engine.readSegmentDerivations(page.id, { kind: KIND });
+  const earlier = contextsOfEarlierModels(run.model, stored, pricingOverrides, model => regions.map(region => contextOf(region, model)));
+  const prior = stored.map(row => ({ ...row, contextHash: earlier.get(hex(row.contextHash)) ?? row.contextHash }));
   const plan = planSegmentDerivations(KIND, FACTS_BACKSTOP_DERIVATION_VERSION, live, prior);
   const priorRow = new Map(prior.map(row => [row.occurrenceId, row]));
   const extracted = new Set<string>();
@@ -89,7 +88,6 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
     if (row.version === FACTS_BACKSTOP_DERIVATION_VERSION) for (const w of records(row)) extracted.add(`${hex(row.contextHash)}:${w.sha}`);
   }
   const maxTokens = await getFactsExtractionMaxTokens(engine);
-  const pricingOverrides = plan.todo.length ? await loadPricingOverrides(engine) : undefined;
   const results: R[] = [];
   const touched: Array<{ segment: (typeof plan.todo)[number]; windows: string[]; done: Map<number, WindowRecord> }> = [];
   let stop: 'cap_reached' | 'purge_sweep_pending' | 'skipped' | 'interrupted' | null = null;
@@ -98,7 +96,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
     const kept = windows.flatMap((text, ordinal) => done.get(ordinal)?.sha === sha(text) ? [done.get(ordinal)!] : []);
     const finished = kept.length === windows.length;
     return { pageId: page.id, kind: KIND, occurrenceId: segment.occurrenceId, version: FACTS_BACKSTOP_DERIVATION_VERSION,
-      segmentSha256: segment.sha256, contextHash: segment.contextHash, state: finished ? 'done' : 'partial', output: { windows: kept },
+      segmentSha256: segment.sha256, contextHash: segment.contextHash, state: finished ? 'done' : 'partial', output: { windows: kept, model: run.model },
       receipt: unpricedModelReceipt(KIND, unpricedModel, stop, finished ? null : { windows_read: kept.length, windows_total: windows.length }) };
   });
   const todo = new Map(plan.todo.map(segment => [segment.occurrenceId, segment]));
@@ -117,14 +115,8 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
         if (done.get(ordinal)?.sha === key) continue;
         if (extracted.has(`${hex(segment.contextHash)}:${key}`) || !text.trim()) { done.set(ordinal, { ordinal, sha: key, facts: 0 }); continue; }
         if (run.signal?.aborted) { stop = 'skipped'; break; }
-        const windowMeta: SegmentedWindowMeta = {
-          windowKey: `${hex(segment.contextHash).slice(0, 16)}:${ordinal}:${key.slice(0, 16)}`,
-          occurrenceId: segment.occurrenceId,
-          ordinal,
-          windowSha256: key,
-        };
         const metered = await meterPaidCall(engine, page, `facts:${run.model}`, estimateFactsExtractionUsd(run.model, text.length, maxTokens, pricingOverrides),
-          () => run.extract(text, windowMeta), { pricingOverrides });
+          () => run.extract(text), { pricingOverrides });
         unpricedModel = metered.unpricedModel ?? unpricedModel;
         if ('refused' in metered) { stop = metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'cap_reached'; break; }
         const result = metered.value;

@@ -67,6 +67,9 @@ Two rules are enforced after the model answers, before anything is written:
   never takes a slot; the first dated proposals in the extraction's order are
   kept and the rest are dropped as `over_cap`. Counting costs no model call.
 
+Extraction gets the same input as atoms and facts. A change to the page's facts or
+takes tables alone doesn't pay for another call.
+
 The phase result reports dropped proposals by reason in `events_dropped`. When
 every proposed event of a page is dropped, its ledger row records that reason
 instead of `no_events` (never `over_cap`: the cap always keeps at least one).
@@ -102,13 +105,21 @@ the brain timezone (`chronicle.tz`, default UTC), and `<hash>` is derived from
 who, what and the source page, so re-extracting the same content updates the
 same page.
 
+When sync recognizes a rename, the page keeps its events and timeline entries.
+The event pages keep the source slug they were written with. The next complete
+extraction writes new event pages under the new slug and retires the old ones. A
+partial extraction, for example of a page too long to read whole, can add events
+without retiring the old ones, so an event can then appear twice.
+
 Two events of one page can share who, what and day, for example a morning and
 an afternoon "Call with alice-example". Both are kept: one holds the bare slug
 and the other gets `-<hash6>`, derived from its time, place and kind.
 Byte-identical events get `-2`, `-3`. The assignment does not depend on the
 order the model lists events: an event keeps the slug it already has across
 reorderings and re-extractions, the earliest event takes a free bare slug, and
-correcting one event moves only that event.
+correcting one event moves only that event. A new page at a renamed page's old
+slug can yield an event the renamed page still has. It then gets its own
+`-<hash6>`, derived from the page.
 
 ## Cost and limits
 
@@ -193,8 +204,8 @@ gbrain chronicle-backfill --since 2026-09-01 --limit 50 --dry-run
 gbrain chronicle-backfill --since 2026-09-01 --limit 50 --yes
 ```
 
-`--since` filters on the page's last update, not its own date. Re-running is
-safe: content already extracted is not paid for again.
+`--since` filters on the page's last update, not its own date, and its day starts
+at midnight UTC. Re-running is safe: content already extracted is not paid for again.
 
 ### Bound the spend with `--max-usd`
 
@@ -270,6 +281,7 @@ brackets are filled in with real values on each surface.
 | `budget_exhausted` | execution | The extraction call cost more than chronicle.job_budget_usd allows for one page. | `gbrain config set chronicle.job_budget_usd 0.50` | agent | paid |
 | `campaign_exhausted` | execution | The page used every attempt its capped backfill (chronicle-backfill --max-usd) authorized without finishing, so it stops before spending more. | `gbrain chronicle-backfill --source <source> --since <YYYY-MM-DD> --limit 50 --dry-run` | agent | — |
 | `judge_chat_error` | execution | The chat provider returned an error; the page retries with backoff. | — | provider | — |
+| `judge_outcome_unknown` | execution | The chat model was asked about the page, but the connection or the process was lost before the answer was stored, or something was purged from the source while the model answered, so no usable answer is left and the call may have been paid for. It is not asked again automatically, because that could pay twice. | `gbrain chronicle-backfill --source <source> --since <YYYY-MM-DD> --limit 50 --yes` (preview: `gbrain chronicle-backfill --source <source> --since <YYYY-MM-DD> --limit 50 --dry-run`) | agent | paid |
 | `judge_truncated` | execution | The extraction output hit chronicle.judge_max_tokens and was cut off, so nothing was written. | `gbrain config set chronicle.judge_max_tokens 8000` | agent | paid |
 | `judge_parse_failed` | execution | The extraction output had no parseable JSON array, so nothing was written; the page retries on a later run. | — | — | — |
 | `malformed_proposal` | execution | A proposed event failed validation, so the whole batch was rejected and nothing was written; the page retries on a later run. | — | — | — |

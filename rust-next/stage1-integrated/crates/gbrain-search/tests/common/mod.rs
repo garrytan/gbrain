@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
+use gbrain_search::Pages;
 use gbrain_search::files::{Step, Watch};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub struct Temp(pub PathBuf);
 
@@ -24,6 +25,12 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Every page that these tests use.
+pub fn every() -> &'static Pages {
+    static EVERY: LazyLock<Pages> = LazyLock::new(|| (0..2_000).collect());
+    &EVERY
 }
 
 pub struct Random(pub u64);

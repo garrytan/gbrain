@@ -98,7 +98,7 @@ function exchange(socket: Socket, request: object): Promise<Record<string, unkno
 }
 
 /** One request on a connection of its own. A read is asked again if the engine stopped before it answered. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'status' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'knows' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     const socket = await connect(config);
     try {

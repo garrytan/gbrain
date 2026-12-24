@@ -21,6 +21,9 @@
  * travels with the tokens).
  */
 
+import { consentGate } from '../core/consent-cli.ts';
+import { otherKeyInUseNotice, savedKeySavedNotice } from '../core/ai/saved-key-report.ts';
+import { isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,7 +42,9 @@ import {
   splitCredentialId,
   validateSecretValue,
 } from '../core/creds/redact.ts';
+import { backUpStoredKey } from '../core/creds/vault-custody.ts';
 import {
+  FileVaultBackend,
   credentialId,
   grantGeneration,
   isGrantVault,
@@ -458,14 +463,18 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         ...(parsed.scopes ? { scopes: parsed.scopes } : {}),
         ...(parsed.label ? { label: parsed.label } : {}),
         connected_at: nowIso,
+        ...(isProviderKeyId(id) ? { use_allowed_at: nowIso } : {}),
         mutating: parsed.mutating,
         offline_capable: parsed.offlineCapable,
       },
     };
 
-    const saved = await rt.vault.commitGrant({ entry: draft, expectedGeneration });
+    const saved = rt.vault instanceof FileVaultBackend
+      ? await rt.vault.upsertGrant({ entry: draft, expectedGeneration, keepSwitchedOff: true })
+      : await rt.vault.commitGrant({ entry: draft, expectedGeneration });
 
     const meta = redactEntry(saved);
+    const use = isProviderKeyId(id) ? savedKeySavedNotice(parsed.provider, rt.env) : null;
     if (parsed.json) {
       const out = {
         ok: true,
@@ -473,6 +482,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         replaced,
         revokes_device_copies: replaced,
         credential: meta,
+        ...(use ? { notice: use } : {}),
       };
       rt.stdout(JSON.stringify(out, null, 2) + '\n');
     } else {
@@ -482,7 +492,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         : '';
       const line =
         `${verb} ${meta.id} (kind=${meta.kind}, generation=${meta.grant_generation ?? 0}, ` +
-        `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}\n`;
+        `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}${use ? ` ${use}` : ''}\n`;
       rt.stdout(line);
     }
     return 0;
@@ -676,6 +686,67 @@ async function runList(args: string[], rt: ResolvedCredsRuntime): Promise<number
     );
   }
   return 0;
+}
+
+async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  const [name, mode, extra] = args.filter(a => !a.startsWith('--'));
+  const provider = SAVED_KEY_PROVIDERS.find(p => p.provider === name);
+  try {
+    if (!provider || (mode !== 'on' && mode !== 'off') || extra !== undefined) {
+      throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds use <${SAVED_KEY_PROVIDERS.map(p => p.provider).join('|')}> on|off)`);
+    }
+    const id = savedKeyId(provider.provider);
+    if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has no switch)');
+    const entry = await rt.vault.get(id);
+    if (!entry) throw new CredentialError('not_connected', ` for ${id}`);
+    if (mode === 'on' && !entry.meta.use_allowed_at) {
+      const consent = await consentGate({
+        command: 'creds use', effects: ['credentials'], actor: 'user',
+        what: `Let GBrain call ${provider.name} with the saved key ${id}`,
+        why: `${provider.name} calls that need a key fail until one is available.`,
+        risk: `Searches, imports and background jobs may then spend money on this ${provider.name} account, within the spending limits set in GBrain. Money already spent can't be taken back.`,
+        user_message: `May GBrain use your saved ${provider.name} key? Background jobs may spend money with it. You can stop it later with: gbrain creds use ${provider.provider} off`,
+        argv: ['gbrain', 'creds', 'use', provider.provider, 'on'], args,
+      }, { json, env: { preapprovals: {} } });
+      if (!consent) return 3;
+    }
+    if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on', mode === 'on' ? grantGeneration(entry) : undefined);
+    const notice = otherKeyInUseNotice(provider.provider, rt.env);
+    if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
+    else rt.stdout(mode === 'on'
+      ? `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.${notice ? ` ${notice}` : ''}\n`
+      : `GBrain no longer uses the saved ${provider.name} key (${id}). The key is still saved.${notice ? ` ${notice}` : ''}\n`);
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, { command: 'creds use', json, secrets: [], rt });
+  }
+}
+
+async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  try {
+    if (args.some(a => !a.startsWith('--'))) throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds ${sub} [--json])`);
+    if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has its own encryption)');
+    const { path } = rt.vault;
+    const status = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
+    const key_backup = await backUpStoredKey(path);
+    const text = {
+      encrypted: `The saved keys in ${path} are encrypted. GBrain opens them by itself on this computer. An older GBrain refuses the file; run \`gbrain creds decrypt\` before you go back to one. Copies made before now can still be read.`,
+      already_encrypted: `The saved keys in ${path} are encrypted, and this computer can open them.`,
+      left_unencrypted: `The saved keys in ${path} were left as they are.`,
+      nothing_saved: 'No keys are saved yet. The first one you save will be encrypted.',
+      decrypted: `The saved keys in ${path} are no longer encrypted. They stay that way until you run \`gbrain creds encrypt\`.`,
+      not_encrypted: `The saved keys in ${path} aren't encrypted, so nothing changed.`,
+    }[status];
+    const advice = key_backup === 'exported' ? ' The only backup of the key that opens them is on this computer. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.'
+      : key_backup === 'failed' ? ' The backup of the key that opens them failed. Run `gbrain custody backup --to-storage` to see why.'
+      : key_backup === 'no_storage' ? ' No backup holds the key that opens them yet. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.' : '';
+    rt.stdout(json ? JSON.stringify({ ok: true, status, key_backup }, null, 2) + '\n' : `${text}${advice}\n`);
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, { command: `creds ${sub}`, json, secrets: [], rt });
+  }
 }
 
 async function runRemove(args: string[]): Promise<void> {
@@ -878,6 +949,7 @@ async function runImport(args: string[]): Promise<void> {
   // its resolved issuing client (bundle or destination) so multi-client imports
   // never prune a destination issuer validated during preflight.
   for (const e of payload.credentials) {
+    delete e.meta.use_allowed_at;
     const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({
@@ -897,6 +969,8 @@ async function runImport(args: string[]): Promise<void> {
   for (const c of payload.clients) {
     if (!committedClients.has(c)) await vault.putClient(c);
   }
+  const off = payload.credentials.map(c => c.id).filter(isProviderKeyId);
+  if (off.length > 0) process.stderr.write(`GBrain doesn't use imported provider keys until you allow it: ${off.map(id => `gbrain creds use ${id.split(':')[0]} on`).join(', ')}\n`);
   if (json) {
     process.stdout.write(
       JSON.stringify({
@@ -922,17 +996,26 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
                                           store an API key or bearer token (fail-closed)
   status   [--provider <p> | --ids <csv>] [--json]
                                           secret-free authoritative readiness snapshot
+  use      <openai|anthropic|gemini|voyage> on|off [--yes] [--json]
+                                          let GBrain call that provider with the saved key
+                                          (background jobs included), or stop it and keep the key
   remove   <id> [--json]                  delete one credential
   export   --out <file> [--ids a,b] [--passphrase-env VAR] [--json]
                                           encrypted transfer bundle (hosted upgrade)
   import   <file> [--passphrase-env VAR]  inverse of export
+  encrypt  [--json]                       encrypt the saved keys (needs a confirmed recovery key:
+                                          gbrain custody), or repair the keys that open them
+  decrypt  [--json]                       write them back unencrypted, for an older gbrain
 
-Secrets live in ~/.gbrain/credentials.json (0600). Provider connect flows:
+Secrets live in ~/.gbrain/credentials.json (0600), encrypted once \`gbrain custody\` is set up. Provider connect flows:
   gbrain google connect`;
 
 const SUBCOMMAND_FLAGS: Record<string, { booleans: readonly string[]; valued: readonly string[] }> = {
   list: { booleans: ['--json', '--help', '-h'], valued: ['--provider'] },
+  use: { booleans: ['--json', '--yes', '--help', '-h'], valued: [] },
   remove: { booleans: ['--json', '--help', '-h'], valued: [] },
+  encrypt: { booleans: ['--json', '--help', '-h'], valued: [] },
+  decrypt: { booleans: ['--json', '--help', '-h'], valued: [] },
   export: { booleans: ['--json', '--help', '-h'], valued: ['--out', '--ids', '--passphrase-env'] },
   import: { booleans: ['--json', '--help', '-h'], valued: ['--passphrase-env'] },
 };
@@ -992,6 +1075,8 @@ export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Pro
       return 0;
     }
     if (sub === 'list') return runList(rest, rt);
+    if (sub === 'use') return runUse(rest, rt);
+    if (sub === 'encrypt' || sub === 'decrypt') return runEncryption(sub, rest, rt);
     if (sub === 'remove') {
       await runRemove(rest);
       return 0;

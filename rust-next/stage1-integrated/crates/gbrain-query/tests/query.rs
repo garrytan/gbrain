@@ -2,7 +2,7 @@ use common::*;
 use gbrain_query::gate::Gate;
 use gbrain_query::{Answer, Ask, Mode, Search, Step};
 use gbrain_records::access::Caller;
-use gbrain_records::rows::Change;
+use gbrain_records::rows::{Change, Source};
 use gbrain_records::store::Error;
 use gbrain_search::Pages;
 use serde_json::json;
@@ -79,8 +79,8 @@ fn a_page_found_by_words_and_by_meaning_comes_first() {
         slugs(&both),
         [
             "projects/arm",
-            "meetings/safety",
             "projects/picker",
+            "meetings/safety",
             "notes/lunch"
         ]
     );
@@ -88,14 +88,64 @@ fn a_page_found_by_words_and_by_meaning_comes_first() {
         (both.mode, both.finished, both.degraded.len()),
         (Mode::Hybrid, true, 0)
     );
-    let most = 1.0 / 61.0 + 1.0 / 60.0;
+    // By meaning from 0 for lunch (0.05) to 1 for the picker (0.9). By words 1 for the arm. Safety has one word of two.
+    let by_meaning = |share: f64| (share - 0.05) / (0.9 - 0.05);
+    let words = b.ask("bob", "robot arm", Mode::Keyword).results[1].votes[0].score / both.results[0].votes[1].score;
+    let most = 1.0 + by_meaning(0.8);
+    let part = both.results[2].score * most - by_meaning(0.3);
+    let half = part / words;
+    assert!((0.3..0.5).contains(&half), "{half}");
     let scores: Vec<f64> = both.results.iter().map(|r| r.score).collect();
-    for (score, sum) in scores
-        .iter()
-        .zip([most, 1.0 / 62.0 + 1.0 / 61.0, 1.0 / 60.0, 1.0 / 63.0])
-    {
-        assert!((score - sum / most).abs() < 1e-12, "{scores:?}");
+    for (score, sum) in scores.iter().zip([most, 1.0, by_meaning(0.3) + part, 0.0]) {
+        assert!((score - sum / most).abs() < 1e-4, "{scores:?}");
     }
+}
+
+/// Ordinary words, and only all of them together say which note is meant. The short ones have most of them, and more often.
+#[test]
+fn a_long_passage_with_all_the_words_comes_before_short_ones_with_most() {
+    let b = Brain::new();
+    let talk = "Somebody left the big lamp on again, so take care before the lunch break. We talked about the old printer room for a while. ".repeat(6);
+    let long = format!("{talk}For the spring fair in Varn we ordered 40 teal chairs. {talk}");
+    let (chunks, short) = ([long.as_str()], ["We ordered chairs. Teal chairs, chairs for the fair.", "The spring fair in Varn: chairs, chairs, chairs."]);
+    b.put(New::page("notes/round-up", "Round-up", &chunks).near(&[toward(0.5, 1)]));
+    let slugs_of: Vec<String> = (0..20).map(|i| format!("notes/short-{i:02}")).collect();
+    for (i, slug) in slugs_of.iter().enumerate() {
+        b.put(New::page(slug, "Short", &short[i % 2..=i % 2]).near(&[toward(0.5, 2)]));
+    }
+    for mode in [Mode::Hybrid, Mode::Keyword] {
+        assert_eq!(slugs(&b.ask("bob", "teal chairs ordered spring fair Varn", mode))[0], "notes/round-up", "{mode:?}");
+    }
+}
+
+/// What a page is about often stands only in its title.
+#[test]
+fn a_passage_is_found_by_its_words_and_those_of_its_title_together() {
+    let b = Brain::new();
+    b.put(New::page("notes/boat", "Kestrel boat", &["We went out twice.", "The hull was painted in May."]));
+    b.put(New::page("notes/kestrel", "Birds", &["A kestrel, a kestrel."]));
+    b.put(New::page("notes/hull", "Repairs", &["Hull painted, hull painted."]));
+    let a = b.ask("bob", "Kestrel hull painted", Mode::Keyword);
+    assert_eq!((slugs(&a)[0], a.results[0].citation.chunk), ("notes/boat", 1));
+}
+
+/// Long passages have a few of the question's words by chance, and a list of nearest pages is full even if none is near.
+#[test]
+fn what_is_best_in_one_list_stays_ahead_of_what_is_poor_in_both() {
+    let b = Brain::new();
+    let long = "We talked about the old printer room for a while, and somebody left the big lamp on again, so take care before the lunch break. ".repeat(6);
+    let slugs_of: Vec<String> = (0..30).map(|i| format!("notes/long-{i:02}")).collect();
+    let long = [long.as_str()];
+    for (i, slug) in slugs_of.iter().enumerate() {
+        b.put(New::page(slug, "Minutes", &long).near(&[toward(0.5 - 0.005 * i as f32, 1)]));
+    }
+    b.put(New::page("notes/hall", "Hall", &["A toddler group rents it every weekday until noon."]).near(&[toward(0.8, 2)]));
+    b.put(New::page("notes/lathe", "Lathe", &["The Ruwark lathe takes a belt of 90 cm."]).near(&[toward(0.1, 3)]));
+    // By meaning: every long page has "big", "room" and "lunch". The right one has none of the words.
+    assert_eq!(slugs(&b.ask("bob", "Why can't we use the big room before lunch?", Mode::Hybrid))[0], "notes/hall");
+    // By words: the right page is last by meaning, says "takes", and has no "exactly".
+    let a = b.ask("bob", "What belts does the Ruwark lathe take exactly?", Mode::Hybrid);
+    assert_eq!(slugs(&a)[..2], ["notes/hall", "notes/lathe"]);
 }
 
 #[test]
@@ -168,12 +218,12 @@ fn a_title_finds_its_page_and_says_so() {
 }
 
 #[test]
-fn a_folder_rule_hides_what_would_have_come_first() {
+fn a_private_page_hides_what_would_have_come_first() {
     let b = Brain::new();
     four(&b);
-    b.put(best("private/round"));
-    b.rule("private/", &["alice"]);
-    b.put(best("open/round").readers(&["alice"]));
+    let round = b.put(best("private/round"));
+    b.hide("private/");
+    b.put(best("open/round").private());
     for mode in MODES {
         assert!(
             b.ask("alice", "robot arm", mode).results[0]
@@ -190,7 +240,7 @@ fn a_folder_rule_hides_what_would_have_come_first() {
             );
         }
     }
-    b.rule("private/", &["alice", "bob"]);
+    b.commit(Change::LiftPrivate { number: round.into() });
     assert_eq!(
         b.ask("bob", "robot arm", Mode::Hybrid).results[0]
             .citation
@@ -205,7 +255,7 @@ fn a_hidden_page_changes_nothing_a_caller_can_see() {
     let alone = Brain::new();
     four(&alone);
     let among = Brain::new();
-    among.rule("private/", &["alice"]);
+    among.hide("private/");
     let mut slug = 0..;
     let mut hide = |n: usize| {
         for _ in 0..n {
@@ -219,7 +269,7 @@ fn a_hidden_page_changes_nothing_a_caller_can_see() {
             "Gripper notes",
             &["An older text about a robot arm."],
         )
-        .readers(&["alice"]),
+        .private(),
     );
     four(&among);
     hide(300);
@@ -295,16 +345,16 @@ fn during(b: &Brain, step: Step, change: impl Fn()) -> Answer {
 fn what_is_closed_or_purged_during_a_question_is_not_in_its_answer() {
     type Closing = fn(&Brain, u32);
     let ways: [(&str, Closing); 6] = [
-        ("a folder rule", |b, _| b.rule("round/", &["alice"])),
-        ("its readers", |b, _| {
-            b.set("round/a", "readable_by", json!(["alice"]))
+        ("its source taken away", |b, _| b.grant("bob", &["s"])),
+        ("its source kept for the owner", |b, _| {
+            b.commit(Change::PutSource(Source { id: "t".into(), owner_only: true, ..Source::default() }));
         }),
         ("made private", |b, _| {
-            b.set("round/a", "visibility", json!("private"))
+            b.commit(Change::SetFields { source: "t".into(), slug: "round/a".into(), fields: [("visibility".to_owned(), json!("private"))].into_iter().collect() });
         }),
         ("deleted", |b, _| {
             b.commit(Change::DeletePage {
-                source: "s".into(),
+                source: "t".into(),
                 slug: "round/a".into(),
                 at: "t".into(),
             });
@@ -322,7 +372,7 @@ fn what_is_closed_or_purged_during_a_question_is_not_in_its_answer() {
             let b = Brain::new();
             four(&b);
             let clean = b.ask("bob", "robot arm", Mode::Hybrid);
-            let page = b.put(best("round/a"));
+            let page = b.put(best("round/a").source("t"));
             assert_eq!(
                 b.ask("bob", "robot arm", Mode::Hybrid).results[0]
                     .citation
@@ -392,15 +442,12 @@ fn an_older_snapshot_gives_nothing_closed_since() {
     let b = Brain::new();
     let bob = Caller::member("bob");
     let open = b.put(best("a/open"));
-    let ruled = b.put(best("b/ruled"));
+    let private = b.put(best("b/private"));
     let purged = b.put(best("c/purged"));
     let edited = b.put(best("d/edited"));
-    let old = b.engine.store.snapshot().unwrap();
-    let gate = Gate::new(&b.engine.store, &bob).unwrap();
-    let all: Vec<(u32, u64)> = [open, ruled, purged, edited]
-        .map(|p| (p, b.page(p).text_lsn))
-        .into();
-    b.rule("b/", &["alice"]);
+    let (old, older) = (b.engine.store.snapshot().unwrap(), b.engine.store.snapshot().unwrap());
+    let (gate, before) = (Gate::new(&b.engine.store, &bob).unwrap(), Gate::new(&b.engine.store, &bob).unwrap());
+    b.hide("b/");
     b.commit(Change::PurgePage {
         page: purged.into(),
     });
@@ -410,28 +457,22 @@ fn an_older_snapshot_gives_nothing_closed_since() {
     for gate in [gate, Gate::at(&b.engine.store, old, &bob).unwrap()] {
         for (page, readable) in [
             (open, true),
-            (ruled, false),
+            (private, false),
             (purged, false),
             (edited, true),
         ] {
             assert_eq!(gate.page(page).unwrap().is_some(), readable);
             assert_eq!(gate.body(page).unwrap().is_some(), readable);
-            assert_eq!(!gate.chunks(page).unwrap().is_empty(), readable);
+            assert_eq!(!gate.passages(page).unwrap().is_empty(), readable);
         }
-        let still: Vec<u32> = gate
-            .still(&all.iter().map(|a| a.0).collect())
-            .unwrap()
-            .into_iter()
-            .collect();
-        assert_eq!(still, [open, edited]);
-        let out = gate.deliver(all.clone(), |row| vec![*row]).unwrap();
-        assert_eq!((out.rows, out.dropped), (vec![all[0]], 3));
-        // A row that came through a closed page goes with it, whatever it cites.
-        let out = gate
-            .deliver(vec![[all[0], all[1]], [all[0], all[0]]], |row| row.to_vec())
-            .unwrap();
-        assert_eq!((out.rows.len(), out.dropped), (1, 1));
+        // It gave the old text of a page that has another one now.
+        assert_eq!(gate.unchanged().unwrap(), None);
     }
+    // A gate that admitted a page which is closed now is of no use, whatever was read. One made since is.
+    assert_eq!(before.unchanged().unwrap(), None);
+    let since = Gate::at(&b.engine.store, older, &bob).unwrap();
+    since.page(open).unwrap();
+    assert!(since.unchanged().unwrap().is_some());
 }
 
 #[test]
@@ -443,12 +484,12 @@ fn a_purge_leaves_the_page_in_neither_index() {
     let find = || {
         (
             b.indexes
-                .search_text("robot arm", Some(&only), 5)
+                .search_text("robot arm", &only, 5)
                 .unwrap()
                 .hits
                 .len(),
             b.indexes
-                .search_vectors("chunks", &toward(1.0, 1), Some(&only), 5)
+                .search_vectors("chunks", &toward(1.0, 1), &only, 5)
                 .unwrap()
                 .hits
                 .len(),
@@ -561,7 +602,7 @@ fn missing_embeddings_are_told_to_those_who_can_read_the_pages() {
         (a.mode, a.finished, a.degraded[0].reason.as_str()),
         (Mode::Hybrid, false, "embeddings_missing")
     );
-    b.set("a", "readable_by", json!(["alice"]));
+    b.set("a", "visibility", json!("private"));
     assert!(b.ask("bob", "robot arm", Mode::Hybrid).finished);
     assert!(!b.ask("alice", "robot arm", Mode::Hybrid).finished);
 }
@@ -583,27 +624,6 @@ fn an_index_that_is_behind_or_unchecked_is_not_complete() {
         .unwrap();
     assert!(!a.finished && a.degraded[0].reason == "index_not_checked");
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn a_passage_with_a_private_block_stays_with_the_owner_of_the_machine() {
-    let b = Brain::new();
-    four(&b);
-    b.put(
-        New::page(
-            "notes/facts",
-            "Facts",
-            &["<!--- gbrain:facts:begin -->\nrobot arm salary\n<!--- gbrain:facts:end -->"],
-        )
-        .near(&[toward(0.99, 5)]),
-    );
-    assert_eq!(
-        b.ask("local", "robot arm", Mode::Hybrid).results[0]
-            .citation
-            .slug,
-        "notes/facts"
-    );
-    assert!(!slugs(&b.ask("bob", "robot arm", Mode::Hybrid)).contains(&"notes/facts"));
 }
 
 #[test]

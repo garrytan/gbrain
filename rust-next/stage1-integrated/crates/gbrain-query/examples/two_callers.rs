@@ -77,7 +77,7 @@ fn main() {
         )
         .near(&[toward(0.99, 5)]),
     );
-    b.rule("private/", &["alice"]);
+    b.hide("private/");
 
     let question = "robot arm";
     println!(

@@ -24,11 +24,11 @@ fn folder(name: &str) -> Folder {
     Folder(dir)
 }
 
-fn page(slug: &str, text: &str, readers: Value, hash: Option<&str>) -> Value {
+fn page(slug: &str, text: &str, visibility: Value, hash: Option<&str>) -> Value {
     json!({
         "change": { "PutPage": {
             "page": { "source": "s", "slug": slug, "kind": "note", "title": slug, "content_hash": text, "revision": text,
-                      "frontmatter": if readers.is_null() { json!({}) } else { json!({ "readable_by": readers }) } },
+                      "frontmatter": if visibility.is_null() { json!({}) } else { json!({ "visibility": visibility }) } },
             "body": { "truth": text, "timeline": "" }, "chunks": [{ "text": text }],
             "links": [], "entries": [], "expected_revision": null, "at": "2026-01-01T00:00:00Z" } },
         "embedded": [hash],
@@ -120,13 +120,15 @@ fn a_loaded_brain_answers_each_caller_and_keeps_its_embeddings_over_a_restart() 
     let done = load(
         &dir.0,
         &[
+            json!({ "change": { "PutSettings": { "owner": "alice" } } }),
+            json!({ "change": { "PutSource": { "id": "s" } } }),
             json!({ "change": { "PutMember": { "id": "alice" } } }),
             json!({ "change": { "PutMember": { "id": "bob" } } }),
             page("open", "The kettle whistles", Value::Null, Some("one")),
             page(
                 "hers",
                 "Something else entirely",
-                json!(["alice"]),
+                json!("private"),
                 Some("one"),
             ),
         ],
@@ -138,7 +140,7 @@ fn a_loaded_brain_answers_each_caller_and_keeps_its_embeddings_over_a_restart() 
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&done.stdout).unwrap(),
-        json!({ "changes": 4, "chunks_embedded": 2, "chunks_without_embedding": 0 })
+        json!({ "changes": 6, "chunks_embedded": 2, "chunks_without_embedding": 0 })
     );
 
     let query = |caller: Value| json!({ "op": "query", "caller": caller, "ask": { "text": "kettle", "vector": [1.0, 0.0, 0.0, 0.0], "column": "model_4", "limit": 5 } });
@@ -182,6 +184,63 @@ fn a_loaded_brain_answers_each_caller_and_keeps_its_embeddings_over_a_restart() 
         assert!(child.0.wait().unwrap().success());
         assert!(!dir.0.join("brain/engine.sock").exists());
     }
+}
+
+/// Without a list of its own, a member reads the sources that belong to nobody else. A caller that nobody named reads those that belong to nobody.
+#[test]
+fn a_source_is_read_by_whom_it_was_given_to() {
+    let dir = folder("sources");
+    let of = |source: &str, mut line: Value| {
+        line["change"]["PutPage"]["page"]["source"] = json!(source);
+        line
+    };
+    let member = |id: &str, more: Value| {
+        let mut m = more;
+        m["id"] = json!(id);
+        json!({ "change": { "PutMember": m } })
+    };
+    let done = load(
+        &dir.0,
+        &[
+            json!({ "change": { "PutSettings": { "owner": "alice" } } }),
+            json!({ "change": { "PutSource": { "id": "s" } } }),
+            json!({ "change": { "PutSource": { "id": "bobs", "owners": ["bob"] } } }),
+            json!({ "change": { "PutSource": { "id": "vault", "owner_only": true } } }),
+            member("alice", json!({})),
+            member("bob", json!({})),
+            member("carol", json!({ "sources": ["s", "bobs"] })),
+            member("dan", json!({ "sources": ["vault"] })),
+            page("open", "The kettle whistles", Value::Null, None),
+            page("hers", "The kettle hums", json!("private"), None),
+            of("bobs", page("shared", "The kettle hisses", Value::Null, None)),
+            of("bobs", page("his", "The kettle sings", json!("private"), None)),
+            of("vault", page("locked", "The kettle is locked", Value::Null, None)),
+        ],
+    );
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let (mut child, socket) = serve(&dir.0);
+    let read = |caller: Value| {
+        let query = json!({ "op": "query", "caller": caller, "ask": { "text": "kettle", "mode": "keyword", "limit": 9 } });
+        let mut found: Vec<String> = slugs(&ask(&socket, &query)).into_iter().map(String::from).collect();
+        found.sort();
+        found.join(" ")
+    };
+    assert_eq!(read(json!({ "local": true })), "hers his locked open shared");
+    assert_eq!(read(json!({})), "open");
+    assert_eq!(read(json!({ "member": "alice" })), "hers locked open shared");
+    assert_eq!(read(json!({ "member": "bob" })), "his open shared");
+    assert_eq!(read(json!({ "member": "carol" })), "open shared");
+    assert_eq!(read(json!({ "member": "dan" })), "");
+    // The connection stays open. What counts is what the owner has set by the time of the question.
+    let set = |change: Value| assert!(ask(&socket, &json!({ "op": "save", "change": change["change"] }))["error"].is_null());
+    set(member("carol", json!({ "sources": ["bobs"] })));
+    assert_eq!(read(json!({ "member": "carol" })), "shared");
+    set(member("carol", json!({ "sources": ["bobs"], "disabled": true })));
+    assert_eq!(read(json!({ "member": "carol" })), "");
+    set(json!({ "change": { "PutSource": { "id": "s", "owner_only": true } } }));
+    assert_eq!((read(json!({})), read(json!({ "member": "bob" }))), (String::new(), "his shared".into()));
+    ask(&socket, &json!({ "op": "stop" }));
+    child.0.wait().unwrap();
 }
 
 #[test]
@@ -273,6 +332,35 @@ fn a_load_stops_at_a_missing_embedding_and_a_brain_has_one_engine() {
 }
 
 #[test]
+fn a_load_replaces_a_page_with_its_embeddings_and_a_fact_by_its_label() {
+    let dir = folder("import");
+    let import = |mut line: Value| {
+        line["change"] = json!({ "Import": line["change"] });
+        line
+    };
+    let fact = |text: &str, label: &str, replaces: &[&str]| {
+        let fact = json!({ "source": "s", "subject": "kettle", "text": text, "visibility": "world" });
+        json!({ "change": { "ReplaceFact": { "fact": fact, "page": null, "about": null, "replaces": [], "at": "2026-01-02T00:00:00Z" } }, "label": label, "replaces": replaces })
+    };
+    let done = load(
+        &dir.0,
+        &[
+            json!({ "change": { "PutMember": { "id": "bob" } } }),
+            page("kettle", "The kettle whistles", Value::Null, Some("one")),
+            fact("The kettle is red", "old", &[]),
+            import(page("kettle", "The kettle whistles loudly", Value::Null, Some("two"))),
+            fact("The kettle is blue", "new", &["old"]),
+        ],
+    );
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let (_child, socket) = serve(&dir.0);
+    let query = json!({ "op": "query", "caller": { "member": "bob" }, "ask": { "text": "loudly", "vector": [0.0, 1.0, 0.0, 0.0], "column": "model_4", "limit": 5 } });
+    let reply = ask(&socket, &query);
+    assert_eq!(slugs(&reply), ["kettle"]);
+    assert_eq!(reply["answer"]["results"][0]["votes"].as_array().unwrap().len(), 2, "{reply}");
+}
+
+#[test]
 fn an_engine_leaves_a_socket_that_is_not_its_own() {
     let dir = folder("moved");
     let alice = json!({ "change": { "PutMember": { "id": "alice" } } });
@@ -285,4 +373,26 @@ fn an_engine_leaves_a_socket_that_is_not_its_own() {
     old.0.wait().unwrap();
     assert!(dir.0.join("brain/engine.sock").exists());
     assert!(ask(&to_new, &json!({ "op": "status" }))["status"].is_object());
+}
+
+#[test]
+fn a_running_engine_writes_the_embeddings_of_what_it_saves_without_being_stopped() {
+    let dir = folder("flushes");
+    let first = page("first", "A garden", Value::Null, Some("two"));
+    assert!(load(&dir.0, &[first]).status.success());
+    let (mut child, socket) = serve(&dir.0);
+    let change = page("kept", "The kettle whistles", Value::Null, None)["change"].clone();
+    let saved = ask(
+        &socket,
+        &json!({ "op": "save", "change": change, "embeddings": { "model_4": [[0, [1.0, 0.0, 0.0, 0.0]]] } }),
+    );
+    assert!(saved["error"].is_null(), "{saved}");
+    std::thread::sleep(std::time::Duration::from_secs(15));
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+
+    let (_child, socket) = serve(&dir.0);
+    let waiting = ask(&socket, &json!({ "op": "waiting" }));
+    assert_eq!(waiting["waiting"]["unfinished"], 0, "{waiting}");
+    assert_eq!(waiting["waiting"]["pages"]["saved"], 2, "{waiting}");
 }

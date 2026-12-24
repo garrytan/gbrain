@@ -13,6 +13,8 @@ import type {
   ParseSessionsOpts,
   TranscriptAdapter,
 } from './types.ts';
+import { archiveMessageId } from './archive-message-id.ts';
+import { carryWithheld } from '../libraries/session-mark.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
 import { basename } from 'node:path';
@@ -218,11 +220,12 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           raw: { sessionId, cwd: r.cwd ?? null, source_path: path },
           ...(r.interactive ? { ownerBasis: 'session_user' as const } : {}),
         },
-        messages: r.turns.map((t) => ({
+        messages: r.turns.map((t) => carryWithheld(t, {
           role: t.role,
           timestamp: utcTimestamp(t.timestamp),
           text: t.text,
         })),
+        ...(r.relayedReports.length ? { filteredMessageIds: r.relayedReports.map((t) => archiveMessageId({ ...t, timestamp: utcTimestamp(t.timestamp) })) } : {}),
       };
     }
     // A file with NO turn-shaped records never had anything to import: a

@@ -1,12 +1,13 @@
 #![allow(dead_code)]
 
-use gbrain_query::{Answer, Ask, Mode, Search, TITLE};
+use gbrain_query::{Answer, Ask, Mode, Search};
 use gbrain_records::access::Caller;
 use gbrain_records::engine::Engine;
 use gbrain_records::rows::*;
 use gbrain_search::Indexes;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub const DIMS: usize = 8;
@@ -16,6 +17,8 @@ pub struct Brain {
     pub engine: Engine,
     pub indexes: Indexes,
     dir: PathBuf,
+    /// Folders whose pages are all private.
+    hidden: Mutex<Vec<String>>,
 }
 
 impl Drop for Brain {
@@ -25,6 +28,7 @@ impl Drop for Brain {
 }
 
 pub struct New<'a> {
+    pub source: &'a str,
     pub slug: &'a str,
     pub kind: &'a str,
     pub title: &'a str,
@@ -37,6 +41,7 @@ pub struct New<'a> {
 impl<'a> New<'a> {
     pub fn page(slug: &'a str, title: &'a str, chunks: &'a [&'a str]) -> Self {
         Self {
+            source: "s",
             slug,
             kind: "note",
             title,
@@ -49,9 +54,14 @@ impl<'a> New<'a> {
         self.vectors = vectors.to_vec();
         self
     }
-    pub fn readers(mut self, readers: &[&str]) -> Self {
-        self.fields["readable_by"] = json!(readers);
+    /// In another source than "s".
+    pub fn source(mut self, source: &'a str) -> Self {
+        self.source = source;
         self
+    }
+    /// For alice alone, whose brain it is.
+    pub fn private(self) -> Self {
+        self.field("visibility", json!("private"))
     }
     pub fn field(mut self, name: &str, value: serde_json::Value) -> Self {
         self.fields[name] = value;
@@ -70,7 +80,10 @@ pub fn toward(share: f32, axis: usize) -> Vec<f32> {
 impl Brain {
     pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        // In memory where there is such a place, so that saves are fast enough to meet a search halfway.
+        let shared = PathBuf::from("/dev/shm");
+        let base = if shared.is_dir() { shared } else { std::env::temp_dir() };
+        let dir = base.join(format!(
             "gbrain-query-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Relaxed)
@@ -84,7 +97,10 @@ impl Brain {
             engine,
             indexes,
             dir,
+            hidden: Mutex::default(),
         };
+        b.commit(Change::PutSettings(Settings { owner: "alice".into() }));
+        b.commit(Change::PutSource(Source { id: "s".into(), ..Source::default() }));
         for id in ["alice", "bob"] {
             b.commit(Change::PutMember(Member {
                 id: id.into(),
@@ -98,18 +114,23 @@ impl Brain {
         self.engine.commit(&change, None).unwrap()
     }
 
-    /// Saves without telling the indexes.
+    /// A page saved again without the mark is one for everybody. The indexes aren't told.
     pub fn save(&self, new: &New) -> u32 {
         let text = new.chunks.join("\n\n");
+        let mut fields = new.fields.clone();
+        if self.hidden.lock().unwrap().iter().any(|h| new.slug.starts_with(h)) {
+            fields["visibility"] = json!("private");
+        }
+        let private = !fields["visibility"].is_null();
         let done = self.commit(Change::PutPage {
             page: Page {
-                source: "s".into(),
+                source: new.source.into(),
                 slug: new.slug.into(),
                 kind: new.kind.into(),
                 title: new.title.into(),
                 content_hash: format!("hash of {text}"),
                 revision: format!("revision of {text}"),
-                frontmatter: new.fields.clone(),
+                frontmatter: fields,
                 ..Page::default()
             },
             body: Body {
@@ -129,14 +150,18 @@ impl Brain {
             expected_revision: None,
             at: "2026-01-01".into(),
         });
-        done["page"].as_u64().unwrap() as u32
+        let page = done["page"].as_u64().unwrap();
+        if !private && self.page(page as u32).is_private() {
+            self.commit(Change::LiftPrivate { number: page });
+        }
+        page as u32
     }
 
     pub fn index(&self, page: u32, new: &New) {
         let text_lsn = self.page(page).text_lsn;
-        let mut text: Vec<(u32, &str)> = (0..).zip(new.chunks.iter().copied()).collect();
-        text.push((TITLE, new.title));
-        self.indexes.put_text(page, text_lsn, &text);
+        let text = gbrain_query::brain::indexed(new.title, new.chunks.iter().copied());
+        let text: Vec<(u32, &str)> = text.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        self.indexes.put_text(page, text_lsn, &text).unwrap();
         let vectors: Vec<(u32, &[f32])> =
             (0..).zip(new.vectors.iter().map(Vec::as_slice)).collect();
         if !vectors.is_empty() {
@@ -163,14 +188,25 @@ impl Brain {
             .unwrap()
     }
 
-    pub fn rule(&self, prefix: &str, readers: &[&str]) {
-        self.commit(Change::PutRule(Rule {
-            id: prefix.trim_end_matches('/').into(),
-            source: "s".into(),
-            prefix: prefix.into(),
-            readable_by: readers.iter().map(|r| (*r).into()).collect(),
-            raw_only: false,
-        }));
+    /// Makes every page in a folder private, also those that come later.
+    pub fn hide(&self, folder: &str) {
+        self.hidden.lock().unwrap().push(folder.into());
+        let mut there = Vec::new();
+        let now = self.engine.store.snapshot().unwrap();
+        now.unchecked().scan::<Page>((0, 0), None, |_, _, p| {
+            if p.deleted_at.is_none() && p.slug.starts_with(folder) {
+                there.push(p.slug);
+            }
+            Ok(true)
+        }).unwrap();
+        drop(now);
+        there.iter().for_each(|slug| self.set(slug, "visibility", json!("private")));
+    }
+
+    /// Gives a member these sources and no others.
+    pub fn grant(&self, id: &str, sources: &[&str]) {
+        let sources = Some(sources.iter().map(|s| (*s).into()).collect());
+        self.commit(Change::PutMember(Member { id: id.into(), sources, ..Member::default() }));
     }
 
     pub fn set(&self, slug: &str, name: &str, value: serde_json::Value) {
@@ -193,7 +229,7 @@ impl Brain {
 pub fn caller(who: &str) -> Caller {
     match who {
         "local" => Caller::local(),
-        "nobody" => Caller::default(),
+        "nobody" => Caller { sources: Some(["s".into()].into()), ..Caller::default() },
         _ => Caller::member(who),
     }
 }

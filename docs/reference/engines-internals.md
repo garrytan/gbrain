@@ -2116,8 +2116,14 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else about GBrain changes: PostgreSQL and PGLite stay the engines, and every
 other command refuses a `rust-next` brain with `engine_capability_missing`.
 
-> **Before you turn it on.** Other people who can search this brain may be able to work out how common a word is in pages they can't read, by
-> timing their searches. Don't use this preview for a shared brain that holds confidential information.
+> **Not fully separate.** Pages a caller can't read are never shown or counted, but how long a search takes can depend on them. Keep what other people
+> must not even suspect in a brain of its own.
+
+Build the program from a checkout of this repository, then name it in the config:
+
+```bash
+cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
+```
 
 ```json
 {
@@ -2132,33 +2138,61 @@ other command refuses a `rust-next` brain with `engine_capability_missing`.
 - **The program.** `gbrain-engine` (crate `gbrain-query`) has the brain open and answers on `<database_path>/engine.sock`, which only the owner of
   the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
-- **The caller.** `gbrain query` reads as the owner of the machine, `--as <member>` as one member. `gbrain serve --stdio-member <member>` binds a stdio
-  server. `gbrain serve --http` listens on 127.0.0.1 and takes the member from the bearer token: `http_tokens` in the config lists the SHA-256
-  of each token with its `member`. A request can't name its caller. A server that was given no member reads only what no rule or label restricts, and an
-  unknown or disabled member reads nothing.
+- **Purging.** A `purge` line in a file for `load` erases the page of that name, or if there is none, the deleted ones that had it (`were_deleted` says how many), without asking
+  again. Pages the brain had made from its words are deleted for good with it, and are in no answer and no index from then on. `load` names them
+  (`deleted_for_good`), because their own text stays in `records.redb` until they are purged by name too. Facts, takes, links and timeline entries taken from the purged page go from every other page
+  as well, and `load` doesn't list those. At the end it says whether every file is
+  clean (`purges.finished`). A purge that finds nothing
+  fails and says that nothing was erased. That goes for `PurgeFact` too, which needs exactly the words the fact was saved with.
+- **Rows inside a page.** The engine shows a page's text as it was saved, to everyone who may read the page. It doesn't look for private fact rows or
+  takes in it: GBrain takes those out before it cuts a page into passages.
+- **What the indexes still lack.** A save is in the indexes before it returns. `gbrain-engine waiting <brain>` counts the pages and vectors that are saved,
+  indexed and waiting. `gbrain-engine finish <brain>` puts in what it can, and fails with the pages' names if anything is still missing, such as
+  the embedding of a page that was loaded without one.
+- **A damaged index.** The keyword files are made again from the store. Embeddings aren't: if their files are damaged, the engine refuses to start and changes nothing. One case it can't tell: a
+  `slots` file that was cut short, as by a copy that stopped halfway. Put the whole file back before anything opens the brain, or load those pages again with their embeddings. Page text is never at risk.
+- **Who can ask.** `gbrain query` on the brain's machine reads everything. `gbrain query --as <member>`, `gbrain serve --stdio-member <member>` and a
+  token over HTTP read as that member. Plain `gbrain serve` over stdio names nobody and reads what isn't private, in the sources that every member
+  gets; whoever can start it on that machine can ask that way. It serves the brain it was told to: with `--brain` or in the folder of a mounted brain, that one's own engine answers.
+- **Who reads what.** The owner adds each member with a line for `load`: `{"change": {"PutMember": {"id": "alice", "sources": ["team"]}}}`. She reads
+  those sources, or without `sources` every one that isn't kept for the owner (`owner_only`) or belongs to another member (`owners`). Two things stay
+  with one person: a page whose frontmatter says `visibility: private`, and a fact saved as private. They are for whoever their source belongs to, or
+  for the brain's owner if it belongs to nobody. A source that is `archived` isn't searched, for anybody. A change of any of this counts from the next question on, and nobody can change it by asking.
+- **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
+  `[{"sha256": "…", "member": "alice"}]`. It is read again for each request.
+- **Who gets nothing.** An unknown or disabled member, also in a session that is already open: the error is `access_member_disabled`, and the question goes to no embedding model. A token that isn't listed gets 401. A request that names
+  other people or a room (`on_behalf_of`, `room`, `guest`) is refused.
+- **What changes meanwhile.** If a page the caller could read is made private, taken away or purged while a question is answered, or anything the answer rests on is
+  edited, the question starts over. After four times the answer is empty, with `changed_during_query` and `finished: false`: ask again.
 - **What comes back.** Each result has a `citation`: source, slug, revision, chunk, and the bytes of the passage in the page's text. `_meta.retrieval` says
   which searches ran (`mode`, `arm_statuses`), whether they ran to their end (`finished`, `degraded`) and which engine and commit answered.
-- **Lists.** Only a question that asks for a list ("List every …", "Which companies …") gets `complete`. It is true only if a set that was checked to
-  its end is all in the reply, and `list` then names the set and its size. Otherwise `list.why` says what is in the way: `limit`, `offset`,
-  `token_budget`, `snippet_chars`, `other_passages`, `undated_pages`, `quarantined_pages`, `meetings_in_other_pages`, `not_finished`, or `no_checked_set`, because a ranked search can't show that there is nothing else. The
-  `list_coverage` notice says the same in words, as a text block over MCP and on stderr in the command line. Paging with `offset` reaches every
-  match, up to 1,100.
-- **Links, names and dates.** After the search, the engine takes a question apart, follows links between notes and shows the notes behind the answer
-  first; `_meta.retrieval.steps` has the evidence. `GBRAIN_SEARCH_STAGES` or `search_stages` lists the stages that may run (`links`, `names`,
-  `time`, `beliefs`, or `none`).
-- **Changed beliefs aren't finished.** A question about how somebody's view changed gets the notes that search finds, not the statements in order.
+- **Types and dates are arguments.** `types` takes exact page types. `since` and `until` take a day, a moment or an age such as `7d`, and count the day a page is
+  about (`event_date`, `date`, `published`, or a date at the start of its name) in the brain's time zone. The engine reads neither from the
+  question: "last year" is only words to it. The agent turns them into arguments.
+- **Lists.** Without `query`, the answer is every page of the given types and dates, newest first. Whenever types or dates are given, `list` in `_meta.retrieval` names
+  the set, how many pages it has (`total`) and how many of them are here (`shown`). `complete` is true only if all of them are. Otherwise `list.why` says what is
+  in the way: `best_only`, `limit`, `offset`, `token_budget`, `no_such_type`, `undated_pages` or `not_finished`. The
+  `list_coverage` notice says the same in words, as a text block over MCP and on stderr in the command line. Paging with `offset` reaches
+  1,100 pages.
+- **Other names.** The engine also looks for notes that use only another name of what the question names; `_meta.retrieval.names` has each name with the
+  page that has both, as title or in `aliases`. It rates them as if the question had used the name the note uses, and every second result is the next of them. A handle such as `"@alice"` in `aliases` counts with and without its `@` and in any capitals, but not inside an e-mail address. A sentence that says two names are one isn't read. `GBRAIN_SEARCH_STAGES=none` or `search_stages` turns it off. It follows no links and takes no question apart: an agent that needs a second step
+  searches again.
+- **Replaced facts.** If a page in the results has saved facts, written on it or about it, that another fact replaced, `_meta.retrieval.saved_facts` gives each with
+  what holds now and since when (`superseded_by`), five at most for each page. `saved_facts_more` names the pages that have more. The `replaced_facts` notice says the same in words. Which fact
+  replaced which is what was saved, never read from wording: two notes that disagree aren't recognised as a change. A fact that was only ended isn't
+  listed, nor one whose replacement the caller can't read. Search doesn't look for a question's words in saved facts.
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
 - **Reranking, off unless it is named.** `GBRAIN_SEARCH_RERANK` or `search_rerank`: `llama-server-reranker:<model>`. The model reads the first 25 passages
-  again. It must run on the same machine (`LLAMA_SERVER_RERANKER_BASE_URL`), or the question is refused. If it fails, the order stays as it was and
+  again. It runs at `LLAMA_SERVER_RERANKER_BASE_URL`, on this machine or another; the address must start with `http://`, because the engine has no TLS yet. If it fails, the order stays as it was and
   `_meta.retrieval.rerank` says why.
 
 What it does differently from the PostgreSQL engine today:
 
 | PostgreSQL and PGLite | rust-next |
 |---|---|
-| Keyword search asks for all words first, then for any | Any word counts, weighed by BM25+ over the pages the caller may read |
-| Titles are searched on their own, as a list beside keywords and vectors | A title is one more entry in the keyword list, and a result says when it matched |
-| Combined ranks are mixed with the cosine (0.7 and 0.3) | Ranks alone |
+| Keyword search asks for all words first, then for any. Words are cut to their English stem | Any word counts, weighed by BM25+ over the pages the caller may read, times the share of the question's words that the passage has. So a long passage with all of them usually comes before a short one with most. Only a final s goes: "needs" finds "need" |
+| Titles are searched on their own, as a list beside keywords and vectors | Every passage is found by the words of its page's title too, and the title alone is one more entry in the keyword list. A result says when it matched |
+| Ranks are added up, and mixed with the cosine (0.7 and 0.3) | How well a page fits is added up, not its rank: where its score lies between that of any page and the best one. Keyword points only count for the share of the question's words that the passage has |
 | Title, backlink, salience, recency and intent boosts | None yet |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
