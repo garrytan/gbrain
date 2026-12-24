@@ -18,7 +18,7 @@ import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } 
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
 import { unreadBySize, type UnreadKind } from './archive-unread.ts';
-import { mergeMessageVoiceMetadata, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
@@ -135,9 +135,8 @@ export async function loadSession(
   const turns: ScanOnlyTurns = new Map();
   const messages: TranscriptMessage[] = [];
   const filteredIds = new Set<string>();
-  let allMutableClean = paths.length > 0;
+  const removed: TranscriptMessage[] = [];
   for (const path of paths) {
-    let matchedPath = false;
     for await (const session of parseFile(path, harness, {
       strict: harness === 'hermes',
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
@@ -146,10 +145,6 @@ export async function loadSession(
       ...(opts.includeGuardian ? { includeGuardian: true } : {}),
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
-      matchedPath = true;
-      if ((session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse !== true) {
-        allMutableClean = false;
-      }
       bases.add(session.meta.ownerBasis);
       const last = session.messages[session.messages.length - 1]?.timestamp ?? '';
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
@@ -179,18 +174,16 @@ export async function loadSession(
         for (const text of texts) addScanOnlyTurn(turns, retained, text);
       }
       for (const id of session.filteredMessageIds ?? []) filteredIds.add(id);
+      removed.push(...filteredMessages(session));
     }
-    if (!matchedPath) allMutableClean = false;
   }
   if (!meta || messages.length === 0) return null;
   // GST-3216: the user turns are the owner's only when every file of the session says so on the same signal.
   if (bases.size !== 1) { const { ownerBasis: _mixed, ...rest } = meta; meta = rest; }
-  if (!allMutableClean && meta.raw && 'mutable_clean_parse' in meta.raw) {
-    meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
-  }
   messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
   const session = { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
   setScanOnlyTurns(session, turns);
+  setFilteredMessages(session, removed.filter(m => !seen.has(archiveMessageId(m))));
   return { harness, conversationKey: sessionId, session, via: 'file' };
 }
 

@@ -56,7 +56,7 @@ import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
-import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
+import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
@@ -73,6 +73,9 @@ import {
   type RenderSessionResult,
   type TranscriptLayout,
 } from './render.ts';
+import { redactAgain } from './known-secrets.ts';
+import { keepAddedText } from './saved-page.ts';
+import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
@@ -139,6 +142,8 @@ export interface IngestSessionOutcome {
   statuses: Array<'imported' | 'skipped' | 'error' | 'planned' | 'pending'>;
   redactions: number;
   imperatives: number;
+  /** Turns the saved page has and the chat file no longer does; the page keeps them (saved-turns.ts). */
+  keptTurns?: number;
   error?: string;
   /** The typed code of `error` (classifyItemFailure). */
   code?: string;
@@ -191,8 +196,12 @@ export interface TranscriptsIngestResult {
   sessionsSkippedNoTimestamp: number;
   redactions: number;
   imperatives: number;
+  /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
+  keptTurns?: number;
   partsDeleted: number;
   driftFiles: number;
+  /** Sessions whose log dropped turns without showing whether the user did; the turns are imported (#13408). */
+  unclearRemovals?: number;
   /** #6741: Codex sub-agent rollouts with no user turns by design; understood, so they keep the scan clean. */
   subagentRollouts: number;
   /** #12830: Codex guardian_review approval rollouts skipped by default (cleanScan stays true). */
@@ -317,6 +326,7 @@ export async function runTranscriptsIngest(
         const session = step.value;
         result.sessionsSeen++;
         opts.onSession?.(session.unchecked?.safeId ?? session.meta.sessionId);
+        if ((session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) result.unclearRemovals = (result.unclearRemovals ?? 0) + 1;
         const lastTs = lastMessageTs(session.messages);
         if (lastTs && lastTs > result.maxSessionTs) result.maxSessionTs = lastTs;
 
@@ -368,16 +378,22 @@ export async function runTranscriptsIngest(
         }
 
         try {
-          const redacted = redactSession(session, {
-            userPatternsPath: opts.userPatternsPath,
-            patterns: redactionPatterns,
-          });
-          outcome.redactions = redacted.redactionCount;
-          outcome.imperatives = redacted.imperativesFlagged;
+          const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns });
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
-            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
+            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, savedSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
+          const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
+            session, redact, { write: true });
+          let redacted = secrets?.redacted ?? redact(session);
+          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages) : null;
+          outcome.redactions = redacted.redactionCount;
+          const kept = saved && secrets && keepSavedTurns(saved, session, redacted, redact, { explains: secrets.explains });
+          if (kept) {
+            redacted = kept.redacted;
+            if (kept.kept) outcome.keptTurns = kept.kept;
+          }
+          outcome.imperatives = redacted.imperativesFlagged;
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
           const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
             ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
@@ -394,7 +410,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, rendered, savedSlug: stored.savedSlug, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -405,6 +421,7 @@ export async function runTranscriptsIngest(
             result.sessionsImported++;
             result.redactions += outcome.redactions;
             result.imperatives += outcome.imperatives;
+            if (outcome.keptTurns) result.keptTurns = (result.keptTurns ?? 0) + outcome.keptTurns;
           }
         } catch (err) {
           // Run-scoped failures and a tripped breaker leave through here unchanged.
@@ -448,9 +465,9 @@ export async function runTranscriptsIngest(
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
   coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession;
-  rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
+  rendered: RenderSessionResult; savedSlug: string | null; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
-  const { coordinator, items, path, session, redacted, rendered, outcome, result } = run;
+  const { coordinator, items, path, session, redacted, rendered, savedSlug, outcome, result } = run;
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
   // EXISTING page under a different slug (same session id, changed
@@ -459,6 +476,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // every re-run aborts on a nonexistent slug. The caller adopted the
   // stored slug (storedTranscriptLayout read it).
   let resolvedBaseSlug = rendered.baseSlug;
+  await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session) });
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
@@ -591,7 +609,7 @@ export async function submitTranscriptPart(
 ): Promise<{ slug: string; status: 'imported' | 'skipped' | 'error' }> {
   const snapshot = await engine.readPageSnapshot(part.slug, { sourceId, includeDeleted: true });
   const params = { slug: part.slug, content: part.content, source_id: sourceId, ...provenance,
-    ...(snapshot?.revision ? { expected_revision: snapshot.revision } : {}) };
+    ...(part.revision ?? snapshot?.revision ? { expected_revision: part.revision ?? snapshot!.revision } : {}) };
   if (await unchangedPutPage(ctx, params, snapshot)) return { slug: part.slug, status: 'skipped' };
   const { requestId, prior } = await transcriptPartRequest(ctx, sourceId, part.slug, params);
   const receipt = prior
@@ -725,7 +743,7 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * (or the ceiling, when that is lower) and the current ceiling.
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
-  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
+  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; savedSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
   const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
     `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
@@ -746,12 +764,14 @@ async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, met
   const one = importMeta(partOne);
   const split = partTwo !== undefined || (one !== null && !(Number(one.of) <= 1));
   const titleOverCap = [...(partOne?.title ?? '')].length > TRANSCRIPT_TITLE_MAX_CHARS;
+  // With part 1 deleted, the other parts still hold turns.
+  const savedSlug = partOne?.slug ?? rows.find(row => row.fid === second && row.slug.endsWith('-p2'))?.slug.slice(0, -'-p2'.length) ?? null;
   const unmarked = partOne !== undefined && partOne.marked !== true;
-  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
+  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked };
   const floor = Math.min(PART_TARGET_BYTES, pageCeiling);
   const pinned = [one?.part_bytes, importMeta(partTwo)?.part_bytes]
     .find(v => Number.isSafeInteger(v) && (v as number) >= floor && (v as number) <= pageCeiling) as number | undefined;
-  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
+  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, savedSlug, titleOverCap, unmarked };
 }
 
 /** Fold one file's adapter diagnostics into its outcome and the run result (drift, skipped lines, truncation). */

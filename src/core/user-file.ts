@@ -3,10 +3,12 @@
  * refuse, then replace it in one step, and only when it still holds what was read.
  */
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { atomicWriteTextFile } from './bootstrap/atomic-write.ts';
+import { atomicWriteTextFile, resolveWriteTarget } from './bootstrap/atomic-write.ts';
 import { lossyRewriteRefusal } from './lossy-rewrite.ts';
 
 export interface UserFile {
+  /** The file itself, wherever a link at the given path led when it was read. */
+  path: string;
   /** The file's text, '' when there is no file. */
   text: string;
   /** Writes `next`, with the bytes that were read copied to `backupPath` first. */
@@ -17,16 +19,18 @@ export interface UserFile {
 export function openUserFile(path: string): UserFile {
   const refusal = lossyRewriteRefusal(path, '\uFFFD');
   if (refusal) throw refusal;
-  const read = () => (existsSync(path) ? readFileSync(path) : null);
+  const target = resolveWriteTarget(path);
+  const read = () => (existsSync(target) ? readFileSync(target) : null);
   const before = read();
   return {
+    path: target,
     text: before?.toString('utf8') ?? '',
     write(next, backupPath) {
       if (before) accessSync(path, constants.W_OK); // the rename below would also replace a file made read-only
       if (backupPath && before) writeFileSync(backupPath, before, { mode: 0o600, flag: 'wx' }); // never over an earlier copy
       atomicWriteTextFile(path, next, { freshMode: 0o644, beforeReplace: () => {
         const now = read();
-        if (before === null ? now !== null : !now?.equals(before)) {
+        if (resolveWriteTarget(path) !== target || resolveWriteTarget(target) !== target || (before === null ? now !== null : !now?.equals(before))) {
           throw Object.assign(new Error(`${path} changed while gbrain was editing it, so it was left unchanged. Run this again.`), { code: 'file_changed' });
         }
       } });
