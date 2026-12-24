@@ -33,12 +33,12 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
       const floor = everyGrokLog && root.format === 'grok' ? undefined : minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
-      if (longFilesOnly && !isReadInPieces(root.format)) return;
+      if (longFilesOnly && root.format !== 'openclaw' && !isReadInPieces(root.format)) return;
       const files = discoverTranscriptFiles([root], { includeArchived: true, onUnreadable: () => onUnread?.('skipped'), ...(includeGuardian ? { includeGuardian: true } : {}) });
       // A session moved between folders keeps its file name, so a shorter file of the same name can hold more of it.
       const long = new Set(files.filter(f => f.bytes > TRANSCRIPT_JSONL_HARD_CAP).map(f => basename(f.path)));
       for (const file of files) {
-        if (longFilesOnly && !long.has(basename(file.path))) continue;
+        if (longFilesOnly && root.format !== 'openclaw' && !long.has(basename(file.path))) continue;
         if (floor !== undefined) {
           try {
             if (lstatSync(file.path).mtimeMs < floor) {

@@ -111,7 +111,7 @@ false` turns both off.
   (a persistent service, so it asks first);
 - a session on this machine is missing from the archive or saved only in part, because its file could not be read or is
   over the size limit of its harness (50 MiB for OpenClaw, Grok and Gemini CLI, none for Claude Code and Codex unless
-  `transcripts.archive.max_bytes` sets one below that). The message says how many sessions of each harness that is. The run prints the same line and its `--json`
+  `transcripts.archive.max_bytes` sets one below that). The message says how many sessions of each harness that is. An OpenClaw message the Gateway returns only in part counts too. The run prints the same line and its `--json`
   has it under `unread`, but it doesn't fail for it. Claude Code deletes its session files after 30 days by default, so
   set `cleanupPeriodDays` higher in its `settings.json` to keep them until gbrain can read them;
 - days are held (each is listed with its code, such as `archive_owner_unset` or `archive_redaction_failed`), a reader
@@ -339,6 +339,13 @@ so gbrain asks for the largest history page the Gateway gives (1,000 messages wi
 caps a page at 512 KiB, and one before 2026.10 refuses the byte budget, so gbrain asks again without it) and reads up
 to 4 sessions at once. The messages of each session, and the order of the conversations, are the same as one read at
 a time; if any session cannot be read, the whole Gateway read fails once the reads already running have ended.
+
+A message of any length is saved whole. `chat.history` cuts long texts, so gbrain asks for the longest it gives and reads
+a message over 128 KiB on its own with `chat.message.get`. A message the Gateway can't return whole is saved as far as it
+comes, and the run and doctor count its session as read only in part. Releases before this one saved only the first 8,000
+characters of a message. The next maintenance pass after the upgrade goes over the old sessions once and puts the whole
+text in the place of the shortened one, as long as OpenClaw still lists the session; `gbrain transcripts archive backfill
+--from <day>` does it at once.
 
 Session files OpenClaw keeps on disk are read too, even when the Gateway is down: `<id>.jsonl.reset.<stamp>`, the
 zstd-compressed `<id>.jsonl.deleted.<stamp>.<hex>.zst` and the legacy compact backup `<id>.jsonl.bak.<stamp>`.

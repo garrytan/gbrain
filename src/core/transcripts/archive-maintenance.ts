@@ -54,7 +54,7 @@ export const ARCHIVE_MAINTENANCE_BUDGET_MS = 120_000;
 /** Run refusals that end this pass's archive step as a recorded skip the next pass retries (the floor ignores a skip). */
 export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', 'archive_audience_unproven', 'archive_audience_changed'];
 
-/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. `long_files`: the machines whose sessions over 50 MiB were all read. */
+/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. `long_files`: the machines whose sessions over 50 MiB, and OpenClaw's long messages, were all read. */
 interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true; long_files?: string[] }
 
 const validDay = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day));
@@ -189,8 +189,8 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
         const from = forward.from && backfillFrom(state, forward.to, at);
         const behind = !state?.through || state.owed || from < forward.from || forward.deferred_days.length > 0;
-        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is followed by one over those
-        // only, on every machine (each has its own session files), until each of them could be read.
+        // A backfill that finished on a release that skipped or cut sessions over 50 MiB, and OpenClaw messages over 8,000
+        // characters, is followed by one over those only, on every machine (each has its own session files), until each of them could be read.
         const machine = hostname();
         const longDone = state?.long_files ?? [];
         const longDue = !!state && !longDone.includes(machine);

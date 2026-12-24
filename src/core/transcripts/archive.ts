@@ -68,7 +68,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
-import { fileHasTimes, mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { fileHasTimes, filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
 import { promotePublishedDays, readIndexDays, storeIndexDays } from './archive-receipt.ts';
 import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
@@ -150,14 +150,14 @@ export interface ArchiveScanOpts {
   everyGrokLog?: boolean; // read Grok logs of any age (daysMissingTurns)
   /** Dates the messages of a session whose format records no time per message (pinLedgerDays). */
   pinDays?: (session: ParsedSession) => Promise<void>;
-  onUnread?: (kind: UnreadKind) => void; // once per session file skipped or read only in part
+  onUnread?: (kind: UnreadKind) => void; // once per session skipped or read only in part
 }
 
 export interface ArchiveReader {
   harness: TranscriptFormat;
   name: string;
   /** Every readable conversation (sinceMs narrows by activity). Throws a coded error; yields nothing partial. */
-  list?(opts: { sinceMs?: number }): Promise<ArchiveConversation[]>;
+  list?(opts: { sinceMs?: number; onUnread?: (kind: UnreadKind) => void }): Promise<ArchiveConversation[]>;
   /** Streaming form for large stores: one entry per conversation, parsed one file at a time and loaded again only for the days a run writes. */
   scan?(opts: ArchiveScanOpts): AsyncIterable<ArchiveScanEntry>;
   /** Set when the harness has nothing to read on this machine: an informational line, never an error. */
@@ -256,7 +256,7 @@ export interface ArchiveRunOpts {
   now?: Date;
   /** Override transcripts.archive.quiet_minutes for this run (0 releases same-day open-day holds immediately). */
   quietMinutes?: number;
-  longFilesOnly?: boolean; // only Claude Code and Codex sessions over 50 MiB; in the last-read record it only adds the ones it couldn't read
+  longFilesOnly?: boolean; // only what earlier releases cut: Claude Code and Codex sessions over 50 MiB, and OpenClaw's (long messages, #13413); in the last-read record it only adds the ones it couldn't read
   /** Override transcripts.archive.max_bytes for this run (see effectiveArchiveMaxBytes for what it means per format). */
   maxBytes?: number;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (default false, or transcripts.codex.include_guardian). */
@@ -573,7 +573,7 @@ export async function defaultArchiveReaders(): Promise<ArchiveReader[]> {
 /** A list reader's conversations as scan entries (in memory already); a scan reader as it is. A list reader that throws yields nothing. */
 export async function* scanReader(reader: ArchiveReader, opts: ArchiveScanOpts): AsyncGenerator<ArchiveScanEntry> {
   if (reader.scan) { yield* reader.scan(opts); return; }
-  const convs = reader.list ? await reader.list({ sinceMs: opts.sinceMs }) : [];
+  const convs = reader.list ? await reader.list({ sinceMs: opts.sinceMs, onUnread: opts.onUnread }) : [];
   for (const conv of convs) {
     if (conv.session.messages.length === 0) continue;
     const stamps = conv.session.messages.map(m => m.timestamp).filter(Boolean);
@@ -623,7 +623,9 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
         }
       }
       messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-      return { ...base, session: { ...base.session, messages } };
+      const session = { ...base.session, messages };
+      setFilteredMessages(session, filteredMessages(base.session));
+      return { ...base, session };
     },
   };
 }
@@ -702,7 +704,8 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
         if (entry.newest && (!newest || entry.newest > newest)) newest = entry.newest;
       }
       const unreadNote = unreadMessage(reader.harness, unread);
-      if (unreadNote) result.unread = { ...result.unread, [reader.harness]: unread };
+      const before = result.unread?.[reader.harness];
+      if (unreadNote) result.unread = { ...result.unread, [reader.harness]: { skipped: unread.skipped + (before?.skipped ?? 0), cut: unread.cut + (before?.cut ?? 0) } };
       reads.set(reader.name, { harness: reader.harness, conversations: found, ...(newest ? { newest } : {}), ...(unreadNote ? { unread } : {}) });
       if (found === 0 && !unreadNote && !scanOpts.longFilesOnly) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
     } catch (err) {
@@ -839,7 +842,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
 
   const maxBytes = await resolveArchiveMaxBytes(engine, opts.maxBytes);
   const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
-  const readers = (opts.readers ?? await defaultArchiveReaders()).filter(r => !opts.longFilesOnly || r.scan);
+  const readers = (opts.readers ?? await defaultArchiveReaders()).filter(r => !opts.longFilesOnly || r.scan || r.harness === 'openclaw');
   const sinceMs = opts.mode === 'run' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : undefined;
   const minMtimeMs = opts.mode === 'backfill' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : sinceMs;
   const dayOf = (ts: string) => localDay(ts, tz.timezone);
