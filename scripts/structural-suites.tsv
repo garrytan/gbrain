@@ -445,6 +445,7 @@ test/scripts/pregate-remote-gate.test.ts	reuse of GitHub full runs on the identi
 test/scripts/pregate-remote-gate.test.ts	ship_lanes_from (/ship lanes carried from CI, docs/ci-event-parity.md#ship-lanes)	3	readFileSync
 test/scripts/promote-stable.test.ts	promote against real git	3	bun-file
 test/scripts/promote-stable.test.ts	promote-stable.yml	2	readFileSync
+test/scripts/ready-check.test.ts	workflow	1	readFileSync
 test/scripts/regen-all.test.ts	regen:all	8	readFileSync
 test/scripts/release-pointer-guard.test.ts	scripts/release-pointer-guard.ts unit & contract tests (GST-6566)	5	readFileSync
 test/scripts/release-restamp.test.ts	release-restamp --stamp-only	2	readFileSync
@@ -464,7 +465,7 @@ test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
-test/scripts/stress-gate.test.ts	gate plan	9	readFileSync
+test/scripts/stress-gate.test.ts	gate plan	10	readFileSync
 test/scripts/stress-plan.test.ts	execution profiles	3	readFileSync
 test/scripts/test-env-opt-ins-guard.test.ts	check-test-env-opt-ins	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — LPT balance contract	5	readFileSync
@@ -601,6 +602,7 @@ test/upgrade-post-swap-imports.test.ts	#6604 upgrade post-swap tail	3	readFileSy
 test/upgrade-transcript-archive-notice.test.ts	the conversation archive upgrade notice	3	readFileSync
 test/upgrade.serial.test.ts	detectInstallMethod — package-install classification (in-process)	5	readFileSync
 test/upgrade.serial.test.ts	runUpgrade target verification (#4366)	11	readFileSync
+test/user-file-rewrites.serial.test.ts	gbrain compile-context	7	readFileSync
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane A — defaults sweep	8	source-surface-helper
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane B — init paths	3	source-surface-helper
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane C.3 — Voyage key reaches buildGatewayConfig	2	source-surface-helper

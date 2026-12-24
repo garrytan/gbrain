@@ -36,7 +36,8 @@ concurrency:
 
 jobs:
   contributor-gate:
-    runs-on: ubuntu-latest
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain' && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 25
     permissions:
       contents: read
@@ -66,6 +67,7 @@ jobs:
         timeout-minutes: 2
         with:
           bun-version: 1.4.4
+          no-cache: true  # a pull request's own runs can write the cache this job would read
       # Each step has its own limit, so one that hangs fails by name and the next check still runs.
       - name: Decide
         id: decide
@@ -151,8 +153,9 @@ jobs:
           report "$RUST" "Rust master preservation (docs/TESTING.md#rust-master-preservation)"
           report "$CHANGELOG" "CHANGELOG.md deletion or move"
 
+  # Only an outside pull request gets the comment, so this repository's branches need no machine for it.
   welcome-comment:
-    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'
+    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master' && github.event.pull_request.head.repo.full_name != 'garrytan/gbrain'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
