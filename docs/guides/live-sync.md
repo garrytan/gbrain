@@ -824,6 +824,21 @@ such a brain the job starts the wrapper through `/bin/bash` and logs to
 `~/Library/Logs/gbrain/<label>.log` and `.err`. Re-run `--install` to move
 an existing job onto this layout.
 
+When the cycle runs in autopilot's own process (a PGLite brain, or `--inline`),
+that log gets a line about once a minute: the step, how many files or pages are
+done, and how long the run has taken. If a step finishes nothing for five
+minutes, the line says so. If it says that the process has not answered, and
+the line repeats, the process is frozen and ignores a normal stop. You can end
+it with the `kill -9` the line names; the next start continues from the files
+already finished. After an hour autopilot ends the frozen process itself, and
+launchd or systemd starts it again. It doesn't do that while the files of a
+PGLite brain still change or while the brain builds or cleans up a table or an
+index. After three freezes in a row at the same step, autopilot stays off and
+`gbrain doctor` and `gbrain autopilot --status` say so.
+After `gbrain autopilot resume`, launchd, systemd or cron starts it again (without
+one of them, run `gbrain autopilot`). A newer gbrain version tries again by itself.
+Each single progress event still goes to stderr (`autopilot.err`).
+
 `gbrain autopilot --status [--json]` prints the brain's job name, suffix,
 install-id path, wrapper path and log path (`job` in `--json`). `--status`
 and `--uninstall` act only on that brain's job.

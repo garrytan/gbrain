@@ -377,6 +377,11 @@ export function autopilotOperatorPauseMarkerPath(): string {
   return join(gbrainPath(), 'autopilot-operator-paused');
 }
 
+/** #14386: the steps at which autopilot had to end its own frozen process since the last finished cycle (autopilot-stops.ts). */
+export function autopilotStopsPath(): string {
+  return gbrainPath('autopilot-stops.json');
+}
+
 /** True while either pause marker is present; the daemon and workers do no new work. */
 export function autopilotPaused(): boolean {
   return existsSync(autopilotOperatorPauseMarkerPath()) || existsSync(autopilotPausedMarkerPath());

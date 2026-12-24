@@ -77,6 +77,7 @@ import {
   DEFAULT_AUTOPILOT_SYSTEMD_UNIT,
   type AutopilotJob,
 } from '../core/autopilot-paths.ts';
+import { autopilotSelfStop, clearAutopilotStops } from '../core/autopilot-stops.ts';
 import {
   BOOTSTRAP_MARKER,
   brainCommand,
@@ -1473,6 +1474,7 @@ export function uninstallDaemon() {
   // installed ('disabled' outranks 'not_installed' in the classifier).
   try { unlinkSync(autopilotDisabledMarkerPath()); } catch { /* not present */ }
   try { unlinkSync(autopilotPausedMarkerPath()); } catch { /* not present */ }
+  clearAutopilotStops();
 }
 
 /**
@@ -1609,7 +1611,8 @@ function showStatus(json: boolean, intervalSeconds: number) {
     disabledReason = readFileSync(autopilotDisabledMarkerPath(), 'utf-8').trim() || null;
   } catch { /* not self-disabled */ }
 
-  const pausedReason = autopilotPauseReason();
+  const selfStop = autopilotSelfStop();
+  const pausedReason = autopilotPauseReason() ?? selfStop;
 
   const heartbeat = readAutopilotStatusHeartbeat();
   const jobStatus = autopilotJobStatus(job);
@@ -1637,6 +1640,7 @@ function showStatus(json: boolean, intervalSeconds: number) {
       case 'paused':
         console.log(`Autopilot: PAUSED — ${report.paused_reason}`);
         if (report.paused_reason?.startsWith('operator pause')) { console.log('  Operator pause on this host. Resume with: gbrain autopilot resume'); break; }
+        if (report.paused_reason === selfStop) { console.log('  A newer gbrain version tries again by itself. Try again now with: gbrain autopilot resume'); break; }
         console.log('  A pause marker is parked at ' + autopilotPausedMarkerPath() + '. Normal while `gbrain migrate` runs. A marker orphaned by a dead migration');
         console.log('  clears itself on the daemon\'s next poll; only remove it by hand if the');
         console.log('  pid it names is dead and no daemon is running to clean it up.');
