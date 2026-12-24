@@ -36,7 +36,7 @@ import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
 import {
-  assertManagedAtomOwned, extractMarkdownVisibility, extractorOwnedAtomSql,
+  assertManagedAtomOwned, atomVisibilityCurrent, extractMarkdownVisibility, extractorOwnedAtomSql,
   heldAtomPrivacyLabels, isPreservableExistingAtom, ownerPrivacyGuardTier, persistAtomGuardLowering,
   preserveAtomMarkdownMetadata, readTranscriptGenerationOwnership, resolveHeldRequestedVisibility,
   supersedeWithdrawnLabelsOnlyProposal,
@@ -1360,7 +1360,7 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
       atom.source_slug === origin.locator
       && (atom.source_hash === expectedHash16 || atom.source_hash === currentHash16)
       && sameInstant(atom.date, page.date)
-      && (page.visibility === 'world') === (atom.visibility === 'world'));
+      && atomVisibilityCurrent(page.visibility, atom.visibility));
     if (!fits) return false;
 
     const gen = state.gen ? parseJsonb<{ input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] }>(state.gen) : null;
