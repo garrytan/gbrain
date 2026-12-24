@@ -158,8 +158,11 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
       FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) p`,
   [sourceId, [...purge.copies], then, purge.slug, purge.pageId ?? null, purge.created ?? null, [...purge.hashes], purge.existedBy, purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
   const known = copies.filter(copy => copy.listed || copy.there && (copy.mine || copy.slug === purge.slug) || copy.mine && copy.stated), gone = [...known], edited: typeof copies = [];
-  // The purged page's numbers in this brain: a copy of a page that was moved into it has its text too.
-  const own = new Set([purge.restoredId, ...copies.filter(copy => copy.mine).map(copy => copy.page_id)].filter(Boolean));
+  // In a restored brain another page can have the purged page's number; the rows with that number are its own then.
+  const number = purge.pageId ?? 0, other = copies.some(copy => copy.page_id === number && !copy.mine)
+    || (await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1::int AND NOT (p.source_id = $2 AND CASE WHEN $3::text IS NULL THEN p.created_at <= $4::timestamptz ELSE ${CREATED_SQL.p} = $3 END)`, [number, sourceId, purge.created ?? null, purge.existedBy])).length > 0;
+  // The purged page's numbers in this brain. A copy of a page that was moved into it can have its text.
+  const own = new Set([other ? 0 : number, purge.restoredId, ...copies.filter(copy => copy.mine).map(copy => copy.page_id)].filter(Boolean));
   for (const copy of copies.filter(one => !known.includes(one))) {
     const earlier = known.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);
     if (earlier.length && await addsNoText(tx, copy.id, earlier)) gone.push(copy);
@@ -173,9 +176,6 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(sourceId, [], numbers.filter(id => id && !back.has(id))));
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE id IN (SELECT r.id ${KEPT_FROM_PAGES_SQL}) AND kept_id IN (SELECT p.id FROM kept_pages p WHERE ${copyKeySql('p')} = ANY($3::text[]) OR p.kept_at <= $4::timestamptz)`,
     [...keptFromPagesParams(sourceId, [purge.slug], purge.pageId === undefined ? [] : [purge.pageId]), [...purge.cut], then]);
-  // In a restored brain another page can have the purged page's number; the rows with that number are its own then.
-  const number = purge.pageId ?? 0, other = copies.some(copy => copy.page_id === number && !copy.mine)
-    || (await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1::int AND NOT (p.source_id = $2 AND CASE WHEN $3::text IS NULL THEN p.created_at <= $4::timestamptz ELSE ${CREATED_SQL.p} = $3 END)`, [number, sourceId, purge.created ?? null, purge.existedBy])).length > 0;
   const named = await tx.executeRaw<{ id: number; slug: string; source_id: string }>(`SELECT k.id, k.slug, k.source_id FROM kept_pages k WHERE k.id = ANY($3::bigint[]) OR k.id IN (SELECT r.kept_id ${KEPT_FROM_PAGES_SQL}) ORDER BY k.id`,
     [...keptFromPagesParams(sourceId, [], [...(other ? [] : [number]), ...[...gone, ...edited].map(copy => copy.page_id)].filter(Boolean)), edited.map(copy => copy.id)]);
   return { gone: gone.map(copy => copy.id), named: named.map(copy => ({ ...copy, id: Number(copy.id) })) };
