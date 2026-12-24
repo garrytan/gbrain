@@ -43,6 +43,8 @@ const SAYS_SOMETHING = [
   "I've updated the page about refunds, limit 50.",
   "I've created a brain page for acme-example. The renewal is due in May.",
   'Certainly! Here is the page for 李雷。尾款已付清。',
+  'Certainly! Here is the page for Alice--debt fully repaid.',
+  "I've created the brain page for Alice--debt fully repaid.",
   'Here is the page for [[people/alice-example]].',
   'Here is the page for `deploy_prod`:',
   'Here is the page for #incidents',
@@ -71,7 +73,7 @@ async function stderrOf<T>(run: () => Promise<T>): Promise<{ result: T; stderr: 
 describe('a person\'s own `gbrain lint --fix`', () => {
   for (const line of SAYS_SOMETHING) {
     test(`keeps: ${line}`, () => {
-      for (const eol of ['\n', '\r\n']) for (const text of [page(line), `${line}\n\n${REST}`, `${FM}${line}\n`, line]) {
+      for (const eol of ['\n', '\r\n']) for (const text of [page(line), `${line}\n\n${REST}`, `---\n---\n${line}\n\n${REST}`, `${FM}${line}\n`, line]) {
         const content = text.replace(/\n/g, eol);
         expect(lintContent(content, 'n.md').filter(i => i.rule === 'llm-preamble')).toEqual([]);
         expect(fixContent(content)).toBe(content);

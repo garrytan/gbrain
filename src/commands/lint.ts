@@ -100,8 +100,8 @@ const FRONTMATTER_RULE_NAMES: Record<ParseValidationCode, string> = {
 // match that ended at the first period left "5 million" of "1.5 million". What
 // a line means stays a guess, so unattended runs never remove one.
 const LLM_PREAMBLES = [
-  /^(?:(?:Of course|Certainly|Sure|Absolutely)[.!,]?[ \t]*)?Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page(?: for(?: \p{L}[\p{L}\p{M}'’-]*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
-  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?brain page(?: for(?: \p{L}[\p{L}\p{M}'’-]*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
+  /^(?:(?:Of course|Certainly|Sure|Absolutely)[.!,]?[ \t]*)?Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page(?: for(?: \p{L}[\p{L}\p{M}]*(?:['’-]\p{L}[\p{L}\p{M}]*)*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
+  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?brain page(?: for(?: \p{L}[\p{L}\p{M}]*(?:['’-]\p{L}[\p{L}\p{M}]*)*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
 ];
 
 
