@@ -1224,7 +1224,8 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-pending.ts	execute_raw	2	#13028: moved 2 existing executeRaw calls (readArchiveLedger config scan and persistence_requests state lookup) from src/core/transcripts/archive.ts (15 -> 13, net 0) to keep archive.ts under the 1500-line module cap; converts with the transcripts domain
+src/core/transcripts/archive.ts	execute_raw	13
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3
@@ -1240,7 +1241,7 @@ src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
 src/core/trust/fence-guard.ts	execute_raw	10	the timeline rule of a page save reads beside the other fence guards of this file, at preparation and again in the save's transaction
 src/core/trust/held-removals.ts	execute_raw	4
-src/core/trust/hidden-inputs.ts	execute_raw	2	whether an input of a written page is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
+src/core/trust/hidden-inputs.ts	execute_raw	3	whether an input of a written page, or every page that states a link its prompt names, is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
