@@ -737,7 +737,9 @@ dropped, keeps no copy of that content in its stored write request.
 **When a page purge is done.** The answer first says what happened
 (`page_deleted: true`, `status: "purged"`), then what is left. Like a fact
 purge, it never says that the text is gone everywhere: `text_elsewhere` is
-always `incomplete`, and the exit code is 10, 19 or 75, never 0.
+always `incomplete`, and the exit code is 10, 19 or 75, never 0. A backup can also
+hold the folder of a source: if the file of a purged page comes back with it, the
+restore names that file. Delete it before you connect the folder.
 
 | Exit | `incomplete_reason` | What to do |
 |---|---|---|

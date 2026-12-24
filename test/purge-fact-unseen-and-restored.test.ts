@@ -480,6 +480,31 @@ test('a real PGLite backup file from before a Git rename and sync, restored afte
   });
 }, 300_000);
 
+test('a real PGLite backup file: the file of a purged page that comes back with the folder of its source is named', async () => {
+  const source = 'unseen-files', slug = 'notes/plain-page';
+  await withFileBeliefBrain(source, async fb => {
+    const archive = join(fb.home, 'before.gbrain-backup'), folder = join(fb.home, 'outside', 'wiki'), text = page(slug, 'PLAINFILE words.');
+    mkdirSync(join(folder, 'notes'), { recursive: true });
+    writeFileSync(join(folder, `${slug}.md`), text);
+    writeFileSync(join(folder, 'notes/kept.md'), page('notes/kept', 'Kept words.'));
+    await fb.open(async b => {
+      await b.put(slug, text);
+      await b.engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [source, folder]);
+    });
+    await createPgliteBackup({ root: fb.home, output: archive });
+    await fb.open(async b => {
+      const { revision } = await call(b.engine, 'get_page', { slug }, source);
+      await call(b.engine, 'delete_page', { slug, purge: true, expected_revision: revision, request_id: randomUUID() }, source);
+    });
+    const into = join(fb.home, 'restored'), done = await restorePgliteBackup({ archive, into }), notes = done.reconnect_required.join('\n');
+    expect(readFileSync(join(into, 'restored-sources', source, `${slug}.md`), 'utf8')).toContain('PLAINFILE');
+    expect({ state: done.purge_replay.state, text: done.purge_replay.text_elsewhere, places: done.purge_replay.places?.map(({ place, where }) => ({ place, where })) })
+      .toEqual({ state: 'complete', text: 'incomplete', places: [{ place: 'page_files', where: [`${slug}.md`] }] });
+    expect(notes).toContain(`the file ${slug}.md of a purged page, which the backup put back in the folder of source ${source}`);
+    expect(notes).not.toContain('notes/kept.md');
+  });
+}, 300_000);
+
 test('a real PGLite backup file: a purged page that states no fact is replayed as complete, and the command for an unfinished one works in the restored brain', async () => {
   const source = 'unseen-pages', slug = 'notes/plain-page';
   await withFileBeliefBrain(source, async fb => {
@@ -491,7 +516,7 @@ test('a real PGLite backup file: a purged page that states no fact is replayed a
       await call(b.engine, 'delete_page', { slug, purge: true, expected_revision: revision, request_id: randomUUID() }, source);
     });
     const done = await restorePgliteBackup({ archive, into: join(fb.home, 'restored') });
-    expect({ state: done.purge_replay.state, exit: purgeReplayExitCode(done.purge_replay), notes: purgeReplayNotes(done.purge_replay) }).toEqual({ state: 'complete', exit: 0, notes: [] });
+    expect({ state: done.purge_replay.state, exit: purgeReplayExitCode(done.purge_replay), notes: purgeReplayNotes(done.purge_replay) }).toEqual({ state: 'complete', exit: 0, notes: [expect.stringContaining(`the file ${slug}.md of a purged page, which the backup put back in the folder of source ${source}`)] });
     const mirrorFile = join(fb.home, '.gbrain', PURGE_MIRROR_FILE), lines = readFileSync(mirrorFile, 'utf8').trimEnd().split('\n');
     writeFileSync(mirrorFile, `${lines.filter(l => JSON.parse(l).kind === 'intent').join('\n')}\n`, { mode: 0o600 });
     const into = join(fb.home, 'unproven'), open = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into }));

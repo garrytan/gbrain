@@ -14,7 +14,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { readWithheldLeft } from '../engine-sql/facts-purge.ts';
-import { addClosingMark, CLOSED_KEY, dropClosingMarks, hasClosingMarks, listPagesById, listPagesOfFacts, listWithheldStatements, readClosingMarks } from '../engine-sql/closed-sources.ts';
+import { addClosingMark, CLOSED_KEY, dropClosingMarks, hasClosingMarks, listFactPages, listPagesById, listPagesOfFacts, listWithheldStatements, readClosingMarks } from '../engine-sql/closed-sources.ts';
 import { settleReplayed, type ReplayDetail } from './purge-mirror.ts';
 
 /** The migration that made the coverage rows. */
@@ -23,7 +23,7 @@ export const MARKS_SINCE = 283;
 const WAITING_KEY = 'purge_replay.mark.';
 
 /** What one replayed purge left undecided. */
-export type MarkedPurge = Pick<ReplayDetail, 'withheld' | 'withheld_takes' | 'withheld_pages' | 'linked' | 'open_pages'>;
+export type MarkedPurge = Pick<ReplayDetail, 'withheld' | 'withheld_takes' | 'withheld_pages' | 'linked' | 'open_pages' | 'named_facts' | 'named_takes'>;
 /** What one replay left undecided in a source. `backup`: its record of purges was not whole, and this is when the backup was made. */
 export interface ReplayMark { at: string; backup?: string; purges: Record<string, MarkedPurge> }
 /** A source's marks, and `text` as they were read: null when this database role may not read them. */
@@ -62,19 +62,20 @@ export async function readClosed(engine: BrainEngine, source?: string): Promise<
     return { source_id, text: marks, marks: all && typeof all === 'object' && Object.keys(all).length ? Object.values(all).map(mark => isMark(mark) ? mark : { at: '', backup: '', purges: {} }) : [{ at: '', backup: '', purges: {} }] };
   });
 }
-const isMark = (mark: unknown): mark is ReplayMark => !!mark && typeof mark === 'object' && 'purges' in mark && !!mark.purges && typeof mark.purges === 'object' && Object.values(mark.purges).every(purge => !!purge && typeof purge === 'object' && Object.entries(purge).every(([key, list]) => Array.isArray(list) && list.every(item => key === 'withheld_takes' || key === 'open_pages' ? !!item && typeof item.id === 'number' : typeof item === (key === 'withheld_pages' ? 'string' : 'number'))));
+const isMark = (mark: unknown): mark is ReplayMark => !!mark && typeof mark === 'object' && 'purges' in mark && !!mark.purges && typeof mark.purges === 'object' && Object.values(mark.purges).every(purge => !!purge && typeof purge === 'object' && Object.entries(purge).every(([key, list]) => Array.isArray(list) && list.every(item => ['withheld_takes', 'open_pages', 'named_facts', 'named_takes'].includes(key) ? !!item && typeof item.id === 'number' : typeof item === (key === 'withheld_pages' ? 'string' : 'number'))));
 
 export type Undecided = { source_id: string; request_id: string } & (
-  | { kind: 'fact'; id: number; pages: string[]; gone?: true }
-  | { kind: 'take'; id: number; slug: string; row: number | null; gone?: true }
+  | { kind: 'fact'; id: number; pages: string[]; gone?: true; other_name?: true }
+  | { kind: 'take'; id: number; slug: string; row: number | null; gone?: true; other_name?: true }
   | { kind: 'entry'; ids: number[]; pages: string[] }
   | { kind: 'page'; id: number; slug: string; gone?: true }
   | { kind: 'unknown'; backup: string });
-/** Everything these marks name, once each and without a word of what it says. `gone`: no longer where the restore found it, such as after a deletion or a rename. */
+/** Everything these marks name, once each and without a word of what it says. `other_name`: it says the same under another name than the purge recorded, and is not hidden. `gone`: no longer where the restore found it, such as after a deletion or a rename. */
 export async function listUndecided(engine: BrainEngine, closed: readonly ClosedSource[]): Promise<Undecided[]> {
   const out: Undecided[] = [], raw = engine.executeRaw.bind(engine);
   for (const { source_id, marks } of closed) {
     const purges = new Map<string, MarkedPurge[]>(), seen = new Set<string>(), once = (key: string) => !seen.has(key) && !!seen.add(key);
+    const hidden = new Set(marks.flatMap(mark => Object.values(mark.purges)).flatMap(p => [...(p.withheld ?? []).map(id => `fact ${id}`), ...(p.withheld_takes ?? []).map(t => `take ${t.id}`)]));
     for (const mark of marks) for (const [id, purge] of Object.entries(mark.purges)) purges.set(id, [...purges.get(id) ?? [], purge]);
     for (const [request_id, found] of [...purges].sort(([a], [b]) => a < b ? -1 : 1)) {
       const at = { source_id, request_id }, facts = found.flatMap(p => p.withheld ?? []).filter(id => once(`fact ${id}`)), takes = found.flatMap(p => p.withheld_takes ?? []).filter(t => once(`take ${t.id}`));
@@ -83,6 +84,10 @@ export async function listUndecided(engine: BrainEngine, closed: readonly Closed
       const on = here.facts.length ? [...new Set([...found.flatMap(p => p.withheld_pages ?? []), ...await listPagesOfFacts(raw, source_id, here.facts)])].sort() : [];
       for (const id of facts) out.push({ ...at, kind: 'fact', id, ...(here.facts.includes(id) ? { pages: on } : { pages: [], gone: true }) });
       for (const take of takes) out.push({ ...at, kind: 'take', ...(here.takes.find(t => t.id === take.id) ?? { ...take, gone: true }) });
+      const sameFacts = found.flatMap(p => p.named_facts ?? []).filter(f => !hidden.has(`fact ${f.id}`) && once(`fact ${f.id}`)), sameTakes = found.flatMap(p => p.named_takes ?? []).filter(t => !hidden.has(`take ${t.id}`) && once(`take ${t.id}`));
+      const factsLeft = await listFactPages(raw, source_id, sameFacts), { takes: takesLeft } = await readWithheldLeft(raw, source_id, [], sameTakes);
+      for (const { id, slug } of sameFacts) { const left = factsLeft.find(f => f.id === id); out.push({ ...at, kind: 'fact', id, pages: [left?.slug ?? slug], ...(left ? {} : { gone: true }), other_name: true }); }
+      for (const take of sameTakes) out.push({ ...at, kind: 'take', ...(takesLeft.find(t => t.id === take.id) ?? { ...take, gone: true }), other_name: true });
       for (const page of pages) out.push({ ...at, kind: 'page', ...(named.find(p => p.id === page.id) ?? { ...page, gone: true }) });
       if (linked.length) out.push({ ...at, kind: 'entry', ids: linked, pages: await listPagesOfFacts(raw, source_id, linked) });
     }

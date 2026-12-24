@@ -16,6 +16,10 @@ export interface OpenIo { interactive?: () => boolean; ask?: (prompt: string) =>
 const plain = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+/g, ' ');
 const WHERE = (pages: readonly string[]) => pages.length ? ` on ${pages.join(', ')}` : '';
 function describe(item: Undecided): string {
+  if ((item.kind === 'fact' || item.kind === 'take') && item.other_name) {
+    const it = item.kind === 'fact' ? `fact ${item.id}` : `take ${item.row ?? '?'}`, where = item.kind === 'fact' ? item.pages.join(', ') : item.slug;
+    return item.gone ? `${it} is no longer on ${where}. If you did not delete it, its words may stand there or on another page now` : `${it} on ${where} says the same as something you purged, under another name. It may be that or someone else's, so GBrain did not hide it`;
+  }
   if (item.kind === 'fact') return item.gone ? `fact ${item.id} is no longer there. If you did not delete it, its words may stand on another page now` : `fact ${item.id}${WHERE(item.pages)} may be the one you purged, or another one`;
   if (item.kind === 'take') return item.gone ? `take ${item.row ?? '?'} is no longer on ${item.slug}. If you did not delete it, its words may stand on another page now` : `take ${item.row ?? '?'} on ${item.slug} may be the one you purged, or another one`;
   if (item.kind === 'entry') return item.pages.length ? `${item.pages.join(', ')} ${item.pages.length === 1 ? 'has an entry' : 'have entries'} that ${item.pages.length === 1 ? 'names' : 'name'} a purged fact (${item.ids.join(', ')})` : `an entry that named a purged fact (${item.ids.join(', ')}) is no longer there. If you did not take it off, its words may stand on another page now`;

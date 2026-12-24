@@ -333,6 +333,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
           if (path === null) return null;
           const inside = relative(root, path); return relativeEscapesRoot(inside) ? path : join(payload, 'files', inside);
         },
+        hasFile: (folder, path) => existsSync(join(folder, path)),
         onRebuilt: map => { rebuiltDerived = map; },
         onDeferredCoverage: deferred => { deferredCoverage = deferred; },
       });
