@@ -638,6 +638,7 @@ test/ignored-privacy-labels.test.ts
 test/imessage-owned-folder.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
+test/import-identity-connection-loss.test.ts
 test/import-inline-chunk-keep.test.ts
 test/import-keeps-file-bytes-13398.test.ts
 test/import-revision-concurrency.test.ts
