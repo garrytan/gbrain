@@ -8,8 +8,9 @@
  *      missing line refuses the write. The refusal says what reads can leave out, never what this page holds.
  * The brain owner's writes follow the same rule. edit_page, append_page and add_timeline_entry never send the text a read
  * leaves out, so none of it can go missing.
- *   4. In every write but revert_version, a facts or takes table quoted as an example stays one, and a live one stays live
- *      (GST-7254): one code fence with no partner changes how readers take the tables far above and below it.
+ *   4. In every write but revert_version, a takes table, or a facts table with rows this writer may not see, that is quoted
+ *      as an example stays one, and a live one stays live (GST-7254): one code fence with no partner changes how readers
+ *      take the tables far above and below it. A facts table with only public rows is read as the page is written.
  */
 import type { BrainEngine } from '../engine.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -155,8 +156,14 @@ type Reads = Map<string, { live: number; quoted: number }>;
 /** The rows of a table: every line with cells after its header. */
 const tableRows = (table: string): string[] => table.split(/\r\n|\r|\n/).filter(line => parseRowCells(line) !== null).slice(1).filter(line => !isSeparatorRow(parseRowCells(line)!)).map(lineKey);
 
-/** The rows of the tables `pair` marks in each text and, for `markers`, the markers themselves. */
-function tableReads(texts: readonly string[], pair: FencePair, markers: boolean): Reads {
+/** Whether a facts table reads whole and holds only rows this writer may see. */
+function allPublic(table: string, omit: ReadonlySet<number>): boolean {
+  const { facts, warnings } = parseFactsFenceFor(table, { reader: true });
+  return warnings.length === 0 && facts.every(fact => fact.visibility === 'world' && !omit.has(fact.rowNum));
+}
+
+/** The rows of the tables `pair` marks in each text and, for `markers`, the markers themselves. Tables that are `open` don't count. */
+function tableReads(texts: readonly string[], pair: FencePair, markers: boolean, open: (table: string) => boolean = () => false): Reads {
   const reads: Reads = new Map();
   const add = (key: string, live: boolean) => {
     const count = reads.get(key) ?? { live: 0, quoted: 0 };
@@ -165,10 +172,14 @@ function tableReads(texts: readonly string[], pair: FencePair, markers: boolean)
   };
   for (const text of texts) {
     if (!text.includes(pair.begin) && !text.includes(pair.end)) continue;
-    for (const { start, end, read } of protectedRegions(text, [pair]).regions) for (const key of tableRows(text.slice(start, end))) add(key, read);
+    const regions = protectedRegions(text, [pair]).regions.map(region => ({ ...region, skip: open(text.slice(region.start, region.end)) }));
+    for (const { start, end, read, skip } of regions) if (!skip) for (const key of tableRows(text.slice(start, end))) add(key, read);
     if (!markers) continue;
     const code = scanMarkdownCode(text);
-    for (const { 0: marker, index } of text.matchAll(MARKERS)) if (marker === pair.begin || marker === pair.end) add(marker, codeEndAt(code, index) === -1);
+    for (const { 0: marker, index } of text.matchAll(MARKERS)) {
+      if (marker !== pair.begin && marker !== pair.end || regions.some(({ start, end, skip }) => skip && index >= start && index < end)) continue;
+      add(marker, codeEndAt(code, index) === -1);
+    }
   }
   return reads;
 }
@@ -185,22 +196,24 @@ function switched(before: Reads, after: Reads): { live: boolean; quoted: boolean
 }
 
 /**
- * Refuses a write that turns a facts or takes table quoted in code into a live one, or a live one into an example. Facts
- * are read section by section, takes also from the two sections joined. Whether a write of the whole page may turn live
- * facts into an example is the import's to say: it knows which rows it has to put back.
+ * Refuses a write that turns a takes table, or a facts table with rows this writer may not see, that is quoted in code
+ * into a live one, or a live one into an example. Facts are read section by section, takes also from the two sections
+ * joined. Whether a write of the whole page may turn live facts into an example is the import's to say: it knows which
+ * rows it has to put back.
  */
-function assertTablesKeepTheirKind(row: WriterRow, before: Sections, after: Sections): void {
+function assertTablesKeepTheirKind(row: WriterRow, before: Sections, after: Sections, omit: ReadonlySet<number>): void {
   const partial = PARTIAL_OPERATIONS.has(row.operation);
   const [factsPair, takesPair] = PROTECTED_PAIRS as [FencePair, FencePair];
   const takes = (sections: Sections) => [...sections, sections.join('\n')].map(text => tableReads([text], takesPair, partial));
+  const facts = (sections: Sections) => tableReads(sections, factsPair, partial, table => allPublic(table, omit));
   const now = takes(after);
   const change = 'A code fence in this text has no partner, or closes or opens one on the page, and that would turn a table quoted there as an example into a live one, or a live one into an example. Nothing was written.';
   if (takes(before).map((was, i) => switched(was, now[i]!)).some(({ live, quoted }) => live || quoted)) {
     throw opError('permission_denied', `${change} Give each code fence in your text its own closing fence, keep those on the page as they are, and change takes with takes_add, takes_update, takes_supersede or takes_resolve.`,
       'Give each code fence in your text its own closing fence.');
   }
-  const facts = switched(tableReads(before, factsPair, partial), tableReads(after, factsPair, partial));
-  if (facts.live || partial && facts.quoted) {
+  const { live, quoted } = switched(facts(before), facts(after));
+  if (live || partial && quoted) {
     throw opError('invalid_params', `${change} Give each code fence in your text its own closing fence, keep those on the page as they are, and add facts with remember.`,
       'Give each code fence in your text its own closing fence.');
   }
@@ -210,7 +223,7 @@ function assertTablesKeepTheirKind(row: WriterRow, before: Sections, after: Sect
  * assertTablesKeepTheirKind for these replacements in a segmented page. Code is paired over a whole section, so of each
  * only the facts tables and the lines that hold a code fence or a marker are kept in memory.
  */
-export async function assertSplicedTablesKeepTheirKind(engine: BrainEngine, row: WriterRow, page: Page, replacements: readonly BodyReplacement[]): Promise<void> {
+export async function assertSplicedTablesKeepTheirKind(engine: BrainEngine, row: WriterRow, page: Page, replacements: readonly BodyReplacement[], omit: ReadonlySet<number> = new Set()): Promise<void> {
   const fenced = ['facts', 'takes', 'tail'];
   if (!(await engine.readManifest(Number(page.id))).some(entry => (entry.protectedRegions as StoredRegion[]).some(region => fenced.includes(region.kind)))) return;
   await authorizePageVisibility(engine, row.authority, row.slug);
@@ -234,7 +247,7 @@ export async function assertSplicedTablesKeepTheirKind(engine: BrainEngine, row:
     keep(rest);
     return sections;
   };
-  assertTablesKeepTheirKind(row, await reduced([]), await reduced(replacements));
+  assertTablesKeepTheirKind(row, await reduced([]), await reduced(replacements), omit);
 }
 
 /**
@@ -324,10 +337,10 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   })) as Sections;
   const result = { compiled_truth: kept[0], timeline: kept[1] };
   if (!compared || unchanged.every(Boolean)) return result;
-  if (!deleted && row.operation !== 'revert_version') assertTablesKeepTheirKind(row, before, kept);
-  if (partial) return result;
   const { readsHeld } = await storedAuthorityView(engine, row.authority, false, false);
   const omit = await omittedRows(engine, snapshot!.page, before, readsHeld);
+  if (!deleted && row.operation !== 'revert_version') assertTablesKeepTheirKind(row, before, kept, omit);
+  if (partial) return result;
   const compareSplit = isSegmentedPage(snapshot!.page);
   const split = compareSplit ? await splitFacts(engine, snapshot!.page, before) : null;
   const pieces = before.map((text, i) => hiddenPieces(text, omit, nth => compareSplit && (split?.[i]!.has(nth) ?? true)));

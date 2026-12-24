@@ -658,11 +658,11 @@ for (const backend of testBackends()) {
       const liveClaims = ({ truth, timeline }: { truth: string; timeline: string }) => [truth, timeline, `${truth}\n${timeline}`]
         .map((text, i) => [...(i < 2 ? parseFactsFence(text).facts : []), ...parseTakesFence(text).takes].map(row => row.claim));
 
-      test('a write with an unpaired code fence never turns a quoted table live', async () => {
+      test('a write with an unpaired code fence never turns a quoted take or private fact live', async () => {
         const { extractTakesFromDb } = await import('../src/core/cycle/extract-takes.ts');
         const answers: unknown[] = [];
         const listed: unknown[] = [];
-        for (const [kind, table, code] of [['take', EXAMPLE_TAKE, 'permission_denied'], ['private fact', HIDDEN_EXAMPLE, 'invalid_params'], ['public fact', EXAMPLE, 'invalid_params']] as const) {
+        for (const [kind, table, code] of [['take', EXAMPLE_TAKE, 'permission_denied'], ['private fact', HIDDEN_EXAMPLE, 'invalid_params']] as const) {
           for (const where of ['truth', 'timeline'] as const) for (const large of [false, true]) {
             const seeded = async (name: string) => {
               const slug = `notes/quoted-${kind.replace(' ', '-')}-${where}-${large ? 'large' : 'small'}-${name.replace(/[_ ]/g, '-')}-example`;
@@ -678,13 +678,13 @@ for (const backend of testBackends()) {
               const before = await stored(at);
               const out = await adding(at, '```', large)[name]![1]();
               const after = await stored(at);
-              const put = name.startsWith('put_page') && kind !== 'public fact';
+              const put = name.startsWith('put_page');
               answers.push({ slug: at, name, answer: out.ok ? 'stores' : put ? 'refused' : out.code, changed: !out.ok && JSON.stringify(after) !== JSON.stringify(before), claims: liveClaims(after), rows: [after.facts, after.takes] });
               listed.push({ slug: at, name, answer: depends ? (put ? 'refused' : code) : 'stores', changed: false, claims: [[], [], []], rows: [[], []] });
             }
             if (where === 'truth') await refused(slug, async () => call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: '```markdown\n', new_text: '' }] }), code);
             for (const [name, [, write]] of Object.entries(adding(slug, '```ts\nconst a = 1;\n```', large))) {
-              if (name.startsWith('put_page') && kind !== 'public fact') continue;
+              if (name.startsWith('put_page')) continue;
               const out = await write();
               expect({ slug, name, ok: out.ok, text: out.ok ? '' : out.text }).toEqual({ slug, name, ok: true, text: '' });
             }
@@ -695,8 +695,8 @@ for (const backend of testBackends()) {
         expect(answers).toEqual(listed);
       }, 900_000);
 
-      test('added text that closes an open code block never turns a live table into an example', async () => {
-        for (const [kind, table] of [['take', takes('Real take')], ['private-fact', facts(factRow(1, 'Real row', 'private'))], ['public-fact', facts(factRow(1, 'Real row'))]] as const) for (const large of [false, true]) {
+      test('added text that closes an open code block never turns a live take or private fact into an example', async () => {
+        for (const [kind, table] of [['take', takes('Real take')], ['private-fact', facts(factRow(1, 'Real row', 'private'))]] as const) for (const large of [false, true]) {
           const slug = `notes/live-${kind}-${large ? 'large' : 'small'}-example`;
           await seedSized(slug, large, ['Intro.', '```text\nsample', table], timelineOf());
           const claims = liveClaims(await stored(slug));
@@ -747,7 +747,26 @@ for (const backend of testBackends()) {
         }
       }, 900_000);
 
-      test('an edit of a segmented page that quotes a public facts table is refused when it would turn the table live', async () => {
+      test('a write that turns a quoted table of public facts live is saved, and closing the code block takes the example back', async () => {
+        const answers: unknown[] = [];
+        const listed: unknown[] = [];
+        for (const where of ['truth', 'timeline'] as const) for (const large of [false, true]) {
+          for (const [name, [section]] of Object.entries(adding('', '', large))) {
+            if (section !== where) continue;
+            const slug = `notes/public-${where}-${large ? 'large' : 'small'}-${name.replace(/[_ ]/g, '-')}-example`;
+            await seedSized(slug, large, ['Intro.', ...(where === 'truth' ? [EXAMPLE] : [])], timelineOf(...(where === 'timeline' ? [EXAMPLE] : [])));
+            const saved = await adding(slug, '```', large)[name]![1]();
+            const live = await stored(slug);
+            const closed = await adding(slug, '```', large)[name]![1]();
+            const after = await stored(slug);
+            answers.push({ slug, saved: saved.ok || saved.text, live: liveClaims(live).flat(), closed: closed.ok || closed.text, claims: liveClaims(after).flat(), facts: after.facts });
+            listed.push({ slug, saved: true, live: ['Example row'], closed: true, claims: [], facts: [] });
+          }
+        }
+        expect(answers).toEqual(listed);
+      }, 900_000);
+
+      test('an edit of a segmented page that quotes a public facts table is saved without storing its rows, and can be taken back', async () => {
         for (const [i, rows] of [[factRow(1, 'Example row')], [factRow(1, 'Example row'), STRUCK], [factRow(1, 'Example row'), 'Typed line.'], []].entries()) {
           for (const where of ['truth', 'timeline'] as const) {
             const slug = `notes/public-quoting-${where}-${i}-example`;
@@ -756,11 +775,10 @@ for (const backend of testBackends()) {
             const before = await stored(slug);
             expect(before[where]).toContain(table);
             const [old_text, new_text] = where === 'truth' ? ['Intro.', 'Intro.\n\n```'] : ['note — First.', 'note — First.\n\n```'];
-            const edit = async (from: string, to: string) => call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: from, new_text: to }] });
-            await refused(slug, () => edit(old_text, new_text), 'invalid_params');
-            expect(await edit(old_text, `${new_text}\n\`\`\``)).toMatchObject({ ok: true });
-            expect(await stored(slug)).toMatchObject({ facts: before.facts, [where]: before[where].replace(old_text, `${new_text}\n\`\`\``) });
-            expect(await edit(`${new_text}\n\`\`\``, old_text)).toMatchObject({ ok: true });
+            const edit = async (from: string, to: string) => succeed('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: from, new_text: to }] });
+            await edit(old_text, new_text);
+            expect(await stored(slug)).toMatchObject({ facts: before.facts, [where]: before[where].replace(old_text, new_text) });
+            await edit(new_text, old_text);
             expect(await stored(slug)).toEqual(before);
           }
         }

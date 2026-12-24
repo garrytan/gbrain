@@ -1285,7 +1285,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     if (located && row.authority.remote && located.replacements.some(r => Buffer.from(r.bytes).includes(', arguments omitted]'))) {
       await assertToolCallsKept(engine, row, stored.page, 'edit_page', () => storedBodyChunks(engine, stored.page, located.replacements));
     }
-    if (located && row.authority.remote) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, located.replacements);
+    if (located && row.authority.remote) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, located.replacements, omitRows);
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
 }
