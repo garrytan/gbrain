@@ -12,7 +12,7 @@ import { VERSION } from '../version.ts';
 export const STOPS_BEFORE_OFF = 3;
 const SELF_STOPPED = 'autopilot turned itself off';
 
-const read = (path: string): string | null => { try { return readFileSync(path, 'utf-8').trim(); } catch { return null; } };
+const read = (path: string): string | null => { try { return readFileSync(path, 'utf-8').trim(); } catch { /* silent-read-ok: no file means no stops and no pause */ return null; } };
 const remove = (path: string): void => { try { unlinkSync(path); } catch { /* not there */ } };
 
 /** The steps of the stops since the last finished cycle, oldest first; none when this version recorded none. */

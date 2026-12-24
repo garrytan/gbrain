@@ -17,7 +17,7 @@ import { readTickHealth } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { databaseUrlFingerprint, writeAutopilotHeartbeat, type AutopilotHeartbeatEngine } from '../core/autopilot-heartbeat.ts';
 import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
-import { startAutopilotWatch, STOP_AFTER_MS, type AutopilotWatch } from './autopilot-watch.ts';
+import { startAutopilotWatch, STOP_AFTER_MS, type AutopilotWatch, type AutopilotWatchOpts } from './autopilot-watch.ts';
 import { autopilotSelfStop, settleAutopilotStops } from '../core/autopilot-stops.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
@@ -175,11 +175,8 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   const useMinionsDispatch = mode !== 'off' && engineType === 'postgres' && !forceInline;
   const spawnManagedWorker = useMinionsDispatch && !noWorker;
 
-  const off = settleAutopilotStops(line => console.log(line));
-  if (off) {
-    const target = await resolveHeartbeatTarget(engine, cfg);
-    await stayOff(engine, off, () => beatCycle(lockPath, repoPath, baseInterval, target), Math.min(baseInterval, 30) * 1000);
-  }
+  const stop = frozenStop(engine, cfg);
+  await stayOffAfterFreezes(engine, cfg, stop?.dataDir != null, { lockPath, repoPath, baseInterval });
 
   // Engine identity at boot, re-checked every tick. A cross-engine migration
   // flips config.json at the END of its copy; this long-lived process would
@@ -300,10 +297,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   let heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
 
   const beat = () => beatCycle(lockPath, repoPath, baseInterval, heartbeatTarget);
-  // Only for steps that run in this process: ending it while a worker child runs jobs would leave that child behind.
-  const dataDir = engineType === 'pglite' ? cfg?.database_path ?? null : null;
-  const stop = !useMinionsDispatch && (dataDir || engineType === 'postgres') ? { afterMs: STOP_AFTER_MS, dataDir } : undefined;
-  const watch = startAutopilotWatch({ onMoved: beat, stop });
+  const watch = startAutopilotWatch({ onMoved: beat, stop: useMinionsDispatch ? undefined : stop });
 
   while (!state.stopping) {
     const cycleStart = Date.now();
@@ -429,18 +423,38 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   watch.dispose();
 }
 
+/** #14386: when this daemon may end itself, and the database files that must stand still for it; undefined when it never may.
+ * Only while the steps run in this process: ending it while a worker child runs jobs would leave that child behind. */
+function frozenStop(engine: BrainEngine, cfg: ReturnType<typeof loadConfig>): AutopilotWatchOpts['stop'] {
+  switch (engine.kind) {
+    case 'pglite': return cfg?.database_path ? { afterMs: STOP_AFTER_MS, dataDir: cfg.database_path } : undefined;
+    case 'postgres': return { afterMs: STOP_AFTER_MS, dataDir: null };
+    case 'rust': return undefined;
+    default: {
+      const unreachable: never = engine.kind;
+      return unreachable;
+    }
+  }
+}
+
 /**
- * #14386: autopilot turned itself off after freezing at the same step. The process stays, so the supervisor does not start
- * it again and again, but it gives up a PGLite database, so `gbrain doctor` and search can open it. Returns after `gbrain autopilot resume`.
+ * #14386: after three freezes at the same step autopilot turns itself off. The process stays, so the supervisor does not
+ * start it again and again, but it gives up a database only it can hold (`release`), so `gbrain doctor` and search can open it.
+ * Returns when autopilot may run: at once, or after `gbrain autopilot resume`.
  */
-async function stayOff(engine: BrainEngine, why: string, beat: () => void, pollMs: number): Promise<void> {
+async function stayOffAfterFreezes(
+  engine: BrainEngine, cfg: ReturnType<typeof loadConfig>, release: boolean, at: { lockPath: string; repoPath: string; baseInterval: number },
+): Promise<void> {
+  const why = settleAutopilotStops(line => console.log(line));
+  if (!why) return;
   console.log(`[autopilot] off: ${why} \`gbrain autopilot resume\` starts it again; a newer gbrain version tries again by itself.`);
-  if (engine.kind === 'pglite') await engine.disconnect();
+  const target = await resolveHeartbeatTarget(engine, cfg);
+  if (release) await engine.disconnect();
   for (;;) {
-    beat();
-    await new Promise(r => setTimeout(r, pollMs));
+    beatCycle(at.lockPath, at.repoPath, at.baseInterval, target);
+    await new Promise(r => setTimeout(r, Math.min(at.baseInterval, 30) * 1000));
     if (autopilotSelfStop() !== null) continue;
-    if (engine.kind !== 'pglite') break;
+    if (!release) break;
     try { await engine.reconnect(); break; } catch (e) { logError('autopilot-resume', e); }
   }
   console.log('[autopilot] resumed.');

@@ -153,12 +153,12 @@ export function startAutopilotWatch(opts: AutopilotWatchOpts = {}): AutopilotWat
   };
   // A PGLite import can finish thousands of files without giving timers a turn, so finished items post as well.
   const unsubscribe = onForwardProgress(() => { ticked = true; if (Date.now() - lastPost >= checkMs) post(); });
-  const unsubscribeSilent = onSilentWork(post);
+  onSilentWork(post);
   const timer = setInterval(() => post(), checkMs);
   (timer as unknown as { unref?: () => void }).unref?.();
   return {
     cycleStarted() { cycleAt = Date.now(); post(); },
     cycleDone(ran) { cycleAt = 0; post(); if (ran) clearAutopilotStops(); },
-    dispose() { clearInterval(timer); unsubscribe(); unsubscribeSilent(); void worker.terminate(); },
+    dispose() { clearInterval(timer); unsubscribe(); onSilentWork(null); void worker.terminate(); },
   };
 }

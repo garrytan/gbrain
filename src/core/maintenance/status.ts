@@ -104,7 +104,7 @@ export async function readUpkeepStatus(engine: BrainEngine, nowMs: number = Date
     return { ...base, state: 'autopilot_stopped', message: `${stopped} New and changed files are not picked up until it runs again. A newer gbrain version tries again by itself.`,
       fix: { argv: ['gbrain', 'autopilot', 'resume'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Starts autopilot again on this version. If it freezes at the same step again, it is ended after an hour each time and turns itself off after three.',
-        verify: { argv: ['gbrain', 'autopilot', '--status'] } } };
+        verify: { argv: ['gbrain', 'doctor', '--only', 'unattended_maintenance', '--json'] } } };
   }
   if (!enabled) return { ...base, state: 'off', message: 'Free upkeep is off (maintenance.auto is false); turn it back on with gbrain config set maintenance.auto true.' };
   if (owner) return { ...base, state: 'autopilot', message: `An autopilot keeps this brain maintained (last brain-wide pass ${ago(nowMs - Date.parse(owner))} ago), so free upkeep stays out of its way.${purgeNote}` };

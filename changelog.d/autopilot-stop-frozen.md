@@ -6,4 +6,6 @@
 
 Known limit: a single database read that takes more than an hour looks the same as a freeze from outside and is ended too.
 
+<!-- behavior-change: autopilot_stops_frozen_process -->
+
 Part of #14386

@@ -66,19 +66,18 @@ export function onCommittedProgress(listener: ForwardProgressListener): () => vo
  * Autopilot's stop for a frozen process leaves the process alone while such work runs.
  */
 let silentWork = 0;
-const silentWorkListeners = new Set<ForwardProgressListener>();
+let silentWorkListener: ForwardProgressListener | null = null;
 export async function duringSilentWork<T>(run: () => Promise<T>): Promise<T> {
-  const step = (by: number) => { silentWork += by; for (const listener of silentWorkListeners) listener(); };
+  const step = (by: number) => { silentWork += by; silentWorkListener?.(); };
   step(1);
   try { return await run(); } finally { step(-1); }
 }
 export function silentWorkRunning(): boolean {
   return silentWork > 0;
 }
-/** Subscribe to the start and end of silent work; returns the unsubscribe function. */
-export function onSilentWork(listener: ForwardProgressListener): () => void {
-  silentWorkListeners.add(listener);
-  return () => { silentWorkListeners.delete(listener); };
+/** Autopilot's watch hears the start and end of silent work; null ends it. */
+export function onSilentWork(listener: ForwardProgressListener | null): void {
+  silentWorkListener = listener;
 }
 
 /** Wall-clock ms of the most recent progress note in this process (0 = none yet). */
