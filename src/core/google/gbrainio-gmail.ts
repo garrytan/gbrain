@@ -24,9 +24,8 @@ import { promisify } from 'node:util';
 
 import { CredentialError } from '../creds/errors.ts';
 import { execFile } from '../spawn.ts';
-import { truncateUtf8 } from '../text-safe.ts';
 import { GoogleCursorExpiredError, type GmailListOptions } from './google-clients.ts';
-import { trimQuotedReply } from './google-render.ts';
+import { fitThreadBodies, trimQuotedReply } from './google-render.ts';
 import {
   bareAddress,
   isExcludedGmailMessage,
@@ -46,7 +45,6 @@ const PAGE_LIMIT = 25;
 const COMMAND_TIMEOUT_MS = 120_000;
 /** A tag listing that would need more pages than this is treated as cut short. */
 const TAG_MAX_PAGES = 400;
-const BODY_CAP = 8_000;
 
 /** Each tag listing, and the label it stands for on the messages it lists. */
 export const GBRAINIO_TAG_QUERIES: ReadonlyArray<{ query: string; label: string }> = [
@@ -275,13 +273,12 @@ export class GbrainioGmailReader {
     throw new CredentialError('gbrainio_unsupported', ' (gbrain.io has no change feed)');
   }
 
-  async getThread(threadId: string, account: string, opts: { signal?: AbortSignal; bodyCapChars?: number } = {}): Promise<GmailThreadData> {
+  async getThread(threadId: string, account: string, opts: { signal?: AbortSignal } = {}): Promise<GmailThreadData> {
     if (!GMAIL_ID.test(threadId)) throw new CredentialError('gbrainio_command_failed', ' (malformed thread id)');
     const answer = await this.call(['thread', 'show', threadId], opts.signal);
     if (str(answer.thread_id) && str(answer.thread_id) !== threadId) {
       throw new CredentialError('gbrainio_command_failed', ' (the answer named another thread)');
     }
-    const cap = opts.bodyCapChars ?? BODY_CAP;
     if (!Array.isArray(answer.messages)) {
       throw new CredentialError('gbrainio_command_failed', ' (thread answer is missing a messages array)');
     }
@@ -319,10 +316,7 @@ export class GbrainioGmailReader {
       }
       if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
       const fromRaw = str(row.from);
-      const rawBody = str(row.body);
-      let bodyText = trimQuotedReply(truncateUtf8(rawBody, cap * 4));
-      const bodyTruncated = rawBody.length > cap * 4 || bodyText.length > cap;
-      if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
+      let bodyText = trimQuotedReply(str(row.body));
       const omitted = row.omitted === true;
       if (omitted && !bodyText) bodyText = '_message omitted by gbrain.io (conversation cut to fit)_';
       const attachments = Array.isArray(row.attachments) ? (row.attachments as Array<Record<string, unknown>>) : null;
@@ -345,11 +339,11 @@ export class GbrainioGmailReader {
         replyTo: splitAddressList(str(row.reply_to)),
         calendarMethod: calendar ? '' : null,
         bodyText,
-        ...(bodyTruncated ? { bodyTruncated: true } : {}),
         ...(omitted ? { omitted: true } : {}),
         attachmentInspection: inspectAttachments(attachments, account, id, messages.length),
       });
     }
+    fitThreadBodies(messages);
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
     const pathAnchor = excludedMessageCount > 0 && messages.length > 0 && Number.isFinite(earliestNonDraftMs)
       ? { internalDateMs: earliestNonDraftMs, subject: earliestNonDraftSubject }
