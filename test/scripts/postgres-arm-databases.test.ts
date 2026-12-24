@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import { fileDatabases } from '../../scripts/postgres-arm-databases.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 
 describe.skipIf(!process.env.DATABASE_URL)('fileDatabases', () => {
@@ -33,6 +34,7 @@ describe.skipIf(!process.env.DATABASE_URL)('fileDatabases', () => {
 
   test('an empty server gets the vector width the test preload pins, whatever the gateway had', async () => {
     const name = 'gbrain_test_arm_width';
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     const admin = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, onnotice: () => {} });
     const url = new URL(process.env.DATABASE_URL!);
     url.pathname = `/${name}`;
