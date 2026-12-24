@@ -950,7 +950,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
             if (record.staging?.before) await withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record, { priorIntact: true }));
           } else if (record.staging?.before) {
             await withFilesystemPublication([record.root], async () => {
-              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, assertUnedited, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
+              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index), assertUnedited);
               else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash });
             });
           } else if (actual === record.afterHash && actual !== record.beforeHash) {
