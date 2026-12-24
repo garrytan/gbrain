@@ -1,4 +1,4 @@
-import { lookupRefsForSlugs } from './link-reconciliation.ts';
+import { followSlugAliases, lookupRefsForSlugs } from './link-reconciliation.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, type WantedLinkInput } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
@@ -99,6 +99,7 @@ const CORPUS_WINDOW_SKIP = {
   unavailable: 'corpus_chat_unavailable',
   backoff: 'corpus_window_backoff',
   dead_lettered: 'corpus_window_dead_lettered',
+  switched_off: 'extraction_disabled',
 } as const;
 
 export interface SweepOpts {
@@ -347,6 +348,15 @@ export function _resetDeferredSegmentedPagesForTests(): void {
   deferredSegmentedPages.clear();
 }
 
+/** How these pages' links follow renames (#12528), and every slug the links then name. */
+async function followRenames(engine: BrainEngine, sourceId: string,
+  pages: ReadonlyArray<{ slug: string; candidates: ReadonlyArray<{ targetSlug: string; targetSourceId?: string; fromSlug?: string }> }>) {
+  const { liveSlugAliases } = await import('./persistence/links-preparation.ts');
+  const follow = followSlugAliases(await liveSlugAliases(engine, sourceId, pages.flatMap(p => p.candidates.map(c => c.targetSlug))), sourceId);
+  const needed = new Set(pages.flatMap(({ slug, candidates }) => [slug, ...candidates.flatMap(c => [follow(c).targetSlug, ...(c.fromSlug ? [c.fromSlug] : [])])]));
+  return { follow, needed };
+}
+
 /**
  * Pass 2 body. Calls the SAME per-page cores as `gbrain extract
  * links|timeline --source db` (extract.ts:extractLinksFromDB /
@@ -515,14 +525,7 @@ async function runLinksTimelinePass(
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
     if (pageCandidates.length > 0) {
-      const needed = new Set<string>();
-      for (const { slug, candidates } of pageCandidates) {
-        needed.add(slug);
-        for (const c of candidates) {
-          needed.add(c.targetSlug);
-          if (c.fromSlug) needed.add(c.fromSlug);
-        }
-      }
+      const { follow, needed } = await followRenames(engine, sourceId, pageCandidates);
       const { allSlugs, slugToSources, metadata } = await lookupRefsForSlugs(engine, [...needed]);
       for (const row of metadata) endpointMetadata.set(`${row.source_id}\0${row.slug}`, row);
       // #3478: the 'default' fallback is a federation feature — a sweep over an
@@ -542,8 +545,9 @@ async function runLinksTimelinePass(
       ]);
       let crossSourceDrops = 0;
       for (const { slug } of pageCandidates) {
-        const { candidates, attendanceComplete } = await linksOf(snapshots.get(slug)!,
-          { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (targetSlug, targetSourceId) => {
+        const { candidates: written, attendanceComplete } = await linksOf(snapshots.get(slug)!,
+          { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (writtenSlug, targetSourceId) => {
+            const { targetSlug } = follow({ targetSlug: writtenSlug, targetSourceId });
             const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
               sourceId, allSlugs, slugToSources, allowCrossSource, { crossSource, defaultSourceId: linkDefaultSourceId });
             return resolved.ok ? endpointMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type : undefined;
@@ -553,6 +557,7 @@ async function runLinksTimelinePass(
           skip('attendance_resolution_incomplete');
           continue;
         }
+        const candidates = written.map(follow);
         if (wantedEnabled && !isTranscriptOriginForWantedLinks(snapshots.get(slug)!.page)) {
           wantedBySlug.set(slug, collectWantedLinks({ candidates, originSourceId: sourceId,
             crossSourceAllowed: allowCrossSource || crossSource, resolve: c => resolveCandidateSources(c, slug, sourceId,
@@ -967,12 +972,13 @@ async function runCorpusIngestPass(
           source: { id: fileSource.sourceId, incarnation: fileSource.incarnation },
           maxWindows: Math.min(windows.CORPUS_WINDOWS_PER_SWEEP, windowsLeft),
           extract: text => runFactsPipeline(text, pipelineCtx),
+          switchedOff: async () => !(await isFactsExtractionEnabled(engine)),
           failures, attempted,
         });
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });
         if (run.shadowWouldSkip || run.shadowStrippedBytes) log(`[sweep] corpus shadow scrubber ${label}: would_skip=${run.shadowWouldSkip ?? 0} stripped_bytes=${run.shadowStrippedBytes ?? 0}`);
         if (run.status !== 'complete') {
-          abortLoop = run.status === 'aborted' || run.status === 'unavailable';
+          abortLoop = run.status === 'aborted' || run.status === 'unavailable' || run.status === 'switched_off';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);
           if (run.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;

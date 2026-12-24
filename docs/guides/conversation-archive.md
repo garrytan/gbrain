@@ -339,10 +339,51 @@ Three OpenClaw limits to know:
   keeps it to the owner.
 - `sessions.reset` keeps the same session id and the Gateway then returns only the messages after the reset. The
   archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
-  so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
-  (day status `kept`), so a reset never shrinks or replaces the archive.
+  so the earlier messages stay. When neither holds a message the day page already has, the
+  [rule below](#when-a-tool-shortens-its-chat-file) applies.
+
+## When a tool shortens its chat file
+
+A saved turn stays on its page when the chat file no longer holds it. Tools shorten their own chat files. Grok replaces the
+file when it compacts a long chat, and gbrain reads only the start and the end of a very large Codex session. A shorter
+file does not say that you removed anything, so for every tool the archive and `gbrain transcripts ingest` add the new
+turns to the ones already on the page. A day with nothing new keeps its page as it is (day status `kept`), and an import
+prints `kept: N saved turn(s) that the chat files no longer hold`.
+
+- A turn is removed only when the chat file shows that you took it back (`/rewind` in Gemini CLI), or
+  when you delete the page.
+- When you edit a message or ask for a new answer inside a chat, the page can show both versions, the older one first.
+- What you or an agent added to the page stays too: a note, a dated timeline entry, tags, links, facts and takes. A note
+  written under a message moves above the chat, so that it is never read as something a speaker said. Text written into a
+  message itself is replaced by the chat's words, and a line you add in the form of a chat message counts as a turn. To
+  tell the two apart, gbrain records the length and a hash of each message it writes. On a page an older version wrote,
+  a note under a message that the chat file no longer holds stays where it is.
+- A reply that an earlier version saved in full stays when gbrain now leaves out replies that follow text from a
+  [reference library](libraries.md).
+- When gbrain cannot tell whether two turns are the same one, it keeps both. A turn can then appear twice, for example
+  one that an older gbrain version saved in another form, or a short answer in a Grok chat, whose file has no message
+  times. Two identical, very long messages in a row can become one.
+- A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
+  file. For this, gbrain records for each such message hashes of its text and where the secret stands in it. The record
+  holds neither the text nor the secret, and a password that is easy to guess is behind a slow, salted hash.
+- A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
+  recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
+  possible for a password that is short or has no digit, so an import can put that password on the page. A single
+  word sent in the same minute as a redacted one can be redacted by mistake.
+- Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
+  from a shortened file.
+
+Gemini CLI: when it compresses a long chat, or when you cancel a request, its session file stops listing the turns the
+model is no longer sent. They were still said, so the archive and `gbrain transcripts ingest` keep them, and the summary
+Gemini CLI writes is not saved as something you said. A turn you take back with `/rewind` is removed. When the file does
+not show which of the two happened, the turns stay and the run prints `chat(s) dropped turns without showing whether you
+took them back`. A day that lost turns to a compression before this was fixed is completed by the next run while it is
+one of the last three days, and by `gbrain transcripts archive backfill --from <day>` after that, as long as Gemini CLI
+still has the session file.
 
 ## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
+
+> **Deprecated:** this command will be removed on or after 2027-01-12. Nothing replaces it; ask your agent to check your sessions instead.
 
 **Say to your agent:** *"Run a read-only audit on my recent Claude Code transcripts to check for unkept memory promises or unwritten corrections."*
 

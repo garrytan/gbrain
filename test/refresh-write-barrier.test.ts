@@ -71,15 +71,22 @@ const each = (fn: (f: RefreshFixture) => Promise<void>) => withEnv({ GBRAIN_REFR
 });
 
 /** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md. */
-async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')]) {
+async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')], onSynced?: () => void) {
   f.push(...change);
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
   let reached!: () => void; const drained = new Promise<void>(resolve => { reached = resolve; });
-  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => { if (point === 'drained') { reached(); await gate; } } } });
+  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => { if (point === 'drained') { reached(); await gate; } else if (point === 'synced') onSynced?.(); } } });
   await drained;
   try { await fn(); } catch (error) { release(); await refresh.catch(() => undefined); throw error; }
   release();
   return refresh;
+}
+
+/** Keeps this process's consumer from claiming anything until the returned function runs, so a released deferred write stays put. */
+function holdClaims(): () => void {
+  let resume!: () => void; const held = new Promise<void>(resolve => { resume = resolve; });
+  installFaultHook(async point => { if (point === 'consumer:claiming') await held; });
+  return () => { installFaultHook(undefined); resume(); };
 }
 
 async function call(f: RefreshFixture, name: string, params: Record<string, unknown>, sourceId = f.alpha) {
@@ -196,14 +203,17 @@ test('a deferred blind write to a page the refresh changed ends revision_conflic
 
 test('a claim without the barrier declaration cannot move a deferred row, released or not', () => each(async f => {
   let deferred!: WriteRequest;
+  let resumeClaims = () => {};
   const refresh = await duringRefresh(f, async () => {
     const out = await call(f, 'put_page', { slug: 'notes/guarded', content: page('Guarded', 'body') });
     deferred = await requestRow(f, out.body.request_id);
     await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='running' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
     await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='queued' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
-  });
-  expect((await refresh).status).toBe('completed');
-  await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='running' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
+  }, undefined, () => { resumeClaims = holdClaims(); });
+  try {
+    expect((await refresh).status).toBe('completed');
+    await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='running' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
+  } finally { resumeClaims(); }
   expect((await settle(f, deferred)).state).toBe('committed');
 }), 180_000);
 
@@ -265,6 +275,44 @@ test('a write admitted while its refresh ends is never deferred to the released 
     expect(blocked).toBe(true);
   }).catch(error => { if (!(error instanceof OperationError)) throw error; });
   expect((await settle(f, row)).state).toBe('committed');
+}), 180_000);
+
+test('a write waiting for the refresh row holds neither the counters nor its source (Postgres, #6841)', () => each(async f => {
+  if (f.engine.kind !== 'postgres') return;
+  let deferred!: WriteRequest;
+  const refresh = await duringRefresh(f, async () => {
+    const active = (await f.refreshRows()).find(r => r.state === 'draining')!;
+    // Expiry of an overdue deferred write holds the refresh row like this and takes the counters next; the refresh's own
+    // bookkeeping holds it and takes the source next.
+    const sql = postgres(postgresUrl!, { max: 2, prepare: false });
+    try {
+      const holder = await sql.reserve(), probe = await sql.reserve();
+      try {
+        await holder.unsafe('BEGIN');
+        await holder.unsafe('SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid FOR NO KEY UPDATE', [active.id]);
+        const answer = call(f, 'put_page', { slug: 'notes/waits-first', content: page('Waits first', 'body') });
+        let waited = 0;
+        const held = new Set<string>();
+        for (let i = 0; i < 400 && waited < 5; i++) {
+          const waiting = await probe.unsafe("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%persistence_worktree_refreshes%'");
+          if (waiting.length) {
+            waited++;
+            for (const [what, lock, params] of [['counters', "SELECT 1 FROM persistence_counters WHERE key='brain' FOR UPDATE NOWAIT", []],
+              ['source', 'SELECT 1 FROM sources WHERE id=$1 FOR UPDATE NOWAIT', [f.alpha]]] as const) {
+              await probe.unsafe(lock, [...params]).catch(error => { if (error.code !== '55P03') throw error; held.add(what); });
+            }
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        await holder.unsafe('COMMIT');
+        expect({ waited, held: [...held] }).toEqual({ waited: 5, held: [] });
+        deferred = await requestRow(f, (await answer).body.request_id);
+        expect(deferred).toMatchObject({ state: 'deferred', deferred_refresh_id: active.id });
+      } finally { holder.release(); probe.release(); }
+    } finally { await sql.end(); }
+  });
+  expect((await refresh).status).toBe('completed');
+  expect((await settle(f, deferred)).state).toBe('committed');
 }), 180_000);
 
 test('a shared-skill restore cancels a deferred write too and releases its counters (restore is PGLite-only)', () => each(async f => {
@@ -440,14 +488,24 @@ test('a queued write whose token is revoked after it was claimed ends permission
 
 test('a write admitted after the release waits behind the released deferred write on its worktree', () => each(async f => {
   let first!: WriteRequest;
+  let resumeClaims = () => {};
   const refresh = await duringRefresh(f, async () => {
     const out = await call(f, 'put_page', { slug: 'notes/order', content: page('Order', 'the deferred version') });
     first = await requestRow(f, out.body.request_id);
     expect(first.state).toBe('deferred');
-  });
-  expect((await refresh).status).toBe('completed');
-  expect((await requestRow(f, first.request_id)).state).toBe('deferred');
-  const later = await call(f, 'put_page', { slug: 'notes/order', content: page('Order', 'the later version') });
+  }, undefined, () => { resumeClaims = holdClaims(); });
+  let later!: Awaited<ReturnType<typeof call>>;
+  try {
+    expect((await refresh).status).toBe('completed');
+    expect((await requestRow(f, first.request_id)).state).toBe('deferred');
+    const before = await f.requestCount();
+    const answer = call(f, 'put_page', { slug: 'notes/order', content: page('Order', 'the later version') });
+    for (let i = 0; i < 400 && await f.requestCount() === before; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    expect(await f.requestCount()).toBe(before + 1);
+    expect((await requestRow(f, first.request_id)).state).toBe('deferred');
+    resumeClaims();
+    later = await answer;
+  } finally { resumeClaims(); }
   expect(later).toMatchObject({ isError: true, body: { code: 'revision_required' } });
   expect((await settle(f, first)).state).toBe('committed');
   const [stored] = await f.engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [f.alpha, 'notes/order']);
