@@ -1,6 +1,7 @@
 import type { SourceLifecycleInput } from './source-lifecycle.ts';
 export interface TopologyCloneRecovery {
-  version:1;kind:'clone';phase:'reserved'|'prepared'|'aborting';operation:'add'|'reclone';
+  /** 2 for a reclone since #13737: a release that deletes the old checkout without asking what only it holds refuses the record. */
+  version:1|2;kind:'clone';phase:'reserved'|'prepared'|'aborting';operation:'add'|'reclone';
   sourceId:string;incarnation:string;worktreeId:string;ownerHostId:string;ownerEpoch:string;
   target:string;stage:string;aside:string;beforeHash:string|null;afterHash:string|null;
   manifest:{digest:string;file_count?:number;files?:Record<string,string>;canonical_stamp?:string;scope?:'git'}|null;

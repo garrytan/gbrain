@@ -931,7 +931,7 @@ export class PGLiteEngine implements BrainEngine {
     return () => { this._beforeDisconnect.delete(stop); };
   }
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
-    this._statements = new PgliteStatementCache(database);
+    this._statements = new PgliteStatementCache(database, undefined, this);
     this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
     this._checkpointGuard = undefined;
     return this._dbWork.database;
@@ -1529,8 +1529,8 @@ export class PGLiteEngine implements BrainEngine {
     return entityKeysImpl.listEntityKeyRows(unscopedExecutor(this.engineSql, 'duplicate finder: brain-wide entity keys, trusted local only'), opts);
   }
 
-  async listIdentityDecisions(): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
-    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'));
+  async listIdentityDecisions(renamesOf?: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
+    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'), renamesOf);
   }
 
   async listRestrictedIdentityMembers(members: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityMemberRef[]> {

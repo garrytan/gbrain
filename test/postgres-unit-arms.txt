@@ -90,6 +90,7 @@ test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
+test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
@@ -113,6 +114,7 @@ test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts
+test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
@@ -140,6 +142,7 @@ test/decide/proposal-accept-pending-12216.serial.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
+test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
@@ -177,6 +180,7 @@ test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/egress-withdrawals-deleted-facts-12833.test.ts
+test/embed-backfill-free-model-13159.test.ts
 test/embed-once-per-content-version.serial.test.ts
 test/embed-spend-hardening-12058.test.ts
 test/embed-stale-images-managed-6529.test.ts
@@ -515,6 +519,8 @@ test/facts-stranded-recovery-6991.test.ts
 test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
 test/facts-survive-serve-exit-13122.test.ts
+test/facts-table-note.test.ts
+test/facts-takes-own-text-13031.test.ts
 test/facts-unknown-event-date-10288.test.ts
 test/facts/idf-veto-integration.test.ts
 test/federated-local-reads-12126.test.ts
@@ -523,6 +529,7 @@ test/fence-absent-append-keeps-rows.test.ts
 test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
+test/fence-lossy-rewrite-refusal.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
@@ -541,6 +548,7 @@ test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
+test/full-sync-follows-renames-13399.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
@@ -626,6 +634,7 @@ test/importer-trust-spoof-gst4056.test.ts
 test/ingest-capture-keeps-readers.test.ts
 test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
+test/ingest-refused-note-not-completed-13500.test.ts
 test/init-cold-home-embedding.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
@@ -1033,11 +1042,13 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
+test/pinned-question-long-pages.test.ts
 test/policy-carried-notes-3c-b.test.ts
 test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
 test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
+test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
@@ -1046,6 +1057,7 @@ test/provenance-stamps-7873.test.ts
 test/prune-noisy-mentions-belief-fastpath.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
+test/published-works-speakers-and-text-13206.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
@@ -1054,6 +1066,7 @@ test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
+test/purge-keeps-own-lines-13031.test.ts
 test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
@@ -1083,6 +1096,7 @@ test/readers-noncanonical.test.ts
 test/reason-trailers-gbra217.test.ts
 test/recall-page-fill.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
+test/reclone-keeps-local-work.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts
 test/reconcile-publish-opt-out-gst2250.test.ts
 test/recorded-read-gate.test.ts
@@ -1100,6 +1114,7 @@ test/remember-batch-entity-7432.test.ts
 test/remember-companion-worktree-drift.test.ts
 test/remember-cross-entity-duplicate-11411.test.ts
 test/remember-holding-trust-marker-10286.test.ts
+test/remember-items-say-what-remember-says.test.ts
 test/remember-pageless-entity-gst2446.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
@@ -1269,6 +1284,7 @@ test/sync-holds-only-converge-7327.test.ts
 test/sync-holds-wave-gbra133.test.ts
 test/sync-import-provenance-disk.test.ts
 test/sync-inexact-rename-6729.test.ts
+test/sync-keeps-moved-pages-14041.test.ts
 test/sync-landing-gaps.test.ts
 test/sync-legacy-edit-import-7338.test.ts
 test/sync-legacy-holds.test.ts

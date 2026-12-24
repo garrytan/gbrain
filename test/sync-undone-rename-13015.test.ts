@@ -23,6 +23,7 @@ import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const LONG = Array.from({ length: 40 }, (_, i) => `Line ${i} of a long synthetic observation.`).join('\n');
 const note = (title: string, body: string) => `---\ntype: note\ntitle: ${title}\n---\n\n${body}\n`;
@@ -323,6 +324,8 @@ for (const backend of testBackends()) describe(`${backend}: an undone rename bri
     expect(await b.pages()).toContain(`${newer} notes/new`);
     await b.engine.setConfig('sync.max_deletes', '50');
     await b.sync({ full: true });
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, () => b.sync({ full: true }));
     expect(await b.pages()).toContain(`[${newer} notes/new]`);
     const heldRows = await readUnreviewedSyncTombstones(b.engine, 0);
     const newerRow = heldRows.find(r => r.id === newer);
@@ -464,6 +467,8 @@ for (const backend of testBackends()) describe(`${backend}: an undone rename bri
     expect(await b.pages()).toContain(`${copy} notes/new`);
     await b.engine.setConfig('sync.max_deletes', '50');
     await b.sync({ full: true });
+    expect(await b.pages()).toContain(`${copy} notes/new`);
+    await withEnv({ GBRAIN_ALLOW_MASS_RECONCILE: '1' }, () => b.sync({ full: true }));
     expect(await b.pages()).toContain(`[${copy} notes/new]`);
     const heldRows = await readUnreviewedSyncTombstones(b.engine, 0);
     expect(heldRows.some(r => r.id === copy && r.has_live_twin)).toBe(true);
