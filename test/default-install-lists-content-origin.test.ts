@@ -10,7 +10,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { registrationProfile, stdioServeArgv } from '../src/core/mcp-registration.ts';
-import { type Box, CLEAN, claudeJson, createSetupFixture, readJson, setup, toml } from './helpers/setup-fixture.ts';
+import { type Box, CLEAN, claudeJson, createSetupFixture, readJson, setup, TIED, toml } from './helpers/setup-fixture.ts';
 
 const { box, cleanup } = createSetupFixture();
 afterAll(cleanup);
@@ -56,7 +56,7 @@ describe('a default install shows the agent content_origin on remember', () => {
     const r = await setup(b, ['claude-code', '--json']);
     expect(r.exitCode, r.stdout + r.stderr).toBe(0);
     const entry = readJson(claudeJson(b)).mcpServers.gbrain as Entry;
-    expect(entry.args).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    expect(entry.args).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs', ...TIED]);
     await withRegistered(b, entry, agentCanSayWhereItCameFrom);
   }, 300_000);
 
@@ -65,7 +65,7 @@ describe('a default install shows the agent content_origin on remember', () => {
     const r = await setup(b, ['codex', '--json']);
     expect(r.exitCode, r.stdout + r.stderr).toBe(0);
     const entry = toml(b).mcp_servers.gbrain as Entry;
-    expect(entry.args).toEqual([b.bin, 'serve', '--surface', 'core']);
+    expect(entry.args).toEqual([b.bin, 'serve', '--surface', 'core', ...TIED]);
     await withRegistered(b, entry, agentCanSayWhereItCameFrom);
   }, 300_000);
 
