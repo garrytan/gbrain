@@ -255,7 +255,7 @@ describe('#8972 fix round: what counts as judged, and what exhausts a page', () 
     const judge = rewordingJudge();
     const raced: ChronicleJudge = async (input) => {
       racing++;
-      body += `\nbob-example: tail message ${racing}, written while the judge ran.`;
+      body = `bob-example: opening message ${racing}, written while the judge ran.\n${body}`; // the judge reads it, so every revision is a new question
       await put(ctx, conversation(body));
       return judge(input);
     };
@@ -266,6 +266,22 @@ describe('#8972 fix round: what counts as judged, and what exhausts a page', () 
     const r = await run(engine, judge);
     expect(r.details).toMatchObject({ judged: 1 });
     expect((await ledger(engine)).at(-1)).toEqual(['extracted', null]);
+  }), 180_000);
+
+  test('an edit below what the judge reads, written while it ran, reuses the paid answer (GST-7217)', () => brain(async ({ engine, ctx }) => {
+    let body = messages(1, JUDGE_BODY_CHARS + 1_000);
+    await put(ctx, conversation(body));
+    const judge = rewordingJudge();
+    let calls = 0;
+    const raced: ChronicleJudge = async (input) => {
+      body += `\nbob-example: tail message ${++calls}, written while the judge ran.`;
+      await put(ctx, conversation(body));
+      return judge(input);
+    };
+    for (let n = 0; n < 3; n++) await run(engine, raced);
+    expect(calls).toBe(1);
+    expect((await ledger(engine)).at(-1)).toEqual(['extracted', null]);
+    expect((await liveEvents(engine)).length).toBeGreaterThan(0);
   }), 180_000);
 
   test('an over_cap generation stays cached at the same cap and is judged again when the cap is raised', () => brain(async ({ engine, ctx }) => {

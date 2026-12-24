@@ -2,8 +2,10 @@
 resolver = "2"
 members = [
     "crates/gbrain-contract",
+    "crates/gbrain-query",
     "crates/gbrain-records",
     "crates/gbrain-search",
+    "crates/gbrain-steps",
     "crates/gbrain-wal",
 ]
 
@@ -18,6 +20,9 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 gbrain-contract = { path = "crates/gbrain-contract" }
+gbrain-records = { path = "crates/gbrain-records" }
+gbrain-search = { path = "crates/gbrain-search" }
+gbrain-steps = { path = "crates/gbrain-steps" }
 gbrain-wal = { path = "crates/gbrain-wal" }
 redb = "=5.0.1"
 roaring = "0.11"

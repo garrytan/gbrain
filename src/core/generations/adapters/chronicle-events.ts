@@ -26,6 +26,8 @@ import { recordWriteGateReceipt } from '../../write-gate-store.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
 import { contentHash } from '../../utils.ts';
+import { paidAnswerStored } from '../../ai/paid-call.ts';
+import { opError } from '../../ops/contract.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
 import { eventHeldElsewhereSql } from '../../engine-sql/rename-derived-bindings.ts';
 
@@ -112,6 +114,8 @@ export interface ChronicleDepthPin {
   contentHash: string;
   incarnation: string;
   visibility: Visibility;
+  /** The stored paid answer the events come from: a purge that named what it says takes it away, and the events with it. */
+  answerId?: string;
 }
 
 export async function pinDepth(engine: Pick<BrainEngine, 'executeRaw' | 'isFolderRestricted'>, snapshot: PageSnapshot): Promise<ChronicleDepthPin> {
@@ -129,6 +133,7 @@ export async function depthPinBroken(tx: BrainEngine, sourceId: string, pin: Chr
   if (Number(current.page.id) !== pin.pageId || current.revision !== pin.revision
     || String(current.page.content_hash ?? '') !== pin.contentHash || current.sourceIncarnation !== pin.incarnation
     || effectiveVisibility({ kind: 'page', page: await withFolderRestricted(tx, current.page) }) !== pin.visibility) return 'superseded';
+  if (pin.answerId && !await paidAnswerStored(tx, sourceId, pin.answerId)) return 'purged';
   return decisionRequestId && !await grantHolds(tx, decisionRequestId) ? 'superseded' : null;
 }
 
@@ -140,6 +145,9 @@ async function grantHolds(tx: BrainEngine, decisionRequestId: string): Promise<b
   try { await authorizeFactsBackstop(tx, request); return true; }
   catch (error) { if (error instanceof OperationError) return false; throw error; }
 }
+
+export const adoptionWrites = () => opError('revision_conflict', 'chronicle_superseded: an event changed while it was being taken over; nothing is written for it.',
+  'Nothing to do: a purge removed the answer this event came from, and the changed page is left as it is.');
 
 export const chronicleOwnerKey = (depthSlug: string) => `depth:${depthSlug}`;
 const depthOf = (key: GenerationKey) => {
@@ -153,9 +161,10 @@ export const depthInputPin = (pin: ChronicleDepthPin) => digest(['chronicle-dept
 /**
  * What one publication hands the adapter: the writer grant the activation rechecks (null: none, e.g. a retire-only run),
  * and the identity of each event it proposes. An event live at exactly its proposed identity is the extractor's output,
- * so the activation recognises what this publication wrote before the chronicle ledger records its hash.
+ * so the activation recognises what this publication wrote before the chronicle ledger records its hash. `adopt`: the
+ * publication may only take over events already live as proposed, never write one.
  */
-export interface ChronicleGenerationContext { decisionRequestId: string | null; planned?: Record<string, string> }
+export interface ChronicleGenerationContext { decisionRequestId: string | null; answerId?: string; planned?: Record<string, string>; adopt?: boolean }
 
 /** One proposed event: the markdown its page is written from and the projection row it puts on the depth page. */
 export interface ChronicleEventContent {
@@ -333,12 +342,14 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     const pin = await pinDepth(engine, snapshot);
     const size = pageBodyBytes(snapshot.page);
     const revoked = context?.decisionRequestId ? !await grantHolds(engine, context.decisionRequestId) : false;
+    if (context?.answerId && !await paidAnswerStored(engine, key.sourceId, context.answerId)) return { pin: `${depthInputPin(pin)}:purged`, size };
     return { pin: revoked ? `${depthInputPin(pin)}:grant_revoked` : depthInputPin(pin), size };
   },
   readItems: (engine, key, itemKeys, context) => readEventItems(engine, key, itemKeys, context),
   // An owned event already carries producer evidence (its content hash is on the chronicle ledger).
   legacyEvidence: async (_engine, _key, rows) => new Set(rows.map(row => row.key)),
   async publishItems(tx, key, items, context) {
+    if (context?.adopt && items.length) throw adoptionWrites();
     const depth = depthOf(key);
     const derivation = await deriveTrust(tx, [{ table: 'pages', sourceId: key.sourceId, slug: depth }], { channel: 'derive:chronicle' });
     const gateCfg = await derivedGateConfig(tx);
@@ -348,7 +359,6 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
         const event = JSON.parse(item.content) as ChronicleEventContent;
         const existing = await tx.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [key.sourceId, item.key]);
         if (existing.length && !items0.has(item.key)) {
-          const { opError } = await import('../../ops/contract.ts');
           throw opError('revision_conflict', `chronicle_superseded: ${item.key} was edited or deleted by an operator; nothing from this generation is published.`,
             'Nothing to do: the next chronicle cycle judges the depth page again and leaves that event as the operator left it.');
         }

@@ -1,7 +1,10 @@
 /**
  * Lane H1b (Tier 2): the rows of the agent journey that hold the whole wave's
  * contract up across surfaces. Row 1's read-op sweep runs in
- * test/agent-journey-tier2-json.serial.test.ts and rows 5–8 in
+ * test/agent-journey-tier2-json.serial.test.ts, row 3 in
+ * test/agent-journey-tier2-plan.serial.test.ts, rows 5 and 6 in
+ * test/agent-journey-surfaces.serial.test.ts, row 7 in
+ * test/agent-journey-recovery-elsewhere.serial.test.ts and row 8 in
  * test/agent-journey-recovery.serial.test.ts, so each serial file stays well
  * under the pool's per-file wall clock. Real CLI subprocesses, real `gbrain serve`
  * sessions (stdio and HTTP), keyless PGLite in temp homes, hard timeouts.
@@ -43,21 +46,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { shellQuote } from '../src/core/agent-output.ts';
-import { body, call, gb, mcp } from './helpers/agent-journey.ts';
-import { expectJsonContract, gbrainShim, seedTimelineFinding, sh, writeNotes, type Check, type Fix } from './helpers/agent-journey-tier2.ts';
+import { body, call, gb, mcp, type GbResult } from './helpers/agent-journey.ts';
+import { expectJsonContract, seedTimelineFinding, writeNotes, type Check, type Fix } from './helpers/agent-journey-tier2.ts';
+
+/** One brain for both groups: every command here reads it, or previews or runs a repair that sets up no embeddings. */
+let home = '';
+let init: GbResult;
+let imported: GbResult;
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), 'gbrain-tier2-'));
+  init = await gb(home, ['init', '--pglite', '--no-embedding', '--json']);
+  imported = await gb(home, ['import', writeNotes(join(home, 'notes'), 3), '--no-embed', '--json']);
+  await seedTimelineFinding(home, 'tier2-note-1');
+}, 300_000);
+afterAll(() => { rmSync(home, { recursive: true, force: true }); });
 
 describe('H1b: --json parses, every WARN has an executable fix, every plan command runs', () => {
-  let home = '';
-  let bin = '';
-  beforeAll(async () => {
-    home = mkdtempSync(join(tmpdir(), 'gbrain-tier2-json-'));
-    bin = gbrainShim(home);
-    expect((await gb(home, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
-    expect((await gb(home, ['import', writeNotes(join(home, 'notes'), 3), '--no-embed', '--json'])).exitCode).toBe(0);
-    await seedTimelineFinding(home, 'tier2-note-1');
-  }, 300_000);
-  afterAll(() => { rmSync(home, { recursive: true, force: true }); });
-
   test('every doctor WARN/FAIL carries an executable fix; agent-runnable fixes and every verify run', async () => {
     const report = expectJsonContract(await gb(home, ['doctor', '--json']), 'doctor --json');
     const notOk = (report.checks as Check[]).filter(c => c.status !== 'ok');
@@ -84,40 +88,12 @@ describe('H1b: --json parses, every WARN has an executable fix, every plan comma
     }
     expect(ran.length, 'at least one fix was run by the agent').toBeGreaterThan(0);
   }, 900_000);
-
-  test('every remediation-plan command executes as pasted', async () => {
-    const plan = expectJsonContract(await gb(home, ['doctor', '--remediation-plan', '--json']), 'doctor --remediation-plan --json');
-    const commands: string[] = [
-      ...(plan.explicit_repairs ?? []).map((r: { preview_command: string }) => r.preview_command),
-      ...(plan.plan ?? []).map((s: { command: string }) => s.command),
-      ...(plan.repair_steps ?? []).map((s: { command: string }) => s.command),
-    ];
-    expect(commands.length).toBeGreaterThan(2);
-    for (const command of commands) {
-      expect(command.startsWith('gbrain '), command).toBe(true);
-      const r = await sh(home, command, bin, 240_000);
-      expect(r.exitCode, `${command}: ${r.stderr.slice(-1500)}`).toBe(0);
-    }
-    // The combined command (approval included) completes: on PGLite its job steps run in-process.
-    const after = expectJsonContract(await gb(home, ['doctor', '--remediation-plan', '--json']), 'doctor --remediation-plan --json (after)');
-    expect(after.combined_command, 'the plan names its combined command').toBeTruthy();
-    const combined = await sh(home, after.combined_command, bin, 240_000);
-    expect(combined.exitCode, `${after.combined_command}: ${combined.stderr.slice(-1500)}`).toBe(0);
-    expect(combined.ms, 'job steps run inline instead of waiting out a worker timeout').toBeLessThan(60_000);
-    const timeline = expectJsonContract(await gb(home, ['doctor', '--only', 'timeline_history', '--json']), 'verify timeline_history');
-    expect((timeline.checks as Check[]).find(c => c.name === 'timeline_history')?.status).toBe('ok');
-  }, 900_000);
 });
 
 describe('H1b: one embedding-enable command on every surface', () => {
-  let home = '';
-  beforeAll(async () => { home = mkdtempSync(join(tmpdir(), 'gbrain-tier2-enable-')); }, 60_000);
-  afterAll(() => { rmSync(home, { recursive: true, force: true }); });
-
   test('init hint, doctor, embed --all, whoami, MCP whoami and gbrain://capabilities name the same argv', async () => {
-    const init = await gb(home, ['init', '--pglite', '--no-embedding', '--json']);
     expect(init.exitCode).toBe(0);
-    expect((await gb(home, ['import', writeNotes(join(home, 'notes'), 1), '--no-embed', '--json'])).exitCode).toBe(0);
+    expect(imported.exitCode).toBe(0);
 
     const surfaces: Record<string, string[] | undefined> = {};
     const hint = init.stderr.split('\n').find(l => l.includes('--no-embedding: deferred setup'));

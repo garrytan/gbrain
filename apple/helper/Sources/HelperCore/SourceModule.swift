@@ -30,7 +30,7 @@ public protocol SourceModule {
 public final class IMessageSource: SourceModule {
     public let id = "imessage"
     public let permission = "full_disk_access"
-    public let routes = ["/v1/imessage/threads", "/v1/imessage/thread"]
+    public let routes = ["/v1/imessage/threads", "/v1/imessage/thread", "/v1/imessage/search"]
     let dbPath: String
 
     public init(dbPath: String) {
@@ -67,6 +67,15 @@ public final class IMessageSource: SourceModule {
             let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast, activeSince: activeSince, afterKey: afterKey)
             return (response: .json(200, result), rows: result.data.count)
         }
+        if path == "/v1/imessage/search" {
+            guard let text = query["query"]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { throw Problem.badParam("query must not be empty") }
+            let limit = try Self.intParam(query, "limit", 1...50) ?? 20
+            let since = try Self.dateParam(query, "since_iso") ?? Date(timeIntervalSinceNow: -Reader.searchDays * 86400)
+            let cursor = query["cursor"].map(SearchCursor.init)
+            if let cursor, cursor == nil { throw Problem.badParam("cursor must be the next_cursor of the page before") }
+            guard let result = try reader.search(text, in: try Self.searchScope(query), since: since, limit: Int(limit), after: cursor ?? nil) else { throw Problem.notFound }
+            return (response: .json(200, result), rows: result.data.count)
+        }
         let selector = try Self.selector(query)
         let limit = try Self.intParam(query, "limit", 1...500) ?? 50
         let sinceRowid = try Self.intParam(query, "since_rowid", 0...Int64.max)
@@ -86,6 +95,15 @@ public final class IMessageSource: SourceModule {
         guard let raw = query[name] else { return nil }
         guard let parsed = AppleTime.parseISO(raw) else { throw Problem.badParam("\(name) must be an ISO-8601 time such as 2026-01-01T00:00:00Z") }
         return parsed
+    }
+
+    static func searchScope(_ query: [String: String]) throws -> Reader.SearchScope {
+        switch (query["thread_id"], query["contact"]?.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        case (nil, nil): return .everything
+        case (let thread?, nil) where !thread.isEmpty: return .thread(thread)
+        case (nil, let contact?) where !contact.isEmpty: return .contact(contact)
+        default: throw Problem.badParam("give thread_id or contact, not both and not empty")
+        }
     }
 
     static func selector(_ query: [String: String]) throws -> ThreadSelector {
