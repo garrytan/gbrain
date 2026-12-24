@@ -72,11 +72,17 @@ export function runOnMaster(root: string, out: string, base: string): MasterRuns
   return runs;
 }
 
-/** The master runs of every shard under `dir`. */
+/** The master runs of every shard under `dir`; a file split over several shards fails on master wherever one of them saw it fail. */
 export function loadMasterRuns(dir: string): MasterRuns {
   if (!existsSync(dir)) return {};
   const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('master-runs.json'));
-  return Object.fromEntries(files.flatMap(path => Object.entries(JSON.parse(readFileSync(join(dir, path), 'utf8')) as MasterRuns)));
+  const runs: MasterRuns = {};
+  for (const path of files) for (const [file, run] of Object.entries(JSON.parse(readFileSync(join(dir, path), 'utf8')) as MasterRuns)) {
+    const earlier = runs[file];
+    if (!earlier || 'notRun' in earlier) runs[file] = run;
+    else if ('failed' in run) runs[file] = { failed: [...new Set([...earlier.failed, ...run.failed])] };
+  }
+  return runs;
 }
 
 /** The same test fails on plain master, so the change is not to blame. */

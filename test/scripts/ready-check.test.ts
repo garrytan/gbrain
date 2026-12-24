@@ -199,6 +199,17 @@ describe('broken master', () => {
     expect(loadManifests(dir)).toHaveLength(1);
     expect(failsOnMaster(loadMasterRuns(dir), failure())).toBe(true);
   });
+
+  test('a file split over several shards keeps every failure seen on master, whichever shard is read last', () => {
+    const dir = scratch();
+    const runs = [{ failed: [] }, { failed: ['suite > counts'] }, { notRun: 'the run on master did not finish' }, { failed: ['suite > other'] }, { failed: [] }];
+    runs.forEach((run, i) => {
+      mkdirSync(join(dir, `shard-${i}`));
+      writeFileSync(join(dir, `shard-${i}/master-runs.json`), JSON.stringify({ 'test/a.test.ts': run }));
+    });
+    const seen = loadMasterRuns(dir)['test/a.test.ts'];
+    expect('failed' in seen! ? seen.failed.sort() : seen).toEqual(['suite > counts', 'suite > other']);
+  });
 });
 
 describe('workflow', () => {
