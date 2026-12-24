@@ -10456,6 +10456,7 @@
           "emitResponseMeta?: ((key: string, value: unknown) => void) | undefined",
           "emitToolTail?: ((tail: { text?: string; meta?: Record<string, unknown>; }) => void) | undefined",
           "engine: BrainEngine",
+          "expectedSourceIncarnation?: string | undefined",
           "explicitReadBinding?: ExplicitReadBinding | undefined",
           "guestChannels?: GuestChannels | undefined",
           "inboundFrameBytes?: number | undefined",

@@ -254,3 +254,11 @@ paths = [
 regexTarget = "secret"
 # Character classes keep these exact fixture exceptions from resembling credentials.
 regexes = ['''^(q7Rk2ZpX9vL[m]4TnB8sWc|Zt4Wm9QxK2v[R]7pLc8NbY3sHd)$''']
+
+[[allowlists]]
+description = "Published npm SHA-512 checksums in the WhatsApp package list (the package keyv reads as a key name)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/core/messages/whatsapp/package-list\.ts$''']
+regexTarget = "secret"
+regexes = ['''^sha512-[A-Za-z0-9+/]{86}==$''']

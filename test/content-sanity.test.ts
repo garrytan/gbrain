@@ -621,6 +621,12 @@ describe('assessContentSanity — confidence split (Q1=A)', () => {
     expect(r.shouldQuarantine).toBe(false);
   });
 
+  test("a chat page is no scraped error page, whatever somebody writes in it", () => {
+    const body = "**Alice Example** (2026-12-20 6:00 PM): look:\nAccess Denied\nplease verify you are human";
+    for (const page_kind of ["whatsapp", "signal", "imessage"]) expect(assessContentSanity({ compiled_truth: body, timeline: "", title: "Alice", page_kind }).shouldQuarantine).toBe(false);
+    expect(assessContentSanity({ compiled_truth: body, timeline: "", title: "Alice", page_kind: "article" }).shouldQuarantine).toBe(true);
+  });
+
   test('page_kind=code is exempt from the prose pass', () => {
     const body = navLine.repeat(1200);
     const r = assessContentSanity({ compiled_truth: body, timeline: '', title: 'c', page_kind: 'code' });

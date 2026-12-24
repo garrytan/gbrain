@@ -993,6 +993,70 @@
     },
     {
       "handlers": [
+        "requireAdmin",
+        "messageConnectionsLimit",
+        "read('list', <inline>)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/message-connections",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "messageConnectionsLimit",
+        "read('pairing', <inline>)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/message-connections/:id/pairing",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "messageConnectionsLimit",
+        "guardMessageMutation",
+        "change('message_on', 'on', <inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/message-connections/:id/on",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "messageConnectionsLimit",
+        "guardMessageMutation",
+        "change('message_off', 'off', <inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/message-connections/:id/off",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "messageConnectionsLimit",
+        "guardMessageMutation",
+        "change('message_pairing', 'pairing', <inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/message-connections/:id/pairing",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "messageConnectionsLimit",
+        "guardMessageMutation",
+        "change('message_pairing_cancel', 'pairing/cancel', <inline>)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/message-connections/:id/pairing/cancel",
+      "when": []
+    },
+    {
+      "handlers": [
         "express.static(adminDistPath)"
       ],
       "method": "use",

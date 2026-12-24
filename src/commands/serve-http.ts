@@ -51,6 +51,7 @@ import * as db from '../core/db.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import { isUndefinedColumnError } from '../core/utils.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
+import { messageCollectors, mountMessageConnections } from './serve-http-message-connections.ts';
 import { VERSION } from '../version.ts';
 import { NoticeLedger } from '../core/notice-ledger.ts';
 import { createSessionAdvisoryDedup, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
@@ -843,11 +844,12 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountOAuthConsent(app, oauthProvider, requireAdmin, adminLimits.consent);
   mountMetrics(app, ctx);
   mountAdminApi(app, ctx); mountRelayAdmin(app, ctx);
+  const messages = messageCollectors(engine, ctx.config as GBrainConfig); mountMessageConnections(app, ctx, messages);
   await mountSpa(app, ctx);
   mountMcp(app, ctx);
   mountWebhooks(app, ctx);
 
-  return { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint };
+  return { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint, messages };
 }
 
 /** The HTTP server runs in a local scope; each POST /mcp enters its engine's scope (serve-http-mcp.ts). */
@@ -856,7 +858,7 @@ export function runServeHttp(engine: BrainEngine, options: ServeHttpOptions) {
     const { port, tokenTtl, enableDcr, enableDcrInsecure } = options;
     // Express 5 app
     const app = express();
-    const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint } =
+    const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint, messages } =
       await buildServeHttpApp(app, engine, options);
 
     // ---------------------------------------------------------------------------
@@ -928,6 +930,7 @@ ${bootstrapFromEnv
     // #6858 ask 6: on-commit sync of this host's managed checkouts while `sync.on_commit` is on (serve-head-watcher.ts).
     const { startServeHeadWatcher } = await import('../core/serve-head-watcher.ts');
     const headWatcher = startServeHeadWatcher(engine, { log: (line) => console.error(line), resident: 'serve-http' });
+    messages.start();
     const stopDelegatedSync = (timeoutMs?: number) => {
       ipcBinding.close();
       return Promise.all([
@@ -936,7 +939,7 @@ ${bootstrapFromEnv
       ]);
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
       await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
@@ -944,7 +947,7 @@ ${bootstrapFromEnv
       await waitForHttpServerLifecycle(httpServer);
     } finally {
       ipcBinding.close();
-      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
+      await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
       await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();

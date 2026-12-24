@@ -74,6 +74,8 @@ if (noFolderEnv && process.env.GBRAIN_INTERNAL_LIBRARY_SEARCH === '1') {
       () => { clearInterval(keepAlive); process.exit(0); },
       (err) => { clearInterval(keepAlive); process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`); process.exit(1); },
     );
+} else if (noFolderEnv && process.env.GBRAIN_INTERNAL_MESSAGE_COLLECTOR === '1') {
+  void import('./core/messages/child.ts').then(m => m.runCollector()).then(code => process.exit(code), () => process.exit(1));
 } else if (noFolderEnv && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
   const keepAlive = setInterval(() => {}, 60_000);
   void import('./core/converters/guards/image-decode-worker.ts')

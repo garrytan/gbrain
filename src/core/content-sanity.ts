@@ -45,6 +45,7 @@
  * assessor stays pure so unit tests don't need env mutation.
  */
 import { isLargePageBytes, PAGE_MAX_BYTES } from './page-size-policy.ts';
+import { isMessageApp } from './messages/types.ts';
 
 /** Maximum number of body bytes scanned for pattern matches. The body
  *  is sliced to this size before regex/substring evaluation so pattern
@@ -411,7 +412,8 @@ export function assessContentSanity(opts: {
    *  pass the resolved `content_sanity.prose_check_enabled`). */
   prose_check_enabled?: boolean;
   /** Page kind. `'code'` is exempt from the prose pass (Codex #2 — code
-   *  pages legitimately read as high-markup). */
+   *  pages legitimately read as high-markup); a chat app's page (`whatsapp`,
+   *  `signal`, `imessage`) is exempt from the built-in junk patterns. */
   page_kind?: string;
   /** Operator-supplied literal substrings loaded from
    *  `~/.gbrain/junk-substrings.txt` via `src/core/content-sanity-literals.ts`.
@@ -460,7 +462,9 @@ export function assessContentSanity(opts: {
 
   const disabledPatterns = new Set(opts.disabled_patterns ?? []);
   const junk_pattern_matches: string[] = [];
-  for (const p of BUILT_IN_JUNK_PATTERNS) {
+  // The built-ins describe scraped web pages. On a chat page anyone who writes "verify you are human" would hide the
+  // whole day of messages from search (GST-7281). The operator's own literals still apply.
+  for (const p of isMessageApp(opts.page_kind) ? [] : BUILT_IN_JUNK_PATTERNS) {
     if (disabledPatterns.has(p.name)) continue;
     const scope = p.applies_to ?? 'both';
     let matched = false;

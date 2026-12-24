@@ -1365,6 +1365,17 @@ src/core/skills/resolver/host.ts	fs_import	1	GST-5215 @gskills/core host adapter
 src/core/skills/resolver/host.ts	process_env	1	GST-5215 @gskills/core host adapter: defaults env when resolver callers omit opts.env (replaces deleted build/handle/paths/resolve process_env rows); stays
 src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of the core (GST-5464: process-local GBRAIN_AGENT_NOISE_SCRUBBER=off emergency kill-switch when callers omit env)
 src/core/memory-moment/contract-envelope.ts	process_env	1	W6: settings plane out of the core (GST-7076: process-local GBRAIN_MEMORY_MOMENT_* emergency kill-switch default when callers omit env)
+src/core/messages/child.ts	fs_import	1	#14309: entry point of the collector process, writes its events to its own standard output
+src/core/messages/child.ts	process_global	6	#14309: entry point of the collector process: sets its umask and ends it; never runs inside the server
+src/core/messages/collectors.ts	fs_import	1	#14309: the chat apps' folder under ~/.gbrain/messages is local to this machine, like the relay's; stays
+src/core/messages/collectors.ts	process_env	1	#14309: passes the listed few variables on to the collector process and nothing else
+src/core/messages/collectors.ts	spawn_import	1	#14309: starts the collector process, which keeps outside code away from the database address and keys; stays
+src/core/messages/packages.ts	fs_import	1	#14309: unpacks the pinned outside client below ~/.gbrain/messages; stays
+src/core/messages/packages.ts	process_env	1	#14309: PATH for Bun's bundler
+src/core/messages/packages.ts	spawn_import	1	#14309: runs Bun's bundler on the unpacked client; stays
+src/core/messages/queue.ts	fs_import	1	#14309: creates the local message file's folder with mode 0700 and the file with 0600; stays
+src/core/messages/whatsapp/login.ts	als_store	1	#14309: per login: which decryption changed a key; not brain state
+src/core/messages/whatsapp/move.ts	fs_import	1	#14309: reads another program's login folder, only from scripts/move-whatsapp.ts; stays
 src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
 src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
 src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)

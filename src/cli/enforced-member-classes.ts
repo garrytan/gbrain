@@ -124,7 +124,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
     'transcripts', 'models', 'takes', 'onboard', 'founder', 'profile', 'think', 'notability-eval', 'waiting', 'loops', 'household',
     'questions', 'edge-proposals', 'memory-proposals', 'core', 'connectors', 'wakeshift', 'pages', 'quarantine', 'beliefs',
     'trust', 'guests', 'people', 'dedupe', 'watch', 'storage', 'batch', 'code-def', 'code-refs', 'reindex-code', 'reindex-search-vector', 'reindex-frontmatter',
-    'backfill', 'code-callers', 'code-callees', 'repos', 'secrets', 'apple-contacts', 'imessage-attachment', 'policy', 'claims', 'ledger', 'onboarding', 'value', 'correct', 'rules', 'propose', 'telemetry', 'relay', 'usage',
+    'backfill', 'code-callers', 'code-callees', 'repos', 'secrets', 'apple-contacts', 'imessage-attachment', 'policy', 'claims', 'ledger', 'onboarding', 'value', 'correct', 'rules', 'propose', 'telemetry', 'relay', 'usage', 'messages',
   ].map(n => [n, 'refused' as const])),
 };
 

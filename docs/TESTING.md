@@ -1658,3 +1658,5 @@ complete clone and reports must remain private.
 The Docker gate sets `GBRAIN_CI_DISABLE_TEST_ENV_FILE=1` so a bind-mounted
 developer `.env.testing` cannot add credentials or change the isolated test
 database. Explicit local provider E2E runs can continue using that file.
+
+The WhatsApp collector's test: [message apps](architecture/key-files/message-apps.md#tests).
