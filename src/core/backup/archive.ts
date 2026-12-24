@@ -224,12 +224,11 @@ export function extractFromBackup(archive: string, path: string, into: string, b
       catch (error) {
         if (existsSync(output)) throw taken();
         if (wanted[0]!.to !== staged) throw error;
-        // A disk without hard links, such as a USB stick. Any failure but EEXIST left a file made here.
+        // A disk without hard links, such as a USB stick. Nothing here can tell afterwards whose file is at the output, so none is removed.
         try { copyFileSync(staged, output, constants.COPYFILE_EXCL); }
         catch (failed) {
           if ((failed as NodeJS.ErrnoException).code === 'EEXIST') throw taken();
-          rmSync(output, { force: true });
-          throw failed;
+          throw new AgentInstallError('output_incomplete', `The copy to ${output} failed (${(failed as Error).message}). A file there may be incomplete; the backup is unchanged.`);
         }
       }
     } finally { rmSync(staged, { recursive: true, force: true }); }
