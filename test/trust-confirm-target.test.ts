@@ -40,12 +40,15 @@ for (const kind of testBackends()) {
 
     let federated: string[] | undefined;
     let ownSource: string | undefined;
-    const run = async (who: string, op: string, params: Record<string, unknown>) => {
+    const send = async (who: string, op: string, params: Record<string, unknown>) => {
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
       const auth = await provider.verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
       if (ownSource) auth.sourceId = ownSource;
-      const out = await dispatchToolCall(engine, op, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'],
+      return dispatchToolCall(engine, op, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'],
         ...(federated ? { localFederatedSourceIds: federated } : {}) });
+    };
+    const run = async (who: string, op: string, params: Record<string, unknown>) => {
+      const out = await send(who, op, params);
       return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
     };
     const call = (who: string, params: Record<string, unknown>) => run(who, 'confirm_memory', params);
@@ -187,8 +190,8 @@ for (const kind of testBackends()) {
       for (const who of ['alice', 'bob', 'bobGranted']) {
         const listed = new Set<string>();
         for (const slug of slugs) {
-          for (const f of JSON.parse((await run(who, 'recall', { entity: slug, include_expired: true })).text).facts) listed.add(`f${f.id ?? f.fact_id}`);
-          for (const t of JSON.parse((await run(who, 'takes_list', { page_slug: slug })).text)) listed.add(`t${t.id}`);
+          for (const f of JSON.parse((await send(who, 'recall', { entity: slug, include_expired: true })).content[0]!.text).facts) listed.add(`f${f.id ?? f.fact_id}`);
+          for (const t of JSON.parse((await send(who, 'takes_list', { page_slug: slug })).content[0]!.text)) listed.add(`t${t.id}`);
         }
         seen[who] = [...listed].sort();
         for (const ref of Object.values({ ...outside, ...readable }).filter(r => !r.startsWith('p:'))) {

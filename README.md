@@ -229,6 +229,8 @@ GBrain runs on PostgreSQL or PGLite today. Both remain supported. We’re buildi
 
 ## Privacy
 
+GBrain has one privacy mark: **private**. Only the owner can get a private page through GBrain. Anyone the owner has added can read the rest. You or your agent decide what is private; GBrain never guesses, though some imports arrive marked, such as iMessage and private Slack channels. It tells your agent when a page it read is private, and your agent judges what to write and what to share. The mark isn't encryption: whoever can open your files or your database can read everything. [What we do, what we don't, and why](docs/guides/privacy.md).
+
 Usage telemetry is **off unless you opt in**: gbrain asks once on setup, and `gbrain telemetry off` or `GBRAIN_TELEMETRY=off` disables it anytime ([docs/guides/telemetry.md](docs/guides/telemetry.md)). Background release checks run in `notify` mode (`gbrain config set self_upgrade.mode off` disables them). Keyless local retrieval makes zero model calls (a connected agent still receives retrieved passages over MCP); adding an embedding or chat key sends indexed or source text (including the default local conversation archive, disabled via `gbrain transcripts archive off`) to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
 
 ## Docs

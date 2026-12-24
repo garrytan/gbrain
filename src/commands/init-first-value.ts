@@ -106,7 +106,7 @@ function printQuickstart(opts: QuickstartOpts): void {
   console.log('Then open a NEW session of your agent: it saves what you ask it to remember and recalls it in later sessions.');
   console.log('');
   console.log('Note: memories agents save are readable by every agent connected to');
-  console.log('this brain; use visibility:"private" for local-only facts.');
+  console.log('this brain; use visibility:"private" for facts only you should be able to recall.');
   console.log('Other harnesses (Codex, OpenClaw): docs/protocol/MEMORY_VERBS_v1.md');
   console.log('If `claude` is not found: install Claude Code first, or use the per-harness blocks in that doc.');
   console.log('');

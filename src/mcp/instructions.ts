@@ -23,6 +23,7 @@ import { buildAmbientWritebackSection } from '../core/facts/writeback-instructio
 import type { AmbientWritebackOpts } from '../core/facts/writeback-instructions.ts';
 import { readEntityReferencesConfig } from '../core/entity-references-config.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
+import { PRIVATE_MARK_CLAUSE } from '../core/private-mark.ts';
 
 /**
  * GST-359 C1: initialize's serverInfo.description on every transport, at most 120 characters: the brain-first rule
@@ -140,6 +141,8 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
       out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${stopRule} ${batch} ${names}`);
     }
   }
+  // GBRA-2101: right after the governing rule, so all of it is inside the 4,096 characters Claude Code reads by default (2,048 before v2.1.296).
+  if (['put_page', 'put_pages', 'capture', 'remember'].some(c)) out.push(PRIVATE_MARK_CLAUSE);
   // GST-4628: after the governing rule so its recorded offsets stay inside the 2,048-char harness read limit.
   if (c('find_conflicts') && c('entity_timeline')) {
     out.push('Use `find_conflicts` where notes disagree about an entity, and `entity_timeline` for its dated history.');

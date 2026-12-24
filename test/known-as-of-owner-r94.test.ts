@@ -133,14 +133,14 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         const localFederated = await noGrantFederatedScope(b.engine, auth.hasSourceGrant, sourceId);
         const out = await dispatchToolCall(b.engine, op, { ...params }, { remote: true, transport: 'http', auth, sourceId,
           takesHoldersAllowList: auth.takesHoldersAllowList ?? ['world'], ...(localFederated ? { localFederatedSourceIds: localFederated } : {}), ...(header ? { onBehalfOf: { header } } : {}) });
-        return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
+        return { isError: out.isError === true, body: out.content[0]!.text, text: out.content.map(c => c.text).join('\n') };
       };
       const now = (who: string, slug: string) => call(who, 'get_page', { slug, source_id: b.sourceId });
       const known = (who: string, slug: string, t: string) => call(who, 'get_page', { slug, known_as_of: t, source_id: b.sourceId });
       const history = (who: string, slug: string, t: string) => call(who, 'get_versions', { slug, known_as_of: t, include_body: true, diff: true, source_id: b.sourceId });
       const listed = async (who: string, slug: string, t: string) => {
         const out = await call(who, 'get_versions', { slug, known_as_of: t, source_id: b.sourceId });
-        return out.isError ? JSON.parse(out.text).code : (JSON.parse(out.text).versions as Array<{ event: string }>).length;
+        return out.isError ? JSON.parse(out.body).code : (JSON.parse(out.body).versions as Array<{ event: string }>).length;
       };
 
       // Pin: no caller but the owner's own credential gains a recorded-time read. Every other caller, the owner's credential
@@ -152,8 +152,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
             const page = await known(who, slug, t);
             const listing = await call(who, 'get_versions', { slug, known_as_of: t, include_body: true, diff: true, source_id: b.sourceId });
             const text = page.text + listing.text;
-            seen[`${slug}@${label}`] = [page.isError ? JSON.parse(page.text).code : 'ok',
-              listing.isError ? JSON.parse(listing.text).code : (JSON.parse(listing.text).versions as unknown[]).length,
+            seen[`${slug}@${label}`] = [page.isError ? JSON.parse(page.body).code : 'ok',
+              listing.isError ? JSON.parse(listing.body).code : (JSON.parse(listing.body).versions as unknown[]).length,
               ...PRIVATE_CANARIES.filter(c => text.includes(c))];
           }
         }
@@ -185,7 +185,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
 
       // Member access stays mandatory for the owner: a page another member's readable_by closes answers neither read.
       for (const read of [await now('owner', 'companies/bob-example'), await known('owner', 'companies/bob-example', t2)]) {
-        expect({ error: read.isError, code: read.isError ? JSON.parse(read.text).code : null, shown: read.text.includes('Bob only notes.') }).toEqual({ error: true, code: 'page_not_found', shown: false });
+        expect({ error: read.isError, code: read.isError ? JSON.parse(read.body).code : null, shown: read.text.includes('Bob only notes.') }).toEqual({ error: true, code: 'page_not_found', shown: false });
       }
       // ...and an edition whose own readers closed it to the owner stays closed after the page opens (as get_page as_of judges it).
       expect((await known('owner', 'companies/handover-example', t2)).text).toContain('Open era notes.');

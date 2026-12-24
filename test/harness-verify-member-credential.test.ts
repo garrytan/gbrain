@@ -47,7 +47,7 @@ for (const kind of testBackends()) {
           const out = await call(who, name, params);
           const text = out.content.map(c => c.text).join('\n');
           if (out.isError) { errors.push(name + ': ' + text); throw new Error('tool_error'); }
-          return JSON.parse(text);
+          return JSON.parse(out.content[0]!.text);
         },
       };
     }

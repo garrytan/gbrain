@@ -413,7 +413,7 @@ retain access, and so does a credential bound to the brain owner
 (`gbrain access owner set <member>`). Operator settings can opt out of private-page
 filtering, so source grants remain an independent boundary: keep content in an
 ungranted source when remote callers must have no access to that source.
-Every designation, who reads it and when to use it:
+For everyday use: [privacy, one mark](../guides/privacy.md). Every designation, who reads it and when to use it:
 [access designations](../guides/access-designations.md).
 
 ## Further reading

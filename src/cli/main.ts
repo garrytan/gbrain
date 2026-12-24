@@ -751,7 +751,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       if (enforced && enforcedClass === 'write') await enforced.recordEnforcedReceipts(op.name, rawResult, params);
     }
     if (op.name === 'get_page' && rawResult === (await import('./page-render.ts')).SEGMENTED_STREAMED) { if (cliOpts.room !== undefined) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); return; }
-    captureRetrievalNotices(op.name, rawResult, lastRetrievalMeta, params, ctx.config);
+    captureRetrievalNotices(op.name, rawResult, lastRetrievalMeta, params, ctx.config); (await asPreview.run(async () => (await import('../core/private-mark-notice.ts')).privateItemsNotices(engine, op, rawResult, ctx, lastRetrievalMeta))).forEach(captureOpNotice);
     // ENG-2 (renderer parity by data shape): JSON-round-trip the local-engine
     // path's return value so renderers see the same shape they'd see on the
     // routed path. Date → ISO string; bigint → string (postgres.js shape);

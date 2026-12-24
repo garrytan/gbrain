@@ -114,8 +114,7 @@ const remember: Operation = {
     visibility: {
       type: 'string',
       enum: ['world', 'private'],
-      description: 'world (default) or private (local CLI). Members: use share.',
-      fullSurfaceOnly: true,
+      description: 'private: owner only.',
     },
     replaces: { type: 'string', description: 'fact_id this fact replaces (same entity, or none).', fullSurfaceOnly: true },
     claim_metric: { type: 'string', description: 'Typed claim metric, e.g. mrr (with claim_value).', fullSurfaceOnly: true },
@@ -198,7 +197,7 @@ const remember: Operation = {
       throw verbError(
         'invalid_params',
         `visibility "${visibility}" is not valid.`,
-        'Use "world" (default — agents can recall it) or "private" (local CLI reads only).',
+        'Use "world" (default — agents can recall it) or "private" (only the owner can recall it).',
       );
     }
     if (p.share !== undefined && typeof p.share !== 'boolean') {
@@ -529,7 +528,7 @@ const forget: Operation = {
   params: {
     request_id: WRITE_REQUEST_PARAM,
     fact_id: { type: 'string', description: 'From remember/recall.' },
-    id: { type: 'string', description: 'fact_id alias.' },
+    id: { type: 'string', description: 'fact_id alias.', fullSurfaceOnly: true },
     reason: { type: 'string', description: 'Audit note.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
   },
