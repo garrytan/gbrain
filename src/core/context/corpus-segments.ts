@@ -69,6 +69,8 @@ function safeIdComponent(id: string): string {
 export interface SegmentLedgerEntry {
   hash: string;
   ts: string;
+  /** Hash of the whole window, when the segment leaves out what the session's own file has. */
+  whole?: string;
 }
 
 export function segmentHash(text: string): string {
@@ -282,23 +284,27 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * re-appended. Returns the entry's 1-based ordinal (the manifest's `n`).
  * Throws only on write failure — callers treat that as a degraded segment.
  */
-export function appendSegmentLedger(dir: string, sessionId: string, hash: string): number {
+export function appendSegmentLedger(dir: string, sessionId: string, hash: string, whole?: string): number {
   const p = join(dir, ledgerFileName(sessionId));
   if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString() });
+  entries.push({ hash, ts: new Date().toISOString(), ...(whole ? { whole } : {}) });
   replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
 
-/** Take a segment out of its session's ledger, so session-end saves its messages again. */
-function dropFromSegmentLedger(dir: string, sessionId: string, hash: string): void {
+/**
+ * Cleanup removes a file nothing has read: what it alone had leaves the session's ledger first, so session-end saves it
+ * again: a segment's entry, or without a hash what is only in the session's own file.
+ */
+function forgetInLedger(dir: string, sessionId: string, segment?: string): void {
   const p = join(dir, ledgerFileName(sessionId));
   const entries = readSegmentLedger(dir, sessionId);
-  const kept = entries.filter((e) => e.hash !== hash);
-  if (kept.length < entries.length && isOwnMark(p)) replaceFile(p, JSON.stringify(kept) + '\n');
+  const kept = segment ? entries.filter((e) => e.hash !== segment)
+    : entries.filter((e) => e.hash !== e.whole).map(({ whole: _inTheFile, ...e }) => e);
+  if (JSON.stringify(kept) !== JSON.stringify(entries) && isOwnMark(p)) replaceFile(p, JSON.stringify(kept) + '\n');
 }
 
 /**
@@ -321,28 +327,38 @@ export function writeSegment(
 
 const BLOCK_START = /\n\n(?=\[(?:user|assistant)\]\n)/;
 /** Stands before a run of messages that doesn't follow what the session's file has before it, so a reply is never read as the answer to something else. */
-const runNote = (turn: number): WindowTurn => ({ role: 'assistant', text: `[Message ${turn + 1} of this conversation follows.]` });
+export const runNote = (turn: number): WindowTurn => ({ role: 'assistant', text: `[Message ${turn + 1} of this conversation follows.]` });
 const RUN_NOTE = /^\[assistant\]\n\[Message (\d+) of this conversation follows\.\]$/;
 
 /** The messages of corpus text. One that quotes the form counts as several, on both sides of a comparison. */
 const corpusBlocks = (text: string): string[] => text ? text.replace(/\n$/, '').split(BLOCK_START) : [];
 const blockCount = (turn: WindowTurn): number => corpusBlocks(toCorpusText([turn])).length;
 
-/** What the session's own file holds: its text, which of the session's turns stand in it, and the turn after the last of them. */
-export interface SessionFileText { text: string; saved: boolean[]; end: number }
+/**
+ * What the session's own file holds: its text, which of the session's turns stand in it, and the turn after the last of
+ * them. `unread`: nothing has begun to read it. `overdue`: for longer than files are kept, so it goes soon.
+ */
+export interface SessionFileText { text: string; saved: boolean[]; end: number; unread: boolean; overdue: boolean }
 
 /**
- * Finds the session's own file in the session as it is now. The file is made of unbroken runs: the first one, which an
- * earlier release may have cut at its start or (Codex) in its middle, and those that follow a note with their place.
+ * Finds the session's own file in the session as it is now. The file is made of unbroken runs, each after a note with its
+ * place. An earlier release wrote one run without a note, which it may have cut at its start or (Codex) in its middle. Of
+ * several places the first counts, unless a segment has that window whole: then the file was written for a later one.
  * Null when there is no file, nothing can be scanned, or a run doesn't stand in the session: then the file is written new.
  */
-export async function readSessionFile(file: string, turns: WindowTurn[], redact: RedactOpts = {}): Promise<SessionFileText | null> {
+export async function readSessionFile(
+  dir: string, sessionId: string, file: string, turns: WindowTurn[], boundaryTurnIndexes: number[], opts: { redact?: RedactOpts; retentionMs?: number } = {},
+): Promise<SessionFileText | null> {
   if (!existsSync(file)) return null;
   let text: string;
   let session: string[];
+  let unread: boolean;
+  let overdue: boolean;
   try {
     text = readFileSync(file, 'utf8');
-    session = corpusBlocks(redactCorpusText(await import('../secret-scan.ts'), turns, redact).text);
+    session = corpusBlocks(redactCorpusText(await import('../secret-scan.ts'), turns, opts.redact).text);
+    unread = !corpusFileFinished(corpusFileCompletion(file, basename(file))) && !corpusFileStarted(file);
+    overdue = unread && Date.now() - statSync(file).mtimeMs > (opts.retentionMs ?? Infinity);
   } catch { // silent-read-ok: null counts nothing as saved, so the whole session is saved again and nothing is left out
     return null;
   }
@@ -360,76 +376,94 @@ export async function readSessionFile(file: string, turns: WindowTurn[], redact:
     return true;
   };
   const search = (run: string[], from: number) => session.findIndex((_, at) => at >= from && standsAt(run, at));
-  const placeFirst = (run: string[]): boolean => {
-    if (place(run, search(run, 0))) return true;
+  const placeFirst = async (run: string[]): Promise<boolean> => {
+    const earliest = search(run, 0);
+    let at = earliest;
+    if (earliest >= 0 && boundaryTurnIndexes.length && search(run, earliest + 1) >= 0) {
+      const ledger = readSegmentLedger(dir, sessionId);
+      for (const [i, window] of splitByBoundaries(turns, boundaryTurnIndexes).windows.entries()) {
+        const text = (await renderSegmentText(window))?.text;
+        const start = first[boundaryTurnIndexes[i - 1] ?? 0]!;
+        if (at >= start && at < first[boundaryTurnIndexes[i]!]! && text && ledger.some((e) => e.hash === segmentHash(text))) at = search(run, first[boundaryTurnIndexes[i]!]!);
+      }
+    }
+    if (place(run, at) || place(run, earliest)) return true;
     const start = run.findIndex((block, i) => session[i] !== block);
     return start > 0 && place(run.slice(0, start), 0) && place(run.slice(start), search(run.slice(start), start));
   };
   let run: string[] = [];
   let at: number | null = null;
-  const placed = () => run.length === 0 || (at === null ? placeFirst(run) : standsAt(run, at) && place(run, at));
+  const placed = async () => run.length === 0 || (at === null ? await placeFirst(run) : standsAt(run, at) && place(run, at));
   for (const block of corpusBlocks(text)) {
     const note = RUN_NOTE.exec(block);
     if (!note) { run.push(block); continue; }
-    if (!placed()) return null;
+    if (!await placed()) return null;
     run = [];
     at = first[Number(note[1]) - 1] ?? Infinity;
   }
-  if (!placed()) return null;
-  return { text, saved: turns.map((_, i) => !has.slice(first[i], first[i + 1]).includes(false)), end: first.indexOf(end) };
+  if (!await placed()) return null;
+  return { text, saved: turns.map((_, i) => !has.slice(first[i], first[i + 1]).includes(false)), end: first.indexOf(end), unread, overdue };
 }
 
 /**
  * Which turns before the last boundary a segment holds. Per boundary window: the
- * redacted hash of what the session's own file lacks of it, as the compaction
- * hook saved it. When the ledger has every one (exact set; a blank window has
- * nothing to hold), all are `covered`. Otherwise a window is held by its segment
- * while that file is there, one window by each, or its end by a segment an earlier
- * release cut. A segment nothing has read and retention removes now holds
- * nothing. Scanner unavailable ⇒ not held (at-least-once, never loss).
+ * redacted hash of all of it, or of what the session's own file lacks of it, as
+ * the compaction hook saved it. When the ledger has every window (exact set),
+ * all are held, whether or not their files were read and cleaned up since.
+ * Otherwise a window is held by its segment while that file is there, one window
+ * by each, or its end by a segment an earlier release cut. A segment nothing has
+ * read and retention removes now holds nothing. Scanner unavailable ⇒ not held
+ * (at-least-once, never loss). `covered`: no window has anything left that is
+ * neither held nor `saved`.
  */
 async function heldTurns(
   dir: string, sessionId: string, turns: WindowTurn[], boundaryTurnIndexes: number[], saved: readonly boolean[] | undefined, retentionMs: number,
 ): Promise<{ covered: boolean; held: boolean[] }> {
-  const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
+  const expired = new Set<string>();
   const segments = new Map<string, string>();
   for (const name of readdirSync(dir)) {
     const segment = parseSegmentFileName(name);
     if (segment?.sessionId !== safeIdComponent(sessionId)) continue;
-    if (corpusTurnFileExpired(join(dir, name), name, retentionMs, Date.now()) === 'unread') ledger.delete(segment.hash);
+    if (corpusTurnFileExpired(join(dir, name), name, retentionMs, Date.now()) === 'unread') expired.add(segment.hash);
     else segments.set(segment.hash, join(dir, name));
   }
+  const ledger = new Set(readSegmentLedger(dir, sessionId).filter((e) => !expired.has(e.hash)).flatMap((e) => [e.hash, ...(e.whole ? [e.whole] : [])]));
   const held = turns.map(() => false);
-  const windows: Array<{ at: number[]; text: string | null; hash: string }> = [];
+  const windows: Array<{ at: number[]; text: string | null; hashes: string[] }> = [];
   for (const [i, end] of boundaryTurnIndexes.entries()) {
-    const at: number[] = [];
-    for (let t = boundaryTurnIndexes[i - 1] ?? 0; t < end; t++) if (!saved?.[t]) at.push(t);
-    const text = (await renderSegmentText(at.map((t) => turns[t]!)))?.text ?? null;
-    if (text === null || text.trim()) windows.push({ at, text, hash: segmentHash(text ?? '') });
+    const all = Array.from({ length: end - (boundaryTurnIndexes[i - 1] ?? 0) }, (_, k) => (boundaryTurnIndexes[i - 1] ?? 0) + k);
+    const at = all.filter((t) => !saved?.[t]);
+    const whole = await renderSegmentText(all.map((t) => turns[t]!));
+    const text = at.length === all.length ? whole : await renderSegmentText(at.map((t) => turns[t]!));
+    if (whole?.text.trim() === '') for (const t of at) held[t] = true;
+    else windows.push({ at, text: text?.text ?? null, hashes: [whole, text].flatMap((r) => r?.text ? [segmentHash(r.text)] : []) });
   }
-  if (windows.every((w) => w.text !== null && (ledger.has(w.hash) || segments.has(w.hash)))) {
+  if (windows.every((w) => w.hashes.some((hash) => ledger.has(hash)))) {
     for (const { at } of windows) for (const t of at) held[t] = true;
-    return { covered: true, held };
-  }
-  const missing = windows.filter(({ at, text, hash }) => {
-    if (text === null || !segments.delete(hash)) return true;
-    for (const t of at) held[t] = true;
-    return false;
-  });
-  for (const { at, text } of missing) {
-    for (const [hash, file] of segments) {
-      const segment = readFileSync(file, 'utf8');
-      if (!segment.trim() || !text?.endsWith('\n\n' + segment)) continue;
-      let blocks = corpusBlocks(segment).length;
-      for (let k = at.length - 1; k >= 0 && blocks > 0; k--) { blocks -= blockCount(turns[at[k]!]!); held[at[k]!] = true; }
-      segments.delete(hash);
-      break;
+  } else {
+    const missing = windows.filter(({ at, hashes }) => {
+      if (!hashes.some((hash) => segments.delete(hash))) return true;
+      for (const t of at) held[t] = true;
+      return false;
+    });
+    for (const { at, text } of missing) {
+      for (const [hash, file] of segments) {
+        const segment = readFileSync(file, 'utf8');
+        if (!segment.trim() || !text?.endsWith('\n\n' + segment)) continue;
+        let blocks = corpusBlocks(segment).length;
+        let from = at.length;
+        while (blocks > 0) blocks -= blockCount(turns[at[--from]!]!);
+        if (blocks < 0) continue; // its first block is a quote inside a message
+        for (const t of at.slice(from)) held[t] = true;
+        segments.delete(hash);
+        break;
+      }
     }
   }
-  return { covered: false, held };
+  return { covered: windows.every(({ at }) => at.every((t) => held[t])), held };
 }
 
-/** Exact-set coverage: TRUE iff every boundary window has its hash in the ledger or its segment in the folder (heldTurns). */
+/** Exact-set coverage: TRUE iff a segment holds every boundary window (heldTurns). */
 export async function coverageComplete(
   dir: string,
   sessionId: string,
@@ -691,26 +725,24 @@ export async function bankCompactSegment(
     beforeWrite?: (file: string, text: string) => void;
     /** #6268: the session's source stamp (spool writers always pass one). */
     stamp?: string | null;
-    /** Turns the session's own file has already (readSessionFile): they are read from there. */
-    saved?: readonly boolean[];
+    /** What the session's own file has already (readSessionFile): it is read from there. */
+    sessionFile?: SessionFileText | null;
   },
 ): Promise<{ segment: string; flushCorpusFile?: string; hash?: string; ordinal?: number }> {
   try {
-    const windowTurns = opts.saved
-      ? allTurns.filter((_, i) => i >= (boundaryTurnIndexes.at(-1) ?? 0) && !opts.saved![i])
-      : sliceBoundaryWindow(allTurns, boundaryTurnIndexes, { ...(opts.maxTurns ? { maxTurns: opts.maxTurns } : {}) });
-    if (windowTurns.length === 0) {
-      if (allTurns.length === (boundaryTurnIndexes.at(-1) ?? 0)) return { segment: 'empty_window' };
-      return { segment: 'segment_dup', ordinal: appendSegmentLedger(dir, sessionId, segmentHash('')) }; // the session's own file has all of it
-    }
+    const window = sliceBoundaryWindow(allTurns, boundaryTurnIndexes, { ...(opts.maxTurns ? { maxTurns: opts.maxTurns } : {}) });
+    if (window.length === 0) return { segment: 'empty_window' };
     if (opts.remainingMs() < opts.minScanMs) return { segment: 'deadline_scan' };
+    const windowTurns = opts.sessionFile ? window.filter((_, i) => !opts.sessionFile!.saved[allTurns.length - window.length + i]) : window;
+    const whole = windowTurns.length < window.length ? segmentHash((await renderSegmentText(window))?.text ?? '') : undefined;
+    if (whole && windowTurns.length === 0) return { segment: 'segment_dup', ordinal: appendSegmentLedger(dir, sessionId, whole, whole) };
     const rendered = await renderSegmentText(windowTurns);
     if (!rendered) return { segment: 'scan_unavailable' };
     if (!rendered.text.trim()) return { segment: 'empty_window' };
     if (opts.remainingMs() < opts.minWriteMs) return { segment: 'deadline_write' };
     opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
-    const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
+    const ordinal = appendSegmentLedger(dir, sessionId, w.hash, whole);
     return {
       segment: w.existed ? 'segment_dup' : 'segment_banked',
       flushCorpusFile: segmentFileName(sessionId, w.hash, opts.stamp),
@@ -726,12 +758,13 @@ export async function bankCompactSegment(
 /**
  * Session-end corpus-mode decision (cathedral 5 dedup contract): each message
  * is saved once, in the session's own file or in a segment. `turns` is what
- * neither has. It goes to the end of the session's file (`sessionFile`), which
- * only ever grows, so the sweep reads on where it stopped; without one it is
- * the file. A note stands before a run that doesn't follow what the file has
- * before it. Every boundary window saved ⇒ `remainder`, or `skip_covered`
- * when nothing is left to write; otherwise `full_fallback`, which is
- * everything when nothing was saved. Never throws.
+ * neither has. It goes after `before`, what the session's file has already: once
+ * the sweep has begun to read that file it only ever grows, so the sweep reads
+ * on where it stopped. A file nothing has read is written new, unless a segment
+ * left out what it has. A note stands before a run that doesn't follow what the
+ * file has before it. Every boundary window saved ⇒ `remainder`, or
+ * `skip_covered` when nothing is left to write; otherwise `full_fallback`, which
+ * is everything when nothing was saved. Never throws.
  *
  * Callers that derive anything else from the transcript (tool calls, hashes)
  * must leave out what is before `startTurnIndex` or `elsewhere`, or their
@@ -743,8 +776,8 @@ export async function decideCorpusMode(
   turns: WindowTurn[],
   boundaryTurnIndexes: number[],
   opts: { retentionMs?: number; sessionFile?: SessionFileText | null } = {},
-): Promise<{ mode: 'full' | 'full_fallback' | 'remainder' | 'skip_covered'; turns: WindowTurn[]; startTurnIndex: number; elsewhere: (turnIndex: number) => boolean }> {
-  const file = opts.sessionFile;
+): Promise<{ mode: 'full' | 'full_fallback' | 'remainder' | 'skip_covered'; turns: WindowTurn[]; startTurnIndex: number; elsewhere: (turnIndex: number) => boolean; before: string }> {
+  const file = opts.sessionFile?.unread && !readSegmentLedger(dir, sessionId).some((e) => e.whole) ? null : opts.sessionFile;
   let covered = false;
   let held: boolean[] = [];
   try {
@@ -761,10 +794,11 @@ export async function decideCorpusMode(
     follows = i + 1;
   }
   return {
-    mode: !boundaryTurnIndexes.length ? 'full' : !covered ? 'full_fallback' : written.length ? 'remainder' : 'skip_covered',
+    mode: !boundaryTurnIndexes.length ? 'full' : !covered ? 'full_fallback' : written.length || file?.overdue ? 'remainder' : 'skip_covered',
     turns: written,
     startTurnIndex: covered && !file ? boundaryTurnIndexes.at(-1)! : 0,
     elsewhere: (i) => held[i] ?? false,
+    before: file?.text ?? '',
   };
 }
 
@@ -1066,7 +1100,7 @@ function corpusTurnFileExpired(p: string, name: string, retentionMs: number, now
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). A segment nothing read leaves its session's ledger first. Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). What only a file nothing read had leaves its session's ledger first. Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -1075,8 +1109,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       const p = join(dir, name);
       try {
         const expired = corpusTurnFileExpired(p, name, retentionMs, now);
-        const segment = expired === 'unread' ? parseSegmentFileName(name) : null;
-        if (segment) dropFromSegmentLedger(dir, segment.sessionId, segment.hash);
+        if (expired === 'unread' && !parseWbFileName(name)) forgetInLedger(dir, corpusFileSessionId(name), parseSegmentFileName(name)?.hash);
         if (expired) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */

@@ -9,7 +9,7 @@
  * SERIAL: mutates GBRAIN_HOME.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runHook } from '../src/commands/hook.ts';
@@ -109,7 +109,7 @@ test('what is saved beside the text leaves out the same compactions', async () =
   expect(turns.map((_, i) => decided.elsewhere(i))).toEqual([false, true, true, false, false]);
 });
 
-test('whatever happens to a session, each message is saved once, and the saved file only grows', async () => {
+test('whatever happens to a session, each message is saved once, and a file the sweep has begun to read only grows', async () => {
   const budget = { remainingMs: () => 5000, minScanMs: 0, minWriteMs: 0 };
   let seed = 13871;
   const random = (below: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % 1009 % below;
@@ -121,16 +121,18 @@ test('whatever happens to a session, each message is saved once, and the saved f
     const saved = () => readdirSync(dir).filter((f) => f.endsWith('.txt')).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
     for (let step = 0; step < 12; step++) {
       for (let i = random(5); i > 0; i--) turns.push({ role: random(2) ? 'user' : 'assistant', text: random(3) ? `MESSAGE_${turns.length}.` : ['yes', 'Done.', 'quoted\n\n[user]\nyes'][random(3)]! });
-      const before = await readSessionFile(file, turns);
+      const before = await readSessionFile(dir, 'long', file, turns, compactions);
       if (random(2)) {
-        if (random(4)) await bankCompactSegment(dir, 'long', turns, compactions, { ...budget, ...(before ? { saved: before.saved } : {}) });
+        if (random(4)) await bankCompactSegment(dir, 'long', turns, compactions, { ...budget, sessionFile: before });
         compactions.push(turns.length);
         continue;
       }
-      const { mode, turns: added } = await decideCorpusMode(dir, 'long', turns, compactions, { sessionFile: before });
-      if (mode !== 'skip_covered') writeFileSync(file, before ? before.text + (added.length ? '\n' : '') + toCorpusText(added) : toCorpusText(added));
+      const { mode, turns: added, before: kept } = await decideCorpusMode(dir, 'long', turns, compactions, { sessionFile: before });
+      if (mode !== 'skip_covered') writeFileSync(file, kept + (kept && added.length ? '\n' : '') + toCorpusText(added));
       for (const { text } of turns) if (text.startsWith('MESSAGE_')) expect([text, times(saved(), `]\n${text}\n`)]).toEqual([text, 1]);
-      expect((await readSessionFile(file, turns))?.text ?? '').toStartWith(before?.text ?? '');
+      const after = (await readSessionFile(dir, 'long', file, turns, compactions))?.text ?? '';
+      if (before && !before.unread) expect(after).toStartWith(before.text);
+      if (after && random(2)) writeFileSync(file + '.ingested', '{}');
     }
   }
 });
@@ -396,6 +398,133 @@ for (const backend of testBackends()) describe(`the saved text reaches the model
     say(BOUNDARY, user('SAID_IN_THE_MIDDLE'), BOUNDARY, user('SAID_LAST'));
     await hook('session-end');
     for (const text of ['SAID_AT_THE_START', 'SAID_IN_THE_MIDDLE', 'SAID_LAST']) expect([text, times(savedText(), text)]).toEqual([text, 1]);
+  });
+
+  test('one file of a compaction never stands for two, also when the session file has the start', async () => {
+    say(user('SAID_BEFORE'));
+    await hook('session-end');
+    say(BOUNDARY, user(PLAN), reply('DONE_THEN'));
+    await hook('compact');
+    say(BOUNDARY, user(PLAN), reply('DONE_THEN'), BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    expect([times(savedText(), 'DONE_THEN'), times(savedText(), 'SAID_BEFORE')]).toEqual([2, 1]);
+  });
+
+  test('a compaction an earlier release cleaned up unread is saved again when only the session file has the first one', async () => {
+    const spool = join(corpusDir(), 'sourced');
+    say(user('SAID_BEFORE'));
+    await hook('session-end');
+    say(BOUNDARY, user('SAID_IN_THE_MIDDLE'));
+    await hook('compact');
+    for (const f of files()) if (f.includes('.seg-')) rmSync(join(spool, f));
+    say(BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    for (const text of ['SAID_BEFORE', 'SAID_IN_THE_MIDDLE', 'SAID_LAST']) expect([text, times(savedText(), text)]).toEqual([text, 1]);
+  });
+
+  for (const release of ['this', 'an earlier'] as const) test(`a session file of ${release} release that starts with a word said before keeps its place`, async () => {
+    const steps = Array.from({ length: 6000 }, (_, i) => `STEP_${i}.`);
+    say(user('Continue.'), reply(steps.join(' ')));
+    await hook('compact');
+    for (let i = 0; i < 2; i++) await sweep();
+    say(BOUNDARY, user('Continue.'));
+    await hook('session-end');
+    if (release === 'an earlier') writeFileSync(join(corpusDir(), 'sourced', files().find((f) => !f.includes('.seg-'))!), '[user]\nContinue.\n');
+    say(reply('SAID_AFTER_THE_RESUME'));
+    await hook('compact');
+    say(BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    for (let i = 0; i < 2; i++) await sweep();
+    expect(steps.filter((step) => sent(step) !== 1)).toEqual([]);
+    for (const text of ['SAID_AFTER_THE_RESUME', 'SAID_LAST']) expect([text, sent(text)]).toEqual([text, 1]);
+  });
+
+  for (const release of ['this', 'an earlier'] as const) test(`a session file of ${release} release that has only words the compaction has too keeps its place`, async () => {
+    const steps = Array.from({ length: 300 }, (_, i) => `STEP_${i}.`);
+    for (const [i, step] of steps.entries()) say(user(i % 10 ? `Do ${step}` : 'yes'), reply(i % 10 ? 'Done.' : `Did ${step}`));
+    say(user('yes'), reply('Done.'));
+    await hook('compact');
+    say(BOUNDARY, user('yes'), reply('Done.'));
+    await hook('session-end');
+    if (release === 'an earlier') writeFileSync(join(corpusDir(), 'sourced', files().find((f) => !f.includes('.seg-'))!), '[user]\nyes\n\n[assistant]\nDone.\n');
+    for (let i = 0; i < 3; i++) await sweep();
+    say(user('SAID_AFTER_THE_RESUME'));
+    await hook('session-end');
+    for (let i = 0; i < 3; i++) await sweep();
+    expect(steps.filter((step) => sent(` ${step}`) !== 1)).toEqual([]);
+    expect(sent('SAID_AFTER_THE_RESUME')).toBe(1);
+  });
+
+  for (const read of [true, false]) test(`a compaction an earlier release saved whole, although the session file had its start, still counts (${read ? 'read' : 'not read yet'})`, async () => {
+    const spool = join(corpusDir(), 'sourced');
+    say(user('SAID_AT_THE_START'), reply('DONE_THEN'));
+    await hook('session-end');
+    if (read) await sweep();
+    const session = join(spool, files()[0]!);
+    say(user('SAID_AFTER_THE_RESUME'));
+    renameSync(session, session + '.away'); // that release did not look at it
+    await hook('compact');
+    renameSync(session + '.away', session);
+    if (read) await sweep();
+    const paid = read ? 2 : 1; // the earlier release paid for the start twice itself
+    say(BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    for (let i = 0; i < 2; i++) await sweep();
+    expect(['SAID_AT_THE_START', 'DONE_THEN', 'SAID_AFTER_THE_RESUME', 'SAID_LAST'].map(sent)).toEqual([paid, paid, 1, 1]);
+  });
+
+  test('a compaction an earlier release cut, whose text also ends a quote, stands only for whole messages', async () => {
+    writeFileSync(transcript, user('Yes'));
+    await hook('compact');
+    writeFileSync(transcript, user('SAID_AT_THE_START'));
+    say(reply('DONE_THEN\n\n[user]\nYes'), BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    for (const text of ['SAID_AT_THE_START', 'DONE_THEN', 'SAID_LAST']) expect([text, times(savedText(), text)]).toEqual([text, 1]);
+  });
+
+  for (const last of ['', 'SAID_LAST']) test(`the start of a session nothing has read for 91 days is kept when it goes on (${last || 'ended right after the compaction'})`, async () => {
+    const spool = join(corpusDir(), 'sourced');
+    say(user('SAID_AT_THE_START'));
+    await hook('session-end');
+    const old = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+    for (const f of files()) utimesSync(join(spool, f), old, old);
+    say(user('SAID_AFTER_THE_RESUME'));
+    await hook('compact');
+    if (last) gcCorpusTurnFiles(spool, 30 * 24 * 60 * 60 * 1000); // another session ended
+    say(BOUNDARY, ...(last ? [user(last)] : []));
+    await hook('session-end');
+    for (const text of ['SAID_AT_THE_START', 'SAID_AFTER_THE_RESUME', ...(last ? [last] : [])]) expect(savedText()).toContain(text);
+  });
+
+  test('a session file cleaned up unread after its compaction is saved again', async () => {
+    const spool = join(corpusDir(), 'sourced');
+    const session = () => join(spool, files().find((f) => !f.includes('.seg-'))!);
+    say(user('SAID_AT_THE_START'));
+    await hook('session-end');
+    say(user('SAID_AFTER_THE_RESUME'));
+    await hook('compact');
+    const old = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+    utimesSync(session(), old, old);
+    gcCorpusTurnFiles(spool, 30 * 24 * 60 * 60 * 1000);
+    expect(savedText()).not.toContain('SAID_AT_THE_START');
+    say(BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    for (const text of ['SAID_AT_THE_START', 'SAID_AFTER_THE_RESUME', 'SAID_LAST']) expect([text, times(savedText(), text)]).toEqual([text, 1]);
+  });
+
+  test('a session file read and cleaned up after its compaction is not read again', async () => {
+    const spool = join(corpusDir(), 'sourced');
+    say(user('SAID_AT_THE_START'));
+    await hook('session-end');
+    await sweep();
+    say(user('SAID_AFTER_THE_RESUME'));
+    await hook('compact');
+    await sweep();
+    rmSync(join(spool, files().find((f) => !f.includes('.seg-'))!));
+    say(BOUNDARY, user('SAID_LAST'));
+    await hook('session-end');
+    await sweep();
+    for (const text of ['SAID_AT_THE_START', 'SAID_AFTER_THE_RESUME', 'SAID_LAST']) expect([text, sent(text)]).toEqual([text, 1]);
   });
 
   test('a compaction an earlier release cut at 2 MiB: only its start is added', async () => {

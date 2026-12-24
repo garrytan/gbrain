@@ -69,6 +69,7 @@ import {
   bankWritebackTurn,
   decideCorpusMode,
   readSessionFile,
+  runNote,
   redactCorpusText,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
@@ -1452,9 +1453,11 @@ async function hookCompact(io: HookIo): Promise<number> {
     if (speaker.bank !== true) { if (speaker.bank === 'failed') outcome = 'degraded'; reason = speaker.reason; return; }
     seatReasons = [...speaker.reasons, ...captureSeat(io, dir, sessionId, transcriptPath)];
     const sessionFile = remaining() < SEGMENT_MIN_BUDGET_MS ? null
-      : await readSessionFile(join(dir, sessionCorpusFileName(sessionId, stamp)), allTurns, (await memorableGateAllowed(cfg)).allowed ? { highEntropy: true } : {});
+      : await readSessionFile(dir, sessionId, join(dir, sessionCorpusFileName(sessionId, stamp)), allTurns, boundaryTurnIndexes, {
+        redact: (await memorableGateAllowed(cfg)).allowed ? { highEntropy: true } : {}, retentionMs: corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000,
+      });
     const banked = await bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, {
-      ...(sessionFile ? { saved: sessionFile.saved } : {}),
+      sessionFile: sessionFile?.overdue ? null : sessionFile,
       remainingMs: remaining,
       minScanMs: SEGMENT_MIN_BUDGET_MS,
       minWriteMs: SEGMENT_WRITE_MIN_BUDGET_MS,
@@ -1862,9 +1865,9 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         const redact = memorableAllowed ? { highEntropy: true } : {};
         const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
-        const sessionFile = await readSessionFile(corpusFile, parsed.turns, redact);
+        const sessionFile = await readSessionFile(dir, sessionId, corpusFile, parsed.turns, parsed.boundaryTurnIndexes, { redact, ...(ownFolder ? { retentionMs } : {}) });
         const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes, { retentionMs: ownFolder ? retentionMs : Infinity, sessionFile });
-        const corpusTurns = decided.turns;
+        const corpusTurns = !decided.before && decided.startTurnIndex > 0 && decided.turns.length ? [runNote(decided.startTurnIndex), ...decided.turns] : decided.turns;
         if (decided.mode !== 'full' && speaker.bank === true) segmentMode = decided.mode;
         if (segmentMode !== 'skip_covered' && speaker.bank === true) {
           // (skip_covered: everything already segment-banked; nothing new to
@@ -1899,7 +1902,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           // the rename so the sweep re-processes the appended transcript (a
           // resumed session's new turns were being permanently skipped when the
           // completion sidecar survived the overwrite).
-          if (sessionFile) text = sessionFile.text + (text && '\n') + text;
+          if (decided.before) text = decided.before + (text && '\n') + text;
           recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
           replaceFile(corpusFile, text, () => { if (!ownFolder) keepReplacedText(corpusFile, text); });
           await clearDriftStatus(io.harness ?? 'claude-code'); // #8016: a lane that saves turns again is not drifting

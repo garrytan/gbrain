@@ -69,18 +69,20 @@ them untouched. The full truth table is in
 
 Each message is saved once: in the session's own file or in a segment.
 Session-end reads the whole session at any size and finds the text of its own
-file in it. For each boundary window it recomputes the redacted hash of what
-that file lacks and looks for it in the per-session ledger
-(`<session>.ledger.json`), an **exact set**, not a count. If one is missing (a
-missed compaction, a deadline'd segment write, an unreadable ledger), a window
-counts as saved only while its segment file exists. What nothing holds goes to
-the end of the session's own file. That file only ever grows, so the sweep
-reads on where it stopped and pays for no message twice, also when an earlier
-release saved only the newest part of a long session. A note
-(`[Message 812 of this conversation follows.]`) stands before a part that
-doesn't follow what the file has before it. When cleanup removes a segment
-nothing has read, its hash leaves the ledger, and the next session-end saves
-its messages again. If the file's text no longer stands in the session (another
+file in it. For each boundary window it recomputes the redacted hash, of all of
+it and of what that file lacks, and looks for one of them in the per-session
+ledger (`<session>.ledger.json`), an **exact set**, not a count. If a window is
+missing there (a missed compaction, a deadline'd segment write, an unreadable
+ledger), each window counts as saved only while its segment file exists, and
+one file stands for one window. What nothing holds goes to the end of the
+session's own file. Once the sweep has begun to read that file it only ever
+grows, so the sweep reads on where it stopped and pays for no message twice,
+also when an earlier release saved only the newest part of a long session.
+While nothing has read it, it is written new, unless a segment left out what
+it has. A note (`[Message 812 of this conversation follows.]`) stands before a
+part that doesn't follow what the file has before it. When cleanup removes a
+file nothing has read, what only that file had leaves the ledger, and the next
+session-end saves those messages again. If the file's text no longer stands in the session (another
 release reads the session file differently), the file is written new.
 A session where the harness never fires SessionEnd (e.g. `/exit`)
 keeps its banked segments; the post-last-boundary remainder waits for the
