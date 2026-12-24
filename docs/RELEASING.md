@@ -79,16 +79,18 @@ pull request when only files that nobody writes by hand conflict. It works in a
 temporary checkout, prints the merge commit (first parent the pull request,
 second parent `master`) and pushes nothing. It settles three kinds of conflict:
 
-- **Files in [`scripts/rebuilt-files.txt`](../scripts/rebuilt-files.txt):** it takes `master`'s and runs
-  `regen:all`. A file belongs on that list only if `regen:all` writes all of it and a
-  required check compares it with its generator. The merge lane's landing check reads
-  the list from `master`, never from the pull request.
+- **Generated files:** it takes `master`'s and runs `regen:all`.
 - **Count and file lists** (`scripts/*-baseline.tsv`, `scripts/module-size-limits.tsv`,
   `test/postgres-unit-arms.txt`): row by row. Each row comes unchanged from one side,
   so a merge never raises a count that nobody raised in a pull request.
 - **Stored results** (the export surface, `cli/tools-json.json` and the skills lock
   history): value by value, by the same rule. The size and hash in
   `cli/tools-json.json` come from running the merged program.
+
+The first and third kind are listed in [`scripts/rebuilt-files.txt`](../scripts/rebuilt-files.txt). A file
+belongs there only if nothing in it is written by hand and a required check compares it
+with what it comes from. The merge lane's landing check reads that list from `master`,
+never from the pull request.
 
 It stops, changes nothing and names the files when both sides changed the same row
 or value, when anything else conflicts, or when the two changes together fail a

@@ -1,11 +1,12 @@
-# Files that `bun run regen:all` writes from scratch, one path per line.
+# Files whose content comes from the program or a generator, one path per line.
 # A path ending in `/` covers the whole directory.
 #
 # When a pull request and master both changed one of these, nobody has to
-# choose a side: `bun run merge:master` takes master's and rebuilds it. The
-# landing check reads this list from master to see which files of such a merge
-# may differ from Git's own. So a file belongs here only if nothing in it is
-# written by hand and a required check compares it with its generator
+# choose a side: `bun run merge:master` settles it, by running
+# `bun run regen:all` or, for a stored result, value by value. The landing
+# check reads this list from master to see which files of such a merge may
+# differ from Git's own. So a file belongs here only if nothing in it is
+# written by hand and a required check compares it with what it comes from
 # (test/scripts/merge-master.test.ts). Docs: docs/RELEASING.md#merge-master
 docs/CLI_REFERENCE.md
 docs/TOOL_CATALOG.md
@@ -22,6 +23,7 @@ plugin-variants/
 plugin/
 plugins/gbrain-context-engine/index.js
 scripts/structural-suites.tsv
+skills/skills.lock.history.json
 skills/skills.lock.json
 src/core/behavior-changes.generated.ts
 src/core/cli-flag-registry.generated.ts
@@ -36,3 +38,7 @@ src/core/skills/bundled-skills.generated.ts
 src/relay-session/relay-session-digests.generated.ts
 src/relay/relay-digests.generated.ts
 src/shadow/adapter-digests.generated.ts
+test/fixtures/goldens/cli/tools-json.json
+test/fixtures/goldens/exports/error-codes.json
+test/fixtures/goldens/exports/runtime.json
+test/fixtures/goldens/exports/types.json

@@ -10,10 +10,9 @@
  * parent: master (default origin/master, fetched first). Three kinds of
  * conflict are settled, anything else stops with the file list:
  *
- *   - files listed in scripts/rebuilt-files.txt: `bun run regen:all` writes them again;
+ *   - files that `bun run regen:all` writes, from scripts/rebuilt-files.txt: it writes them again;
  *   - count and file lists (ROW_FILES): row by row, each row unchanged from one side;
- *   - stored JSON results under test/fixtures/goldens/ and the skills lock
- *     history: value by value, each unchanged from one side. The hash and size in
+ *   - stored results (JSON_FILES), also on that list: value by value, each unchanged from one side. The hash and size in
  *     cli/tools-json.json come from running `gbrain --tools-json` on the merge.
  *
  * A row or value both sides changed goes to a person. Afterwards the guard or
@@ -52,8 +51,8 @@ export const ROW_FILES: Record<string, { key: number; check: string[] }> = {
   'test/postgres-unit-arms.txt': { key: 0, check: ['bun', 'scripts/check-postgres-lane-coverage.ts'] },
 };
 
-/** Stored results merged value by value, and the test that owns each. */
-const JSON_FILES: Record<string, string[]> = {
+/** Stored results merged value by value, and the check that owns each; every one is on the list too. */
+export const JSON_FILES: Record<string, string[]> = {
   [TOOLS_GOLDEN]: [...BUN_TEST, 'test/cli-goldens.test.ts'],
   'test/fixtures/goldens/exports/types.json': [...BUN_TEST, 'test/export-surface-golden.test.ts'],
   'test/fixtures/goldens/exports/error-codes.json': [...BUN_TEST, 'test/export-surface-golden.test.ts'],
@@ -114,19 +113,19 @@ function settle(tree: string, base: string, head: string, master: string): Settl
   for (const path of conflicts) {
     try {
       const sides = () => [side(base, path), side(master, path), side(head, path)] as const;
-      if (isRebuilt(path, list)) {
-        if (run(tree, ['git', 'cat-file', '-e', `${master}:${path}`]).code === 0) git(tree, 'checkout', master, '--', path);
-        else git(tree, 'rm', '-q', '-f', '--ignore-unmatch', '--', path);
-        settled.rebuilt.push(path);
-      } else if (Object.hasOwn(ROW_FILES, path)) {
-        writeFileSync(join(tree, path), mergeRows(...sides(), ROW_FILES[path]!.key));
-        settled.rows.push(path);
-      } else if (Object.hasOwn(JSON_FILES, path)) {
+      if (Object.hasOwn(JSON_FILES, path)) {
         const derived = path === TOOLS_GOLDEN
           ? (value: unknown) => { const v = value as Golden; v.golden.stdoutBytes = 0; v.golden.stdoutSha256 = ''; return value as never; }
           : undefined;
         writeFileSync(join(tree, path), mergeJsonText(...sides(), derived));
         settled.json.push(path);
+      } else if (Object.hasOwn(ROW_FILES, path)) {
+        writeFileSync(join(tree, path), mergeRows(...sides(), ROW_FILES[path]!.key));
+        settled.rows.push(path);
+      } else if (isRebuilt(path, list)) {
+        if (run(tree, ['git', 'cat-file', '-e', `${master}:${path}`]).code === 0) git(tree, 'checkout', master, '--', path);
+        else git(tree, 'rm', '-q', '-f', '--ignore-unmatch', '--', path);
+        settled.rebuilt.push(path);
       } else byHand.push(path);
     } catch (error) {
       if (!(error instanceof MergeConflict)) throw error;

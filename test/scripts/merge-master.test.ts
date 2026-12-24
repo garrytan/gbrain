@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { MergeConflict, mergeJsonText, mergeRows } from '../../scripts/lib/merge3.ts';
-import { REBUILT_LIST, ROW_FILES, isRebuilt, rebuiltPaths } from '../../scripts/merge-master.ts';
+import { JSON_FILES, REBUILT_LIST, ROW_FILES, isRebuilt, rebuiltPaths } from '../../scripts/merge-master.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const TOOL = join(ROOT, 'scripts/merge-master.ts');
@@ -145,7 +145,11 @@ describe('the lists', () => {
   test('every listed file exists, once, in order, and no hand-written file is covered', () => {
     expect(list).toEqual([...new Set(list)].sort());
     for (const path of [...list, ...Object.keys(ROW_FILES)]) expect(existsSync(join(ROOT, path)), path).toBe(true);
-    for (const path of ['AGENTS.md', 'README.md', 'docs/TESTING.md', 'package.json', 'src/cli.ts', 'plugins/gbrain-context-engine/package.json', 'skills/skills.lock.history.json', REBUILT_LIST, ...Object.keys(ROW_FILES)]) expect(isRebuilt(path, list), path).toBe(false);
+    for (const path of ['AGENTS.md', 'README.md', 'docs/TESTING.md', 'package.json', 'src/cli.ts', 'plugins/gbrain-context-engine/package.json', 'test/fixtures/goldens/cli/help-and-errors.json', REBUILT_LIST, ...Object.keys(ROW_FILES)]) expect(isRebuilt(path, list), path).toBe(false);
+  });
+
+  test('every stored result the tool merges is on it, so the landing check accepts the merge', () => {
+    expect(Object.keys(JSON_FILES).filter(path => !isRebuilt(path, list))).toEqual([]);
   });
 
   test('every generated source file is on it', () => {
