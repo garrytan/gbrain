@@ -89,7 +89,7 @@ export async function previewSingleValue(engine: BrainEngine, sourceId?: string)
     const rows = await engine.executeRaw<{ subject: string; link_type: string; to_page_id: number; target: string; last_start: unknown; valid_ranges: string; recorded_at: unknown }>(
       `WITH live AS (
          SELECT lr.* FROM link_relationships lr
-          WHERE lr.scope = 'all' AND lr.source_id = $1 AND lr.link_type = ANY($2::text[]) AND lr.valid_ranges @> CURRENT_DATE
+          WHERE lr.scope = 'all' AND lr.source_id = $1 AND lr.link_type = ANY($2::text[]) AND lr.valid_ranges @> (now() AT TIME ZONE 'UTC')::date
        ), multi AS (
          SELECT from_page_id, link_type FROM live GROUP BY 1, 2 HAVING count(DISTINCT to_page_id) >= 2
        )
