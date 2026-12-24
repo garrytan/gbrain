@@ -33,7 +33,7 @@ appendFileSync(dir + '/calls', command + ' ' + rest.join(' ') + '\n');
 if (command === '--version') console.log('gbrain ' + state('version', '0.60.881.0'));
 if (command === 'init') { mkdirSync(process.env.HOME + '/.gbrain', { recursive: true }); writeFileSync(process.env.HOME + '/.gbrain/config.json', '{}'); }
 if (command === 'call' && state('slow')) await new Promise((resolve) => setTimeout(resolve, 30_000));
-if (command === 'call' && rest[0] === 'whoami') { console.log(JSON.stringify({ error: 'pglite_busy', code: 'pglite_busy' })); process.exit(1); }
+if (command === 'call' && rest[0] === 'whoami') { console.log(JSON.stringify({ code: 'internal_error', message: "GBrain's local database is already open through a server." })); process.exit(1); }
 if (command === 'call') console.error('[gbrain notice from call]');
 if (command === 'call') console.log(JSON.stringify({ through: 'holder', tool: rest[0], args: JSON.parse(rest[1]) }));
 if (command === 'serve') {
@@ -148,6 +148,16 @@ describe('the GBrain child', () => {
     expect(env).toEqual(['GBRAIN_FAKE']);
     expect(on.calls().some((line) => line.startsWith('init'))).toBe(true);
     expect(logs[0]).toContain('GBRAIN_GUARDRAILS_MODULE, GBRAIN_DATABASE_URL');
+  });
+
+  test.each(['.', '.openclaw', '.openclaw-work', 'state'])('GBrain settings from the user\'s own folder (%s) count', async (name) => {
+    const on = machine();
+    const folder = join(on.home, name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, '.env'), 'GBRAIN_HOME=/example\n');
+    Object.assign(on.env, { GBRAIN_HOME: on.home, ...(name === 'state' ? { OPENCLAW_STATE_DIR: folder } : {}) });
+    const { results } = await host(on, { steps: [search()] }, folder);
+    expect(results[0].ok.details.result.env).toContain('GBRAIN_HOME');
   });
 
   test('stops with the gateway and works again after a reload', async () => {

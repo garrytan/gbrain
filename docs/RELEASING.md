@@ -1537,7 +1537,10 @@ the branch keeps secret scope tight to just the one PR being shipped.
 [`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
 plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
 does not publish it. The first release and every later one need the owner's
-explicit go. From a clean checkout of the release tag:
+explicit go. Publish only once the stable release contains the plugin's own commit:
+the plugin installs stable, and an older `gbrain call` still refuses `query`,
+`search` and `recall` beside a program with other provider keys. From a clean
+checkout of the release tag:
 
 ```bash
 bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing

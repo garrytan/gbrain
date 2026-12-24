@@ -7,9 +7,9 @@
  * build attestation before running it) and creates a keyless local brain, unless they are already there.
  */
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -47,10 +47,19 @@ const INSTALLER_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy',
 /**
  * The GBRAIN_* settings GBrain gets. OpenClaw also loads the `.env` of the folder it was started in, which can be
  * somebody else's repository, and GBrain settings can name code to run or another database. GBrain itself ignores
- * those from such a file, but it starts in the home folder here and cannot see it. `--surface` is this plugin's choice.
+ * those from such a file, but it starts in the home folder here and cannot see it. The home folder and OpenClaw's own
+ * (where its macOS service starts) are the user's. `--surface` is this plugin's choice.
  */
 const FOLDER_ENV = (() => {
-  try { return new Set(readFileSync(join(process.cwd(), '.env'), 'utf8').match(/GBRAIN_\w+/g)); } catch { return new Set(); }
+  try {
+    const folder = process.cwd();
+    const home = realpathSync(homedir());
+    const own = process.env.OPENCLAW_STATE_DIR ? realpathSync(process.env.OPENCLAW_STATE_DIR) : home;
+    if (folder === home || folder === own || (dirname(folder) === home && /^\.openclaw(-|$)/.test(basename(folder)))) return new Set();
+    return new Set(readFileSync(join(folder, '.env'), 'utf8').match(/GBRAIN_\w+/g));
+  } catch {
+    return new Set();
+  }
 })();
 const GBRAIN_ENV = Object.keys(process.env).filter((name) => name.startsWith('GBRAIN_') && name !== 'GBRAIN_SURFACE' && !FOLDER_ENV.has(name));
 
@@ -295,7 +304,7 @@ async function callThroughHolder(bin, name, args, signal) {
   } catch (error) {
     if (error.killed || error.name === 'AbortError') throw new Error(`GBrain did not answer in time, or the call was cancelled. ${MAYBE_SAVED}`);
     const answer = error.stdout?.trim();
-    if (parseJson(answer)?.code === 'pglite_busy') {
+    if (parseJson(answer)?.code === 'pglite_busy' || answer?.includes('local database is already open through')) {
       throw new Error(`GBrain's local brain is open in another program on this computer, and gbrain_${name} cannot run through that program. Nothing was changed. Use another gbrain tool, or close that program and try again.`);
     }
     throw new Error(answer || error.stderr?.trim() || `GBrain stopped before it answered. ${MAYBE_SAVED}`);

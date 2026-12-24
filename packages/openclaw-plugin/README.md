@@ -38,6 +38,7 @@ If OpenClaw already has an MCP server named `gbrain`, the plugin leaves the job 
 ## Private pages
 
 In a group chat, or when someone else is talking to your agent, a page marked `visibility: private` is never returned.
+People you let read your own chat in OpenClaw can read the answers in it.
 
 Private pages are normally hidden in your own chat too, as they are from every program connected to GBrain: your agent
 can save one but then not find it. To let it read them, run `gbrain config set search.remote_private_pages visible`.
@@ -49,6 +50,6 @@ chat. While another program has the brain open, your own chat reaches private pa
 `binaryPath` is the full path of a gbrain program to use instead of the one the plugin finds or installs.
 
 GBrain's own settings (`GBRAIN_*`) are read from OpenClaw's environment and `~/.openclaw/.env`, not from a `.env` in the
-folder OpenClaw was started in.
+folder OpenClaw was started in, unless that is your home folder or OpenClaw's own.
 
 More: [GBrain and OpenClaw](https://github.com/garrytan/gbrain/blob/master/docs/mcp/OPENCLAW.md)
