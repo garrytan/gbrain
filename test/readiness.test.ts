@@ -223,12 +223,14 @@ describe('exclusive fixes and lock ownership', () => {
     expect(exclusiveFix(reindex, { pid: 1, transport: 'stdio', is_self: false })).toBe(reindex);
   });
 
-  test('a live serve owner: two-step plan, step one (actor user) stops it, then the command', () => {
+  test('a live serve owner: two-step plan, step one asks the user to close it, then the command', () => {
     const plan = exclusiveFix(action, { pid: 4242, transport: 'http', is_self: false });
-    expect(plan).toMatchObject({ actor: 'user', argv: ['kill', '4242'], requires_exclusive: false, then: action });
+    expect(plan).toMatchObject({ actor: 'user', ask_user: true, requires_exclusive: false, then: action });
+    expect(plan.argv).toBeUndefined();
+    expect(plan.why).toContain('PID 4242');
     expect(plan.why).toContain('gbrain serve --http');
     const rendered = renderAction(plan, cliRenderContext());
-    expect(rendered.next).toBe('tell_user_to_run');
+    expect(rendered.next).toBe('ask_user');
     expect(rendered.then?.next).toBe('ask_user');
   });
 
@@ -242,7 +244,8 @@ describe('exclusive fixes and lock ownership', () => {
       expect(peeks).toBe(1);
       expect(r.lock_owner).toEqual({ pid: 999_999, transport: 'stdio', started_at: new Date(1_700_000_000_000).toISOString(), is_self: false });
       const fix = entry(r.entries, 'embeddings').fix!;
-      expect(fix.argv).toEqual(['kill', '999999']);
+      expect(fix.argv).toBeUndefined();
+      expect(fix.user_message).toContain('PID 999999');
       expect(fix.then?.argv?.[1]).toBe('init');
     });
   });

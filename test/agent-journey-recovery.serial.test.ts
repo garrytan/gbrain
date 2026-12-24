@@ -111,7 +111,7 @@ async function sh(home: string, command: string, bin: string, timeoutMs = 120_00
 }
 
 interface Check { name: string; status: string; message: string; fix?: Fix; fix_unavailable_reason?: string }
-interface Fix { argv?: string[]; command?: string; consent: string[]; actor: string; next: string; inputs?: unknown[]; verify?: { argv?: string[] }; then?: Fix; requires_exclusive?: boolean }
+interface Fix { argv?: string[]; command?: string; consent: string[]; actor: string; next: string; user_message?: string; inputs?: unknown[]; verify?: { argv?: string[] }; then?: Fix; requires_exclusive?: boolean }
 
 describe('H1b: --surface starter', () => {
   let home = '';
@@ -297,9 +297,10 @@ describe('H1b: exclusive fixes while a live stdio serve holds the lock', () => {
         const env = expectJsonContract(r, `${row.label} (busy)`);
         const fix = env.fix as Fix;
         expect(fix, `${row.label}: the refusal carries a fix, not "wait"`).toBeTruthy();
-        expect(fix.argv).toEqual(['kill', String(owner.pid)]);
+        expect(fix.argv).toBeUndefined();
+        expect(fix.user_message).toContain(`PID ${owner.pid}`);
         expect(fix.actor).toBe('user');
-        expect(fix.next).toBe('tell_user_to_run');
+        expect(fix.next).toBe('ask_user');
         expect(fix.then?.argv).toEqual(['gbrain', ...args, ...row.pin]);
         expect(fix.then?.next).toBe('run');
         // Step one: the user stops the owning session. Step two: the agent runs `then` as given.
@@ -320,9 +321,10 @@ describe('H1b: exclusive fixes while a live stdio serve holds the lock', () => {
       const report = expectJsonContract(r, 'doctor --json under a live serve');
       expect((report.checks as Check[]).filter(c => c.status === 'fail').map(c => c.name)).toEqual([]);
       const connection = (report.checks as Check[]).find(c => c.name === 'connection')!;
-      expect(connection.fix?.argv).toEqual(['kill', String(owner.pid)]);
+      expect(connection.fix?.next).toBe('ask_user');
+      expect(connection.fix?.user_message).toContain(`PID ${owner.pid}`);
       expect(connection.fix?.then?.argv).toEqual(['gbrain', 'doctor', '--json', '--brain', 'host']);
-      expect((report.checks as Check[]).filter(c => c.status === 'warn' && !c.fix?.argv).map(c => c.name)).toEqual([]);
+      expect((report.checks as Check[]).filter(c => c.status === 'warn' && !(c.fix?.argv ?? c.fix?.then?.argv)).map(c => c.name)).toEqual([]);
     } finally { await owner.close(); }
   }, 300_000);
 });

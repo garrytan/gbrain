@@ -41,7 +41,7 @@ catch (err) { console.log(err?.code ?? String(err)); }`;
 }
 
 function codeOf(error: unknown): string | undefined { return (error as { code?: string })?.code; }
-async function refusal(promise: Promise<unknown>): Promise<{ code?: string; fix?: { argv?: string[]; plan_hash?: string }; message: string }> {
+async function refusal(promise: Promise<unknown>): Promise<{ code?: string; fix?: { argv?: string[]; user_message?: string; plan_hash?: string }; message: string }> {
   try { await promise; } catch (error) { return { code: codeOf(error), fix: (error as { fix?: { argv?: string[] } }).fix, message: (error as Error).message }; }
   throw new Error('expected a refusal');
 }
@@ -292,7 +292,9 @@ for (const [label, postgresUrl] of targets) {
         const held = { ...h.deps, openSource: async () => { throw new LiveServeLockError('held by serve', { pid: 424242, transport: 'stdio' }); } };
         const refused = await refusal(runGraduation(runOpts(hash, { deps: held, handoffTimeoutMs: 300 })));
         expect(refused.code).toBe('graduation_source_writer_held');
-        expect(refused.fix?.argv).toEqual(['kill', '424242']);
+        expect(refused.fix).toMatchObject({ ask_user: true, actor: 'user' });
+        expect(refused.fix?.argv).toBeUndefined();
+        expect(refused.fix?.user_message).toContain('PID 424242');
         expect(readIntentMarker(h.dataDir)).toBeNull();
         let refusals = 2;
         const { defaultGraduationDeps } = await import('../src/core/persistence/engine-graduation.ts');

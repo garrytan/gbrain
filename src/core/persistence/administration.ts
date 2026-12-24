@@ -195,6 +195,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     keys(params, []);
     return { ...await (await import('../setup/owner-card.ts')).ownerCardPayload(engine) };
   }
+  if (operation === 'recall_read') return (await import('../../commands/recall-owner.ts')).answerRecallRead(engine, params);
   if (operation === 'writer_lock' || operation === 'writer_unlock') {
     keys(params, []);
     return { ...await setWriterAdminLock(engine, operation === 'writer_lock') };

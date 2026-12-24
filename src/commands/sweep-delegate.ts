@@ -38,10 +38,10 @@ async function setVerdict(code: number): Promise<void> {
   setCliExitVerdict(code);
 }
 
-function remediation(pid: number, extra = ''): string {
+function remediation(extra = ''): string {
   const tail = extra ? ` ${extra}` : '';
   return (
-    `Alternatives: stop that serve (kill ${pid}) and re-run, or pass --no-delegate ` +
+    `Alternatives: close that serve when you can spare it and re-run, or pass --no-delegate ` +
     `to skip delegation (the run will then fail while the serve holds the lock).${tail}`
   );
 }
@@ -108,7 +108,7 @@ export async function maybeDelegateSweepToServe(dataDir: string, args: string[],
     serr(
       `[sweep] a live \`gbrain serve\` (PID ${holder.pid}) holds this ${engineLabel(engine)} brain, and ` +
       `\`${parsed.refused}\` isn't supported through serve-delegated sweep. ` +
-      remediation(holder.pid),
+      remediation(),
     );
     await setVerdict(1);
     return true;
@@ -131,7 +131,7 @@ export async function maybeDelegateSweepToServe(dataDir: string, args: string[],
     serr(
       `[sweep] a live \`gbrain serve\` (PID ${holder.pid}) holds this ${engineLabel(engine)} brain's ` +
       `single-writer lock but exposes no sweep IPC (older gbrain, or ` +
-      `GBRAIN_SERVE_SYNC_IPC=0). ` + remediation(holder.pid, 'Restart that serve on this gbrain version.'),
+      `GBRAIN_SERVE_SYNC_IPC=0). ` + remediation('Restart that serve on this gbrain version.'),
     );
     await setVerdict(1);
     return true;
@@ -147,7 +147,7 @@ export async function maybeDelegateSweepToServe(dataDir: string, args: string[],
     if (start === IPC_UNAVAILABLE) {
       serr(
         `[sweep] the live \`gbrain serve\` (PID ${holder.pid}) is not answering its IPC socket. ` +
-        remediation(holder.pid, 'It may be wedged.'),
+        remediation('It may be wedged.'),
       );
       await setVerdict(1);
       return true;
@@ -156,7 +156,7 @@ export async function maybeDelegateSweepToServe(dataDir: string, args: string[],
   if ('degraded' in (start as object)) {
     serr(
       `[sweep] the running \`gbrain serve\` (PID ${holder.pid}) predates serve-delegated sweep. ` +
-      remediation(holder.pid, 'Restart it on this gbrain version.'),
+      remediation('Restart it on this gbrain version.'),
     );
     await setVerdict(1);
     return true;
@@ -171,7 +171,7 @@ export async function maybeDelegateSweepToServe(dataDir: string, args: string[],
     };
     const detail = messages[startResp.error ?? ''] ??
       `the serve refused the delegated sweep (${startResp.error}).`;
-    serr(`[sweep] ${detail} ${remediation(holder.pid, '')}`);
+    serr(`[sweep] ${detail} ${remediation()}`);
     await setVerdict(1);
     return true;
   }

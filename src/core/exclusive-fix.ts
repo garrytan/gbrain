@@ -12,7 +12,9 @@ const OWNER_DELEGATED_COMMANDS: ReadonlySet<string> = new Set(['reindex-code', '
 /**
  * Wrap an exclusive fix for the current lock owner. No owner, or a command
  * that delegates to the owner → unchanged. Otherwise a two-step plan: step one
- * (actor `user`) stops the owning serve, `then` the original command.
+ * asks the user to close the owning serve, `then` the original command. The
+ * serve is healthy and an agent session may depend on it (#13254), so step one
+ * names how it is closed and never carries a command that kills it.
  */
 export function exclusiveFix(action: Action, lockOwner: LockOwner | null): Action {
   if (!action.requires_exclusive || !lockOwner) return action;
@@ -20,15 +22,18 @@ export function exclusiveFix(action: Action, lockOwner: LockOwner | null): Actio
   const who = lockOwner.transport === 'http'
     ? `the shared \`gbrain serve --http\` (PID ${lockOwner.pid})`
     : `the stdio \`gbrain serve\` an agent session started (PID ${lockOwner.pid})`;
+  const close = lockOwner.transport === 'http'
+    ? 'stop it the way it was started (its service, or Ctrl-C in its terminal)'
+    : 'close that agent session';
   const restart = lockOwner.transport === 'http'
     ? 'Start `gbrain serve --http` again afterwards.'
     : 'Reopen the agent session afterwards so it restarts its gbrain server.';
   return {
-    argv: ['kill', String(lockOwner.pid)],
+    ask_user: true,
     consent: [],
     actor: 'user',
-    why: `${who} holds this brain's single-writer lock and the next command needs it exclusively. Stop that server first (quit the session or run this), then run the next step. ${restart}`,
-    user_message: `This needs gbrain's database to itself. Please stop ${who}, then I'll run the next step. ${restart}`,
+    why: `${who} is healthy and holds this brain's single-writer lock; the next command needs the database to itself. The server's MCP tools keep working, so leave it running until the user can spare it: ${close}, then run the next step. ${restart}`,
+    user_message: `This needs gbrain's database to itself, and ${who} is using it. When you can spare it, ${close}, and I'll run the next step. ${restart}`,
     requires_exclusive: false,
     then: action,
   };
