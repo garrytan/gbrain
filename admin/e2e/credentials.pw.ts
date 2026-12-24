@@ -154,6 +154,7 @@ test('Log out ends this browser’s sign-in and no other one', async ({ page, br
   for (const cookie of cookies) expect(Math.abs(cookie.expires - (Date.now() / 1000 + 24 * 60 * 60))).toBeLessThan(60);
   expect(cookies.length).toBe(1);
   await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await expect(page).toHaveURL(/#login$/);
   expect(await page.evaluate(async () => (await fetch('/admin/api/v1/connections?store=vault')).status)).toBe(401);

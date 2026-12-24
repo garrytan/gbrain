@@ -498,7 +498,7 @@ export function mountAdminConnections(
           csrf_token: csrfForSession(sessionFromReq(req)),
           connections,
           providers,
-          keys_encrypted: await service.keysEncrypted(),
+          keys_encrypted: service.vault instanceof FileVaultBackend ? await service.vault.encrypted() : null, // null: not in the file of this computer
           can_show_keys: mayShowKeys(req, issuerUrl, depsOverride.env ?? process.env),
         },
         correlationId,

@@ -25672,12 +25672,12 @@ function readSegmentLedger(dir, sessionId) {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
-    return parsed.filter((e) => !!e && typeof e === "object" && typeof e.hash === "string" && typeof e.ts === "string");
+    return parsed.filter((e) => !!e && typeof e === "object" && typeof e.hash === "string" && typeof e.ts === "string").map(({ turns, ...e }) => Array.isArray(turns) && turns.every((t) => t === null || typeof t === "string") ? { ...e, turns } : e);
   } catch {
     return [];
   }
 }
-function appendSegmentLedger(dir, sessionId, hash) {
+function appendSegmentLedger(dir, sessionId, hash, turns) {
   const p = join20(dir, ledgerFileName(sessionId));
   if (!isOwnMark(p))
     throw new Error("the user has a file with this name");
@@ -25685,7 +25685,7 @@ function appendSegmentLedger(dir, sessionId, hash) {
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1)
     return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString() });
+  entries.push({ hash, ts: new Date().toISOString(), ...turns ? { turns } : {} });
   replaceFile(p, JSON.stringify(entries) + `
 `);
   return entries.length;
@@ -25778,8 +25778,13 @@ function readOpenclawEventsTail(events, opts = {}) {
     library.observe(events[i]);
   return mapOpenclawEntries(events.slice(start), library);
 }
+function openclawEventKey(entry) {
+  const { id, timestamp } = entry;
+  return typeof id === "string" && id ? createHash17("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
+}
 function mapOpenclawEntries(entries, library) {
   const turns = [];
+  const turnKeys = [];
   const boundaryTurnIndexes = [];
   const toolCalls = [];
   const toolCallTurnIndexes = [];
@@ -25801,9 +25806,10 @@ function mapOpenclawEntries(entries, library) {
     } else if (mapped.kind === "message") {
       mappedAnything = true;
       turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
+      turnKeys.push(openclawEventKey(entry));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...library.marked ? { libraryMarked: true } : {} } : null;
+  return mappedAnything ? { turns, turnKeys, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...library.marked ? { libraryMarked: true } : {} } : null;
 }
 function wbFileName(sessionId, hash24, stamp) {
   return `${safeIdComponent(sessionId)}.wb-${hash24.replace(/[^0-9a-f]/g, "")}${stampPart(stamp)}.txt`;
@@ -34085,7 +34091,7 @@ function createGBrainContextEngine(ctx) {
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
     (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source);
     const w = writeSegment(dir, sessionId, rendered.text, stamp);
-    const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
+    const ordinal = appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
     resetMemoForNewSegment(memo, w.hash);
     memoSet(sessionId, memo);
