@@ -675,11 +675,8 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (prior) {
     await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
     await authorizeStoredRequest(ctx.engine, prior);
-    try {
-      assertReplayIntent(prior, intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }));
-    } catch (error) {
-      throw input.batch ? error : await withFirstWriteRevision(ctx, prior, { operation: input.operation, sourceId, params: p }, error);
-    }
+    try { assertReplayIntent(prior, intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent })); }
+    catch (error) { throw input.batch ? error : await withFirstWriteRevision(ctx, prior, { operation: input.operation, sourceId, params: p }, error); }
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
