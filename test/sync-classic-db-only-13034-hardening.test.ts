@@ -654,5 +654,200 @@ for (const backend of testBackends()) {
         await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
       }
     }, 180_000);
+
+    test('full sync follows ordinary renames into storage.db_only preserving page identity, records, and DB-only private mark', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = Array.from({ length: 8 }, (_, i) => `Roadmap paragraph ${i} for acme-example transition.`).join('\n');
+
+      // 1) Committed rename into db_only with DB-only visibility: private + tags + raw_data
+      {
+        const { sourceId, repo, home } = await makeClassicSource('into-db-only-committed');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'people/old.md', 'Old Note', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'people/old.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        const orig = await engine.getPage('people/old', { sourceId });
+        expect(orig).not.toBeNull();
+        await engine.addTag('people/old', 'kept-tag', { sourceId });
+        await engine.putRawData('people/old', 'crm', { k: 'v' }, { sourceId });
+        await engine.putPage('people/old', {
+          type: orig!.type,
+          title: orig!.title,
+          compiled_truth: orig!.compiled_truth,
+          frontmatter: { ...(orig!.frontmatter ?? {}), visibility: 'private' },
+        }, { sourceId });
+
+        mkdirSync(join(repo, 'meetings'), { recursive: true });
+        git(repo, 'mv', 'people/old.md', 'meetings/old.md');
+        commitAll(repo, 'move into db_only');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        const moved = await engine.getPage('meetings/old', { sourceId });
+        expect(moved?.id).toBe(orig!.id);
+        expect(await engine.getTags('meetings/old', { sourceId })).toContain('kept-tag');
+        expect(await engine.getRawData('meetings/old', 'crm', { sourceId })).toHaveLength(1);
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/old', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 2) Uncommitted edited rename into db_only with DB-only visibility: private
+      {
+        const { sourceId, repo, home } = await makeClassicSource('into-db-only-uncommitted');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'people/old.md', 'Uncommitted Note', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'people/old.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        const orig = await engine.getPage('people/old', { sourceId });
+        expect(orig).not.toBeNull();
+        await engine.putPage('people/old', {
+          type: orig!.type,
+          title: orig!.title,
+          compiled_truth: orig!.compiled_truth,
+          frontmatter: { ...(orig!.frontmatter ?? {}), visibility: 'private' },
+        }, { sourceId });
+
+        mkdirSync(join(repo, 'meetings'), { recursive: true });
+        git(repo, 'mv', 'people/old.md', 'meetings/old.md');
+        writeMd(repo, 'meetings/old.md', 'Uncommitted Note', '', `${body}\nSmall edit after move.`);
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        const moved = await engine.getPage('meetings/old', { sourceId });
+        expect(moved?.id).toBe(orig!.id);
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/old', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 3) Pruned anchor: ordinary file moved into db_only keeps identity and records; ambiguous copy stops with rename_unclear
+      {
+        const { sourceId, repo, home } = await makeClassicSource('into-db-only-pruned');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'notes/a.md', 'Pruned Plan', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'notes/a.md');
+        commitAll(repo, 'seed');
+        writeMd(repo, 'later.md', 'Later', '', 'later');
+        git(repo, 'add', '-f', 'later.md');
+        commitAll(repo, 'later');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        const orig = await engine.getPage('notes/a', { sourceId });
+        expect(orig).not.toBeNull();
+        await engine.addTag('notes/a', 'pruned-tag', { sourceId });
+        await engine.putRawData('notes/a', 'crm', { k: 'v' }, { sourceId });
+
+        mkdirSync(join(repo, 'meetings'), { recursive: true });
+        git(repo, 'mv', 'notes/a.md', 'meetings/a.md');
+        git(repo, 'add', '-A');
+        git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--amend', '-m', 'amended');
+        git(repo, 'reflog', 'expire', '--expire=now', '--all');
+        git(repo, 'gc', '-q', '--prune=now');
+
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        const moved = await engine.getPage('meetings/a', { sourceId });
+        expect(moved?.id).toBe(orig!.id);
+        expect(await engine.getTags('meetings/a', { sourceId })).toContain('pruned-tag');
+        expect(await engine.getRawData('meetings/a', 'crm', { sourceId })).toHaveLength(1);
+      }
+
+      {
+        const { sourceId, repo, home } = await makeClassicSource('into-db-only-pruned-ambig');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'notes/a.md', 'Ambiguous Plan', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'notes/a.md');
+        commitAll(repo, 'seed');
+        writeMd(repo, 'later.md', 'Later', '', 'later');
+        git(repo, 'add', '-f', 'later.md');
+        commitAll(repo, 'later');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        const orig = await engine.getPage('notes/a', { sourceId });
+        expect(orig).not.toBeNull();
+        mkdirSync(join(repo, 'meetings'), { recursive: true });
+        writeMd(repo, 'meetings/copy-a.md', 'Ambiguous Plan', '', body);
+        writeMd(repo, 'notes/copy-b.md', 'Ambiguous Plan', '', body);
+        git(repo, 'rm', '-q', 'notes/a.md');
+        git(repo, 'add', '-f', 'meetings/copy-a.md', 'notes/copy-b.md');
+        git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--amend', '-m', 'amended');
+        git(repo, 'reflog', 'expire', '--expire=now', '--all');
+        git(repo, 'gc', '-q', '--prune=now');
+
+        const r = await runClassicSync(home, { repoPath: repo, sourceId });
+        expect(r.status).toBe('partial');
+        expect((r as { reason?: string }).reason).toBe('rename_unclear');
+        const stillA = await engine.getPage('notes/a', { sourceId });
+        expect(stillA?.id).toBe(orig!.id);
+      }
+    }, 180_000);
+
+    test('full sync follows ordinary renames alongside removed similar private db_only pages and handles pruned-anchor db_only slug overrides without throwing', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // 1) Ordinary rename whose text resembles a private db_only page removed in the same commit
+      {
+        const { sourceId, repo, home } = await makeClassicSource('similar-removed-db-only');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const shared = Array.from({ length: 32 }, (_, i) => `Shared quarterly review line ${i} for acme-example.`).join('\n');
+        const extra = Array.from({ length: 8 }, (_, i) => `Additional ordinary section ${i} for alice-example.`).join('\n');
+        writeMd(repo, 'meetings/w.md', 'Private Draft', '', shared);
+        writeMd(repo, 'people/old.md', 'Public Review', '', `${shared}\n${extra}`);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/w.md', 'people/old.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        const priv = await engine.getPage('meetings/w', { sourceId });
+        const pub = await engine.getPage('people/old', { sourceId });
+        expect(priv).not.toBeNull();
+        expect(pub).not.toBeNull();
+        await engine.putPage('meetings/w', {
+          type: priv!.type,
+          title: priv!.title,
+          compiled_truth: priv!.compiled_truth,
+          frontmatter: { ...(priv!.frontmatter ?? {}), visibility: 'private' },
+        }, { sourceId });
+        await engine.addTag('people/old', 'ordinary-tag', { sourceId });
+        await engine.putRawData('people/old', 'crm', { kept: true }, { sourceId });
+
+        git(repo, 'rm', '-q', 'meetings/w.md');
+        git(repo, 'mv', 'people/old.md', 'people/new.md');
+        commitAll(repo, 'remove private + rename ordinary');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        const moved = await engine.getPage('people/new', { sourceId });
+        expect(moved?.id).toBe(pub!.id);
+        expect(await engine.getTags('people/new', { sourceId })).toContain('ordinary-tag');
+        expect(await engine.getRawData('people/new', 'crm', { sourceId })).toHaveLength(1);
+        const keptPriv = await engine.getPage('meetings/w', { sourceId });
+        expect(keptPriv?.id).toBe(priv!.id);
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/w', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 2) Pruned anchor with a db_only frontmatter slug override on an outside file never throws
+      {
+        const { sourceId, repo, home } = await makeClassicSource('pruned-slug-override-no-throw');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const text = Array.from({ length: 6 }, (_, i) => `Shared text line ${i} for acme-example.`).join('\n');
+        writeMd(repo, 'notes/z.md', 'Duplicate Title', '', text);
+        writeMd(repo, 'notes/gone.md', 'Duplicate Title', '', text);
+        git(repo, 'add', '-f', 'gbrain.yml', 'notes/z.md', 'notes/gone.md');
+        commitAll(repo, 'seed');
+        writeMd(repo, 'later.md', 'Later', '', 'later');
+        git(repo, 'add', '-f', 'later.md');
+        commitAll(repo, 'later');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET slug = 'meetings/z' WHERE source_id = $1 AND slug = 'notes/z'`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'notes/gone.md');
+        git(repo, 'add', '-A');
+        git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--amend', '-m', 'amended');
+        git(repo, 'reflog', 'expire', '--expire=now', '--all');
+        git(repo, 'gc', '-q', '--prune=now');
+
+        const r = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(r.status).not.toBe('error');
+        const keptZ = await engine.getPage('meetings/z', { sourceId });
+        expect(keptZ).not.toBeNull();
+      }
+    }, 180_000);
   });
 }

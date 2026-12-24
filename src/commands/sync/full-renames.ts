@@ -37,6 +37,8 @@ export interface FullSyncPaths {
   selected: (path: string) => boolean;
   /** The source's live pages that record a file. */
   pages: () => Promise<Array<{ slug: string; source_path: string }>>;
+  /** Whether sync may move this page to another file. */
+  movable: (page: { slug: string; source_path: string }) => boolean;
   /** Every file the walk imports, as page paths. */
   walked: () => string[];
 }
@@ -73,7 +75,7 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
     return [{ ...pair, from, to }];
   });
   if (holds?.active) await holdUnreadableRenames(engine, holds, pageRoot, toPages([...committed.heldRenames ?? [], ...uncommitted.heldRenames ?? []]));
-  const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed));
+  const renamed = await stillRenamed(engine, sourceId, pageRoot, (await input.pages()).filter(input.movable), toPages(manifest.renamed));
   if (!renamed.length) return nothing;
   const run = createSyncRun(engine, { ckptPaths: null, onProgress: opts.onProgress, completedPaths: [], checkpointEvery: Infinity, swept: 0 });
   const done = await runRenamesPhase(run, { opts, company: undefined, filtered: { added: [], modified: [], deleted: [], renamed }, manifest, lastCommit: previousCommit, pin: headCommit,
@@ -118,7 +120,7 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
   const nothing = { renamed: 0, unclear: [] };
   const rows = await input.pages();
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- existence probe of a stored page path; nothing is read through it
-  const missing = rows.filter(row => isMarkdownFilePath(row.source_path) && selected(row.source_path) && !existsSync(join(pageRoot, row.source_path)));
+  const missing = rows.filter(row => input.movable(row) && isMarkdownFilePath(row.source_path) && selected(row.source_path) && !existsSync(join(pageRoot, row.source_path)));
   if (!missing.length) return nothing;
   const skipWorktree = listSkipWorktreePaths(pageRoot);
   if (skipWorktree === null) return nothing;

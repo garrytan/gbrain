@@ -153,7 +153,7 @@ async function prepareFullSyncRenames(
     : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false, hasNoAutoSkipFailure: false, inheritedLabelsByPath: undefined, replayCkptKey: undefined, movedPairs: undefined };
   if (fullDbOnlyScope && replayDbOnly.inheritedLabelsByPath?.size) fullDbOnlyScope.inheritedLabelsByPath = replayDbOnly.inheritedLabelsByPath;
   const heldMoves = await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope, { skipPaths: new Set(replayDbOnly.handledPaths), excluded: fullExcluded });
-  const guardedPaths = new Set([...(holds?.heldPaths ?? []), ...replayDbOnly.heldPaths, ...heldMoves.heldPaths, ...replayDbOnly.handledPaths, ...(replayDbOnly.inheritedLabelsByPath?.keys() ?? [])]);
+  const guardedPaths = new Set([...(holds?.heldPaths ?? []), ...replayDbOnly.heldPaths, ...heldMoves.heldPaths, ...replayDbOnly.handledPaths]);
   let followed: FollowedRenames = { renamed: 0, failedFiles: [], unclear: [] };
   if (fullDbOnlyScope) {
     const rules = fullSyncRules(opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
@@ -163,11 +163,9 @@ async function prepareFullSyncRenames(
     followed = await followRenames(engine, {
       opts, gitContextRoot, holds, previousCommit, headCommit, syncActivePack: input.syncActivePack, dbOnlyScope: fullDbOnlyScope, pageRoot: holdRoot,
       pagePath: path => slugRoot || !rules.scopeGitPath ? (path.startsWith(rules.scopePrefix) ? path : null) : path.startsWith(`${rules.scopeGitPath}/`) ? path.slice(rules.scopeGitPath.length + 1) : null,
-      selected: path => path.startsWith(rules.scopePrefix) && isSyncable(path, rules.syncOpts) && !(opts.exclude?.length && matchesAnyGlob(rules.scopeRel(path), opts.exclude)) && !isGuarded(path),
-      pages: async () => {
-        const rows = await livePagesWithFile(engine, opts.sourceId ?? DEFAULT_SOURCE_ID);
-        return hasDbOnly ? rows.filter(row => !isGuarded(row.source_path, row.slug)) : rows;
-      },
+      selected: path => path.startsWith(rules.scopePrefix) && isSyncable(path, rules.syncOpts) && !(opts.exclude?.length && matchesAnyGlob(rules.scopeRel(path), opts.exclude)) && !guardedPaths.has(path) && (!hasDbOnly || classicDbOnlyVerdict(fullDbOnlyScope, resolveSlugForPath(path), { recordedPath: path }) !== 'unknown'),
+      pages: () => livePagesWithFile(engine, opts.sourceId ?? DEFAULT_SOURCE_ID),
+      movable: row => !isGuarded(row.source_path, row.slug),
       walked: () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
         .map(abs => sep === '\\' ? relative(holdRoot, abs).replace(/\\/g, '/') : relative(holdRoot, abs)),
     });
