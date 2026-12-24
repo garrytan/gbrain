@@ -8,3 +8,6 @@
 export function factEventTime(fact: { valid_from?: Date | null }, ctx: { validFrom?: Date; turnAt?: Date }): Date | undefined {
   return fact.valid_from ?? ctx.validFrom ?? ctx.turnAt;
 }
+
+/** Earliest event time a fact can carry: remember accepts valid_from in years 0001-9999, so reads with no lower bound use this, never the Unix epoch. */
+export const EARLIEST_FACT_EVENT_TIME = new Date('0001-01-01T00:00:00.000Z');
