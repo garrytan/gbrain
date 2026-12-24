@@ -31,7 +31,7 @@ function programsOn(login: string): number[] {
 }
 function isOn(pid: number, login: string): boolean {
   // silent-read-ok: a process that is gone has no such file
-  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(login); } catch { return false; }
+  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(`\0-d\0${login}\0`); } catch { return false; }
 }
 function tell(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
   try { process.kill(pid, signal); } catch { /* it has ended */ }
