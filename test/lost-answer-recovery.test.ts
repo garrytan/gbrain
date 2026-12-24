@@ -175,8 +175,9 @@ const stored = (engine: BrainEngine) => engine.executeRaw<{ phase: string; state
 const pageId = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [slug]))[0]!.id);
 
 async function purgeClaim(b: ManagedBrain, claim = CLAIM): Promise<void> {
-  const [fact] = await b.engine.executeRaw<{ id: number; hash: string }>('SELECT id, gbrain_fact_fingerprint(fact) AS hash FROM facts WHERE fact=$1', [claim]);
-  await operationsByName.purge_fact!.handler(b.ctx, { id: Number(fact!.id), confirm: fact!.hash.slice(0, 8), reason: 'test purge' });
+  const [fact] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [claim]);
+  const shown = await operationsByName.purge_fact!.handler(b.ctx, { id: Number(fact!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+  await operationsByName.purge_fact!.handler(b.ctx, { id: Number(fact!.id), confirm: shown.confirm_token, expected_revision: shown.expected_revision, reason: 'test purge' });
 }
 
 async function meeting(b: ManagedBrain): Promise<void> {
