@@ -171,6 +171,8 @@ const MAX_SECRET_CHARS = 4_096;
 /** More blocks of one message than this are not joined to find a secret in them. */
 const MAX_BLOCKS = 12;
 
+/** Where OpenClaw's chat.history cut a text (openclaw-gateway.ts). */
+export const CUT_MARK = '\n...(truncated)...';
 const OMITTED_KEY = LIBRARY_REPLY_WITHHELD.replace(/\s+/g, '');
 const minuteOf = (timestamp: string) => Math.floor(Date.parse(timestamp) / 60_000);
 function lineOf(label: string, timestamp: string, text: string, free = false): Line {
@@ -459,10 +461,9 @@ function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage
   const now = messages.map((m, i): Line => ({ ...lineOf(speakerLabel(m), times[i]!, words[i]!, !m.timestamp), omitted: hidden[i]!.length > 0 }));
   const pairs = align(old, now, { saved: i => pageText(saved[i]!.text), now: j => pageText(words[j]!) }, dated);
   const out: Merge = { entries: [], kept: 0, restored: 0, removed: 0, added: messages.length - pairs.length, grown: 0 };
-  // Two turns of a minute can differ in their spaces only: when the page has the exact words, no other turn goes for them.
-  const exact = (g: typeof gone[number], i: number) => g.text === saved[i]!.text.trimEnd();
+  // Two long messages of a minute can begin the same but for their spaces, so a shortened copy stands for its exact words only.
   const takenBack = (i: number) => {
-    const at = gone.findIndex(g => names(g, old[i]!) && (exact(g, i) || !old.some((line, k) => names(g, line) && exact(g, k))));
+    const at = gone.findIndex(g => names(g, old[i]!) && (!g.text.includes(CUT_MARK) || g.text === saved[i]!.text.trimEnd()));
     if (at < 0) return false;
     gone.splice(at, 1);
     out.removed++;

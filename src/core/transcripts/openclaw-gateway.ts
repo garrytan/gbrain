@@ -40,6 +40,7 @@ import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import { mergeMessageVoiceMetadata, setFilteredMessages, utcTimestamp, type TranscriptMessage } from './types.ts';
+import { CUT_MARK } from './saved-turns.ts';
 import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
@@ -319,7 +320,6 @@ async function historyPage(transport: GatewayTransport, budget: HistoryBudget, s
 }
 
 const CUT_CHARS = 8_000;
-const CUT_MARK = '\n...(truncated)...';
 const OMITTED = '[chat.history omitted: message too large]';
 
 /** The row with its whole text, or as it is (`left` true) when chat.history shortened it and this Gateway cannot return the message whole. */
@@ -376,7 +376,7 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
       const text = messageText(m.content);
       const timestamp = messageTimestamp(m.timestamp);
       if (left) someLeft = true;
-      else if (timestamp) for (const shown of cutTexts(m.content, m !== row)) cut.push({ role: m.role, timestamp, text: shown });
+      if (timestamp && (!left || m !== row)) for (const shown of cutTexts(m.content, m !== row)) cut.push({ role: m.role, timestamp, text: shown });
       if (!text || !timestamp) {
         if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
         continue;

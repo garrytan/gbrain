@@ -129,11 +129,13 @@ for (const backend of testBackends()) describe(`the archive (${backend})`, () =>
   });
 
   test('saves a message the Gateway never returns whole as far as it comes, and reports it', async () => {
-    const gateway = new Gateway(said('2026-11-10'));
+    const gateway = new Gateway(said('2026-11-10')).shortened();
+    await run(gateway);
+    gateway.refuses.clear();
     gateway.messageMax = 200_000;
     expect((await run(gateway)).unread).toEqual({ openclaw: { skipped: 0, cut: 1 } });
     const text = await archived();
-    for (const [part, times] of [['contract word 6000 ', 1], ['contract ends here.', 0], ['(truncated)', 1], ['invoice ends here.', 1]] as const) expect([part, count(text, part)]).toEqual([part, times]);
+    for (const [part, times] of [['contract word 6000 ', 1], ['contract ends here.', 0], ['(truncated)', 1], ['invoice ends here.', 1], ['chat.history omitted', 0]] as const) expect([part, count(text, part)]).toEqual([part, times]);
   });
 
   for (const withFile of [false, true]) test(`puts the whole text in the place of the shortened one, and a second run changes nothing${withFile ? ' (with a session file from before a reset)' : ''}`, async () => {
@@ -159,9 +161,12 @@ for (const backend of testBackends()) describe(`the archive (${backend})`, () =>
     await run(gateway);
     gateway.said.shift();
     gateway.refuses.clear();
-    await run(gateway);
-    const text = await archived();
-    for (const part of ['It is now here.', 'It is no where.', 'second draft ends here.', '(truncated)']) expect([part, count(text, part)]).toEqual([part, 1]);
+    for (const later of [null, { role: 'assistant', at: '2026-11-10T09:00:00.000Z', content: 'Saved.' }] satisfies Array<Said | null>) {
+      if (later) gateway.said.push(later);
+      await run(gateway);
+      const text = await archived();
+      for (const part of ['It is now here.', 'It is no where.', 'second draft ends here.', '(truncated)']) expect([part, count(text, part)]).toEqual([part, 1]);
+    }
   });
 
   test('keeps the whole text when the Gateway only returns a shortened one later', async () => {
