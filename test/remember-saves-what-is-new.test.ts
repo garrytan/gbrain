@@ -13,7 +13,9 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
-import { parseFactsFence } from '../src/core/facts-fence.ts';
+import { parseFactsFence, type ParsedFact } from '../src/core/facts-fence.ts';
+import { planFence, type UnfencedFactRow } from '../src/core/facts/unfenced-facts.ts';
+import { mergePhantomFenceRows } from '../src/core/cycle/phantom-redirect.ts';
 import { decideReplacement, decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { restatementOf, statedDetails, type SavedFact } from '../src/core/facts/restatement.ts';
@@ -150,7 +152,7 @@ for (const backend of testBackends()) {
       const text = `${name} MRR is $40k.`;
       const first = await remember(text, mrr);
       expect((await remember(text, mrr)).status).toBe('duplicate');
-      await engine.executeRaw("UPDATE facts SET created_at = created_at - interval '40 days' WHERE id = $1", [Number(first.id)]);
+      await engine.executeRaw("UPDATE facts SET created_at = created_at - interval '40 days', valid_from = NULL WHERE id = $1", [Number(first.id)]);
       expect((await remember(text, mrr)).status).toBe('inserted');
       expect(await active(text)).toHaveLength(2);
       // The earlier figure is as of the month it was saved in, so another month does not take its place.
@@ -246,6 +248,92 @@ for (const backend of testBackends()) {
       expect((await active(text)).map(r => r.id)).not.toContain(known);
     });
 
+    test('an undated monthly figure keeps its month through a rebuild and a link, and repeats add nothing', async () => {
+      const text = `${name} MRR is $40k.`;
+      const last = await remember(text, mrr);
+      const lastMonth = new Date(Date.now() - 40 * DAY);
+      await engine.executeRaw('UPDATE facts SET created_at = $2, valid_from = $2 WHERE id = $1', [Number(last.id), lastMonth.toISOString()]);
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = replace(compiled_truth, $2, $3) WHERE slug = $1`, [entity, new Date().toISOString().slice(0, 10), lastMonth.toISOString().slice(0, 10)]);
+      expect(await remember(text, mrr)).toMatchObject({ status: 'inserted' });
+      await reconcile();
+      for (let i = 0; i < 2; i++) {
+        expect(await remember(text, mrr)).toMatchObject({ status: 'duplicate' });
+        await reconcile();
+      }
+      expect((await rows(text)).map(r => [r.active, r.from!.slice(0, 7)])).toEqual([[true, lastMonth.toISOString().slice(0, 7)], [true, new Date().toISOString().slice(0, 7)]]);
+    });
+
+    test('correcting or linking an undated figure from last month leaves it in that month', async () => {
+      const lastMonth = new Date(Date.now() - 40 * DAY).toISOString();
+      const legacy = async (fact: string, entity_slug: string | null) => (await engine.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, created_at, claim_metric, claim_value, claim_unit, claim_period)
+        VALUES ('default', $1, $2, 'fact', 'world', 'call notes', NULL, $3, 'mrr', 40000, 'USD', 'monthly') RETURNING id::int AS id`, [entity_slug, fact, lastMonth]))[0]!.id;
+      const spelled = `${name} mrr is $40k.`;
+      const fixed = `${name} MRR is $40k.`;
+      expect(await remember(fixed, { replaces: String(await legacy(spelled, entity)) })).toMatchObject({ status: 'superseded', ...mrr });
+      const billed = `${name} billed $40k.`;
+      await legacy(billed, null);
+      expect(await remember(billed)).toMatchObject({ status: 'superseded', ...mrr });
+      for (const text of [fixed, billed]) {
+        expect((await active(text)).map(r => r.from!.slice(0, 10))).toEqual([lastMonth.slice(0, 10)]);
+        expect(await remember(text, mrr)).toMatchObject({ status: 'inserted' });
+      }
+      const sold = `${name} sold 9.`;
+      await remember(sold, mrr);
+      const old = await legacy(sold, null);
+      expect(await runFactsRelink(engine, { sourceId: 'default', config: {} as never, llm: false })).toMatchObject({ linked: 1 });
+      await reconcile();
+      expect((await active(sold)).map(r => [r.id === old, r.from!.slice(0, 10)])).toEqual([[false, new Date().toISOString().slice(0, 10)], [true, lastMonth.slice(0, 10)]]);
+    });
+
+    test('a start after the saved fact was already true is another stretch of time; both stay', async () => {
+      const text = `${name} office is closed.`;
+      const now = await remember(text, { ttl: '2098-02-01' });
+      expect(await remember(text, { valid_from: '2099-01-01' })).toMatchObject({ status: 'inserted' });
+      expect((await active(text)).map(r => [r.id === Number(now.id), r.from?.slice(0, 10) ?? null, r.until?.slice(0, 10) ?? null])).toEqual([[true, null, '2098-02-01'], [false, '2099-01-01', null]]);
+      const restarted = `${name} server restarted.`;
+      await remember(restarted, { valid_from: new Date().toISOString() });
+      expect(await remember(restarted, { valid_from: '2026-01-01' })).toMatchObject({ status: 'inserted' });
+      expect(await active(restarted)).toHaveLength(2);
+    });
+
+    test('metrics written in another script are not one metric, also after a rebuild', async () => {
+      const text = `${name} closed the quarter at 30.`;
+      const sales = { claim_metric: '売上', claim_value: 30 };
+      await remember(text, sales);
+      expect(await remember(text, { ...sales, claim_metric: '利益' })).toMatchObject({ status: 'inserted' });
+      await reconcile();
+      expect(await remember(text, sales)).toMatchObject({ status: 'duplicate' });
+      expect(await remember(text, { ...sales, claim_value: 31 })).toMatchObject({ status: 'inserted' });
+      expect((await active(text)).map(r => [r.metric, r.value])).toEqual([['売上', 30], ['利益', 30], ['売上', 31]]);
+    });
+
+    test('an unlinked fact in another spelling is not ended by a link', async () => {
+      await unlinked(`${name} sends 8 Mb/s.`, { claim_metric: 'speed', claim_value: 8, claim_unit: 'Mb/s' });
+      expect(await remember(`${name} sends 8 MB/s.`)).toMatchObject({ status: 'inserted' });
+      expect((await active(`${name} sends 8 mb/s.`)).map(r => [r.fact, r.unit])).toEqual([[`${name} sends 8 Mb/s.`, 'Mb/s'], [`${name} sends 8 MB/s.`, null]]);
+    });
+
+    test('facts saved before their page existed all reach the page, each month once', async () => {
+      const slug = `companies/later${n}-example`;
+      const text = `Later${n} Example MRR is $40k.`;
+      const row = async (valid_from: string) => engine.insertFact({ fact: text, kind: 'fact', visibility: 'world', entity_slug: slug, source: 'call notes', valid_from: new Date(valid_from), ...mrr }, { source_id: 'default' });
+      for (const day of ['2026-01-15', '2026-02-15', '2026-02-15']) await row(day);
+      await addPage(slug, `Later${n} Example`);
+      const page = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth;
+      const group = await engine.executeRaw<UnfencedFactRow>('SELECT f.*, f.id::text AS id FROM facts f WHERE entity_slug = $1 AND row_num IS NULL ORDER BY f.id', [slug]);
+      const plan = await planFence(engine, 'default', slug, page, group);
+      if ('warnings' in plan) throw new Error(plan.warnings.join());
+      expect(plan.assignments.map(a => a.id)).toEqual([group[0]!.id, group[1]!.id]);
+      expect(plan.rejected.map(r => r.reason)).toEqual(['duplicate_claim']);
+    });
+
+    test('recall shows two facts with one text and two dates', async () => {
+      const text = `${name} office is closed.`;
+      for (const valid_from of ['2026-01-15', '2026-02-15']) await remember(text, { valid_from });
+      const res = await call('recall', { entity });
+      expect(res.body.facts.filter((f: { fact: string }) => f.fact === text)).toHaveLength(2);
+    });
+
     test('forgetting one month ends the whole sentence, and the reply names the other months', async () => {
       const text = `${name} MRR is $40k.`;
       const [jan, feb, mar] = [await remember(text, { ...mrr, valid_from: '2026-01-15' }), await remember(text, { ...mrr, valid_from: '2026-02-15' }), await remember(text, { ...mrr, valid_from: '2026-03-15' })];
@@ -294,6 +382,8 @@ describe('restatementOf', () => {
     ['another day of the same month', { valid_from: new Date('2026-01-01'), claim_metric: 'mrr', claim_period: 'monthly' }, { valid_from: '2026-01-31', claim_metric: 'mrr', claim_period: 'monthly' }, 'differs'],
     ['a date for an undated fact', {}, { valid_from: '2026-01-01' }, 'covers'],
     ['a date for a fact that got its save moment as date', { valid_from: new Date('2026-05-10T12:00:00Z') }, { valid_from: '2026-01-01' }, 'covers'],
+    ['a later start for a fact already true when it was saved', {}, { valid_from: '2026-05-11' }, 'differs'],
+    ['a start in the second it was saved is a stated one', { valid_from: new Date('2026-05-10T12:00:00.010Z') }, { valid_from: '2026-01-01' }, 'differs'],
     ['a date for an undated figure saved on another day', { claim_metric: 'headcount', claim_value: 4 }, { valid_from: '2026-01-01' }, 'differs'],
     ['a figure with no period said again later', { claim_metric: 'headcount', claim_value: 4 }, { claim_metric: 'headcount', claim_value: 4 }, 'repeat'],
     ['an end for a lasting fact', {}, { valid_until: '2099-01-01' }, 'differs'],
@@ -310,6 +400,13 @@ describe('restatementOf', () => {
   test('another spelling with a new detail ends nothing', () => {
     expect(restatementOf(saved(), 'a CLAIM.', statedDetails({ valid_from: '2026-01-01' }))).toBe('differs');
   });
+});
+
+test('merging two pages keeps two values of one sentence', () => {
+  const cell = (rowNum: number, value: number) => ({ rowNum, active: true, claim: 'A claim.', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', source: 'call notes', claimMetric: 'mrr', claimValue: value }) as ParsedFact;
+  const body = mergePhantomFenceRows('# Page\n', [cell(1, 1), cell(2, 2), cell(3, 2)], 0);
+  expect(parseFactsFence(body.body!).facts.map(f => f.claimValue)).toEqual([1, 2]);
+  expect([...body.renumber.values()]).toEqual([1, 2, 2]);
 });
 
 test('fence rows gbrain extracted itself still index once whatever their dates', () => {

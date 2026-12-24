@@ -35,7 +35,7 @@ import { readFacts, type FactSnapshot } from '../persistence/prepared-maintenanc
 import { withTrustKeep } from '../persistence/context.ts';
 import { decideSingleFact } from './single-prepare.ts';
 import { isExtractedSource } from './audit-sources.ts';
-import { savedDetails, saysAllOf, type SavedFact } from './restatement.ts';
+import { figureDate, savedDetails, saysAllOf, type SavedFact } from './restatement.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { normalizeTargetFences } from '../fence-repair/import-step.ts';
@@ -119,6 +119,8 @@ function isActiveUnlinked(v: Record<string, unknown>, now: number): boolean {
 
 async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent, lock: boolean): Promise<Classified[]> {
   const current = await readFacts(db, row.source_id, intent.facts.map(f => f.id), lock, 'target', row.slug);
+  const savedAt = new Map((await db.executeRaw<{ id: number | string; created_at: Date | string }>('SELECT id, created_at FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[])', [row.source_id, intent.facts.map(f => f.id)]))
+    .map(r => [Number(r.id), r.created_at]));
   const now = Date.now();
   const seen = new Map<string, Array<{ id: number; visibility: string; saved: SavedFact }>>();
   const out: Classified[] = [];
@@ -140,7 +142,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
     }
     // The page projection indexes one active fence row per (claim, source, dates, typed claim), whatever
     // its visibility; a second one would be expired right after it was linked.
-    const saved = v as unknown as SavedFact;
+    const saved = { ...v, created_at: savedAt.get(f.id)! } as unknown as SavedFact;
     const extracted = isExtractedSource(v.source as string | null);
     const same = (await db.executeRaw<SavedFact & { id: number | string; visibility: string }>(
       `SELECT id, visibility, fact, valid_from, valid_until, created_at, claim_metric, claim_value, claim_unit, claim_period FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL
@@ -178,7 +180,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       continue;
     }
     seen.set(key, [...(seen.get(key) ?? []), { id: f.id, visibility, saved }]);
-    out.push({ id: f.id, action: 'link', value: v, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
+    out.push({ id: f.id, action: 'link', value: { ...v, valid_from: v.valid_from ?? figureDate(saved, saved.created_at) }, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
   }
   return out;
 }

@@ -78,8 +78,8 @@ export function normalizeMetricLabel(raw: string | undefined | null): string | u
   if (seed) return seed;
   // Collapse runs of whitespace to single underscore, strip non-alphanumeric
   // edges. Allows users to write "Net Promoter Score" → `net_promoter_score`
-  // without registering it.
-  return trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+  // without registering it. Letters of every script stay, so `売上` and `利益` are two metrics.
+  return trimmed.replace(/\s+/g, '_').replace(/[^\p{L}\p{M}\p{N}_]/gu, '') || trimmed;
 }
 
 export const CLAIM_PARAM_KEYS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;

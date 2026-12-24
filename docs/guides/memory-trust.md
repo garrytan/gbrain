@@ -195,7 +195,7 @@ rest of it. When the text comes with another value, unit, period, month or
 start date, or an earlier end, it is another fact and both stay: one sentence
 can hold a figure for every month. Name the old fact with `replaces` when the
 new one corrects it. Forgetting a claim still withdraws its sentence, so it
-ends every figure saved with exactly that text; the reply lists the others in
+ends every figure saved with that text; the reply lists the others in
 `also_expired`.
 
 Two facts conflict when they are about the same entity and state the same

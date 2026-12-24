@@ -8,7 +8,8 @@
  *     takes the saved one's place and carries over what the caller left out.
  *   - `differs`: another month, start date, value, or an earlier end. Both facts stay; only `replaces` ends one.
  *
- * A typed claim with no start date is as of the day it was saved, in the bucket its period names (typed-claim.ts).
+ * A typed claim with no start date is as of the day it was saved, in the bucket its period names (typed-claim.ts). A page
+ * cell keeps no save moment, so a figure of a calendar period is written with that day as its start (`figureDate`).
  */
 import type { FactRow } from '../engine.ts';
 import { normalizeClaimWhitespace } from '../facts-fence.ts';
@@ -30,8 +31,13 @@ const DAY_MS = 86_400_000;
 /** A facts fence cell holds whole seconds (facts-fence.ts formatFenceDate). */
 const second = (d: Date | string) => Math.floor(new Date(d).getTime() / 1000);
 
-/** The start date a saved fact states. Before #10288 a fact saved without one got its save moment, which is no statement. */
-const savedStart = (saved: SavedFact): Date | null => saved.valid_from && second(saved.valid_from) !== second(saved.created_at) ? new Date(saved.valid_from) : null;
+/** The start date a saved fact states. Before #10288 a fact saved without one got its save moment, to the millisecond, which is no statement. */
+const savedStart = (saved: Pick<SavedFact, 'valid_from' | 'created_at'>): Date | null =>
+  saved.valid_from && new Date(saved.valid_from).getTime() !== new Date(saved.created_at).getTime() ? new Date(saved.valid_from) : null;
+
+/** The day a weekly, monthly, quarterly or annual figure with no stated date is as of: when it was saved. Null for any other fact. */
+export const figureDate = (claim: { claim_metric?: string | null; claim_period?: string | null } | null | undefined, savedAt: Date | string): Date | null =>
+  claim?.claim_metric && hasCadence(claim.claim_period) ? new Date(savedAt) : null;
 
 /** The details a remember call or its stored intent states (`valid_until` is the parsed `ttl`). */
 export function statedDetails(p: Record<string, unknown>, asOf?: Date | null): StatedDetails {
@@ -41,7 +47,7 @@ export function statedDetails(p: Record<string, unknown>, asOf?: Date | null): S
     ...(claim ? { claim } : {}), ...(duration !== null ? { endToleranceMs: Math.min(duration / 10, DAY_MS) } : {}), asOf };
 }
 
-const metricKey = (label: string) => normalizeMetricLabel(normalizeMetricLabel(label)) || label.trim().toLowerCase();
+const metricKey = (label: string) => normalizeMetricLabel(normalizeMetricLabel(label));
 const periodKey = (period: string) => period.trim().toLowerCase();
 const sameMetric = (a: TypedClaim, b: TypedClaim) => metricKey(a.claim_metric) === metricKey(b.claim_metric);
 
@@ -64,6 +70,8 @@ function compareStarts(saved: SavedFact, stated: StatedDetails): Restatement {
     return stated.claim && hasCadence(period) && claimBucket(period, stated.asOf ?? new Date()) !== claimBucket(period, savedAsOf) ? 'differs' : 'repeat';
   }
   if (start) return second(start) === second(stated.valid_from) ? 'repeat' : 'differs';
+  // It was true when it was saved, so a later start is another stretch of time and does not date it.
+  if (second(stated.valid_from) > second(saved.created_at)) return 'differs';
   return claim && claimBucket(period, stated.valid_from) !== claimBucket(period, savedAsOf) ? 'differs' : 'covers';
 }
 
@@ -115,7 +123,7 @@ export function carriedDetails(saved: SavedFact, stated: StatedDetails): StatedD
   const claim = stated.claim && old && sameMetric(stated.claim, old)
     ? { claim_metric: stated.claim.claim_metric, claim_value: stated.claim.claim_value ?? old.claim_value, claim_unit: stated.claim.claim_unit ?? old.claim_unit, claim_period: stated.claim.claim_period ?? old.claim_period }
     : stated.claim ?? old ?? undefined;
-  let from = stated.valid_from ?? (saved.valid_from ? new Date(saved.valid_from) : undefined);
+  let from = stated.valid_from ?? (saved.valid_from ? new Date(saved.valid_from) : old && claim && sameMetric(claim, old) ? figureDate(claim, saved.created_at) ?? undefined : undefined);
   let until = stated.valid_until !== undefined ? stated.valid_until : saved.valid_until ? new Date(saved.valid_until) : null;
   // A stated date on the far side of the saved fact's other date leaves that one behind, or the fact would never be true.
   if (from && until && until.getTime() <= from.getTime()) {

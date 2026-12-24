@@ -28,7 +28,7 @@ import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetireme
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { matchCopies, sameWording, statedDetails } from '../facts/restatement.ts';
+import { figureDate, matchCopies, sameWording, statedDetails } from '../facts/restatement.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
@@ -69,7 +69,7 @@ export async function unstatedFactDate(engine: BrainEngine, p: Record<string, un
   return p.valid_from == null && snapshot ? pageFactDate({ slug, frontmatter: snapshot.page.frontmatter, timeZone: await engine.getConfig('brain.timezone') }) : null;
 }
 
-/** The active fact in this source and visibility that states the same normalized claim without an entity, the newest first. One that differs in what the caller stated (`input.stated`) is another fact. */
+/** The active fact in this source and visibility that states the same normalized claim without an entity, the newest first. One in other words, or that differs in what the caller stated (`input.stated`), is another fact. */
 export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, input: SingleFactIntent, excludePrivate: boolean): Promise<number | null> {
   // GST-359 C2: a member's fact links only its own page's unlinked copy; no other write links one on a member page.
   if (excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
@@ -79,7 +79,7 @@ export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, 
       AND ${input.page_slug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
     ORDER BY id DESC`, [sourceId, input.visibility, input.fact, input.page_slug ?? null]);
   const rows = await (excludePrivate ? withEngineScope(engine, run) : run());
-  const found = input.stated ? matchCopies(rows, input.fact, input.stated)?.copy : rows[0];
+  const found = input.stated ? matchCopies(rows.filter(r => sameWording(r.fact, input.fact)), input.fact, input.stated)?.copy : rows[0];
   return found ? Number(found.id) : null;
 }
 
@@ -105,7 +105,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     ...(claim ? { slot: { ...claim, valid_from: p.valid_from == null ? null : String(p.valid_from) } } : {}) };
   const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   const pageDate = await unstatedFactDate(engine, p, row.slug, snapshot);
-  input.stated = statedDetails(p, pageDate);
+  input.stated = statedDetails(p, pageDate ?? new Date(row.created_at));
   const statedFrom = p.valid_from == null ? pageDate?.toISOString() ?? null : String(p.valid_from);
   if (input.slot) input.slot = { ...input.slot, valid_from: statedFrom };
   if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted entity was deleted or recreated.');
@@ -219,7 +219,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // A fact that takes the place of a copy of itself keeps what the caller did not state again (restatement.ts).
   const details = decision.carried ?? input.stated;
   const validUntil = details.valid_until ?? null;
-  const validFrom = details.valid_from ?? pageDate;
+  const validFrom = details.valid_from ?? pageDate ?? figureDate(details.claim, row.created_at);
   const typed = claimColumns(details.claim);
   const context = p.entity_inferred ? appendContextNote(null, inferenceNote(p.entity_inferred as InferredVia)) : undefined;
   const fact: NewFact & { valid_from: Date | null } = { ...input, source: String(p.provenance).trim(), valid_from: validFrom, valid_until: validUntil,

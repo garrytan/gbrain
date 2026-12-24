@@ -293,7 +293,10 @@ async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: 
   if (fenceRewriteWarnings(parsedBody).length > 0 || fenceRewriteWarnings(parsedTimeline).length > 0) return 'fence_unreadable';
   const fence = [...parsedBody.facts, ...parsedTimeline.facts];
   if (!fence.some(f => f.rowNum === group.kept.row_num && f.active)) return [];
-  const struck = rows.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
+  // Checked again after the snapshot: a page write before it may have changed a row, and one after it changes the revision this write expects.
+  const [kept, ...live] = await unchanged(ctx.engine, group, [group.kept, ...rows]);
+  if (kept?.id !== group.kept.id) return [];
+  const struck = live.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
   if (!struck.length) return [];
   for (const r of struck) page = strikeFactRowInPage(page, r.row_num!, group.kept.row_num!);
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: group.source_id,

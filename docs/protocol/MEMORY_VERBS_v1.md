@@ -340,11 +340,13 @@ protocol_version }` (+ `degraded_dedup: true` when no embedding provider: the
   saved copy lacks (a claim field, a start date, a later end); the new fact
   keeps what the call left out. `inserted` also when the text is known but the
   call states another value, unit, period, metric or start date, or an earlier
-  end: both stay, and only `replaces` ends one. A claim with a `weekly`,
-  `monthly`, `quarterly` or `annual` period and no `valid_from` is as of now,
-  so the same sentence next month is a new figure. GBrain never ends or drops a
-  fact because another one reads like it, and reads no date or number from the
-  text.
+  end: both stay, and only `replaces` ends one. So is a start date later than
+  the moment an undated fact was saved, because that fact was already true.
+  A claim with a `weekly`, `monthly`, `quarterly` or `annual` period and no
+  `valid_from` is as of now (or of the date the page itself has) and is saved
+  with that date, so the same sentence next month is a new figure. Dates count
+  to the second. GBrain never ends or drops a fact because another one reads
+  like it, and reads no date or number from the text.
 - `similar_facts` — optional: up to five active facts about the same entity
   that read like the saved one, `[{ fact_id, fact, valid_from }]`, only ones
   the caller could recall, each text cut at 300 characters. All of them stay.
@@ -418,7 +420,8 @@ states the new claim, no second copy is saved: the target ends in favor of that
 fact, and `id` names it. The target sent again with nothing changed is
 `status: duplicate` and changes nothing; any change, a single symbol, date or
 number included, replaces it. When only the spelling, a date or a claim field
-changes, the new fact keeps the target's other dates and claim fields. On success
+changes, the new fact keeps the target's other dates and claim fields. Another
+`claim_metric` is another claim: state its value and unit too. On success
 `status` is `superseded`, `superseded_fact_id` names the replaced fact and
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
@@ -431,8 +434,8 @@ an active fact saved without an entity, in the same source and visibility,
 links that copy as if `replaces` named it: `status: superseded`,
 `superseded_fact_id` names the unlinked copy, `replaced_by_caller` is absent,
 and `status_text` says there is nothing to forget. The linked fact keeps the
-copy's dates and claim fields unless the call states its own; a copy that
-differs in one the call states is another fact and stays. When `replaces` would refuse
+copy's dates and claim fields unless the call states its own; a copy in another
+spelling, or that differs in one the call states, is another fact and stays. When `replaces` would refuse
 (for example `replaces_cross_page`), the fact is saved as a new one instead.
 
 #### remember content_origin (additive)
@@ -840,10 +843,11 @@ Response: `{ id, expired, reason, protocol_version }`, plus `also_expired` when
 other facts ended with it.
 
 A forget withdraws the sentence, so every active fact about the same entity
-with exactly that text ends too, whatever its date or number. `also_expired`
-(strings, up to 100) names those facts. To drop one month of a series and keep
-the others, send a corrected fact with `replaces`, or save the others again in
-new words.
+with that text (letter case and sentence punctuation aside) ends too, whatever
+its date or number, and the sentence cannot be saved again. `also_expired`
+(strings, up to 100) names those facts. To correct one month of a series and
+keep the others, send the corrected fact with `replaces` instead of
+forgetting it; to drop one, save the others again in new words.
 
 A fact saved without an entity withdraws its claim under every entity. When the
 same claim is active on entity-linked facts (same source and visibility),

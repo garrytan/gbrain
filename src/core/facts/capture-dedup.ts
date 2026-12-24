@@ -39,7 +39,8 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
-import { claimBucket, storedClaim } from './typed-claim.ts';
+import { isExtractedSource } from './audit-sources.ts';
+import { saysAllOf, type SavedFact } from './restatement.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
@@ -409,17 +410,26 @@ export function withCaptureDrops<R extends { inserted: number; duplicate: number
 
 export type HotFactRow = FactRow & { fact_fingerprint?: string | null };
 /** What the collapse reads of a row. */
-export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & Partial<Pick<FactRow, 'claim_metric' | 'claim_value' | 'claim_unit' | 'claim_period'>> & { valid_from?: Date | string | null; fact_fingerprint?: string | null };
+export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & Partial<Pick<FactRow, 'source' | 'claim_metric' | 'claim_value' | 'claim_unit' | 'claim_period'>> & { valid_from?: Date | string | null; valid_until?: Date | string | null; fact_fingerprint?: string | null };
 export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: string[] };
+
+const DETAILS = ['valid_from', 'valid_until', 'claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
+/** Whether only the text of the row counts: an untyped row gbrain extracted, or a read that does not carry its source. */
+const textDecides = (row: CollapsibleFact) => row.source === undefined || isExtractedSource(row.source) && !row.claim_metric;
+function sayTheSame(a: CollapsibleFact, b: CollapsibleFact): boolean {
+  if (textDecides(a) || textDecides(b)) return true;
+  const [x, y] = [a, b].map(r => ({ ...r, ...Object.fromEntries(DETAILS.map(k => [k, r[k] ?? null])) }) as unknown as SavedFact) as [SavedFact, SavedFact];
+  return saysAllOf(x, y) || saysAllOf(y, x);
+}
 
 /**
  * V2 hot-memory collapse: one representative (the newest row) per
  * (fingerprint, entity) group; groups of different entities merge only when
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
- * assistant) also splits by speaker, so one never hides the other. Typed
- * figures split by value and as-of month, day, etc. (typed-claim.ts) where the
- * read carries them (recall): the same sentence about two months is two figures.
+ * assistant) also splits by speaker, so one never hides the other. Rows that
+ * state different dates, ends or figures split too (restatement.ts), where the
+ * read carries them; the date of an untyped row gbrain extracted is its own.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
@@ -437,14 +447,16 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
   for (const group of byFingerprint.values()) {
     const named = group.some(r => r.entity_slug && claimNamesEntity(r.fact, names.get(r.entity_slug) ?? []));
     const speakers = new Set(group.flatMap(r => r.attributed_to ? [r.attributed_to] : []));
-    const clusters = new Map<string, R[]>();
+    const clusters = new Map<string, R[][]>();
     for (const row of group) {
       const entityKey = named ? '*' : row.entity_slug ?? '';
       const speakerKey = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
-      const key = row.claim_metric && row.claim_value != null ? `${speakerKey}\u0000${JSON.stringify([storedClaim(row), claimBucket(row.claim_period, row.valid_from ?? row.created_at)])}` : speakerKey;
-      clusters.set(key, [...(clusters.get(key) ?? []), row]);
+      const said = clusters.get(speakerKey) ?? [];
+      const cluster = said.find(c => c.every(other => sayTheSame(other, row)));
+      if (cluster) cluster.push(row);
+      else clusters.set(speakerKey, [...said, [row]]);
     }
-    for (const cluster of clusters.values()) for (const row of cluster) clusterOf.set(row, cluster);
+    for (const cluster of [...clusters.values()].flat()) for (const row of cluster) clusterOf.set(row, cluster);
   }
   const out: CollapsedHotFact<R>[] = [];
   const emitted = new Set<R[]>();
@@ -506,7 +518,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
       created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint || fingerprints.get(r.id) || null,
-      valid_from: r.valid_from, claim_metric: r.claim_metric, claim_value: r.claim_value, claim_unit: r.claim_unit, claim_period: r.claim_period }]);
+      source: r.source, valid_from: r.valid_from, valid_until: r.valid_until, claim_metric: r.claim_metric, claim_value: r.claim_value, claim_unit: r.claim_unit, claim_period: r.claim_period }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);
