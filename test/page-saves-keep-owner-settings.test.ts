@@ -204,10 +204,11 @@ function registerSuite(backend: TestBackend) {
         const got = await read(slug);
         const saved = await call('put_page', { slug, expected_revision: got.revision, content: got.content.replace('---\n', '---\nvisibility: private\nreadable_by: [alice-example]\n'), request_id: randomUUID() }, false);
         expect(saved.isError ? saved.text : '').toBe('');
-        expect((await load('alice-example,quokkatwo')).status).toBe('imported');
+        // A note somebody edited is kept as it is (#13416), and a changed header is an edit.
+        await expect(load('alice-example,quokkatwo')).rejects.toMatchObject({ reason: 'note_edited' });
         expect(await header(slug)).toMatchObject({ visibility: 'private', readable_by: ['alice-example'] });
-        expect((await read(slug)).content).toContain('quokkatwo');
-        expect(await agentReads(slug, 'quokkatwo')).toBe(false);
+        expect((await read(slug)).content).toContain('quokkaone');
+        expect(await agentReads(slug, 'quokkaone')).toBe(false);
       }
     }, 120_000);
 
