@@ -85,9 +85,14 @@ export function detectBinaryNullByte(buf: Buffer): number {
  * start with those, and the formats carrying them hold NUL bytes early anyway,
  * so `detectBinaryNullByte` already covers them without the false-positive risk
  * of refusing a valid capture.
+ *
+ * RTF is plain ASCII, but its words sit between control words and every
+ * accented or non-Latin letter is an escape (`Reuni\'f3n`), so its source is
+ * no more readable or searchable as a page than a PDF's.
  */
 const BINARY_SIGNATURES: ReadonlyArray<{ offset: number; bytes: readonly number[]; prefix?: readonly number[]; riff?: boolean; label: string }> = [
   { offset: 0, bytes: [0x25, 0x50, 0x44, 0x46, 0x2d], label: 'PDF' },                     // %PDF-
+  { offset: 0, bytes: [0x7b, 0x5c, 0x72, 0x74, 0x66], label: 'RTF' },                     // {\rtf
   { offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], label: 'PNG' },
   { offset: 0, bytes: [0xff, 0xd8, 0xff], label: 'JPEG' },
   { offset: 0, bytes: [0x47, 0x49, 0x46, 0x38, 0x37, 0x61], label: 'GIF' },               // GIF87a
