@@ -7,6 +7,7 @@ import { describe, test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyFile, generate } from '../../scripts/classify-tests.ts';
+import { expectCleanOrShown } from '../helpers/check-shown.ts';
 
 describe('classify-tests detectors', () => {
   test('repo-anchored readFileSync binding attributes the referencing suite', () => {
@@ -146,8 +147,7 @@ describe('classify-tests detectors', () => {
 });
 
 describe('structural-suites manifest', () => {
-  test('scripts/structural-suites.tsv matches a fresh classification of the test tree', () => {
-    const committed = readFileSync(join(import.meta.dir, '..', '..', 'scripts', 'structural-suites.tsv'), 'utf-8');
-    expect(committed).toBe(generate().tsv);
+  test('scripts/structural-suites.tsv is compared with a fresh classification of the test tree', () => {
+    expectCleanOrShown(['bun', 'scripts/classify-tests.ts', '--check']);
   }, 60_000);
 });

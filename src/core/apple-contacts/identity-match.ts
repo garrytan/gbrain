@@ -31,7 +31,7 @@ import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exa
 import { identityEmailKey } from '../ops/whois.ts';
 import { canonicalPhone, phoneProbeDigits } from '../phone-key.ts';
 import { linkEntityIdentity, listEntityIdentities, unlinkEntityIdentity } from '../entity-identity.ts';
-import { decidedSets } from '../entities/identity-decisions.ts';
+import { decidedSets, freeEntityId } from '../entities/identity-decisions.ts';
 import { namesAgree } from '../entities/name-variants.ts';
 import { CONNECTOR_KINDS_SQL, isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
@@ -151,7 +151,7 @@ async function outcomeOf(engine: BrainEngine, pages: IdentityMemberRef[], trunca
   const [key, members] = [...groups][0]!;
   const person = members.find(p => p.source_id === DEFAULT_SOURCE_ID) ?? members[0]!;
   return { kind: 'one', person, members, entityId: key.startsWith('entity:') ? key.slice('entity:'.length)
-    : `person-${createHash('sha256').update(refKey(person)).digest('hex').slice(0, 16)}` };
+    : await freeEntityId(engine, `person-${createHash('sha256').update(refKey(person)).digest('hex').slice(0, 16)}`, members) };
 }
 
 /** otherWriter: the contact page is in an identity group another writer made, which is left as it is. matched: by candidate (source_id, tab, slug). */

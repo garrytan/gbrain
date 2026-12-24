@@ -52,6 +52,25 @@ const DETECTORS: [&str; 3] = ["deterministic_thread", "llm_extract", "manual"];
 const MUTED: &str = "muted";
 const MUTE_RECHECK: &str = "mute_recheck";
 
+/// The new evidence of an update, with the `owner_only` element the stored evidence has
+/// (`gbrain loops hide`): `EXCLUDED.evidence || CASE WHEN evidence @> '[{"owner_only": true}]' ...`.
+fn with_owner_only(stored: &Value, incoming: Value) -> Value {
+    let hidden = stored.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|e| e.get("owner_only") == Some(&Value::Bool(true)))
+    });
+    if !hidden {
+        return incoming;
+    }
+    let mut items = match incoming {
+        Value::Array(items) => items,
+        other => vec![other],
+    };
+    items.push(json!({ "owner_only": true }));
+    Value::Array(items)
+}
+
 /// What is stored for a loop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LoopRecord {
@@ -442,7 +461,7 @@ impl Store {
             r.counterparty_slug = input.counterparty_slug.clone().or(r.counterparty_slug);
             r.counterparty_email = input.counterparty_email.clone().or(r.counterparty_email);
             r.summary = input.summary.clone();
-            r.evidence = jsonb::order(input.evidence.clone()).into();
+            r.evidence = with_owner_only(&r.evidence, jsonb::order(input.evidence.clone())).into();
             r.page_slug = input.page_slug.clone().or(r.page_slug);
             r.due_at_us = due_at_us.or(r.due_at_us);
             r.confidence = confidence;
@@ -925,6 +944,33 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_upsert_keeps_the_owner_only_mark_and_adds_none() {
+        let s = store();
+        source(&s, "src");
+        let with = |key: &str, at: &str, evidence: Value| {
+            let mut upsert = input("src", key, at);
+            upsert.evidence = evidence;
+            s.upsert_open_loop(&upsert).unwrap();
+            let rows = s.list_open_loops(&ListOpenLoopsOpts::default()).unwrap();
+            rows.iter().find(|row| row["dedup_key"] == key).unwrap()["evidence"].clone()
+        };
+        let mark = json!({ "owner_only": true });
+        with("hidden", T1, json!([{ "quote": "one" }, mark]));
+        let two = json!([{ "quote": "two" }]);
+        let kept = json!([{ "quote": "two" }, mark]);
+        assert_eq!(with("hidden", T2, two.clone()), kept);
+        assert_eq!(with("hidden", T2, two.clone()), kept);
+        s.close_open_loop(Some("src"), 1, "done", "manual").unwrap();
+        assert_eq!(with("hidden", "2026-03-03T10:00:00Z", two.clone()), kept);
+        with(
+            "shown",
+            T1,
+            json!([{ "quote": "one", "owner_only": false }]),
+        );
+        assert_eq!(with("shown", T2, two.clone()), two);
     }
 
     #[test]
