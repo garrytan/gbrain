@@ -1,0 +1,4 @@
+---
+kind: add
+---
+gbrain backup create now prints the size on stderr before it copies source files: the database, each folder and the free disk space. --skip-source <id> (repeatable) and --no-source-files leave folders out, and the backup names what it does not hold; without them everything is archived as before. gbrain backup extract <archive> --file <path> --output <new path> copies one file or folder out of a backup, and never replaces a file or deletes anything at the output. A backup can hold files such as .env with secrets, so keep it in a safe place; gbrain backup restore names each such file it does not write and the extract command for it. A source file with a very long path no longer stops a restore: it is archived under a short name, and the restore puts the real name back or names the file.

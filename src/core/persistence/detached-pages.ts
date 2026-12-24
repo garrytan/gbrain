@@ -135,7 +135,7 @@ export interface MissingRecordedFiles { source_id: string; pages: Array<{ slug: 
 async function heldRenameOriginPaths(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
   try {
     const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
-    return new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+    return new Set((listed[0]?.holds ?? []).flatMap(record => [record.meta.rename_from, record.meta.undone_from].flatMap(r => r ? [r.sourcePath] : [])));
   } catch (err) {
     rethrowCapabilityRefusal(err);
     if (isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) return new Set();
