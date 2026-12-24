@@ -11,12 +11,13 @@ import { importFromContent } from '../../src/core/import-file.ts';
 import { serializeMarkdown } from '../../src/core/markdown.ts';
 import { refreshProjectionStatistics } from '../../src/core/search/projection-statistics.ts';
 
-const engine = new PGLiteEngine();
+let engine: PGLiteEngine;
 const opts = { sourceId: 'default', excludePrivate: true, requireSafeChunks: true, titlePrefix: true };
 const statements: string[] = [];
 const titleArms = () => statements.filter(sql => sql.includes('ILIKE') && sql.includes('JOIN sources'));
 
 beforeAll(async () => {
+  engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
   const seed = (slug: string, title: string, body: string) =>

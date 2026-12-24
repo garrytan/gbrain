@@ -10,7 +10,7 @@
  */
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
-import { buildTitlePrefixMatchSql, titlePrefixes } from '../search/keyword-title-prefix.ts';
+import { buildTitlePrefixProbe, titlePrefixes } from '../search/keyword-title-prefix.ts';
 import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordChunkFtsDialect, type KeywordPageWindow } from '../search/keyword-statement.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
@@ -39,9 +39,8 @@ async function withoutIdleTitleArm(scoped: ScopedReadRunner, query: string, opts
   if (!dialect.titleProbe || !opts?.titlePrefix) return opts;
   const prefixes = titlePrefixes(query);
   if (!prefixes) return opts;
-  const params: unknown[] = [];
-  const { where } = buildTitlePrefixMatchSql('p', prefixes, params);
-  const { rows } = await scoped(exec => exec.unsafe<{ hit: boolean }>(`SELECT EXISTS (SELECT 1 FROM pages p WHERE ${where}) AS hit`, params));
+  const probe = buildTitlePrefixProbe(prefixes);
+  const { rows } = await scoped(exec => exec.unsafe<{ hit: boolean }>(probe.sql, probe.params));
   return rows[0]?.hit ? opts : { ...opts, titlePrefix: false };
 }
 
