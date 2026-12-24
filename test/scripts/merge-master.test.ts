@@ -32,9 +32,13 @@ describe('row merge', () => {
     expect(() => mergeRows(base, base.replaceAll('\n', '\r\n'), base, 2)).toThrow(MergeConflict);
   });
 
-  test('keeps a plain path list in order when both sides add a line at the same place', () => {
-    expect(mergeRows('# list\ntest/a.ts\ntest/z.ts\n', '# list\ntest/a.ts\ntest/m.ts\ntest/z.ts\n', '# list\ntest/a.ts\ntest/k.ts\ntest/z.ts\n', 0).split('\n').sort())
-      .toEqual(['', '# list', 'test/a.ts', 'test/k.ts', 'test/m.ts', 'test/z.ts']);
+  test('keeps a sorted list sorted when both sides add a line at the same place, whichever side comes first', () => {
+    const list = (...names: string[]) => ['# list', ...names.map(name => `test/${name}.ts`), ''].join('\n');
+    for (const [ours, theirs] of [['k', 'm'], ['m', 'k']] as const) expect(mergeRows(list('a', 'z'), list('a', ours, 'z'), list('a', theirs, 'z'), 0)).toBe(list('a', 'k', 'm', 'z'));
+  });
+
+  test('leaves a list alone that nobody sorts', () => {
+    expect(mergeRows('z\t1\na\t1\n', 'z\t1\na\t1\nq\t1\n', 'z\t2\na\t1\n', 1)).toBe('z\t2\na\t1\nq\t1\n');
   });
 });
 

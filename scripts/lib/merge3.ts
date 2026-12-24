@@ -51,7 +51,8 @@ function pickText(base: string | undefined, ours: string, theirs: string, key: s
 
 /**
  * Merge a list file: a comment header, then one row per line. The first
- * `keyColumns` tab-separated columns name a row (0: the whole line does).
+ * `keyColumns` tab-separated columns name a row (0: the whole line does). A list
+ * that every side keeps sorted stays sorted.
  */
 export function mergeRows(base: string, ours: string, theirs: string, keyColumns: number): string {
   const parse = (text: string) => {
@@ -70,7 +71,10 @@ export function mergeRows(base: string, ours: string, theirs: string, keyColumns
   const [b, o, t] = [parse(base), parse(ours), parse(theirs)];
   const header = pickText(b.header, o.header, t.header, 'the comment at the top');
   const rows = mergeKeyed(b.rows, o.rows, t.rows, pickText, (x, y) => x === y);
-  return [...(header ? [header] : []), ...rows.values()].join('\n') + '\n';
+  const byKey = (x: [string, string], y: [string, string]) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0;
+  const sorted = [b, o, t].every(side => [...side.rows].every((row, i, all) => i === 0 || byKey(all[i - 1]!, row) < 0));
+  const merged = sorted ? [...rows].sort(byKey) : [...rows];
+  return [...(header ? [header] : []), ...merged.map(([, line]) => line)].join('\n') + '\n';
 }
 
 const isObject = (value: Json | undefined): value is { [key: string]: Json } => typeof value === 'object' && value !== null && !Array.isArray(value);
