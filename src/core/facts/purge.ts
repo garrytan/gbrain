@@ -19,7 +19,7 @@
  * as `gbrain: purge fact <hash8>`; verification then probes each store.
  */
 
-import { dropKeptLinkedEntries, listKeptStatements, redactKeptClaims, type KeptStatement } from '../persistence/kept-claims.ts';
+import { dropKeptLinkedEntries, listKeptStatements, redactKeptClaims, type KeptCopyRef, type KeptStatement } from '../persistence/kept-claims.ts';
 import { closeKeptDerived } from '../persistence/kept-pages.ts';
 import { assertPreviewNamed } from '../persistence/purge-params.ts';
 import { randomUUID } from 'node:crypto';
@@ -106,7 +106,7 @@ export interface PurgePlan {
   /** Rows of a page's or kept copy's tables that go without a stored statement; shown and bound as well. */
   tableRows: PurgeStatement[];
   /** Ids of the owner's copies of deleted pages whose fences the purge edits. */
-  keptCopies: number[];
+  keptCopies: KeptCopyRef[];
   /** A digest of the target set; a confirmation binds to it. */
   revision: string;
 }
@@ -314,7 +314,7 @@ async function unstoredTableRows(engine: BrainEngine, target: PurgeTarget, plan:
     else for (const text of [page.compiled_truth, page.timeline]) if (text) await collect(page.slug, text);
   }
   for (const copy of plan.keptCopies.length ? await engine.executeRaw<{ id: number; slug: string; compiled_truth: string | null; timeline: string | null }>(`SELECT k.id,k.slug,r.data->>'compiled_truth' AS compiled_truth,r.data->>'timeline' AS timeline
-    FROM kept_pages k JOIN kept_page_rows r ON r.kept_id=k.id AND r.tbl='pages' WHERE k.id=ANY($1::bigint[]) ORDER BY k.id`, [plan.keptCopies]) : []) {
+    FROM kept_pages k JOIN kept_page_rows r ON r.kept_id=k.id AND r.tbl='pages' WHERE k.id=ANY($1::bigint[]) ORDER BY k.id`, [plan.keptCopies.map(copy => copy.id)]) : []) {
     for (const text of [copy.compiled_truth, copy.timeline]) if (text) await collect(copy.slug, text, Number(copy.id));
   }
   const matched = new Set<number>();
@@ -330,10 +330,10 @@ async function unstoredTableRows(engine: BrainEngine, target: PurgeTarget, plan:
  * statement with the target's exact text is marked `same_text` and not repeated; one that differs carries its text,
  * since a fingerprint ignores capitals and punctuation and it may state something else.
  */
-async function purgePreview(engine: BrainEngine, target: PurgeTarget, plan: PurgePlan): Promise<{ would_delete: Array<Omit<PurgeStatement, 'text'> & { same_text: boolean; text?: string }>; would_edit_pages: string[]; would_stop_uploads: number }> {
+async function purgePreview(engine: BrainEngine, target: PurgeTarget, plan: PurgePlan): Promise<{ would_delete: Array<Omit<PurgeStatement, 'text'> & { same_text: boolean; text?: string }>; would_edit_pages: string[]; would_edit_kept_copies: KeptCopyRef[]; would_stop_uploads: number }> {
   const statements = [...plan.statements, ...plan.tableRows];
   return { would_delete: statements.map(({ text, row, date, ...s }) => ({ ...s, ...(row == null ? {} : { row }), ...(date ? { date } : {}),
-    same_text: text === target.fact, ...(text === target.fact ? {} : { text }) })), would_edit_pages: plan.pages.map(p => p.slug), would_stop_uploads: plan.stagings.length };
+    same_text: text === target.fact, ...(text === target.fact ? {} : { text }) })), would_edit_pages: plan.pages.map(p => p.slug), would_edit_kept_copies: plan.keptCopies, would_stop_uploads: plan.stagings.length };
 }
 
 /** Refuse a purge whose targets are not the ones of the dry run the user confirmed. Thrown inside the transaction, so nothing is deleted. */

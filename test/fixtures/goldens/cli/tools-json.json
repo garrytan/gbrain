@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366915,
-    "stdoutSha256": "06bcadec350a9c1e021ab9b13ee176c10c36351a6a2374372d78d4d3e809ecc0",
+    "stdoutBytes": 366939,
+    "stdoutSha256": "2bf00656a812a7e4d52920b9b2a4c1a712a27bd8da1dc47b93e99e0be0faa6fd",
     "toolNames": [
       "remember",
       "entity",
@@ -9052,7 +9052,7 @@
               "type": "boolean"
             },
             "dry_run": {
-              "description": "List what the purge would delete (would_delete, would_edit_pages) with counts, the confirmation token and expected_revision; changes nothing.",
+              "description": "List what the purge would delete (would_delete, would_edit_pages, would_edit_kept_copies) with counts, the confirmation token and expected_revision; changes nothing.",
               "type": "boolean"
             },
             "expected_revision": {

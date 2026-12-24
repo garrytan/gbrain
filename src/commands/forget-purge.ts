@@ -96,6 +96,8 @@ export function renderPurgeReceipt(r: Record<string, unknown>): string {
     }
     const pages = (r.would_edit_pages as string[] | undefined) ?? [];
     if (pages.length) lines.push('', 'Would edit these pages and their saved versions (rows that match apart from capitals and punctuation go):', ...pages.map(slug => `  - ${slug}`));
+    const copies = (r.would_edit_kept_copies as Array<{ id: number; page: string }> | undefined) ?? [];
+    if (copies.length) lines.push('', 'Would edit these kept copies of deleted pages (the words of the fact go wherever they stand, also in a row or note about somebody else):', ...copies.map(copy => `  - #${copy.id} ${copy.page}`));
     if (r.would_stop_uploads) lines.push('', `Would stop ${r.would_stop_uploads} upload(s) in progress that hold the text, with everything uploaded so far.`);
   }
   lines.push('', `Live stores${r.dry_run ? ' (would remove)' : ''}:`);

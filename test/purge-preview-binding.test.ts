@@ -491,4 +491,30 @@ for (const kind of testBackends()) for (const managed of [true, false]) {
     await at.call('purge_fact', { id: second, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
     expect(await body()).not.toContain(LATE);
   }), 240_000);
+
+  test(`${on}: the dry run names every kept copy the fact's words are cut out of, and a new one refuses the purge`, () => keptBrain(kind, managed, async at => {
+    const bob = 'people/bob-example', long = 'notes/long-example', later = 'notes/later-example', words = `${EARLY} in the hall, so Carol replaced it`;
+    await at.put(bob, page([words]));
+    await at.put(long, `---\ntitle: Long\ntype: note\n---\n${words}.\n\n${'Filler words for a long page. '.repeat(45_000)}`);
+    await at.put(later, `---\ntitle: Later\ntype: note\n---\n${words}.\n`);
+    for (const slug of [bob, long]) await at.remove(slug);
+    await at.raw(() => at.engine.executeRaw('DELETE FROM facts'));
+    await at.night();
+    const [ofBob] = await at.copies(bob), [ofLong] = await at.copies(long);
+    expect(ofLong!.rows.pages![0]!.body_storage).toBe('segmented');
+    const id = Number((await at.raw(() => at.engine.insertFact({ fact: EARLY, kind: 'fact', source: 'test', entity_slug: SLUG, visibility: 'world' } as never, { source_id: 'default' }))).id);
+    const old = await at.call('purge_fact', { id, dry_run: true });
+    expect(old.would_edit_kept_copies).toHaveLength(2);
+    expect(old.would_edit_kept_copies).toEqual(expect.arrayContaining([{ id: ofBob!.id, page: bob }, { id: ofLong!.id, page: long }]));
+    expect(renderPurgeReceipt(old)).toContain(`  - #${ofBob!.id} ${bob}`);
+    await at.remove(later);
+    await at.night();
+    await expect(at.call('purge_fact', { id, confirm: old.confirm_token, expected_revision: old.expected_revision })).rejects.toMatchObject({ code: 'revision_conflict' });
+    const [ofLater] = await at.copies(later);
+    expect(JSON.stringify(ofLater!.rows.pages)).toContain(words);
+    const dry = await at.call('purge_fact', { id, dry_run: true });
+    expect(dry.would_edit_kept_copies).toContainEqual({ id: ofLater!.id, page: later });
+    await at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    expect(JSON.stringify((await at.copies(bob))[0]!.rows.pages)).toContain('[purged] in the hall, so Carol replaced it');
+  }), 240_000);
 }

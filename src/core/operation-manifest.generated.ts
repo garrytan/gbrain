@@ -8318,7 +8318,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "dry_run": {
         "type": "boolean",
-        "description": "List what the purge would delete (would_delete, would_edit_pages) with counts, the confirmation token and expected_revision; changes nothing."
+        "description": "List what the purge would delete (would_delete, would_edit_pages, would_edit_kept_copies) with counts, the confirmation token and expected_revision; changes nothing."
       },
       "confirm": {
         "type": "string",

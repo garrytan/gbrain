@@ -18,7 +18,7 @@ const purge_fact: Operation = {
     id: { type: 'number', description: 'Fact id to purge (from recall or remember).' },
     reason: { type: 'string', description: 'Optional short reason stored in the text-free purge ledger.' },
     all_subjects: { type: 'boolean', description: 'Purge the same claim about every entity in the source (default: only the fact\'s own entity, like forget).' },
-    dry_run: { type: 'boolean', description: 'List what the purge would delete (would_delete, would_edit_pages) with counts, the confirmation token and expected_revision; changes nothing.' },
+    dry_run: { type: 'boolean', description: 'List what the purge would delete (would_delete, would_edit_pages, would_edit_kept_copies) with counts, the confirmation token and expected_revision; changes nothing.' },
     confirm: { type: 'string', description: 'The confirmation token from the dry run (first 8 hex of the claim fingerprint).' },
     expected_revision: { type: 'string', description: 'Required to purge: the expected_revision from the dry run the user saw; refuses when what it would delete changed since.' },
     match: { type: 'string', description: 'List candidate fact ids whose text contains this; never purges. With status: the purged fact\'s whole text, to search for it again (it is not stored).' },
