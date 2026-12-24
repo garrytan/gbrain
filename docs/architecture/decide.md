@@ -15,16 +15,14 @@ no behavior change) and nothing requires passing through it.
 `win` and a passing gate, the same set `enable --recommended` uses: today
 `triage` and `conflict`) when a TypeSafe key is present and the operator set
 nothing explicit for the slot. Such a slot carries `keyDefault: true`, uses
-the pinned provider, and `checkEgress(..., { slot })` treats the key as
-consent for that slot's classes and the private opt-in for its conversation
-and fact items (never pages). Explicit settings win: the slot's mode or
+the pinned provider. Explicit settings win: the slot's mode or
 provider, `decide.provider none`, `decide.egress.private deny`, a `deny`
 consent key for the slot's class. Callers that omit `typesafeKey` (and every
 eval run) get no defaults. Call sites that read live config pass
 `hasTypesafeKey()`: `loadDecideState`, the dream-cycle slots, the sweep and
 `loadDecideConfig`. A slot requested
 `on` that cannot act (no calibration, drift, a changed policy, the
-action-precision gate, missing consent) runs with **off behavior** for that
+action-precision gate, a data class turned off) runs with **off behavior** for that
 call, writes a receipt with the reason, and shows `on (inactive: <reason>)`
 plus the one fix command in `gbrain decide status` and `gbrain doctor`.
 
@@ -219,12 +217,13 @@ pins this table to the code.
 
 ## Egress (one contract for every path)
 
-`egress.ts` `checkEgress`: a third-party provider receives a data class only
-with consent (`decide.egress.typesafe.<class>`, written by `gbrain decide
-enable` after it shows what leaves the machine; for S1 `on`, the reranker
-selection is the consent for query and candidate text, as with Voyage).
-`decide.egress.deny_sources` applies to every provider. Private content never
-leaves without `decide.egress.private=allow`: page candidates are checked by
+`egress.ts` `checkEgress`: configuring the provider is the permission, so an
+unset `decide.egress.*` key means allow, for private content too. The gate
+applies what the owner turned off: a data class
+(`decide.egress.typesafe.<class>=deny`; for S1 `on`, the reranker selection
+decides for query and candidate text, as with Voyage),
+`decide.egress.deny_sources` on every provider, and private content under
+`decide.egress.private=deny`: page candidates are then checked by
 one batched query per decision with `privatePagesFilterFragment` (including
 the #5525 derived-origin rule), facts by their own visibility (default
 private), conversation text is private. Refused questions are answered by

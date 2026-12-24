@@ -1342,8 +1342,8 @@ export class PostgresEngine implements BrainEngine {
     return entityKeysImpl.listEntityKeyRows(unscopedExecutor(this.engineSql, 'duplicate finder: brain-wide entity keys, trusted local only'), opts);
   }
 
-  async listIdentityDecisions(): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
-    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'));
+  async listIdentityDecisions(renamesOf?: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
+    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'), renamesOf);
   }
 
   async listRestrictedIdentityMembers(members: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityMemberRef[]> {
@@ -3668,7 +3668,7 @@ export class PostgresEngine implements BrainEngine {
   async executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]> {
     // #4145 R2-2: observe the signal BEFORE (potentially slow) direct-pool
     // acquisition — a caller whose timeout already fired must not queue for
@@ -3686,7 +3686,7 @@ export class PostgresEngine implements BrainEngine {
     // try/finally, not .finally — see executeRaw (sync throw on pre-aborted signal).
     this.checkoutGauge.acquire('direct');
     try {
-      return await retryReadOnlyAutocommit(conn, c => this.runUnsafe<T>(c, sql, params, opts));
+      return opts?.jitOff && await needsJitOff(conn, inTransaction, opts.signal) ? await runJitOffStatement<T>(conn, inTransaction, sql, params, opts, (c, q, p, o) => this.runUnsafe(c, q, p, o), () => this.checkoutGauge.checkedOut(), cancelSettleMs()) : await retryReadOnlyAutocommit(conn, c => this.runUnsafe<T>(c, sql, params, opts));
     } finally {
       this.checkoutGauge.release('direct'); maybeInvalidateChunkFtsForRawSql(this, sql);
     }
