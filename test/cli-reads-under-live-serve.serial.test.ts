@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { inspectLockHolder } from '../src/core/pglite-lock.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const home = mkdtempSync(join(tmpdir(), 'gbrain-g8-reads-'));
@@ -57,6 +58,16 @@ const TEXT_READS: Array<[string, string[]]> = [
   ['stats --by type (text)', ['stats', '--by', 'type']],
 ];
 const GUEST_LINE = '[outside guest · unattributed · ';
+/** #12508: reads that call no model or embedding provider. */
+const PROVIDER_FREE: Array<[string, string[]]> = [
+  ...READS.filter(([name]) => ['find', 'list', 'backlinks', 'tags', 'timeline', 'graph', 'whois', 'entity', 'waiting'].includes(name)),
+  ['links', ['links', 'people/alice-example', '--json']],
+  ['history', ['history', 'people/alice-example', '--json']],
+  ['search-exact', ['search-exact', 'Alice', '--json']],
+  ['search --match keyword', ['search', 'alice', '--match', 'keyword', '--json']],
+];
+const KEY = { OPENAI_API_KEY: 'synthetic-placeholder' };
+const coldKeyed = new Map<string, string>();
 const cold = new Map<string, string>();
 const coldText = new Map<string, string>();
 let coldEntityMiss: number | null = null;
@@ -88,8 +99,9 @@ beforeAll(async () => {
   const guest = Bun.spawn({ cmd: [process.execPath, '--no-env-file', CLI, 'put', 'notes/guestnote-zz', '--source', 'guests'], cwd: home, env: env(),
     stdin: new Blob(['---\ntitle: Guest Note\ntype: note\n---\nA note an outside guest left.\n']), stdout: 'ignore', stderr: 'pipe' });
   expect(await guest.exited).toBe(0);
+  const databasePath = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')).database_path as string;
   const engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite', database_path: JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')).database_path });
+  await engine.connect({ engine: 'pglite', database_path: databasePath });
   // initGuestSource refuses a source that already holds pages, so the fixture writes the two guest records itself.
   await engine.executeRaw(`UPDATE sources SET config = config || '{"federated": true, "guest": true}'::jsonb WHERE id = 'guests'`);
   await engine.executeRaw("INSERT INTO guest_sources (source_id, writers) VALUES ('guests', ARRAY[]::text[])");
@@ -105,10 +117,21 @@ beforeAll(async () => {
     expect(r.exitCode).toBe(0);
     coldText.set(name, r.stdout);
   }
+  for (const [name, args] of PROVIDER_FREE) {
+    const r = await cli(args, KEY);
+    expect(r.exitCode).toBe(0);
+    coldKeyed.set(name, stable(r.stdout, name));
+  }
   serve = Bun.spawn({ cmd: [process.execPath, '--no-env-file', CLI, 'serve'], cwd: home, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
     env: env() });
-  // The serve owns the brain once a delegated read answers.
+  // Until the serve holds the brain, a read succeeds by opening the brain itself, so it proves nothing about the serve.
   const deadline = Date.now() + 60_000;
+  for (let owner = inspectLockHolder(databasePath); !owner.held || owner.pid !== serve.pid; owner = inspectLockHolder(databasePath)) {
+    if (serve.exitCode !== null) throw new Error(`serve exited early (${serve.exitCode})`);
+    if (Date.now() > deadline) throw new Error('serve never held the brain');
+    await Bun.sleep(100);
+  }
+  // From here every read goes through the serve; its first answer proves the listener is up.
   for (;;) {
     const r = await cli(['get', 'people/alice-example']);
     if (r.exitCode === 0) break;
@@ -162,6 +185,28 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     const r = await cli(['search', 'alice', '--json'], { GBRAIN_SEARCH_EXCLUDE: 'people/' });
     expect(r.stdout).not.toContain('people/alice-example');
     expect(r.exitCode).not.toBe(0);
+  }, 90_000);
+
+  test('#12508: a provider key only this shell has never blocks a read that calls no provider, and changes nothing in its answer', async () => {
+    for (const [name, args] of PROVIDER_FREE) {
+      const r = await cli(args, KEY);
+      expect(r.stderr, name).not.toContain('pglite_busy');
+      expect(r.exitCode, name).toBe(0);
+      expect(stable(r.stdout, name), name).toBe(coldKeyed.get(name)!);
+    }
+  }, 120_000);
+
+  test('#12508: a read that can call a provider is refused by name, with a way forward that leaves the serve running', async () => {
+    const r = await cli(['search', 'alice', '--json'], KEY);
+    expect(r.exitCode).toBe(1);
+    const doc = JSON.parse(r.stdout);
+    expect(doc).toMatchObject({ error: 'pglite_busy', reason: 'live_serve', detail: 'read_env_differs=OPENAI_API_KEY', retryable: false });
+    expect(r.stderr).toContain('env -u OPENAI_API_KEY gbrain');
+    expect(r.stdout + r.stderr).not.toContain('kill');
+    expect(r.stdout + r.stderr).not.toContain(KEY.OPENAI_API_KEY);
+    const setting = await cli(['list', '--json'], { GBRAIN_SEARCH_EXCLUDE: 'people/' });
+    expect(setting.exitCode).toBe(1);
+    expect(setting.stderr).toContain('GBRAIN_SEARCH_EXCLUDE');
   }, 90_000);
 
   test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys, search excludes, schema pack, or PG timeout differ', async () => {

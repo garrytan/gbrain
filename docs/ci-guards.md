@@ -29,6 +29,47 @@ fail on its own. Refactor wave 1 adds one inside each split module location for
 every scanner that names a split file, listed in
 [`internal/docs/designs/refactor-wave-1/path-consumers.md`](../internal/docs/designs/refactor-wave-1/path-consumers.md).
 
+### Shown checks
+
+`bun run verify` stops a change only for a problem with no way back: lost or
+corrupted data, exposed private data, wider access, money, a broken release or
+upgrade, or a check that could not run. A check about wording, size, counts,
+generated docs or test hygiene is shown instead. Its finding is printed, the
+run lists it with its fix at the end (on GitHub also in the step summary and
+as one warning on the green job), and
+`outcomes.tsv` records it as `shown`.
+
+Two things make a check shown, and both are needed:
+
+1. Its name is in `SHOWN_CHECKS` in `scripts/run-verify-parallel.sh`.
+2. On a finding it exits 1 and its last line is
+   `GBRAIN_CHECK_SHOWN: <fix>` (`scripts/lib/check-shown.ts` for TypeScript
+   checks; bash checks echo the line).
+
+The check still exits 1, so running it alone, its known-bad fixtures and the
+local doc checks see a failure. Anything else stops the run: a crash, a
+timeout, another exit code, no recorded exit code, an input the check could not
+read, or the marker from a check that isn't on the list. Print the marker only
+where the finding is reported, never where the check gave up. If part of the
+input could not be read, leave the marker out whatever else was found.
+
+Parts of shown checks still stop the run, because their harm has no way back:
+new raw SQL in `src/core/ops/` or `src/mcp/` (it skips the typed reads that
+apply a caller's source scope), a `.github/` workflow that names a missing
+script, an internal page in `llms.txt` or `llms-full.txt`, and a fuzz target
+that can start a process.
+
+`check:regen-all` is shown only when every stale artifact has `mayShow` in
+`scripts/regen-all.ts` and its own check ended with the marker. A stale schema,
+manifest, digest, plugin tree, skills file or agent protocol block (it tells
+agents when to ask before spending) still stops the run. Unit tests
+that read this repository through a shown check use `expectCleanOrShown`
+(`test/helpers/check-shown.ts`), so the suite doesn't stop what verify shows.
+
+A new check blocks unless you list it. Before listing one, name what is lost
+for good if it is wrong and nobody notices; if you can name something, it
+blocks. `test/scripts/run-verify-parallel.test.ts` pins the list.
+
 ### Layering guard
 
 `scripts/check-layering.ts` (`bun run check:layering`, in `bun run verify`)

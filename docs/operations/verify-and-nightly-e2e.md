@@ -16,7 +16,8 @@ checks and the admin build each use more than one core, so the self-test
 (15-19 s alone on a Ubicloud standard-2 or standard-8) reached 31 s on the
 8-vCPU verify runner and 32 s on macOS 26.
 
-Add a new check as one line in the right block of `CHECKS`. Add to
+Add a new check as one line in the right block of `CHECKS`. It blocks unless it
+is also in `SHOWN_CHECKS` ([when](../ci-guards.md#shown-checks)). Add to
 `SOLO_CHECKS` only a check that times itself. The 120 s per-check cap
 (`GBRAIN_VERIFY_TIMEOUT`) applies to both phases.
 
@@ -53,7 +54,7 @@ raising it again.
 ## Full-corpus report states
 
 `coverage-full-report` in `.github/workflows/e2e.yml` first runs
-`scripts/classify-full-e2e-shards.ts`, which reads this run attempt's four
+`scripts/classify-full-e2e-shards.ts`, which reads this run attempt's six
 `coverage-full-e2e` jobs and their check-run annotations:
 
 | Shards | Report | Job | Next step |

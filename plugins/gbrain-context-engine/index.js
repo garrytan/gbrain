@@ -615,7 +615,19 @@ var init_env_trust = __esm(() => {
     "WAKESHIFT_API_KEY",
     "ZHIPUAI_API_KEY",
     "GOOGLE_CLIENT_ID",
-    "GOOGLE_CLIENT_SECRET"
+    "GOOGLE_CLIENT_SECRET",
+    "DEEPGRAM_API_KEY",
+    "EXA_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "X_API_BEARER_TOKEN",
+    "CIRCLEBACK_TOKEN",
+    "CLAWVISOR_AGENT_TOKEN",
+    "CLAWVISOR_URL",
+    "NGROK_AUTHTOKEN",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "X_HANDLE"
   ];
   REFUSED_ACCOUNTS = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
   PROTECTED_EXACT = new Set([
@@ -1282,8 +1294,15 @@ function sqlFragment(template, ...args) {
   });
   return { [FRAGMENT]: true, strings, values };
 }
-function trustedSql(text) {
-  return { [TRUSTED]: text };
+function trustedSql(text, params) {
+  if (!params)
+    return { [TRUSTED]: text };
+  const pieces = text.split(/\$(\d+)/);
+  return {
+    [FRAGMENT]: true,
+    strings: pieces.filter((_, i) => i % 2 === 0),
+    values: pieces.filter((_, i) => i % 2 === 1).map((n) => params[Number(n) - 1])
+  };
 }
 function renderFragment(fragment) {
   let text = fragment.strings[0];
@@ -5902,6 +5921,24 @@ function atomMovedOriginPrivateSql(a) {
     AND moved_to.slug=moved.new_slug WHERE moved.source_id=${a}.source_id AND moved.old_slug=(${a}.frontmatter->>'source_slug')
     AND moved_to.frontmatter->>'visibility'='private')`;
 }
+function chronicleOriginSlugsSql(e) {
+  const slug = `(${e}.frontmatter->'event'->>'depth')`;
+  return `ARRAY[${slug}, ${renamedSlugSql(`${e}.source_id`, slug)}]`;
+}
+function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) {
+  const depth = `(${p}.frontmatter->'event'->>'depth')`;
+  return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
+      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}))
+    OR EXISTS (SELECT 1 FROM (
+      SELECT co.source_id, co.type, co.frontmatter FROM pages co
+      WHERE co.source_id = ${p}.source_id AND co.slug = ANY(${chronicleOriginSlugsSql(p)})
+      UNION ALL
+      SELECT mo.source_id, mo.type, mo.frontmatter FROM slug_rename_history moved
+      JOIN pages mo ON mo.source_id = moved.source_id AND mo.slug = moved.new_slug
+      WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${depth}
+    ) chronicle_origin
+    WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
+}
 
 // src/core/derived-state-maintainers.ts
 function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
@@ -6417,6 +6454,9 @@ var init_owner_only = __esm(() => {
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 });
 
+// src/core/search/meeting-timeline-access.ts
+var init_meeting_timeline_access = () => {};
+
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
@@ -6604,14 +6644,8 @@ function derivedOriginPrivateSql(p, shadowedPages) {
           OR ${privateOrigin("derived_input", "derived_input_origin")} OR ${atomMovedOriginPrivateSql("derived_input")}))`;
   return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, "derived_origin")} OR ${atomMovedOriginPrivateSql(p)})
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, declaredLineagePrivateSql)}
     ELSE false END)`;
-}
-function chronicleOriginNotVisibleSql(p) {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
-      AND ${privateSnapshotFilterFragment("chronicle_origin")}
-      AND NOT ${declaredLineagePrivateSql("chronicle_origin")})`;
 }
 function hasPrivacyAlias(frontmatter) {
   return Object.entries(PRIVACY_ALIASES).some(([key, values]) => {
@@ -6759,6 +6793,7 @@ var init_private_visibility = __esm(() => {
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
+  init_meeting_timeline_access();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
@@ -8272,7 +8307,7 @@ function trustRankSql(expr) {
 function trustRankArmsSql() {
   return ` ${TRUST_TIERS.map((tier) => `WHEN '${tier}' THEN ${TRUST_TIER_RANK[tier]}`).join(" ")} ELSE 0 END)`;
 }
-var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this (not yet confirmed)", USER_SAID_ORIGIN_MARKER = "user_said";
+var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this", USER_SAID_ORIGIN_MARKER = "user_said";
 var init_tier = __esm(() => {
   init_contract();
   TRUST_TIERS = [
@@ -11964,6 +11999,87 @@ var init_guards = __esm(() => {
   init_transactions();
 });
 
+// src/core/scope.ts
+var WORK_SCOPES, WORK_OPERATION_REQUIRED_SCOPE, WORK_OPERATIONS, ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
+var init_scope = __esm(() => {
+  WORK_SCOPES = new Set([
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  WORK_OPERATION_REQUIRED_SCOPE = Object.freeze({
+    work_get_status: "work_read",
+    work_get_decision_context: "work_read",
+    work_list_actionable: "work_read",
+    work_shadow_diff: "work_read",
+    work_claim: "work_claim",
+    work_create_objective: "work_claim",
+    work_recover_unclaimed: "work_claim",
+    work_record_wake_event: "work_claim",
+    work_report: "work_report",
+    work_attach_evidence: "work_report",
+    work_block: "work_report",
+    work_request_judgment: "work_report",
+    work_verify_close: "work_verify"
+  });
+  WORK_OPERATIONS = Object.freeze(Object.keys(WORK_OPERATION_REQUIRED_SCOPE));
+  ALLOWED_SCOPES = new Set([
+    "read",
+    "write",
+    "admin",
+    "sources_admin",
+    "users_admin",
+    "agent",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "memory_confirm",
+    "known_names",
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  ALLOWED_SCOPES_LIST = Object.freeze([
+    "admin",
+    "agent",
+    "known_names",
+    "memory_confirm",
+    "read",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "sources_admin",
+    "users_admin",
+    "work_claim",
+    "work_read",
+    "work_report",
+    "work_verify",
+    "write"
+  ]);
+  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
+  DCR_MACHINE_SCOPES = new Set(["read"]);
+  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
+  IMPLIES = {
+    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
+    write: new Set(["write", "read"]),
+    sources_admin: new Set(["sources_admin"]),
+    users_admin: new Set(["users_admin"]),
+    read: new Set(["read"]),
+    agent: new Set(["agent"]),
+    skill_editor: new Set(["skill_editor"]),
+    skill_publisher: new Set(["skill_publisher"]),
+    skills_member_self: new Set(["skills_member_self"]),
+    memory_confirm: new Set(["memory_confirm"]),
+    known_names: new Set(["known_names"]),
+    work_read: new Set(["work_read"]),
+    work_claim: new Set(["work_claim"]),
+    work_report: new Set(["work_report"]),
+    work_verify: new Set(["work_verify"])
+  };
+});
+
 // src/core/ops/op-fix.ts
 function readFix(why, step) {
   return {
@@ -11976,6 +12092,7 @@ function readFix(why, step) {
   };
 }
 var init_op_fix = __esm(() => {
+  init_scope();
   init_contract();
 });
 
@@ -12247,53 +12364,6 @@ var init_actor_model = __esm(() => {
     "policy_reserve",
     "correct"
   ]);
-});
-
-// src/core/scope.ts
-var ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
-var init_scope = __esm(() => {
-  ALLOWED_SCOPES = new Set([
-    "read",
-    "write",
-    "admin",
-    "sources_admin",
-    "users_admin",
-    "agent",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "memory_confirm",
-    "known_names"
-  ]);
-  ALLOWED_SCOPES_LIST = Object.freeze([
-    "admin",
-    "agent",
-    "known_names",
-    "memory_confirm",
-    "read",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "sources_admin",
-    "users_admin",
-    "write"
-  ]);
-  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
-  DCR_MACHINE_SCOPES = new Set(["read"]);
-  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
-  IMPLIES = {
-    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
-    write: new Set(["write", "read"]),
-    sources_admin: new Set(["sources_admin"]),
-    users_admin: new Set(["users_admin"]),
-    read: new Set(["read"]),
-    agent: new Set(["agent"]),
-    skill_editor: new Set(["skill_editor"]),
-    skill_publisher: new Set(["skill_publisher"]),
-    skills_member_self: new Set(["skills_member_self"]),
-    memory_confirm: new Set(["memory_confirm"]),
-    known_names: new Set(["known_names"])
-  };
 });
 
 // src/core/legacy-token-scope.ts
@@ -15973,6 +16043,7 @@ function roundTrip(socketPath, requestLine, timeoutMs) {
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket;
     sock.setTimeout(ms);
+    sock.setEncoding("utf8");
     sock.once("connect", () => {
       if (settled)
         return;
@@ -15984,7 +16055,7 @@ function roundTrip(socketPath, requestLine, timeoutMs) {
       }
     });
     sock.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      buf += chunk;
       if (buf.length > MAX_MSG_BYTES)
         return finish(IPC_UNAVAILABLE);
       const nl = buf.indexOf(`
@@ -16519,9 +16590,14 @@ function isOwnScript(file) {
 }
 function missingBunStartFlags(execArgv) {
   return BUN_START_FLAGS.filter((flag) => {
-    const name = flag.split("=")[0];
-    return !execArgv.some((a) => a.split("=")[0] === name || name === "--no-env-file" && a.split("=")[0] === "--env-file" || name === "--config" && a === "-c");
+    const name = nameOf(flag);
+    const last = execArgv.findLast((a) => nameOf(a) === name || name === "--no-env-file" && nameOf(a) === "--env-file");
+    return last === undefined || last === `${name}=`;
   });
+}
+function bunStartArgs(given) {
+  const missing = missingBunStartFlags(given);
+  return [...missing, ...given.filter((a) => !missing.some((flag) => nameOf(flag) === nameOf(a)))];
 }
 function withBunStartFlags(argv) {
   const at = argv.findIndex(isBun);
@@ -16532,12 +16608,11 @@ function withBunStartFlags(argv) {
     script++;
   if (!isOwnScript(argv[script]))
     return [...argv];
-  const missing = missingBunStartFlags(argv.slice(at + 1, script));
-  return [...argv.slice(0, at + 1), ...missing, ...argv.slice(at + 1)];
+  return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file);
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
-  BUN_START_FLAGS = process.platform === "win32" ? ["--no-env-file"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
+  BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
 
 // src/core/spawn.ts
@@ -16622,7 +16697,7 @@ function assertHardenedGitArgs(args) {
 }
 function hardenedGitSync(root, args, limits) {
   assertHardenedGitArgs(args);
-  const run = spawnSync2("git", [...HARDENED_GIT_ARGS, "-C", root, ...args], { env: hardenedGitEnvironment(), stdio: ["ignore", "pipe", limits.stderr ? "pipe" : "ignore"], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: "SIGKILL" });
+  const run = spawnSync2("git", [...HARDENED_GIT_ARGS, ...limits.matchCase ? ["-c", "core.ignoreCase=false"] : [], "-C", root, ...args], { env: hardenedGitEnvironment(), stdio: ["ignore", "pipe", limits.stderr ? "pipe" : "ignore"], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: "SIGKILL" });
   const code = run.error?.code;
   if (code === "ETIMEDOUT")
     return { ok: false, reason: "timeout" };
@@ -16702,9 +16777,10 @@ var init_hardened_git = __esm(() => {
     ["hash-object", new Set(["--no-filters", "--stdin-paths"])],
     ["check-attr", new Set(["-z", "--stdin"])],
     ["check-ignore", new Set(["-z", "--stdin"])],
-    ["diff-index", new Set(["--cached", "--quiet"])],
+    ["diff-index", new Set(["--cached", "--quiet", "-z"])],
     ["diff-tree", new Set(["-r", "-z", "--no-renames"])],
-    ["rev-list", new Set(["-1", "--stdin"])],
+    ["rev-list", new Set(["-1", "--stdin", "--not"])],
+    ["for-each-ref", new Set(["--format"])],
     ["config", new Set(["--no-includes", "--bool", "--get"])],
     ["log", new Set(LOG_SHAPES.flat())]
   ]);
@@ -21828,6 +21904,59 @@ var init_reflex_reads = __esm(() => {
   init_bounded_lead();
 });
 
+// src/core/pg-address.ts
+function addressKey(url) {
+  const [, login = "", rest] = /^postgres(?:ql)?:\/\/(?:([^/?#]*)@)?(.*)$/is.exec(url) ?? [];
+  if (rest === undefined)
+    return url;
+  const user = login.split(":")[0];
+  return user ? `//${user}@${rest}` : `//${rest}`;
+}
+function addressOf(pool) {
+  const { host, port, path, database, user, connection } = pool.options ?? {};
+  const startup = connection ?? {};
+  return { host, port, path, database: startup.database ?? database, user: startup.user ?? user };
+}
+function keepAddress(url, pool, beside = new Map) {
+  const key = addressKey(url);
+  const place = addressOf(pool);
+  const first = kept.get(key);
+  if (!first) {
+    kept.set(key, { place, beside });
+    return;
+  }
+  if (JSON.stringify(first.place) !== JSON.stringify(place))
+    throw addressMismatchError();
+  for (const [direct, led] of beside)
+    if (!first.beside.has(direct))
+      first.beside.set(direct, led);
+}
+function atUnchangedAddress(url, opts, now) {
+  const place = namesAPlace(opts) ? undefined : kept.get(addressKey(url))?.place;
+  if (!place)
+    return opts;
+  const today = addressOf(now());
+  if (JSON.stringify(today) !== JSON.stringify(place))
+    throw addressChangedError(place, today);
+  return { ...opts, ...place };
+}
+function written({ host, port, path, database, user }) {
+  const hosts = [host].flat().map((name, i) => `${name || "localhost"}:${[port].flat()[i] ?? [port].flat()[0]}`);
+  return `${path || hosts.join(",")}/${database} as ${user}`;
+}
+function addressChangedError(before, now) {
+  return new GBrainError("Database connection address mismatch", `the brain's address first connected to ${written(before)}, and now leads to ${written(now)}, because it leaves a part out and a PG variable changed`, "Put the host, port, database and user in the address of each brain. To move this brain instead, restart gbrain", undefined, "database_url_mismatch");
+}
+function addressMismatchError() {
+  return new GBrainError("Database connection address mismatch", "the shared connection leads to another host, port, database or user than this brain, or has other startup options, because the address of the brain leaves one out and a PG variable changed, or because the connection was opened again", "Name the host, port, database and user in the brain's address, then start gbrain again", undefined, "database_url_mismatch");
+}
+var kept, NAMES_A_PLACE, namesAPlace = (opts) => NAMES_A_PLACE.some((name) => opts[name]);
+var init_pg_address = __esm(() => {
+  init_types();
+  kept = new Map;
+  NAMES_A_PLACE = ["host", "hostname", "port", "path", "database", "db", "user", "username"];
+});
+
 // src/core/pg-tls-roots.ts
 import tls2 from "node:tls";
 function getDefaultCaCerts() {
@@ -21892,7 +22021,7 @@ function pgConnectHosts(url, opts = {}, env = processEnv2()) {
     return [opts.path];
   const optHost = opts.hostname || opts.host;
   if (Array.isArray(optHost))
-    return optHost.map(String).map(stripPort);
+    return optHost.map((host) => stripPort(String(host)) || "localhost");
   let urlHost = "";
   const afterScheme = url.indexOf("://") >= 0 ? url.slice(url.indexOf("://") + 3) : "";
   const authority = afterScheme.split(/[?/#]/)[0] ?? "";
@@ -21965,8 +22094,11 @@ function resolveHostTls(host, parsed) {
   }
   return { source: "default", mode: "require", caSource: "none", ...policy, sslOption: "require", needsOverride: true };
 }
-function withPgTls(url, opts, env = processEnv2()) {
-  if (opts[GBRAIN_PG_TLS_META] || opts.ssl?.[GBRAIN_PG_TLS_META] || typeof opts.ssl_for_host === "function")
+function withPgTls(url, given, env = processEnv2()) {
+  if (given[GBRAIN_PG_TLS_META])
+    return given;
+  const opts = atUnchangedAddress(url, given, () => src_default(url, withPgTls(url, AS_WRITTEN)));
+  if (opts.ssl?.[GBRAIN_PG_TLS_META] || typeof opts.ssl_for_host === "function")
     return opts;
   const parsed = src_default.parseSecurityOptions(opts, urlQuery(url), env);
   const hosts = pgConnectHosts(url, opts, env);
@@ -21990,13 +22122,15 @@ function withPgTls(url, opts, env = processEnv2()) {
   const ssl_for_host = (dialedHost) => resolveHostTls(dialedHost, parsed).sslOption;
   return Object.defineProperty({ ...opts, ...primary.needsOverride ? { ssl } : {}, ssl_for_host }, GBRAIN_PG_TLS_META, { value: meta });
 }
-var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, NOT_A_TLS_REFUSAL, CERT_ERRORS;
+var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, AS_WRITTEN, NOT_A_TLS_REFUSAL, CERT_ERRORS;
 var init_pg_tls = __esm(() => {
   init_src();
+  init_pg_address();
   init_pg_tls_roots();
   GBRAIN_PG_TLS_META = Symbol("GBRAIN_PG_TLS_META");
   supabase = new RegExp(`^(?:(?:${label}\\.)+pooler\\.supabase\\.(?:com|co)|db\\.${label}\\.supabase\\.co)\\.?$`, "i");
   neon = new RegExp(`^(?:${label}\\.)+neon\\.tech\\.?$`, "i");
+  AS_WRITTEN = Object.defineProperty({}, GBRAIN_PG_TLS_META, { value: {} });
   NOT_A_TLS_REFUSAL = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "CONNECT_TIMEOUT", "ENETUNREACH", "EHOSTUNREACH"]);
   CERT_ERRORS = new Set([
     "SELF_SIGNED_CERT_IN_CHAIN",
@@ -22253,6 +22387,7 @@ class SlimPostgresContextEngine {
     const sql = src_default(url, opts);
     try {
       await sql.unsafe("SELECT 1");
+      keepAddress(url, sql);
     } catch (err) {
       await sql.end({ timeout: 1 }).catch(() => {});
       throw err;
@@ -22451,6 +22586,7 @@ var init_openclaw_slim_postgres = __esm(() => {
   init_sources();
   init_page_snapshot_batch();
   init_snapshot();
+  init_pg_address();
   init_pg_tls();
   init_read_enrichment();
   TRANSACTION_POOLER_PORTS = new Set(["6543"]);
@@ -24197,6 +24333,80 @@ var init_contract2 = __esm(() => {
   VALID_PRIORITY_CLASSES = new Set(["scoped_correction", "pre_action_check", "project_resume", "decision_record", "situation_analogy", "discovery", "general"]);
 });
 
+// src/core/context/corpus-marks.ts
+import { createHash as createHash15, randomInt } from "node:crypto";
+import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+function isOwnMark(path) {
+  try {
+    if (!lstatSync6(path).isFile())
+      return false;
+    const text = readFileSync16(path, "utf8").trim();
+    return !text || marks().find(([suffix]) => path.endsWith(suffix))?.[1](text) === true;
+  } catch (e) {
+    return e.code === "ENOENT";
+  }
+}
+function replaceFile(path, text, lastLook) {
+  const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
+  writeFileSync7(staged, text, { mode: 384, flag: "wx" });
+  try {
+    lastLook?.();
+    renameSync5(staged, path);
+  } catch (e) {
+    rmSync4(staged, { force: true });
+    throw e;
+  }
+}
+function breakStaleLock(path) {
+  if (!isOwnMark(path))
+    return false;
+  if (!readFileSync16(path, "utf8").startsWith("gbrain "))
+    keepCopy(path, "stale");
+  rmSync4(path, { force: true });
+  return true;
+}
+function copyToFreeName(file, copy) {
+  try {
+    copyFileSync(file, copy, constants3.COPYFILE_EXCL);
+    return true;
+  } catch (e) {
+    if (e.code === "EEXIST")
+      return false;
+    throw e;
+  }
+}
+function keepCopy(file, label) {
+  const bytes = readFileSync16(file);
+  const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+  for (let n = 1;; n++) {
+    const copy = n > 1 ? `${stem}-${n}` : stem;
+    if (copyToFreeName(file, copy))
+      return;
+    if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
+      return;
+  }
+}
+var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stringify(mark) === "{}", isLock = (text) => /^(?:gbrain )?\d+$/.test(text), json2 = (own) => (text) => {
+  const mark = JSON.parse(text);
+  return mark !== null && typeof mark === "object" && own(mark);
+}, versioned = (own) => json2((mark) => mark.version === 1 && own(mark)), marks = () => [
+  [CORPUS_PROGRESS_LOCK_SUFFIX, isLock],
+  [SESSION_SOURCE_LOCK_SUFFIX, isLock],
+  [".ingested", json2((mark) => isText(mark.ingested_at) || isEmpty(mark))],
+  [".in-progress", json2((mark) => isText(mark.claimed_at) || isEmpty(mark))],
+  [CORPUS_PROGRESS_SUFFIX, versioned((mark) => Array.isArray(mark.turns))],
+  [CORPUS_FAILURE_SUFFIX, (text) => parseCorpusFailure(text) !== null],
+  [HARVEST_RECEIPT_SUFFIX, json2((mark) => isText(mark.session_id) && Array.isArray(mark.links))],
+  [SESSION_SOURCE_SUFFIX, versioned((mark) => isText(mark.session_id))],
+  [SEAT_SIDECAR_SUFFIX, versioned((mark) => isText(mark.seat))],
+  [SPEAKER_SIDECAR_SUFFIX, versioned((mark) => isText(mark.principal))],
+  [".ledger.json", json2((mark) => Array.isArray(mark) && mark.every((entry) => isText(entry?.hash) && isText(entry?.ts)))]
+], corpusLockText = () => `gbrain ${process.pid}
+`;
+var init_corpus_marks = __esm(() => {
+  init_corpus_segments();
+});
+
 // src/core/wsl-paths.ts
 var init_wsl_paths = () => {};
 
@@ -24278,6 +24488,11 @@ var OPEN = "<pasted_content", CLOSE2 = "</pasted_content", HARNESS_OPEN_RE, MAX_
 var init_pasted_content = __esm(() => {
   HARNESS_OPEN_RE = /^<pasted_content id="[^"<>\r\n]*">$/;
   CORPUS_BLOCK_RE = /(?:^|\n\n)(?=\[(?:user|assistant)\]\n)/;
+});
+
+// src/core/transcripts/claude-code-user-inputs.ts
+var init_claude_code_user_inputs = __esm(() => {
+  init_pasted_content();
 });
 
 // src/core/bootstrap/host-specs.ts
@@ -24468,7 +24683,7 @@ var init_write_promise_ops = __esm(() => {
 });
 
 // src/libraries/transcript-side-reads.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
 function observeSkippedRange(path, from, to, tracker) {
   if (to <= from || tracker.marked)
     return;
@@ -24549,7 +24764,7 @@ var SPEC_TARGET, TRANSCRIPT_MAX_BYTES_DEFAULT, TRANSCRIPT_HARD_CAP_BYTES, WRITE_
 var init_claude_code_jsonl = __esm(() => {
   init_path_confine();
   init_wsl_paths();
-  init_pasted_content();
+  init_claude_code_user_inputs();
   init_host_specs();
   init_write_promise_ops();
   init_session_mark();
@@ -24562,7 +24777,7 @@ var init_claude_code_jsonl = __esm(() => {
       "https://code.claude.com/docs/en/hooks (transcript_path)",
       "test/fixtures/conversation-formats/claude-code.jsonl"
     ],
-    note: "One JSON object per line under ~/.claude/projects/<slug>/<session>.jsonl. " + 'Turn lines: {type: "user"|"assistant", message: {role, content}, ' + "isSidechain?, uuid, sessionId, timestamp, …}. content is a string or a " + 'block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' + 'Non-turn lines: {type: "summary"} and {type: "system", subtype: ' + '"compact_boundary"} among others — anything that is not a non-sidechain ' + "user/assistant message is skipped, as are root isMeta/isCompactSummary: true. " + 'User text with a non-empty string origin.kind other than "human" is excluded; ' + "missing/unstructured origins stay compatible. Unknown fields tolerated elsewhere."
+    note: "One JSON object per line under ~/.claude/projects/<slug>/<session>.jsonl. " + 'Turn lines: {type: "user"|"assistant", message: {role, content}, ' + "isSidechain?, uuid, sessionId, timestamp, …}, plus mid-turn human " + '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", prompt}} ' + 'records. content is a string or a block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' + "Host-provenanced user tool-rejection reasons (is_error:true + host denial metadata + anchored prefix) " + "and tool_use_id-joined AskUserQuestion answers (structured toolUseResult.answers/annotations.notes " + "or tool_use.input.questions-anchored prose fallback, emitted as assistant question + user answer pairs " + "and numbered when multi-pair, omitting option previews) are extracted alongside [tool result]. " + "Root isSidechain/isMeta/isCompactSummary: true and non-human origin.kind are excluded; missing/unstructured " + "origins stay compatible. Unknown fields tolerated elsewhere."
   };
   TRANSCRIPT_MAX_BYTES_DEFAULT = 10 * 1024 * 1024;
   TRANSCRIPT_HARD_CAP_BYTES = 50 * 1024 * 1024;
@@ -24571,7 +24786,7 @@ var init_claude_code_jsonl = __esm(() => {
 });
 
 // src/core/voice-ref/identity.ts
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 function isVoiceRef(value) {
   return typeof value === "string" && VOICE_REF_RE.test(value);
 }
@@ -24687,7 +24902,7 @@ function makeVoiceRef(origin) {
     topic_id: parsed.topic_id ?? null,
     message_id: parsed.message_id
   });
-  return VOICE_REF_PREFIX + createHash15("sha256").update(canonical).digest("hex");
+  return VOICE_REF_PREFIX + createHash16("sha256").update(canonical).digest("hex");
 }
 function readCandidateOrigins(source) {
   const out = [];
@@ -25305,6 +25520,7 @@ __export(exports_corpus_segments, {
   isCorpusSourceStamp: () => isCorpusSourceStamp,
   ledgerFileName: () => ledgerFileName,
   listCorpusFailures: () => listCorpusFailures,
+  parseCorpusFailure: () => parseCorpusFailure,
   parseCorpusProgress: () => parseCorpusProgress,
   parseSegmentFileName: () => parseSegmentFileName,
   parseSessionCorpusFileName: () => parseSessionCorpusFileName,
@@ -25329,15 +25545,15 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash16 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync17, readSync as readSync3, renameSync as renameSync5, rmSync as rmSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { createHash as createHash17 } from "node:crypto";
+import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash16("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash17("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
@@ -25423,7 +25639,7 @@ async function renderSegmentText(turns) {
 }
 function readSegmentLedger(dir, sessionId) {
   try {
-    const raw = readFileSync17(join20(dir, ledgerFileName(sessionId)), "utf8");
+    const raw = readFileSync18(join20(dir, ledgerFileName(sessionId)), "utf8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
@@ -25433,16 +25649,16 @@ function readSegmentLedger(dir, sessionId) {
   }
 }
 function appendSegmentLedger(dir, sessionId, hash) {
+  const p = join20(dir, ledgerFileName(sessionId));
+  if (!isOwnMark(p))
+    throw new Error("the user has a file with this name");
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1)
     return existing + 1;
   entries.push({ hash, ts: new Date().toISOString() });
-  const p = join20(dir, ledgerFileName(sessionId));
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync7(tmp, JSON.stringify(entries) + `
-`, { mode: 384 });
-  renameSync5(tmp, p);
+  replaceFile(p, JSON.stringify(entries) + `
+`);
   return entries.length;
 }
 function writeSegment(dir, sessionId, text, stamp) {
@@ -25450,9 +25666,7 @@ function writeSegment(dir, sessionId, text, stamp) {
   const file = join20(dir, segmentFileName(sessionId, hash, stamp));
   if (existsSync16(file))
     return { file, hash, existed: true };
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync7(tmp, text, { mode: 384 });
-  renameSync5(tmp, file);
+  replaceFile(file, text);
   return { file, hash, existed: false };
 }
 async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes) {
@@ -25482,7 +25696,7 @@ function readOpenclawBoundaryTail(path, opts = {}) {
   try {
     const size = statSync7(path).size;
     if (size <= maxBytes) {
-      raw = readFileSync17(path, "utf8");
+      raw = readFileSync18(path, "utf8");
     } else {
       const fd = openSync3(path, "r");
       try {
@@ -25629,10 +25843,8 @@ async function bankWritebackTurn(dir, sessionId, normalizedTurn, hash24, stamp) 
     }
     if (!redacted.trim())
       return { status: "wb_empty" };
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync7(tmp, redacted + `
-`, { mode: 384 });
-    renameSync5(tmp, file);
+    replaceFile(file, redacted + `
+`);
     return { status: "wb_banked", flushCorpusFile: name };
   } catch (e) {
     const name = e instanceof Error ? e.name || "Error" : "Error";
@@ -25688,7 +25900,7 @@ function corpusRetentionDays(cfg) {
 function corpusSidecarState(full) {
   let text;
   try {
-    text = readFileSync17(full + INGESTED_SUFFIX, "utf8");
+    text = readFileSync18(full + INGESTED_SUFFIX, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? "absent" : "final";
   }
@@ -25733,7 +25945,7 @@ function corpusFileCompletion(full, name) {
   const st = statSync7(full);
   let progress = null;
   try {
-    progress = parseCorpusProgress(readFileSync17(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    progress = parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     if (e.code !== "ENOENT")
       throw e;
@@ -25760,11 +25972,17 @@ function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record 
 }
 function readCorpusFailure(full) {
   try {
-    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync17(full + CORPUS_FAILURE_SUFFIX, "utf8"));
-    const r = { ...stored, ...attempts };
-    if (r.version !== 1 || typeof r.key !== "string" || !Number.isSafeInteger(r.count) || r.count < 0 || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== "string" || !(r.source_incarnation === null || typeof r.source_incarnation === "string") || !(r.fingerprint === null || typeof r.fingerprint === "string") || typeof r.rearmed !== "boolean" || !(r.build === undefined || typeof r.build === "string") || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === "boolean") || !(r.pages === undefined || Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === "string" && typeof p.where === "string")))
+    return parseCorpusFailure(readFileSync18(full + CORPUS_FAILURE_SUFFIX, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function parseCorpusFailure(text) {
+  try {
+    const { attempts, held, ...r } = JSON.parse(text);
+    if (!(held === undefined || typeof held === "boolean") || !(attempts === undefined || Number.isSafeInteger(attempts?.count) && attempts.count >= 0 && typeof attempts.rearmed === "boolean" && typeof attempts.upgrade_retried === "boolean") || r.version !== 1 || typeof r.key !== "string" || !Number.isSafeInteger(r.count) || r.count < 0 || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== "string" || !(r.source_incarnation === null || typeof r.source_incarnation === "string") || !(r.fingerprint === null || typeof r.fingerprint === "string") || typeof r.rearmed !== "boolean" || !(r.build === undefined || typeof r.build === "string") || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === "boolean") || !(r.pages === undefined || Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === "string" && typeof p.where === "string")))
       return null;
-    return r;
+    return { ...r, ...attempts };
   } catch {
     return null;
   }
@@ -25774,7 +25992,7 @@ function corpusFailureStopped(record) {
 }
 function readCorpusProgressFile(full) {
   try {
-    return parseCorpusProgress(readFileSync17(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    return parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     return e.code === "ENOENT" ? undefined : null;
   }
@@ -25799,7 +26017,7 @@ function listCorpusFailures(dir) {
   const present = new Set(names);
   const out = [];
   for (const name of names.filter((n) => n.endsWith(".txt") && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = readCorpusFailure(join20(dir, name));
+    const record = isOwnMark(join20(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join20(dir, name)) : null;
     if (record)
       out.push({ name, full: join20(dir, name), record });
   }
@@ -25849,7 +26067,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFileStarted(p)))
-          rmSync4(p, { force: true });
+          rmSync5(p, { force: true });
       } catch {}
     }
   } catch {}
@@ -25871,29 +26089,29 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
         const perSession = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX].find((suffix) => name.endsWith(suffix));
         if (perSession) {
           if (!liveSessions.has(name.slice(0, -perSession.length)) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS) {
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           }
           continue;
         }
         if (name.endsWith(SESSION_SOURCE_LOCK_SUFFIX)) {
           if (statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         const offAt = name.endsWith(".json") ? name.lastIndexOf(CAPTURE_OFF_INFIX) : -1;
         if (offAt > 0) {
           if (!existsSync16(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         if (name.endsWith(".ledger.json")) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         if (/\.tmp-\d+$/.test(name)) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         for (const suffix of sidecarSuffixes) {
@@ -25901,7 +26119,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
             continue;
           const base = p.slice(0, -suffix.length);
           if (!existsSync16(base))
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           break;
         }
       } catch {}
@@ -25910,6 +26128,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
 }
 var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
 var init_corpus_segments = __esm(() => {
+  init_corpus_marks();
   init_claude_code_jsonl();
   init_openclaw();
   init_pasted_content();
@@ -25927,13 +26146,15 @@ var exports_corpus_source = {};
 __export(exports_corpus_source, {
   assignCorpusSessions: () => assignCorpusSessions,
   freezeSessionSource: () => freezeSessionSource,
+  isOwnCorpusFolder: () => isOwnCorpusFolder,
+  isOwnFolder: () => isOwnFolder,
   listCorpusSourceHolds: () => listCorpusSourceHolds,
   openSessionCorpus: () => openSessionCorpus,
   openSessionSource: () => openSessionSource,
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync18, readdirSync as readdirSync5, renameSync as renameSync6, rmSync as rmSync5, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -25956,7 +26177,7 @@ function parseRecord(raw) {
 }
 function readSessionSource(spoolDir, sessionId) {
   try {
-    return parseRecord(readFileSync18(recordPath(spoolDir, sessionId), "utf8"));
+    return parseRecord(readFileSync19(recordPath(spoolDir, sessionId), "utf8"));
   } catch {
     return null;
   }
@@ -25975,16 +26196,13 @@ function updateSessionSource(spoolDir, sessionId, next) {
   let locked = false;
   for (let i = 0;i < LOCK_ATTEMPTS && !locked; i++) {
     try {
-      writeFileSync8(lock, `${process.pid}
-`, { flag: "wx", mode: 384 });
+      writeFileSync8(lock, corpusLockText(), { flag: "wx", mode: 384 });
       locked = true;
     } catch (e) {
       if (e.code !== "EEXIST")
         return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync8(lock).mtimeMs > LOCK_STALE_MS2)
-          rmSync5(lock, { force: true });
-        else
+        if (Date.now() - statSync8(lock).mtimeMs <= LOCK_STALE_MS2 || !breakStaleLock(lock))
           sleepSync(LOCK_RETRY_MS);
       } catch {}
     }
@@ -25996,15 +26214,15 @@ function updateSessionSource(spoolDir, sessionId, next) {
     const proposed = next(cur);
     if (!proposed)
       return cur;
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync8(tmp, JSON.stringify(proposed) + `
-`, { mode: 384 });
-    renameSync6(tmp, path);
+    if (!cur && !isOwnMark(path))
+      return null;
+    replaceFile(path, JSON.stringify(proposed) + `
+`);
     return proposed;
   } catch {
     return readSessionSource(spoolDir, sessionId);
   } finally {
-    rmSync5(lock, { force: true });
+    rmSync6(lock, { force: true });
   }
 }
 function freshRecord(sessionId, cwd, harness) {
@@ -26131,6 +26349,18 @@ async function resolveCorpusFileSource(engine, corpusDir, name, location, opts =
   }
   return { ok: true, sourceId: candidate, incarnation, via };
 }
+function isOwnCorpusFolder(corpusDir, gbrainHome) {
+  const own = join21("transcripts", "corpus");
+  const spool = corpusSpoolDir(corpusDir);
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync17(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+}
+function isOwnFolder(dir, gbrainHome, path) {
+  try {
+    return realpathSync6(dir) === join21(realpathSync6(gbrainHome), path);
+  } catch {
+    return false;
+  }
+}
 function listCorpusSourceHolds(corpusDir, soleSource, opts = {}) {
   const out = { legacy_unstamped: 0, unresolved: 0, sessions: [] };
   const spool = corpusSpoolDir(corpusDir);
@@ -26189,13 +26419,14 @@ function assignCorpusSessions(corpusDir, sessionIds, sourceId) {
 var LOCK_ATTEMPTS = 40, LOCK_RETRY_MS = 25, LOCK_STALE_MS2 = 30000;
 var init_corpus_source = __esm(() => {
   init_sync();
+  init_corpus_marks();
   init_corpus_segments();
   init_session_cwd();
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash17 } from "node:crypto";
-import { readFileSync as readFileSync19, realpathSync as realpathSync6, renameSync as renameSync7, writeFileSync as writeFileSync9 } from "node:fs";
+import { createHash as createHash18 } from "node:crypto";
+import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
@@ -26231,11 +26462,11 @@ function harnessHome(opts) {
 function homeSeat(dir) {
   let real;
   try {
-    real = realpathSync6(dir);
+    real = realpathSync7(dir);
   } catch {
     real = resolve9(dir);
   }
-  return `home-${createHash17("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash18("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -26252,7 +26483,7 @@ function resolveSeat(opts) {
 }
 function readSeatSidecar(dir, sessionId) {
   try {
-    const parsed = JSON.parse(readFileSync19(join22(dir, seatFileName(sessionId)), "utf8"));
+    const parsed = JSON.parse(readFileSync20(join22(dir, seatFileName(sessionId)), "utf8"));
     return parsed?.version === 1 && typeof parsed.seat === "string" && SEAT_LABEL_RE.test(parsed.seat) ? parsed : null;
   } catch {
     return null;
@@ -26275,14 +26506,15 @@ function writeSeatSidecar(dir, sessionId, resolved, meta) {
     first_seen: new Date().toISOString()
   };
   const file = join22(dir, seatFileName(sessionId));
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync9(tmp, JSON.stringify(record) + `
-`, { mode: 384 });
-  renameSync7(tmp, file);
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
   return reasons;
 }
 var SEAT_LABEL_RE, SEAT_OFF = "off", SEAT_REASON_HINTS;
 var init_seat = __esm(() => {
+  init_corpus_marks();
   init_corpus_segments();
   SEAT_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   SEAT_REASON_HINTS = {
@@ -26293,8 +26525,8 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash18 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants3, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync20, readSync as readSync4, renameSync as renameSync8, rmSync as rmSync6, statSync as statSync9, writeFileSync as writeFileSync10 } from "node:fs";
+import { createHash as createHash19 } from "node:crypto";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
 function relayRefusalHeartbeat(hit) {
@@ -26378,14 +26610,14 @@ async function writeHeartbeat2(entry, opts) {
       size = statSync9(p).size;
     } catch {}
     if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
-      const lines = readFileSync20(p, "utf8").split(`
+      const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
       if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
         const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync10(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
+        writeFileSync9(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
 `) + `
 `, { mode: 384 });
-        renameSync8(tmp, p);
+        renameSync6(tmp, p);
       }
     }
   } catch {}
@@ -26459,10 +26691,10 @@ function trimJsonlToNewest(p, lines, opts) {
   }
   kept.reverse();
   const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync10(tmp, kept.join(`
+  writeFileSync9(tmp, kept.join(`
 `) + `
 `, { mode: 384 });
-  renameSync8(tmp, p);
+  renameSync6(tmp, p);
 }
 async function maybeTrimRelayResults(nowMs = Date.now()) {
   try {
@@ -26473,7 +26705,7 @@ async function maybeTrimRelayResults(nowMs = Date.now()) {
     const stale = nowMs - st.mtimeMs > RELAY_TRIM_STALE_MS;
     if (!stale && st.size <= RELAY_FORCE_TRIM_BYTES)
       return;
-    const lines = readFileSync20(p, "utf8").split(`
+    const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
     trimJsonlToNewest(p, lines, { targetBytes: RELAY_TRIM_TARGET_BYTES });
   } catch {}
@@ -26493,7 +26725,7 @@ async function appendSessionReceipt(entry, opts = {}) {
       size = statSync9(p).size;
     } catch {}
     if (size > RECEIPTS_MAX_BYTES) {
-      const lines = readFileSync20(p, "utf8").split(`
+      const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
       trimJsonlToNewest(p, lines, { targetBytes: RECEIPTS_TARGET_BYTES, maxLines: SESSION_RECEIPTS_MAX_LINES });
     }
@@ -26514,11 +26746,11 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash18("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash19("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
-    const raw = JSON.parse(readFileSync20(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
+    const raw = JSON.parse(readFileSync21(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
     if (typeof raw?.accepted_disclosure === "string" && typeof raw?.disclosure_sha256 === "string" && Array.isArray(raw?.harnesses))
       return raw;
   } catch {}
@@ -26548,7 +26780,7 @@ function memorableCliConfigPath() {
 }
 function memorableConsentEvidence() {
   try {
-    const raw = JSON.parse(readFileSync20(memorableCliConfigPath(), "utf8"));
+    const raw = JSON.parse(readFileSync21(memorableCliConfigPath(), "utf8"));
     if (raw?.backend === "gbrain")
       return { ok: true };
     if (raw?.backend === "local") {
@@ -26629,7 +26861,7 @@ function runnable(p) {
     if (!statSync9(p).isFile())
       return false;
     if (process.platform !== "win32")
-      accessSync2(p, constants3.X_OK);
+      accessSync2(p, constants4.X_OK);
     return true;
   } catch {
     return false;
@@ -26975,11 +27207,11 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants4, existsSync as existsSync18, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync21, readSync as readSync5, renameSync as renameSync9, writeFileSync as writeFileSync11 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
 import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
-    const parsed = JSON.parse(readFileSync21(join24(dir, speakerFileName(sessionId)), "utf8"));
+    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
     return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
   } catch {
     return null;
@@ -26990,10 +27222,10 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
     return;
   const record = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
   const file = join24(dir, speakerFileName(sessionId));
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync11(tmp, JSON.stringify(record) + `
-`, { mode: 384 });
-  renameSync9(tmp, file);
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
 }
 function corpusFileSpeaker(full) {
   const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
@@ -27032,6 +27264,7 @@ function bankAsSpeaker(dir, sessionId, speaker, harness) {
 var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT_MAX_BYTES, REMOTE_CONTROL_SUBCOMMANDS;
 var init_session_speaker = __esm(() => {
   init_spawn();
+  init_corpus_marks();
   init_corpus_segments();
   LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   RESERVED = new Set(["off", "owner"]);
@@ -27189,7 +27422,7 @@ var init_writeback_config = __esm(() => {
 });
 
 // src/core/context/corpus-turns.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 function parseCorpusTurns(raw) {
   const starts = [];
   if (raw.startsWith(`[user]
@@ -27245,7 +27478,7 @@ function parseCorpusTurns(raw) {
   }
   return turns;
 }
-var sha2562 = (text) => createHash19("sha256").update(text).digest("hex");
+var sha2562 = (text) => createHash20("sha256").update(text).digest("hex");
 var init_corpus_turns = __esm(() => {
   init_pasted_content();
 });
@@ -27256,22 +27489,22 @@ __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
   recordCaptureIfOff: () => recordCaptureIfOff
 });
-import { createHash as createHash20 } from "node:crypto";
-import { readFileSync as readFileSync22, realpathSync as realpathSync7, renameSync as renameSync10, rmSync as rmSync7, writeFileSync as writeFileSync12 } from "node:fs";
+import { createHash as createHash21 } from "node:crypto";
+import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename9 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
   try {
-    resolved = realpathSync7(dir);
+    resolved = realpathSync8(dir);
   } catch {}
-  return createHash20("sha256").update(resolved).digest("hex").slice(0, 24);
+  return createHash21("sha256").update(resolved).digest("hex").slice(0, 24);
 }
 function readRecord(path) {
   let raw;
   try {
-    raw = readFileSync22(path, "utf8");
+    raw = readFileSync23(path, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? null : "unreadable";
   }
@@ -27304,15 +27537,8 @@ function recordCaptureIfOff(cfg, file, text, source) {
   for (const t of parseCorpusTurns(text))
     turns.add(t.sha256);
   const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync12(tmp, JSON.stringify(record) + `
-`, { mode: 384 });
-  try {
-    renameSync10(tmp, path);
-  } catch (e) {
-    rmSync7(tmp, { force: true });
-    throw e;
-  }
+  replaceFile(path, JSON.stringify(record) + `
+`);
   return true;
 }
 async function resolveCaptureGate(engine) {
@@ -27356,6 +27582,7 @@ var init_capture_consent = __esm(() => {
   init_writeback_config();
   init_corpus_turns();
   init_corpus_segments();
+  init_corpus_marks();
 });
 
 // gbrain-openclaw-slim-stub:sweep-defer
@@ -27365,12 +27592,12 @@ async function acquireCorpusClaim() {
 var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_INGESTED_SUFFIX = ".ingested";
 
 // src/openclaw-context-engine.ts
-import { lstatSync as lstatSync7 } from "node:fs";
+import { lstatSync as lstatSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync23, existsSync as existsSync19, lstatSync as lstatSync6, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
 import { join as join25 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -33202,9 +33429,9 @@ var ENGINE_NAME = "GBrain Context Engine";
 var ENGINE_API_VERSION = "0.3.0";
 function loadJsonFile(filePath) {
   try {
-    if (!existsSync19(filePath))
+    if (!existsSync20(filePath))
       return null;
-    const parsed = JSON.parse(readFileSync23(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync24(filePath, "utf8"));
     return isPlainObject2(parsed) ? parsed : null;
   } catch {
     return null;
@@ -33448,7 +33675,7 @@ function resolveTodayTasks(workspaceDir) {
     const path = join25(workspaceDir, "ops", "tasks.md");
     if (statSync10(path).size > MAX_TASKS_MD_BYTES)
       return [];
-    const raw = readFileSync23(path, "utf8");
+    const raw = readFileSync24(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);
     if (!todayMatch)
       return [];
@@ -34027,8 +34254,8 @@ function createGBrainContextEngine(ctx) {
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => {
           const base = formatContextBlock(generateLiveContext(workspaceDir));
-          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync6, readFileSync: readFileSync23 }) ?? undefined;
-          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync19, readFileSync: readFileSync23 }, { sourceId: effSrc });
+          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync24 }) ?? undefined;
+          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync20, readFileSync: readFileSync24 }, { sourceId: effSrc });
           return c ? `${base}
 
 ${c}` : base;
@@ -34167,7 +34394,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync7(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;

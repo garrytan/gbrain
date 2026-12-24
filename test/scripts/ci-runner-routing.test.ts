@@ -185,14 +185,11 @@ describe('CI runner routing', () => {
 
   test('read-only Linux jobs use Ubicloud on this repository, never for forks, and stay on GitHub where a later job has write access', () => {
     const moved: Array<[file: string, job: string, runner: string]> = [
-      ['upgrade-matrix.yml', 'plan', small],
-      ['upgrade-matrix.yml', 'cell', single],
       ['tla-spec.yml', 'tla', single],
       ['tla-spec.yml', 'tla-nightly', single],
       ['convergence-nightly.yml', 'convergence', single],
       ['convergence-nightly.yml', 'busy-agent', single],
       ['rust-next.yml', 'linux-x86_64', single],
-      ['macos-validation.yml', 'changes', small],
       ['readme-quickstart.yml', 'readme-quickstart', small],
       ['actionlint.yml', 'actionlint', small],
     ];
@@ -207,7 +204,7 @@ describe('CI runner routing', () => {
       expect(on('pull_request', own, own), label).toBe(expected);
       expect(on('push'), label).toBe(expected);
       expect(on('workflow_dispatch'), label).toBe(expected);
-      expect(on('schedule'), label).toBe(label === 'upgrade-matrix.yml:plan' ? 'ubuntu-latest' : expected);
+      expect(on('schedule'), label).toBe(expected);
       expect(on('pull_request', own, outside), label).toBe('ubuntu-latest');
       expect(on('pull_request', own, null), label).toBe('ubuntu-latest');
       expect(on('push', outside), label).toBe('ubuntu-latest');
@@ -341,6 +338,7 @@ describe('CI runner routing', () => {
           BASE_SHA: 'b'.repeat(40),
           BASE_REF: 'master',
           CHANGED_FILES: '1',
+          MACOS: 'false',
           GITHUB_OUTPUT: output,
         },
       });
@@ -348,7 +346,6 @@ describe('CI runner routing', () => {
       const targetsLine = readFileSync(output, 'utf8').trim().split('\n').find(l => l.startsWith('targets='))!;
       expect(JSON.parse(targetsLine.slice('targets='.length))).toEqual([
         { target: 'linux-x64-glibc' },
-        { target: 'darwin-arm64' },
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
