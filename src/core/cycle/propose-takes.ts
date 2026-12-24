@@ -352,7 +352,7 @@ export const PROPOSE_TAKES_TYPES_KEY = 'cycle.propose_takes.types';
 
 /**
  * #5213: the page types propose_takes may scan, from `cycle.propose_takes.types`
- * (a JSON array of type names, the `cycle.enrich_thin.types` shape). Unset,
+ * (a JSON array of type names). Unset,
  * empty, unreadable or malformed means every type stays a candidate; a
  * malformed value also prints one stderr line so a typo is visible.
  */

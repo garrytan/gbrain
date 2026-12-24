@@ -119,11 +119,6 @@ export type CyclePhase =
   // brain-wide BudgetTracker and passes it through opts.budgetTracker
   // so the core's auto-wrap doesn't REPLACE it.
   | 'conversation_facts_backfill'
-  // v0.41.39 (#1700) — opt-in (default OFF) trickle that develops a few thin
-  // (stub) pages per source per tick via brain-internal grounded synthesis.
-  // Same brain-wide BudgetTracker + walltime-cap shape as
-  // conversation_facts_backfill; the phase wrapper does its own per-source loop.
-  | 'enrich_thin'
   // v0.41.20.0 — SkillOpt-paper-grounded self-evolving skills. Default OFF;
   // walks skills with stale skillopt-benchmark.jsonl AND last_run_at >7d.
   // Per-skill cost cap $0.50; brain-wide cap $2.00. Bundled-skill safety
@@ -208,10 +203,6 @@ export const ALL_PHASES: CyclePhase[] = [
   // block placement, which runs between the calibration trio and embed),
   // and BEFORE embed so newly-inserted facts get embedded same-cycle.
   'conversation_facts_backfill',
-  // v0.41.39 (#1700) — develop thin stub pages. After
-  // conversation_facts_backfill, BEFORE embed so enriched bodies get
-  // chunked + embedded in the same cycle.
-  'enrich_thin',
   // v0.41.20.0 SkillOpt — self-evolving skills phase. Dispatch order
   // places it AFTER the main graph-mutating cluster (extract, patterns,
   // consolidate, calibration, conversation-facts) so any skill that
@@ -382,9 +373,6 @@ const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'synthesize_concepts',
   // v0.41.11.0 — inserts facts + writes terminal audit rows; needs lock.
   'conversation_facts_backfill',
-  // v0.41.39 (#1700) — writes pages via put_page (per-page advisory-locked
-  // internally too); coordinate via the cycle lock like the other writers.
-  'enrich_thin',
   // v0.41.20.0 SkillOpt — writes SKILL.md + skillopt/ artifacts; needs lock.
   // Per-skill lock (D14) is acquired inside runSkillOpt; this NEEDS_LOCK
   // entry covers the cycle-level coordination.
@@ -626,7 +614,7 @@ export interface CycleOpts {
    * Never reads or writes config — the phase still evaluates its config
    * gate every call; this only overrides the boolean OUTCOME for that one
    * call. Applies to: patterns, synthesize, conversation_facts_backfill,
-   * enrich_thin, skillopt, lint, consolidate (the phases that gate on a `.enabled` config
+   * skillopt, lint, consolidate (the phases that gate on a `.enabled` config
    * key read inside the phase's own module). Does NOT apply to
    * extract_atoms / synthesize_concepts — those are pack-gated via
    * `packDeclaresPhase`, a different mechanism with its own existing
@@ -2751,7 +2739,7 @@ async function runCycleUnscoped(
           // matches both).
           // #4102: `once` bypasses the cycle.propose_takes.enabled off switch
           // for `gbrain dream --phase propose_takes --once` (same semantics as
-          // conversation_facts_backfill / enrich_thin above).
+          // conversation_facts_backfill above).
           const { result, duration_ms } = await timePhase(() => runPhaseProposeTakes(calibrationCtx, { dryRun, repoPath: brainDir ?? undefined, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'propose_takes' }) as Promise<PhaseResult>, 'propose_takes');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
@@ -2903,38 +2891,6 @@ async function runCycleUnscoped(
             signal: cycleSignal,
             once: opts.onceForPhase === 'conversation_facts_backfill',
           }), 'conversation_facts_backfill',
-        );
-        result.duration_ms = duration_ms;
-        phaseResults.push(result);
-        progress.finish();
-      }
-      await safeYield(opts.yieldBetweenPhases);
-    }
-
-    // ── v0.41.39 (#1700): enrich_thin ───────────────────────────
-    // Opt-in (default OFF). Develops a few thin (stub) pages per source per
-    // tick via brain-internal grounded synthesis. Per-source + brain-wide
-    // cost AND walltime caps; budget tracker created in the phase wrapper and
-    // passed into the core (NOT nested-wrapped — would REPLACE not stack).
-    if (phases.includes('enrich_thin')) {
-      checkAborted(cycleSignal);
-      if (!engine) {
-        phaseResults.push({
-          phase: 'enrich_thin',
-          status: 'skipped',
-          duration_ms: 0,
-          summary: 'no database connected',
-          details: { reason: 'no_database' },
-        });
-      } else {
-        progress.start('cycle.enrich_thin');
-        const { runPhaseEnrichThin } = await import('./cycle/enrich-thin.ts');
-        const { result, duration_ms } = await timePhase(() =>
-          runPhaseEnrichThin(engine, {
-            dryRun,
-            signal: cycleSignal,
-            once: opts.onceForPhase === 'enrich_thin',
-          }), 'enrich_thin',
         );
         result.duration_ms = duration_ms;
         phaseResults.push(result);

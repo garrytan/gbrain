@@ -432,23 +432,6 @@ const MATRIX: Record<CyclePhase, Entry> = {
       expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id=$1 AND fact LIKE '%Lisbon%'", [sourceId])).not.toHaveLength(0);
     },
   },
-  enrich_thin: {
-    config: { 'cycle.enrich_thin.enabled': 'true', 'cycle.enrich_thin.types': '["person"]' },
-    seed: async ({ engine, sourceId }) => {
-      await put(engine, sourceId, 'people/alice-example', page('person', 'Alice Example', 'Stub page.'));
-      await put(engine, sourceId, 'meetings/m1', page('note', 'M1', 'Notes about [[people/alice-example]].'));
-      for (const fact of ['Alice founded WidgetCo and leads its design system.', 'Alice previously ran platform engineering at Acme Example for six years.',
-        'Alice mentors early-stage founders on hiring their first designers.', 'Alice is based in Lisbon and speaks at design conferences.']) {
-        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, source, valid_from, visibility)
-          VALUES ($1, 'people/alice-example', $2, 'test', now(), 'world')`, [sourceId, fact]);
-      }
-    },
-    reply: () => '## Overview\nAlice founded WidgetCo. [Source: meetings/m1]',
-    assert: async ({ engine, sourceId }) => {
-      expect((await committed(engine, sourceId, 'people/alice-example')).at(-1)?.intent?.kind).toBe('managed_maintenance_page');
-      expect((await engine.getPage('people/alice-example', { sourceId }))?.compiled_truth).toContain('Alice founded WidgetCo.');
-    },
-  },
   skillopt: {
     config: { 'cycle.skillopt.enabled': 'true', 'cycle.skillopt.per_skill_cap_usd': '10', 'cycle.skillopt.brain_wide_cap_usd': '10' },
     env: { GBRAIN_SKILLS_DIR: '{root}/../skills' },

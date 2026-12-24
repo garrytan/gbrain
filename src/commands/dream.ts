@@ -101,7 +101,7 @@ interface DreamArgs {
    * #4879, so a forced run isn't re-paid by the next tick.) Requires an explicit
    * `--phase <name>`; bare `--once` is a usage error (there'd be no single
    * phase to target). Applies only to phases with a config `.enabled` gate
-   * (patterns, synthesize, conversation_facts_backfill, enrich_thin,
+   * (patterns, synthesize, conversation_facts_backfill,
    * skillopt, drift) — a no-op for phases that always run when named directly.
    */
   once: boolean;
@@ -422,7 +422,7 @@ Options:
                       unlike toggling the flag on/off around the run, a
                       crash mid-invocation can't leave it stuck. Applies to
                       patterns, synthesize, conversation_facts_backfill,
-                      enrich_thin, skillopt, drift, lint, consolidate; no-op
+                      skillopt, drift, lint, consolidate; no-op
                       on phases with no such gate. Requires an EXPLICIT
                       --phase <name> — a phase implied by --input or
                       --drain does not count (bare

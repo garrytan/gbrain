@@ -81,9 +81,6 @@
         "./commands/embed.ts",
         "./core/held-embedding.ts"
       ],
-      "enrich": [
-        "./commands/enrich.ts"
-      ],
       "episodes": [
         "./commands/episodes.ts"
       ],

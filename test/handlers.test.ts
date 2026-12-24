@@ -157,7 +157,7 @@ describe('autopilot-cycle handler — phase passthrough', () => {
   });
 
   test('refreshes DB-backed chat model config before gateway-backed handlers validate job data', async () => {
-    const handler = (worker as any).handlers.get('enrich');
+    const handler = (worker as any).handlers.get('extract-conversation-facts');
     expect(handler).toBeDefined();
 
     const oldModel = await engine.getConfig('models.chat');
@@ -171,8 +171,8 @@ describe('autopilot-cycle handler — phase passthrough', () => {
       await expect(handler({
         data: {},
         signal: { aborted: false } as any,
-        job: { id: 10, name: 'enrich' } as any,
-      })).rejects.toThrow('enrich Minion job requires data.sourceId');
+        job: { id: 10, name: 'extract-conversation-facts' } as any,
+      })).rejects.toThrow('extract-conversation-facts Minion job requires data.sourceId');
 
       expect(getChatModel()).toBe('openai:gpt-5');
     } finally {

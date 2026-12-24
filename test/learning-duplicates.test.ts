@@ -106,7 +106,7 @@ for (const backend of testBackends()) {
     afterEach(() => { resetGateway(); });
 
     beforeEach(async () => {
-      for (const sql of ['DELETE FROM learning_items', "DELETE FROM config WHERE key LIKE 'cycle.enrich_thin.%' OR key IN ('enrich_thin.daily_spend', 'learning.keyless_thin_contacts')", 'DELETE FROM entity_identities', 'DELETE FROM entity_identity_reviews', 'DELETE FROM links', 'DELETE FROM pages',
+      for (const sql of ['DELETE FROM learning_items', "DELETE FROM config WHERE key = 'learning.keyless_thin_contacts'", 'DELETE FROM entity_identities', 'DELETE FROM entity_identity_reviews', 'DELETE FROM links', 'DELETE FROM pages',
         "DELETE FROM config WHERE key = 'learning.derive.watermark'"]) await engine.executeRaw(sql);
       __resetPrivateVisibilityCacheForTests();
     });
@@ -226,35 +226,29 @@ for (const backend of testBackends()) {
       await meet('bob', [1, 3]);
       await meet('carol', [2]);
     };
-    const keylessLine = '2 close contacts have thin pages; a chat key would fill them.';
+    const thinLine = '2 close contacts have thin pages: people/bob-example, people/carol-example. Your agent can fill them in from your notes; ask it to keep every line you wrote.';
+    const thinPages = ['bob', 'carol'].map(name => ({ source_id: 'default', slug: `people/${name}-example` }));
 
-    test('keyless: two thin close contacts put one line in the note with the enable commands and cost; nothing is spent', async () => {
-      resetGateway();
+    test('two thin close contacts put one line in the note that names the pages, with and without a chat key, and no model is called', async () => {
       await thinContacts();
-      const phase = await derive();
-      expect(phase.details.thin_contacts).toMatchObject({ count: 2 });
-      const view = await local();
-      expect(view.thin_contacts).toEqual({
-        count: 2, text: keylessLine,
-        commands: [['export', 'ANTHROPIC_API_KEY=<your key>'], ['gbrain', 'config', 'set', 'cycle.enrich_thin.enabled', 'true']],
-        cost: { usd: 0.02, basis: 'per_page_estimate' },
-      });
-      expect(formatLearned(view)).toContain(keylessLine);
-      expect(formatLearned(view)).toContain('gbrain config set cycle.enrich_thin.enabled true');
-      expect(await engine.getConfig('enrich_thin.daily_spend')).toBeNull();
-      await engine.setConfig('cycle.enrich_thin.max_daily_cost_usd', '0.5');
-      await derive();
-      expect((await local()).thin_contacts?.cost).toEqual({ usd: 0.5, basis: 'daily_cap' });
-      expect(await engine.getConfig('enrich_thin.daily_spend')).toBeNull();
+      for (const withKey of [false, true]) {
+        resetGateway();
+        if (withKey) __setChatTransportForTests(async () => { throw new Error('no chat call expected'); });
+        expect((await derive()).details.thin_contacts).toEqual({ count: 2, by_source: { default: 2 }, pages: thinPages });
+        const view = await local();
+        expect(view.thin_contacts).toEqual({ count: 2, pages: thinPages, text: thinLine });
+        expect(formatLearned(view)).toContain(thinLine);
+      }
     });
 
-    test('with a chat model configured the line is absent', async () => {
+    test('the line goes once the pages are no longer thin, and a count an older version stored shows nothing', async () => {
       await thinContacts();
-      await derive();
-      __setChatTransportForTests(async () => { throw new Error('no chat call expected'); });
+      await engine.setConfig('learning.keyless_thin_contacts', JSON.stringify({ count: 2, cost_usd: 0.02, cost_basis: 'per_page_estimate', recorded_at: new Date().toISOString() }));
       expect((await local()).thin_contacts).toBeNull();
-      expect((await derive()).details.thin_contacts).toBeUndefined();
-      resetGateway();
+      await derive();
+      expect((await local()).thin_contacts).toMatchObject({ count: 2 });
+      for (const name of ['bob', 'carol']) await importFromContent(engine, `people/${name}-example`, person(name) + '\n\n' + 'Runs the pottery studio. '.repeat(20), { noEmbed: true });
+      await derive();
       expect((await local()).thin_contacts).toBeNull();
     });
 
@@ -271,6 +265,24 @@ for (const backend of testBackends()) {
       await derive();
       expect((await remote('unbound')).thin_contacts).toBeNull();
       expect((await remote('owner')).thin_contacts).toMatchObject({ count: 2 });
+    });
+
+    test("the line names only pages in the caller's sources, and a deleted page drops out", async () => {
+      await thinContacts();
+      await importFromContent(engine, 'people/erin-example', person('erin'), { sourceId: 'source-b', noEmbed: true });
+      await importFromContent(engine, 'meetings/standup-erin', '---\ntype: meeting\ntitle: Standup erin\n---\nMet erin.', { sourceId: 'source-b', noEmbed: true });
+      await engine.executeRaw("UPDATE pages SET effective_date = now() WHERE slug = 'meetings/standup-erin'");
+      await engine.addLink('meetings/standup-erin', 'people/erin-example', '', '', undefined, undefined, undefined, { fromSourceId: 'source-b', toSourceId: 'source-b' });
+      expect((await derive()).details.thin_contacts).toMatchObject({ count: 3, by_source: { default: 2, 'source-b': 1 } });
+      const inSourceB = parse(await dispatchToolCall(engine, 'learned', { since: '2000-01-01' }, { remote: false, sourceId: 'source-b' })) as LearnedView;
+      expect(inSourceB.thin_contacts).toMatchObject({ count: 1, pages: [{ source_id: 'source-b', slug: 'people/erin-example' }] });
+      const oneSource = parse(await dispatchToolCall(engine, 'learned', { since: '2000-01-01' }, {
+        remote: true, transport: 'http', auth: { ...(await provider().verifyAccessToken(tokens.owner!)), allowedSources: ['default'], hasSourceGrant: true } as unknown as AuthInfo, sourceId: 'default', takesHoldersAllowList: ['world'],
+      })) as LearnedView;
+      expect(oneSource.thin_contacts).toMatchObject({ count: 2, pages: thinPages });
+      expect(JSON.stringify(oneSource.thin_contacts)).not.toContain('erin');
+      await engine.softDeletePage('people/bob-example', { sourceId: 'default' });
+      expect((await local()).thin_contacts).toMatchObject({ count: 1, pages: [{ source_id: 'default', slug: 'people/carol-example' }] });
     });
 
     test('a second cycle records the same groups once', async () => {

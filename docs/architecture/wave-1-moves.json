@@ -444,7 +444,6 @@
         "src/core/minions/handlers/cycle-phase.ts:makeCyclePhaseHandler",
         "src/core/minions/handlers/embed-catch-up.ts:makeEmbedCatchUpHandler",
         "src/core/minions/handlers/embed.ts:makeEmbedHandler",
-        "src/core/minions/handlers/enrich.ts:makeEnrichHandler",
         "src/core/minions/handlers/extract-atoms-drain.ts:makeExtractAtomsDrainHandler",
         "src/core/minions/handlers/extract-conversation-facts.ts:makeExtractConversationFactsHandler",
         "src/core/minions/handlers/extract-ner.ts:makeExtractNerHandler",
