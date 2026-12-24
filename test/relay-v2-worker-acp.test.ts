@@ -1813,7 +1813,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       });
 
       // 1. Secret-bearing worker event succeeds with 200 (redacted=true, payload_json=null), NEVER 409 event_conflict!
-      const secretStr = 'sk-ant-api03-' + 'R'.repeat(60);
+      const secretStr = 'gbrain_rs_' + '0a'.repeat(32);
       const secretEvRes = await rpc.pushEvents({
         target_id: 'r147-target',
         worker_incarnation_id: 'inc_r147',

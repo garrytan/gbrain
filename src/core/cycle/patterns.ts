@@ -60,6 +60,7 @@ import { publicationHold, publishOrHold } from '../persistence/accepted-pending.
 import { derivedMaintenanceTransaction, isExternalTier, type DerivationDeclaration } from '../trust/taint.ts';
 import { storedTrustTier, type TaintInput } from '../trust/tier.ts';
 import { patternsDerivation, type Derivation } from './dream-taint.ts';
+import { closedReflections, PRIVATE_MARK, markPagesPrivate, withPrivateMark } from './dream-visibility.ts';
 import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
@@ -354,6 +355,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       ...await patternsChildReadBudgetBytes(engine).then(bytes => bytes ? { read_budget_bytes: bytes } : {}), // #6297: get_page results past it come back summarized
       // #1586: scope every child tool call to the cycle's resolved source so
       // put_page writes land there instead of the hardcoded 'default'.
+      made_from: { reflections: reflectionInputs(submitted) },
       ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(maintenance ? { stage_writes: true } : {}), // GBRA-60: managed pages stage, then publish as one batch
     };
     const submitOpts: Partial<MinionJobInput> = {
@@ -745,6 +747,9 @@ function sharedSeat(reflections: ReflectionRef[]): string | undefined {
   return seats.size === 1 ? (reflections[0]?.seat ?? undefined) : undefined;
 }
 
+/** The reflections as the private-mark check takes them. */
+const reflectionInputs = (reflections: readonly ReflectionRef[]) => reflections.flatMap(r => r.taint ? [{ id: Number(r.taint.id), rawSource: r.rawSource ?? null }] : []);
+
 async function gatherReflections(
   engine: BrainEngine,
   lookbackDays: number,
@@ -766,7 +771,10 @@ async function gatherReflections(
       LIMIT 100`,
     [since, `${sourceSlugPrefix}/%`, sourceId],
   );
-  return rows.map(r => ({
+  // A pattern is read by everyone who reads the source, so a reflection that not all of them get, or whose conversation
+  // is private now, is not its evidence.
+  const closed = await closedReflections(engine, rows.map(r => ({ id: Number(r.id), rawSource: r.raw_source })));
+  return rows.filter(r => !closed.has(Number(r.id))).map(r => ({
     slug: r.slug,
     title: r.title ?? r.slug,
     // Both engines hand timestamptz back as Date; wrap so a string-returning
@@ -852,7 +860,10 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   const heldSlugs = new Set<string>();
   const run = await beginGroundingRun(engine, sourceId);
   // G6: on a managed brain a page this run grounds carries its provenance stamp in the same publication.
-  const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null };
+  const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null,
+    // A reflection marked private while the child ran: what the child wrote from it is private too.
+    private: (await closedReflections(engine, reflectionInputs(reflections))).size > 0 };
+  if (stamp.private && !maintenance) await markPagesPrivate(engine, [...written, ...appends.map(a => ({ slug: a.slug, source_id: sourceId }))], signal);
   const pages = await groundPatternPages(engine, maintenance, written, reflections, config.outputSlugPrefix, sourceId, cycleDate, signal, heldSlugs, derivation, run, stamp, staged);
   const appended = await groundTimelineAppends(engine, maintenance, appends, reflections, sourceId, cycleDate, signal, heldSlugs, derivation, run);
   const grounding = await finishGroundingRun(engine, run);
@@ -864,7 +875,7 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   // A staged page outside the output prefix is neither grounded nor stamped: it publishes as the child wrote it.
   const elsewhere = maintenance ? [...staged].filter(([slug]) => !slug.startsWith(`${config.outputSlugPrefix}/`)) : [];
   if (elsewhere.length) {
-    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content, derivation: derivation.declaration,
+    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content: stamp.private ? withPrivateMark(content, slug) : content, derivation: derivation.declaration,
       expectedRevision: (await engine.readPageSnapshot(slug, { sourceId }))?.revision ?? null })));
     (await publishMaintenancePages(engine, maintenance!, pages)).forEach((outcome, i) => {
       if (!('error' in outcome)) return;
@@ -943,7 +954,7 @@ function withGroundingRetry(result: PhaseResult, retried: AppendRetry): PhaseRes
 }
 
 /** The provenance stamp of a run's pattern outputs; a pattern earns a seat only while its reflections share one (null drops an earlier run's seat). */
-type PatternStamp = { reason: string; seat: string | null };
+type PatternStamp = { reason: string; seat: string | null; private: boolean };
 
 /** GBRA-60: a page as the child's staged put_page leaves it: its staged markdown over the page's current revision (null: a new page). */
 function stagedSnapshot(content: string, slug: string, current: { page: Page; revision: string } | null): { page: Page; tags: string[]; revision: string | null } {
@@ -955,7 +966,7 @@ function stagedSnapshot(content: string, slug: string, current: { page: Page; re
 async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuthority | null,
   refs: Array<{ slug: string; source_id: string }>, cycleDate: string, stamp: PatternStamp, signal: AbortSignal | undefined,
   heldSlugs: Set<string>, derivation: Derivation & { declaration: DerivationDeclaration }, staged: ReadonlyMap<string, string>): Promise<void> {
-  if (!maintenance) return stampDreamProvenance(engine, refs.map(ref => ({ ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, derivation })), cycleDate, signal);
+  if (!maintenance) return stampDreamProvenance(engine, refs.map(ref => ({ ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, private: stamp.private, derivation })), cycleDate, signal);
   // A page whose grounding publish is held must not be stamped over the pending revision.
   const due = refs.filter(ref => !heldSlugs.has(ref.slug));
   if (!due.length) return;
@@ -966,7 +977,7 @@ async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuth
     const snapshot = staging !== undefined
       ? stagedSnapshot(staging, ref.slug, await engine.readPageSnapshot(ref.slug, { sourceId: maintenance.writer.sourceId }))
       : await stampTarget(engine, maintenance, ref.slug);
-    const page = { ...snapshot.page, frontmatter: maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat) };
+    const page = { ...snapshot.page, frontmatter: { ...maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat), ...(stamp.private ? PRIVATE_MARK : {}) } };
     pages.push({ slug: ref.slug, content: serializePageToMarkdown(page, snapshot.tags), expectedRevision: snapshot.revision, derivation: derivation.declaration });
   }
   // G6: the run's stamps are one maintenance batch (one publication group on Postgres).
@@ -1034,7 +1045,7 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
       stats.repaired += ct.normalized + ct.near + tl.normalized + tl.near;
       // #6236: the reflection list is stored once per page (lossless), not on every claim.
       // G6: a page this run wrote takes its provenance stamp in the grounded publication (managed only; stampProvenance skips it).
-      const stamped = maintenance && stamp && derived ? maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat) : snapshot.page.frontmatter;
+      const stamped = maintenance && stamp && derived ? { ...maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat), ...(stamp.private ? PRIVATE_MARK : {}) } : snapshot.page.frontmatter;
       const { frontmatter } = withClaimSources({ ...stamped, quote_verified_at: cycleDate },
         quarantined.map(c => ({ ...c, detected_at: cycleDate })), sources.map(x => x.path));
       const page = { ...snapshot.page,

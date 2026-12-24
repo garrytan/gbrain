@@ -65,6 +65,7 @@ test/bootstrap-harness-lifecycle.serial.test.ts	global-state	global-state: patch
 test/bootstrap-harness.serial.test.ts	global-state	global-state: patches process stdout/stderr/console
 test/bootstrap-hook-under-serve.serial.test.ts	exclusive	exclusive: pins a REAL serve's answer inside the hook's 1 s IPC client timeout (Pin 3 and Pin 3b need an ok round trip); pooled beside heavy files the serve's main thread is starved past it (Pin 3b timed out at 1,008 ms in #7409's full gate). Also mutates process.env (GBRAIN_HOME, GBRAIN_SOURCE, GBRAIN_DATABASE_URL, DATABASE_URL (+3 more))
 test/bootstrap-interview.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
+test/bootstrap-moved-workspace.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME) and process.cwd for the real hooks and doctor checks
 test/bootstrap-opencode-door.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, XDG_CONFIG_HOME)
 test/bootstrap-plugin-lane.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HOME)
 test/bootstrap-seat.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME)
@@ -330,6 +331,7 @@ test/oauth-client-setup.serial.test.ts	global-state	global-state: R3: constructs
 test/observational-startup.serial.test.ts	R2	R2: mock.module(../src/cli/commands/repair.ts) replaces modules for every file in the process
 test/openai-discovery-lazy.serial.test.ts	global-state	global-state: withEnv holds GBRAIN_HOME and OPENAI_API_KEY across awaited gateway calls, resets gateway and discovery module state, binds a local server
 test/openai-latest.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_MODEL_DISCOVERY)
+test/openclaw-compact-repeated-turns-10883.serial.test.ts	global-state	global-state: swaps the context engine's module-level transcript-runtime loader and SDK load state
 test/openclaw-compact-transcript-runtime.serial.test.ts	global-state	global-state: swaps the context engine's module-level transcript-runtime loader and SDK load state
 test/openclaw-context-engine-native.serial.test.ts	global-state	global-state: binds local servers/ports
 test/ops-run-onboard-scope-gate.serial.test.ts	R2	R2: mock.module(../src/core/onboard/checks.ts, ../src/core/remediation/index.ts, ../src/core/onboard/render.ts) replaces modules for every file in the process
@@ -412,6 +414,7 @@ test/serve-http-run-teardown.serial.test.ts	R1	R1: mutates process.env (GBRAIN_H
 test/serve-http-status-mode.serial.test.ts	R1	R1: sets process.env.GBRAIN_HOME for the status marker reads; binds local servers/ports
 test/serve-idle-sweep-source.serial.test.ts	R2	R2: mock.module(../src/core/sweep.ts, facts/drain-scheduler.ts, persistence/sync-movement.ts, serve-head-watcher.ts) replaces modules for every file in the process
 test/serve-source-guard.serial.test.ts	R1	R1: mutates process.env (GBRAIN_SOURCE)
+test/openclaw-plugin-privacy.serial.test.ts	global-state	global-state: spawns real gbrain CLI children and a real serve --http that open one on-disk PGLite brain in turn and take its file lock in a temp GBRAIN_HOME; binds a local port
 test/serve-status-mode.serial.test.ts	global-state	global-state: binds local servers/ports
 test/serve-sync-abort-pool-wedge-6165.serial.test.ts	global-state	global-state: process-wide test seams __resetDelegatedSyncForTests and installFaultHook; binds local HTTP server; withEnv scopes GBRAIN_HOME
 test/serve-sync-embed-drain.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect; process-wide test seams __setEmbedTransportForTests, __resetDelegatedSyncForTests; configureGateway changes the process-wide AI gateway; patches process stdout/stderr/console
@@ -529,4 +532,6 @@ test/integration/multi-harness/continuity-sigkill-recovery.serial.test.ts	global
 test/notifier-fair-slice-and-stall-status.serial.test.ts	global-state	global-state: process-wide delegated sync singleton (__resetDelegatedSyncForTests), residentNotifier singleton, and live dual-engine PGLite + Postgres tests
 test/libraries/lost-library-prompt.serial.test.ts	R1	R1: points GBRAIN_HOME, HOME and the database variables at a temporary brain so the OpenClaw engine and serve socket resolve it, and restores them in afterAll
 test/libraries/memory-isolation-e2e.serial.test.ts	R1	R1: points GBRAIN_HOME and the database variables at a temporary brain so the real hooks, dream and archive write there, and restores them in afterEach
+test/user-file-rewrites.serial.test.ts	global-state	global-state: replaces fs.openSync, fs.statSync, fs.fchownSync and process.getuid for the whole process to act out a save by someone else and a run as root
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server
+test/repair-mark-folder-13387.serial.test.ts	global-state	global-state: process.chdir for a relative --path and a console.log spy around gbrain pglite-repair, both restored in finally; opens many on-disk PGLite brains

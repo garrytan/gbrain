@@ -23,7 +23,7 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { applyContactPage, recordContactMove } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
@@ -304,6 +304,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
       return landed;
     },
+    moved: (oldSlug, newSlug) => recordContactMove(deps.engine, deps.sourceId, oldSlug, newSlug),
     remove: async (relPath) => {
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
       await deletePageByRelPath(deps, relPath, sweep.summary);

@@ -230,6 +230,8 @@ export interface RunImportResult {
   imported: number; /** An interrupted run: the files it set out to import, so its partial can say how many remain. */ total?: number;
   skipped: number;
   errors: number;
+  /** Managed brain: files whose write was accepted but isn't saved yet. Counted in `skipped`, never as unchanged. */
+  pending?: number;
   chunksCreated: number;
   failures: Array<{ path: string; error: string }>;
   /** Files dropped by the malformed-filename gate (walker + per-file defense). */
@@ -683,6 +685,7 @@ export async function runImport(
   let imported = 0;
   // #12813: a path the walk could not read is a failed path of the run, as a file that fails to import is.
   let errors = unreadable.report(), skipped = errors;
+  let pending = 0;
   // Per-file malformed skips (defense-in-depth hits inside importFromFile);
   // the walker-level exclusions are counted separately via malformedExcluded.
   let malformedFileSkips = 0;
@@ -731,6 +734,8 @@ export async function runImport(
 
   // F4b: PGLite has no autovacuum; refresh stale planner statistics every N files so the import
   // never plans against the empty tables it started with (O-CEO-17).
+  // #13720: importing a folder again keeps what the brain added to its pages; --fresh lets the files win where both changed.
+  const folder = singleFile || opts.managedBookmark ? undefined : fresh ? 'files_win' as const : 'keep_edits' as const;
   const analyzeEvery = await importAnalyzeEveryPages(engine);
 
   async function processFile(eng: BrainEngine, filePath: string, settled?: PromiseSettledResult<ImportResult>) {
@@ -753,7 +758,7 @@ export async function runImport(
       // unreachable when the gate is off; defense-in-depth check anyway.
       if (settled?.status === 'rejected') throw settled.reason;
       const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
-        ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync })
+        ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
@@ -813,7 +818,7 @@ export async function runImport(
       // ledger row is written for it (the run ends with the refusal, as master's first raw statement ended it on a Rust brain).
       if (isEngineCapabilityRefusal(e)) throw e;
       // #5600: an accepted managed import still publishing is not a failure; the next run resumes its request.
-      if (acceptedPendingReceipt(e)) { skipped++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
+      if (acceptedPendingReceipt(e)) { skipped++; pending++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
       else if (await reportFileResult(opts.onFileResult, importRelPath, filePath, { status: 'error', error: e instanceof Error ? e.message : String(e) }) === 'held') { skipped++; completed.add(relativePath); } else {
         const msg = e instanceof Error ? e.message : String(e);
         const { count, sample } = recordImportFailure(errorCounts, errorSamples, msg);
@@ -870,7 +875,7 @@ export async function runImport(
 
   async function processBatch(eng: BrainEngine, batch: string[]) {
     const settled = batch.length > 1 && !signal?.aborted && !batchContainsConvertibleDocument(batch) ? await settleManagedImportBatch(eng, batch, file => opts.slugRoot ? relative(opts.slugRoot, file)
-      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync }) : undefined;
+      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder }) : undefined;
     for (const [i, file] of batch.entries()) await processFile(eng, file, settled?.[i]);
   }
   let workerError: unknown;
@@ -1213,11 +1218,11 @@ export async function runImport(
     // importing a scratch directory has no other channel. Emit the per-file
     // list so state can be gated per file.
     await writeJsonDocument(JSON.stringify({
-      status: errors > 0 ? 'partial' : 'success', duration_s: parseFloat(totalTime),
+      status: errors > 0 || pending > 0 ? 'partial' : 'success', duration_s: parseFloat(totalTime),
       imported, skipped, errors, chunks: chunksCreated,
       ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
       total_files: allFiles.length,
-      unchanged: skipped - failures.length - malformedFileSkips,
+      unchanged: skipped - failures.length - malformedFileSkips - pending, pending,
       malformed_skipped: malformedFileSkips,
       ...(reservedSkillExcluded.length > 0 ? { reserved_skill_skipped: reservedSkillExcluded.length } : {}),
       failures,
@@ -1228,7 +1233,7 @@ export async function runImport(
   } else {
     slog(`\nImport complete (${totalTime}s):`);
     slog(`  ${imported} pages imported`);
-    slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames)`);
+    slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips - pending} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames${pending > 0 ? `, ${pending} accepted but not saved yet` : ''})`);
     slog(`  ${chunksCreated} chunks created`); for (const line of fenceTally.lines()) slog(line); for (const line of importLinksSummaryLines(linksSummary, sourceId)) slog(line);
     if (resealSummary) {
       slog(`  ${resealSummary.pages} unchanged page(s) re-sealed for remote search; ${resealSummary.pending_chunks} chunk(s) need embedding`
@@ -1239,7 +1244,7 @@ export async function runImport(
   if (imported > 0 && !opts.managedBookmark) await refreshProjectionStatistics(engine, imported);
   if (imported > 0) recordFunnelEvent('import');
   return {
-    imported, skipped, errors, chunksCreated, failures, ...importLinksResultFields(linksSummary),
+    imported, skipped, errors, ...(pending > 0 ? { pending } : {}), chunksCreated, failures, ...importLinksResultFields(linksSummary),
     ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
     ...(totalMalformed > 0 ? { malformedSkipped: totalMalformed } : {}),
     ...(reservedSkillExcluded.length > 0 ? { reservedSkillSkipped: reservedSkillExcluded.length } : {}),

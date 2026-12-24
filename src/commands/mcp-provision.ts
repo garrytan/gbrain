@@ -1,9 +1,10 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { GBrainOAuthProvider } from '../core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
-import { resolveGrantProfile, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
+import { resolveGrantProfile, heldMemoryLimits, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
   type GrantPatch, type GrantProfileId, type ClientGrant } from '../core/grants/service.ts';
 import { GRANT_PROFILES, GrantError } from '../core/grants/model.ts';
+import { hasAnyWorkScope } from '../core/scope.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
 import { assertSecureEndpoint, type HarnessCredentials } from '../core/harness/credentials.ts';
 import { isValidName, normalizeMcpUrl } from '../core/mcp-registration.ts';
@@ -70,19 +71,21 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     // An omitted profile on an update is not a regrant. Rebuilding a profile
     // here would add write to readers and replace customized operation ceilings.
     const regrant = !existing || input.profile !== undefined;
-    const resolved: GrantPatch = regrant ? resolveGrantProfile({ profile, sourceId, existing,
+    const held = existing ? await heldMemoryLimits(tx, existing) : undefined;
+    const resolved: GrantPatch = regrant ? resolveGrantProfile({ profile, sourceId: input.sourceId, existing, heldLimits: held,
       staticToken: !adapter.renewable,
       federatedRead: patch.federatedRead,
       boundTools: patch.boundTools ?? undefined,
       boundSlugPrefixes: patch.boundSlugPrefixes !== undefined ? patch.boundSlugPrefixes
-        : existing?.boundSlugPrefixes ?? (profile === 'coding-agent' ? [`agents/${input.name}/`] : undefined),
+        : held?.boundSlugPrefixes ?? (profile === 'coding-agent' && held !== null ? [`agents/${input.name}/`] : undefined),
       delegatedSlugPrefixes: patch.delegatedSlugPrefixes,
       delegatedNamespace: patch.delegatedNamespace,
     }) : {};
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
     const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
       : !existing || regrant && existing.scopes.includes('skills_member_self') ? 'follow' : undefined);
-    if (follow === 'follow') {
+    // A work client follows no shared skills. Their operations would stay on its list and be usable once it is back on memory.
+    if (follow === 'follow' && !hasAnyWorkScope(resolved.scopes ?? existing?.scopes ?? [])) {
       const scopes = resolved.scopes ?? existing?.scopes ?? [];
       const allowed = resolved.allowedOperations ?? existing?.allowedOperations;
       if (patch.allowedOperations !== undefined && (!patch.allowedOperations || FOLLOW_OPERATIONS.some(name => !patch.allowedOperations!.includes(name)))) {

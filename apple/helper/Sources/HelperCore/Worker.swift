@@ -23,7 +23,7 @@ public enum Worker {
     static let images = ["public.png", "public.jpeg", "public.heic", "public.heif", "public.tiff", "public.avif", "com.compuserve.gif", "org.webmproject.webp", "com.microsoft.bmp"]
 
     /// The worker's own home folder. The system keeps its compiled recognition model there between runs, and nothing but the worker uses the folder.
-    static let home = caches + "/io.gbrain.apple-helper.attachments"
+    static let home = caches + "/\(HelperIdentity.bundleId).attachments"
     static let caches = String(cString: getpwuid(getuid()).pointee.pw_dir) + "/Library/Caches"
 
     /// The copy of this program the worker runs from. macOS takes a program in Contents/MacOS for the app itself, and PDFKit then registers it

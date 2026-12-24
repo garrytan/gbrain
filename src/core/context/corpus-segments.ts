@@ -71,6 +71,8 @@ export interface SegmentLedgerEntry {
   ts: string;
   /** Hash of the whole window, when the segment leaves out what the session's own file has. */
   whole?: string;
+  /** #10883: one key per turn of the segment, naming the OpenClaw event it came from (null when the event had no id). */
+  turns?: Array<string | null>;
 }
 
 export function segmentHash(text: string): string {
@@ -272,7 +274,7 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
         !!e && typeof e === 'object' &&
         typeof (e as SegmentLedgerEntry).hash === 'string' &&
         typeof (e as SegmentLedgerEntry).ts === 'string',
-    );
+    ).map(({ turns, ...e }) => (Array.isArray(turns) && turns.every((t) => t === null || typeof t === 'string') ? { ...e, turns } : e));
   } catch {
     return [];
   }
@@ -284,13 +286,13 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * re-appended. Returns the entry's 1-based ordinal (the manifest's `n`).
  * Throws only on write failure — callers treat that as a degraded segment.
  */
-export function appendSegmentLedger(dir: string, sessionId: string, hash: string, whole?: string): number {
+export function appendSegmentLedger(dir: string, sessionId: string, hash: string, turns?: Array<string | null>, whole?: string): number {
   const p = join(dir, ledgerFileName(sessionId));
   if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString(), ...(whole ? { whole } : {}) });
+  entries.push({ hash, ts: new Date().toISOString(), ...(turns ? { turns } : {}), ...(whole ? { whole } : {}) });
   replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
@@ -523,7 +525,7 @@ export function readOpenclawBoundaryTail(
   return mapOpenclawEntries(entries, library);
 }
 
-export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
+export type OpenclawBoundaryTail = { turns: WindowTurn[]; turnKeys: Array<string | null>; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
 
 /**
  * #6316: OpenClaw 2026.9.x keeps transcripts in its SQLite store and passes
@@ -552,8 +554,15 @@ export function readOpenclawEventsTail(events: unknown[], opts: { maxBytes?: num
   return mapOpenclawEntries(events.slice(start), library);
 }
 
+/** #10883: the identity of a transcript event across compactions. OpenClaw requires an id on every event; no id, no key. */
+function openclawEventKey(entry: unknown): string | null {
+  const { id, timestamp } = entry as { id?: unknown; timestamp?: unknown };
+  return typeof id === 'string' && id ? createHash('sha256').update(JSON.stringify([id, timestamp ?? null])).digest('hex').slice(0, 16) : null;
+}
+
 function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): OpenclawBoundaryTail | null {
   const turns: WindowTurn[] = [];
+  const turnKeys: Array<string | null> = [];
   const boundaryTurnIndexes: number[] = [];
   // Memorable integration: tool calls stamped with the turn slot they sit at
   // (turns.length BEFORE the line's own turn is pushed — same semantics as the
@@ -580,9 +589,10 @@ function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): Op
     } else if (mapped.kind === 'message') {
       mappedAnything = true;
       turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
+      turnKeys.push(openclawEventKey(entry));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
+  return mappedAnything ? { turns, turnKeys, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
 }
 
 /**
@@ -735,14 +745,14 @@ export async function bankCompactSegment(
     if (opts.remainingMs() < opts.minScanMs) return { segment: 'deadline_scan' };
     const windowTurns = opts.sessionFile ? window.filter((_, i) => !opts.sessionFile!.saved[allTurns.length - window.length + i]) : window;
     const whole = windowTurns.length < window.length ? segmentHash((await renderSegmentText(window))?.text ?? '') : undefined;
-    if (whole && windowTurns.length === 0) return { segment: 'segment_dup', ordinal: appendSegmentLedger(dir, sessionId, whole, whole) };
+    if (whole && windowTurns.length === 0) return { segment: 'segment_dup', ordinal: appendSegmentLedger(dir, sessionId, whole, undefined, whole) };
     const rendered = await renderSegmentText(windowTurns);
     if (!rendered) return { segment: 'scan_unavailable' };
     if (!rendered.text.trim()) return { segment: 'empty_window' };
     if (opts.remainingMs() < opts.minWriteMs) return { segment: 'deadline_write' };
     opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
-    const ordinal = appendSegmentLedger(dir, sessionId, w.hash, whole);
+    const ordinal = appendSegmentLedger(dir, sessionId, w.hash, undefined, whole);
     return {
       segment: w.existed ? 'segment_dup' : 'segment_banked',
       flushCorpusFile: segmentFileName(sessionId, w.hash, opts.stamp),
