@@ -14,7 +14,7 @@ import type {
   TranscriptAdapter,
 } from './types.ts';
 import { carryWithheld } from '../libraries/session-mark.ts';
-import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { utcTimestamp } from './types.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
 import { basename } from 'node:path';
 import { closeSync, openSync, readSync } from 'node:fs';
@@ -204,7 +204,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
     opts: ParseSessionsOpts = {},
   ): AsyncGenerator<ParsedSession, FileDiagnostics> {
     const r = parseClaudeSessionFile(path, {
-      maxBytes: opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP,
+      maxBytes: opts.maxBytes,
     });
     const sessionId = r.sessionId || basename(path, '.jsonl');
     let sessions = 0;
