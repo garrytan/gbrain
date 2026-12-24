@@ -20,6 +20,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { renderThreadPage } from '../src/core/google/google-render.ts';
 import { extractionInputTruncatedEntry } from '../src/commands/doctor/checks/extraction-input.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -160,6 +162,51 @@ describe('extract_atoms reads the appended tail and keeps the partial dispositio
       expect(second.calls[0], backend).not.toContain('APPENDED');
       expect(await receipt(engine, sourceId, slug), backend).toMatchObject({ kind: 'head', reason: 'prefix_changed' });
       expect(await currentState(engine, sourceId, slug), backend).toEqual([{ tombstoned: false, partial_input_chars: CAP }]);
+    }
+  }, 120_000);
+
+  test('a very long message leaves the replies around it readable, on the first read and in an append (#13077)', async () => {
+    const cap = 50_000;
+    const message = (id: string, bodyText: string, day: number) => ({ id, threadId: 'th-long-13077', from: 'Alice Example', fromAddress: 'alice@example.invalid', to: ['owner@example.invalid'], cc: [],
+      subject: 'Lease', dateIso: `2026-08-${day}T10:00:00Z`, internalDateMs: Date.UTC(2026, 7, day, 10), snippet: '', bodyText, labelIds: ['INBOX'] });
+    const long = message('alice13077aa', `FIRSTOPENING ${prose('LONGFIRST', 60_000)}`, 20);
+    const reply = message('alice13077bb', 'FIRSTREPLY the lease starts in October.', 21);
+    const longReply = message('alice13077cc', `SECONDOPENING ${prose('LONGSECOND', 60_000)}`, 22);
+    const thanks = message('alice13077dd', 'LASTREPLY the keys are at the desk.', 23);
+    const threadBody = (messages: unknown[]) => parseMarkdown(renderThreadPage({ threadId: 'th-long-13077', account: 'owner@example.invalid', messages } as never)!.markdown).compiled_truth;
+    for (const { backend, engine } of engines) {
+      await engine.setConfig(KNOB, String(cap));
+      const sourceId = `a7-atoms-mail-${backend}`;
+      await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+      const slug = 'emails/2026/08/lease';
+      const put = (messages: unknown[]) => engine.putPage(slug, { type: 'email', title: 'Lease', compiled_truth: threadBody(messages), timeline: '', frontmatter: { thread_id: 'th-long-13077' } }, { sourceId });
+
+      await put([long, reply]);
+      const first = stubChat('Lease start');
+      const { lines } = await captureStderr(() => runPhaseExtractAtoms(engine, { sourceId, _chat: first.chat, _transcripts: [] }));
+      expect(first.calls, backend).toHaveLength(1);
+      for (const part of ['FIRSTOPENING', 'FIRSTREPLY']) expect(first.calls[0], backend).toContain(part);
+      expect(lines.some(line => line.includes(slug) && line.includes('the rest of its long messages')), backend).toBe(true);
+      // The long message was not read whole, so the page is still a partial read.
+      expect(await receipt(engine, sourceId, slug), backend).toMatchObject({ kind: 'head', reason: 'no_watermark' });
+      expect(await currentState(engine, sourceId, slug), backend).toEqual([{ tombstoned: false, partial_input_chars: cap }]);
+
+      await put([long, reply, longReply, thanks]);
+      const second = stubChat('Keys at the desk');
+      const { lines: appendLines } = await captureStderr(() => runPhaseExtractAtoms(engine, { sourceId, _chat: second.chat, _transcripts: [] }));
+      expect(second.calls, backend).toHaveLength(1);
+      expect(appendLines.some(line => line.includes(slug) && line.includes('of them, with long messages cut')), backend).toBe(true);
+      for (const part of ['SECONDOPENING', 'LASTREPLY']) expect(second.calls[0], backend).toContain(part);
+      expect(second.calls[0], backend).not.toContain('FIRSTREPLY');
+      expect(await receipt(engine, sourceId, slug), backend).toMatchObject({ kind: 'tail_window' });
+      expect((await liveAtoms(engine, sourceId, slug)).map(atom => atom.title), backend).toEqual(['Keys at the desk', 'Lease start']);
+
+      // A page of another kind over the cap is read from its head as before.
+      await engine.putPage('notes/log', { type: 'note', title: 'Log', compiled_truth: threadBody([long, reply]), timeline: '' }, { sourceId });
+      const note = stubChat('Log decision');
+      await runPhaseExtractAtoms(engine, { sourceId, _chat: note.chat, _transcripts: [] });
+      expect(note.calls[0], backend).toContain('FIRSTOPENING');
+      expect(note.calls[0], backend).not.toContain('FIRSTREPLY');
     }
   }, 120_000);
 });

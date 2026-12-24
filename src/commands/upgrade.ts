@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { BUN_START_FLAGS } from '../core/bun-start-flags.ts';
 import { execFileSync, spawnSync } from '../core/spawn.ts';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, realpathSync } from 'fs';
 import { basename, join, dirname, resolve, win32 } from 'path';
@@ -27,7 +28,7 @@ import {
   readPackageTarget,
   type TargetFloor,
 } from '../core/bun-floor.ts';
-import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, shimLinked } from './upgrade-windows-shim.ts';
+import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, relinkCloneLauncher, shimLinked } from './upgrade-windows-shim.ts';
 import { printAlphaBinaryFailure, printStableBinaryFailure } from './upgrade-binary-hints.ts';
 import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 export { binaryKeyRecoveryHint } from './upgrade-binary-hints.ts';
@@ -475,17 +476,16 @@ function refuseForBunFloor(target: TargetFloor, targetVersion: string | undefine
 interface SmokeRecovery { method: string; oldVersion: string; repoRoot?: string; previousSha?: string }
 
 /**
- * #10536: how to run the gbrain this upgrade installed, so the checks after the swap never depend on the PATH of the
- * shell that ran the upgrade (a non-interactive shell often lacks Bun's bin directory). A release binary is replaced in
- * place. A bun or bun-link install runs the updated package's own entry with the Bun running this upgrade, never a
- * launcher in Bun's bin directory, which can be a Windows shim, sit under a BUN_INSTALL_BIN of the caller's or run another
- * install. With no entry on disk, a bare `gbrain` on PATH is the fallback.
+ * #10536: how to run the gbrain this upgrade installed, so the checks after the swap never depend on the caller's PATH,
+ * which often lacks Bun's bin directory. A release binary is replaced in place. A bun or bun-link install runs the updated
+ * package's own entry with the Bun running this upgrade, never a launcher in Bun's bin directory: that can be a Windows
+ * shim, sit under the caller's BUN_INSTALL_BIN or run another install. Without an entry, it's a bare `gbrain` on PATH.
  */
 function installedGbrain(method: string): [string, ...string[]] {
   if (method === 'binary') return [process.execPath && existsSync(process.execPath) ? process.execPath : 'gbrain'];
   const root = method === 'bun' ? join(resolveBunGlobalRoot(), 'node_modules', 'gbrain') : method === 'bun-link' ? detectBunLink()?.repoRoot : undefined;
   const entry = root ? join(root, 'src', 'cli.ts') : undefined;
-  return entry && existsSync(entry) ? [process.execPath, entry] : ['gbrain'];
+  return entry && existsSync(entry) ? [process.execPath, ...BUN_START_FLAGS, entry] : ['gbrain'];
 }
 
 /**
@@ -912,7 +912,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // D2: under --json the human lines go to stderr (the guard) and this report is the one document.
   const json = jsonRequested(args);
   const report: PostUpgradeReport = { status: 'ok', warnings: [] };
-
+  const clone = process.platform === 'win32' ? detectBunLink() : null; if (clone) relinkCloneLauncher(clone.repoRoot, bunShimDir(process.env, () => askBunForBinDir()));
   // v0.35.8.0: lay down ~/.gbrain/.gitignore retroactively. Existing users
   // never re-run `gbrain init`, so init-only coverage misses them entirely
   // (codex F-CDX-8). Idempotent + non-clobbering — safe to run every upgrade.
@@ -983,9 +983,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     report.warnings.push(`apply-migrations failed: ${msg}`);
   }
 
-  // v0.28.5 (X1) + GST-7031: ensure pending schema migrations are applied
-  // without replaying DDL a second time when apply-migrations already brought
-  // the schema to head.
+  // v0.28.5 (X1) + GST-7031: apply pending schema migrations, without replaying
+  // DDL a second time when apply-migrations already brought the schema to head.
   try {
     const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema, getDbUrlSource } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
@@ -1002,6 +1001,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
+        await (await import('../core/belief/purge-gate.ts')).sealPurgeRecord(engine).catch(() => undefined); // best effort: a later purge does the same
         await (await import('../core/postgres-engine/vector-halfvec-upgrade.ts')).advancePendingHalfvecOnUpgrade(engine, json, cfgSchema);
 
         // v0.32.3 search-lite mode banner (one-shot, `search.mode_upgrade_notice_shown`).

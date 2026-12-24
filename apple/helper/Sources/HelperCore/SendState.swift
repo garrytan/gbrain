@@ -128,14 +128,20 @@ public enum SendKeychainPolicy {
 
 public final class KeychainSendStateStore: SendStateStore {
     let helperPath: String
+    let asksOwner: Bool
 
-    public init(helperPath: String) {
+    /// macOS ties the item to the build that saved it, and asks for the login password before another build may read it. Only a command the owner runs at
+    /// the Mac waits for that dialog (`asksOwner`). Everywhere else the read fails at once, so an update never keeps the helper from starting.
+    /// macOS keeps this setting for the whole process, so a store that asks belongs in a process of its own.
+    public init(helperPath: String, asksOwner: Bool = false) {
         self.helperPath = helperPath
+        self.asksOwner = asksOwner
+        SecKeychainSetUserInteractionAllowed(asksOwner)
     }
 
     var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: SendKeychainPolicy.service,
-         kSecAttrAccount as String: SendKeychainPolicy.account, kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: SendKeychainPolicy.service, kSecAttrAccount as String: SendKeychainPolicy.account,
+         kSecUseAuthenticationUI as String: asksOwner ? kSecUseAuthenticationUIAllow : kSecUseAuthenticationUIFail]
     }
 
     public func load() throws -> SendState? {

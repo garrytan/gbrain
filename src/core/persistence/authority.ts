@@ -49,7 +49,7 @@ function assertSkillWriteScopes(scopes: readonly string[], operation: string, re
     deny('Shared skill publication requires an explicit skill_editor grant and write scope.');
   }
 }
-export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
+export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string, opts: { pageVisibility?: boolean } = {}): Promise<WriteAuthority> {
   if (ctx.replayAuthority) return replayedAuthority(ctx.engine, ctx.replayAuthority, operation, sourceId, sourceIncarnation, slug);
   if (ctx.auth?.sourceId === NO_SOURCES || sourceId === NO_SOURCES) throw noSourceGrantError(operation, ctx.auth);
   if (ctx.auth?.fenceProjectionDegraded || ctx.auth?.grantProjectionDegraded) deny('The grant projection is incomplete.');
@@ -91,6 +91,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   };
   const owner = access?.remotePolicy?.ownerMember;
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
+  if (access?.owner && access.ownerReads === true) a.ownerRawFenceReads = ctx.takesHoldersAllowList === undefined ? 'all' : 'inline_only';
   if (ctx.remote !== false && ownerWidened()) {
     a.ownerWidened = true;
     if (ctx.takesHoldersAllowList === undefined) a.ownerTakesKept = true;
@@ -98,7 +99,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(ctx.engine, a, operation, slug);
-  if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
+  if (!skillWrite(operation) && opts.pageVisibility !== false) await authorizePageVisibility(ctx.engine, a, slug);
   return a;
 }
 

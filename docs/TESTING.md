@@ -43,22 +43,23 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 ## CI runner capacity
 
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
-Ubuntu 24.04, while low-concurrency workflows and planning/helper jobs run on
-GitHub-hosted `ubuntu-latest`, except four small checks and four Rust jobs
-(`LINUX_JOBS_ON_GITHUB=true`, a repository variable, returns them). The Ubicloud
+Ubuntu 24.04. Releases, forks and jobs with secrets or write access use
+GitHub-hosted `ubuntu-latest`, except own-branch `keyless` and Fix-wave
+closeout. `LINUX_JOBS_ON_GITHUB=true` returns the small jobs there (cancel and
+re-run one that already waits). The Ubicloud
 Managed Runners GitHub App needs access to this repository and active billing;
-runner labels alone do not grant access. No Ubicloud API token is passed to
-workflow jobs.
+runner labels alone do not grant access. No job gets an
+Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
 | Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `checks`, `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, actionlint, README, Scale plan; Rust `scope`, `reuse-join`, tree | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Other low-concurrency workflows, short Rust jobs, fork fallbacks | `ubuntu-latest` | GitHub-hosted |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, `keyless`, closeout; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Other jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -213,10 +214,10 @@ cells that run one lane and file (the OpenClaw versions) stay separate
 identities. `bun run test` writes receipts to `.context/test-receipts/` by
 default, cleared per run.
 
-`bun run verify` records each check as pass, fail, timeout or skip in
-`<log dir>/outcomes.tsv` and in a JUnit receipt. A check that skips itself
-prints `GBRAIN_CHECK_SKIPPED: <reason>` and exits 0; the recorder counts it as
-a skip, never a pass. Verify keeps its per-check logs when a check fails.
+`bun run verify` records each check as pass, [shown](ci-guards.md#shown-checks), fail, timeout or skip in
+`<log dir>/outcomes.tsv` and a JUnit receipt. A check that skips itself
+prints `GBRAIN_CHECK_SKIPPED: <reason>` and exits 0; that counts as
+a skip, never a pass. Verify keeps its logs when a check fails.
 
 `scripts/ci-executed-counts.ts` is the ledger. It accounts for every executed
 test by identity, (lane, file, test name, backend arm); repeated names inside
@@ -357,14 +358,15 @@ imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
 `persistence-validation.yml`'s `unit-postgres-arms` job, the
-[race hunt](#race-hunt) and the lane guard. That job repeats a file's PGLite
+[race hunt](#race-hunt) and the lane guard. In that job each file gets its own
+copy of a migrated database, so no file sees what another left. The job repeats a file's PGLite
 side only if a test could compare engines (`scripts/postgres-side-files.ts`).
 `bun run check:postgres-lanes` (in `verify`) fails on an arm with no lane or a
 bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
 and TODO.
 ### Stress gate
 
-`stress-changed-tests` (in `test-status`) runs each touched test file 10x on fresh databases; local twin `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
+`stress-changed-tests` (in `test-status`) runs each touched test file once per pull-request push on fresh databases. The [READY check](../scripts/stress/README.md#ready-check) runs them 10x, plus 60 minutes of related tests, before a merge. Local twin: `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
 
 ### Race hunt
 
@@ -523,7 +525,7 @@ array in `scripts/run-verify-parallel.sh` is the single execution list
 `check:no-legacy-getconnection`). The guard REGISTRY is `scripts/guards-manifest.tsv` (see "Guard registry and
 self-test" below).
 
-`bun run typecheck` ([heap ceiling](operations/verify-and-nightly-e2e.md#typecheck-heap)) uses TypeScript's native incremental analysis in
+`bun run typecheck` ([compiler and memory](operations/verify-and-nightly-e2e.md#typecheck-compiler-and-memory)) uses TypeScript 7's incremental analysis in
 `node_modules/.cache/gbrain-typecheck.tsbuildinfo`. Every invocation still runs
 the compiler; source, root-file, configuration and dependency changes invalidate
 the affected analysis, and cached diagnostics remain failures. CI's `typecheck`
@@ -756,12 +758,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. A dispatch runs both jobs only when its open pull
-request's (or PR-less `gbrain-train/*` shadow branch's) diff can change macOS
-behavior (`scripts/ci-macos-scope.sh`, the same
-filter as `test.yml`'s darwin cells) or when it sets the `macos` input
-(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
-pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+`macos-validation` label; merge trains and pushes don't wait for it
+([why](ci-event-parity.md#macos-runners)). It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
 30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
 1500 seconds inside a 27-minute step timeout, since the runner has no
@@ -776,8 +774,7 @@ tag (#5286). It also runs the bash 3.2 parse guard under the
 runner's `/bin/bash`, then `bun run verify` (#5810), so a script or guard that
 only works under bash 4 or later fails there. Maintainers with triage or write access apply the label; an
 outside contributor whose change touches macOS-specific persistence, locking
-or release code asks for it in the pull request. Scheduled and dispatched runs
-use the default branch's workflow file, so the label is the way to get this
+or release code asks for it in the pull request. The label, or a dispatch on the branch, is the way to get this
 evidence for a change before it merges. `test.yml`'s security matrix,
 `release.yml`'s darwin build and `native-locks.yml`'s darwin cells pin
 `macos-26` / `macos-26-intel`, not `macos-latest`.
@@ -789,7 +786,7 @@ per-file pools, and up to 32 selected E2E workers (`MAX_E2E_WORKERS` in `scripts
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
-existing aggregate checks. Nightly full-corpus E2E uses four independent
+existing aggregate checks. Nightly full-corpus E2E uses six independent
 Postgres jobs with the same weighted partitioner and one fresh Bun process per
 file, sequential within each job. It does not use the selected-E2E exclusion
 list: default discovery includes every `test/e2e/*.test.ts` and
@@ -1164,7 +1161,7 @@ creates its own `COVERAGE_DIR` and refuses an existing one, so a rerun needs a
 new path and cannot inherit another run's output. A green lane writes
 `$COVERAGE_DIR/lane-manifest.json` (`{lane, sha, lcovCount, complete}`); a red
 run writes none, which merging treats as an incomplete lane. E2E lanes
-(`e2e-1` to `e2e-4`, or `e2e` unsharded) also write `executed-files.txt`, and
+(`e2e-1` to `e2e-6`, or `e2e` unsharded) also write `executed-files.txt`, and
 `run-e2e.sh` counts a file complete only with a fresh parent-owned JUnit report
 whose testcase counts match the console totals. Skip-only files emit no LCOV,
 so execution-file counts and LCOV counts are different measures. `run-e2e.sh`
@@ -1179,10 +1176,10 @@ them.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
 `coverage-full-{unit,serial,slow,e2e}` plus `coverage-full-report`, every lane
 re-run with coverage inside that workflow including full E2E discovery across
-four isolated Postgres workers, kept as the `coverage-full-merged` trend
+six isolated Postgres workers, kept as the `coverage-full-merged` trend
 artifact. A manual full run has its own concurrency group; dispatch `e2e.yml`
 with `full_corpus=true` to measure a branch before the next schedule.
-Full-profile `e2e-status` validates the four same-commit receipts against the
+Full-profile `e2e-status` validates the six same-commit receipts against the
 exact expected partitions with `scripts/verify-nightly-e2e.ts`: missing
 artifacts, duplicates, wrong commits, omitted or repeated files, failures and
 cancellations cannot report complete execution, and the report refuses to

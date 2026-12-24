@@ -151,6 +151,27 @@ import { staticReader } from '../helpers/transcript-archive.ts';
         expect(denied.isError).toBe(true);
         expect(JSON.parse(denied.content[0]!.text).code).toBe('episodes_disabled');
 
+        // Group chats (audience members without a credential) keep it on; a group chat's own credential turns it off and still reads nothing.
+        const eligibility = () => resolvePersonalEpisodesEligibility(engine, { remote: false, config: cfg, brainId: 'host' });
+        await engine.setConfig('access.owner_member', 'owner-example');
+        await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('owner-example', 'Owner')");
+        await engine.executeRaw("INSERT INTO access_members (id, display_name, kind) VALUES ('group-one-example', 'Group One', 'audience'), ('group-two-example', 'Group Two', 'audience')");
+        expect(await eligibility()).toMatchObject({ eligible: true, source: 'default' });
+        const tokenId = (await engine.executeRaw<{ id: string }>("INSERT INTO access_tokens (name, token_hash, member_id) VALUES ('group-token-example', 'hash-example', 'group-one-example') RETURNING id::text AS id"))[0]!.id;
+        expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
+        await engine.setConfig('mcp.publish_episodes', 'true');
+        const groupDenied = await dispatchToolCall(
+          engine,
+          'episode_query',
+          { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT },
+          { remote: true, transport: 'http', sourceId: PERSONAL_EPISODES_DEFAULT_SOURCE, auth: { ...auth, principal: { kind: 'legacy_token', id: tokenId }, member: { id: 'group-one-example', groups: [] } } },
+        );
+        expect(groupDenied.isError).toBe(true);
+        expect(JSON.parse(groupDenied.content[0]!.text).code).toBe('episodes_unavailable');
+        await engine.setConfig('mcp.publish_episodes', 'false');
+        await engine.executeRaw("DELETE FROM access_tokens WHERE name = 'group-token-example'");
+        expect(await eligibility()).toMatchObject({ eligible: true });
+
         // 5. Mounted brain refused, retention expiry prunes, and explicit stop halts further capture.
         expect(await resolvePersonalEpisodesEligibility(engine, { remote: false, config: cfg, brainId: 'mounted-x' })).toMatchObject({ eligible: false, source: 'mount' });
         await engine.executeRaw("UPDATE episode_evidence SET expires_at = clock_timestamp() - interval '1 hour' WHERE event_id = 'e1'");

@@ -38,7 +38,7 @@ import type {
 import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import { loadConfig, isConfigTruthy } from '../../config.ts';
-import { buildBrainPutPagesTool, buildBrainTools, selectAllowedTools } from '../tools/brain-allowlist.ts';
+import { buildBrainPutPagesTool, buildBrainTools, privateMarkRule, selectAllowedTools } from '../tools/brain-allowlist.ts';
 import {
   acquireLease,
   releaseLease,
@@ -52,6 +52,8 @@ import {
 import { resolveModel, isAnthropicProvider, isOpenRouterSubagentFamily, TIER_DEFAULTS } from '../../model-config.ts';
 import { splitProviderModelId, normalizeModelId } from '../../model-id.ts';
 import { anthropicClientOptions } from '../../ai/anthropic-key.ts';
+import { AIConfigError } from '../../ai/errors.ts';
+import { savedKeyNote, savedKeyStopped } from '../../ai/saved-provider-keys.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { redactProviderKeys } from '../../ai/key-redact.ts';
 import { buildSystemPrompt, DEFAULT_SUBAGENT_SYSTEM } from '../system-prompt.ts';
@@ -271,11 +273,13 @@ async function runLoopConvertingLeaseLoss<T>(
   }
 }
 
-/** The legacy path's client: #2048 key (env, then config; an embedded engine's own key and endpoint, in its scope) on first use; #5137 scrubbed errors. */
-function legacyMessagesClient(engine: BrainEngine, make?: () => Anthropic): MessagesClient {
-  let messages: MessagesClient | undefined, env: Record<string, string | undefined> = {};
+/** The legacy path's client: #2048 key (env, then config; an embedded engine's own key and endpoint, in its scope), made again when the key changes; #5137 scrubbed errors. */
+export function legacyMessagesClient(engine: BrainEngine, make?: () => Anthropic): MessagesClient {
+  let messages: MessagesClient | undefined, madeWith: string | undefined;
   return { async create(params, opts) {
-    if (!messages) { const options = make ? undefined : withEngineScope(engine, anthropicClientOptions); env = { ANTHROPIC_API_KEY: options?.apiKey }; messages = (make ? make() : new Anthropic(options)).messages; }
+    const options = make ? undefined : withEngineScope(engine, anthropicClientOptions), env = { ANTHROPIC_API_KEY: options?.apiKey };
+    if (!options?.apiKey && !make && savedKeyStopped('ANTHROPIC_API_KEY')) throw new AIConfigError(`Anthropic chat requires ANTHROPIC_API_KEY.${savedKeyNote('ANTHROPIC_API_KEY')}`);
+    if (!messages || JSON.stringify(options) !== madeWith) { madeWith = JSON.stringify(options); messages = (make ? make() : new Anthropic(options)).messages; }
     try { return await messages.create(params, opts); } catch (err) {
       if (err instanceof Error) for (const field of ['message', 'stack'] as const) err[field] = redactProviderKeys(err[field] ?? '', env);
       if (err && typeof err === 'object' && 'error' in err) (err as { error: unknown }).error = JSON.parse(redactProviderKeys(JSON.stringify((err as { error: unknown }).error) ?? 'null', env));
@@ -507,7 +511,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       brainId: data.brain_id,
       allowedSlugPrefixes: data.allowed_slug_prefixes,
       // #1586: cycle-resolved source scope for tool-call OperationContexts.
-      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, // GBRA-60: trusted local jobs only
+      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, ...privateMarkRule(data, submitted), // GBRA-60: trusted local jobs only
     });
     const selectedTools = selectAllowedTools(registry, data.allowed_tools);
     const guardTools = (tools: ToolDef[], deferEmbeds = false) => guardDelegatedTools(engine, config, submitted, ctx.id, tools, deps.toolRegistry !== undefined, deferEmbeds);
@@ -573,7 +577,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           brainId: data.brain_id,
           allowedSlugPrefixes: data.allowed_slug_prefixes,
           sourceId: data.source_id,
-          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes,
+          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes, ...privateMarkRule(data, submitted),
         };
         const oneshotRegistry = deps.toolRegistry ?? buildBrainTools(oneshotToolOpts);
         // Honor allowed_tools EXACTLY like the loop registry — a submitter

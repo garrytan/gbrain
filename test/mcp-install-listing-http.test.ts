@@ -77,7 +77,7 @@ async function rpc(bearer: string, method: string, params?: unknown): Promise<an
 }
 
 const listed = async (bearer: string) => (await rpc(bearer, 'tools/list')).tools.map((t: { name: string }) => t.name).sort();
-const VERBS_LISTING = [...filterOpsForSurface(operations, 'verbs').map(o => o.name), 'correct', 'request_tools'].sort();
+const VERBS_LISTING = [...filterOpsForSurface(operations, 'verbs').map(o => o.name), 'get_page', 'correct', 'request_tools'].sort();
 
 describe('install-default grants list the memory verbs over HTTP', () => {
   test('a provisioned memory-writer lists the verbs, correct and request_tools, and an unlisted write stays callable', async () => {

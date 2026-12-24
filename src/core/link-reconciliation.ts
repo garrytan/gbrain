@@ -11,6 +11,7 @@ export { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES };
 import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
+import { TextScanLimitError } from './text-scan.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { DerivedLinkSettingsChangedError } from './derived-links.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
@@ -171,6 +172,7 @@ export async function reconcileSourceLinks(
     const policy = await loadLinkSourcePolicy(engine, sourceId);
     const aliases = await loadEffectiveSlugAliases(engine, sourceId);
     const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
+    const follow = followSlugAliases(aliases, sourceId, slug => metadata.has(`${sourceId}\0${slug}`));
     const wantedEnabled = await isWantedPagesEnabled(engine);
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
@@ -187,7 +189,8 @@ export async function reconcileSourceLinks(
       const sourcesOf = makeLinkSourceResolver(page.slug, sourceId, endpoints, policy);
       const linkOpts = { pack: opts.pack, globalBasename: opts.globalBasename, lineGrammar,
         ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
-        targetType: (slug: string, source?: string) => {
+        targetType: (written: string, source?: string) => {
+          const slug = follow({ targetSlug: written, targetSourceId: source }).targetSlug;
           const resolved = sourcesOf.resolve({ targetSlug: slug, targetSourceId: source, linkType: '', context: '' });
           return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${slug}`)?.type : undefined;
         } };
@@ -207,15 +210,15 @@ export async function reconcileSourceLinks(
         result.failures.push({ originSlug, code: 'attendance_resolution_incomplete' });
         return result;
       }
-      const rows: LinkBatchInput[] = [];
-      for (const candidate of extracted.candidates) {
+      const rows: LinkBatchInput[] = [], candidates = extracted.candidates.map(follow);
+      for (const candidate of candidates) {
         const admitted = sourcesOf.admit(candidate);
         if (admitted.ok) { if (!isSelfSupersedesLinkRow(admitted.row)) rows.push(admitted.row); continue; }
         const crossSource = admitted.reason === 'cross_source';
         result.unresolved.push({ originSlug, reason: crossSource ? 'cross_source' : 'missing_target',
           target: crossSource && candidate.targetSourceId ? `${candidate.targetSourceId}:${candidate.targetSlug}` : candidate.targetSlug });
       }
-      const wanted = wantedEnabled && !isTranscriptOriginForWantedLinks(page) ? collectWantedLinks({ candidates: extracted.candidates, frontmatterUnresolved: extracted.unresolved,
+      const wanted = wantedEnabled && !isTranscriptOriginForWantedLinks(page) ? collectWantedLinks({ candidates, frontmatterUnresolved: extracted.unresolved,
         originSourceId: sourceId, crossSourceAllowed: sourcesOf.crossSourceAllowed, resolve: sourcesOf.resolve }) : [];
       let written: { created: number; removed: number };
       try {
@@ -320,6 +323,26 @@ export async function loadEffectiveSlugAliases(
   }
 }
 
+/**
+ * #12528: a link written with a renamed page's old slug names that page, as in get_page. The old slug counts only while no
+ * live page has it and the page it leads to is live, in the link's own source. Leave `isLive` out when `aliases` holds only such rows.
+ */
+export function followSlugAliases(aliases: ReadonlyMap<string, string>, sourceId: string, isLive: (slug: string) => boolean = slug => !aliases.has(slug)) {
+  return <T extends { targetSlug: string; targetSourceId?: string }>(target: T): T => {
+    const renamed = (target.targetSourceId ?? sourceId) === sourceId && !isLive(target.targetSlug) ? aliases.get(target.targetSlug) : undefined;
+    return renamed !== undefined && isLive(renamed) ? { ...target, targetSlug: renamed } : target;
+  };
+}
+
+/** `followSlugAliases` for a walk over many sources: each source's renames are read once and checked against the walk's census of live pages. */
+export function slugAliasFollower(engine: BrainEngine, census: ReadonlyMap<string, unknown>) {
+  const bySource = new Map<string, ReturnType<typeof followSlugAliases>>();
+  return async (sourceId: string) => {
+    if (!bySource.has(sourceId)) bySource.set(sourceId, followSlugAliases(await loadEffectiveSlugAliases(engine, sourceId), sourceId, slug => census.has(`${sourceId}\0${slug}`)));
+    return bySource.get(sourceId)!;
+  };
+}
+
 export async function replaceFileLinks(engine: BrainEngine, slug: string, sourceId: string,
   links: LinkBatchInput[], includeFrontmatter: boolean,
   snapshot: NonNullable<Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>,
@@ -330,14 +353,21 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   const bodyContent = head.body;
   const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
   const effectiveFrontmatter = dbRetired ? snapshot.page.frontmatter : head.frontmatter;
+  const aliasMap = await loadEffectiveSlugAliases(engine, sourceId, opts.aliases);
+  const follow = followSlugAliases(aliasMap, sourceId, target => metadata.has(`${sourceId}\0${target}`));
   const extracted = await extractPageLinks(slug, content, effectiveFrontmatter, snapshot.page.type, resolver,
-    { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
+    { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (written, targetSourceId) => {
+      const { targetSlug } = follow({ targetSlug: written, targetSourceId });
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;
-    } });
-  if (!extracted.attendanceComplete) return null;
+    } }).catch((error: unknown) => {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    process.stderr.write(`[extract] ${sourceId}:${slug}: ${error.message}\n`);
+    return null;
+  });
+  if (!extracted?.attendanceComplete) return null;
   const attendance = extracted.candidates.filter(candidate => candidate.canonicalAttendance
-    || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug));
+    || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug)).map(follow);
   const retiredMentionRows: LinkBatchInput[] = [];
   if (dbRetired) {
     const reversedBodyAttendance = links.filter(link => link.link_type === 'attended'
@@ -350,7 +380,6 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
       for (const row of metadata.values()) {
         if (row.source_id === sourceId) sourceSlugs.add(row.slug);
       }
-      const aliasMap = await loadEffectiveSlugAliases(engine, sourceId, opts.aliases);
       const explicitTargets = explicitBodyMarkdownTargets(slug, bodyContent, sourceSlugs, aliasMap, opts.globalBasename);
       for (const link of reversedBodyAttendance) {
         if (!explicitTargets.has(link.from_slug)) continue;

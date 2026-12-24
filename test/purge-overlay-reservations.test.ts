@@ -1,5 +1,5 @@
 /**
- * The purge overlay re-renders a takes fence without the purged rows. It must
+ * The purge overlay takes the purged rows out of a takes fence. It must
  * keep the fence's existing reservation rows (W9F item 4) and reserve the
  * purged rows' numbers, so no later take reuses a purged number.
  */

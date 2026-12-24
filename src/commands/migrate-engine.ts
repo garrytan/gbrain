@@ -34,6 +34,8 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { readClosedSources } from '../core/belief/closed-sources.ts';
+import { copyPurgedFactIds, skipPurgedFactIds } from '../core/facts/purge-places.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
@@ -199,6 +201,8 @@ export async function copyMigrationSources(source: BrainEngine, target: BrainEng
       row.newest_content_at, row.created_at,
     ]);
   }
+  // The copies after this one leave out timeline entries linked to a purged fact, so the target has to know those ids first.
+  await withReservedConfigWrite(() => copyPurgedFactIds(source, target));
   return sources.length;
 }
 
@@ -371,6 +375,7 @@ export async function copyMigrationFacts(
   // post-migration insertFact would collide with a copied row's id.
   await target.executeRaw(
     `SELECT setval(pg_get_serial_sequence('facts', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM facts), false)`);
+  await skipPurgedFactIds(target);
 
   return result;
 }
@@ -1003,6 +1008,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   const migration = { from: sourceKind, to: opts.targetEngine };
   await assertMigrationSeesEveryRow(sourceEngine, { side: 'source', ...migration });
   await assertUnmanagedCanonicalWriter(sourceEngine, 'engine migration', { migration: { side: 'source', ...migration } });
+  // The target would not know that a restore closed a source.
+  const closed = await readClosedSources(sourceEngine);
+  if (closed.length) throw opError('confirmation_required', `Source ${closed.join(', ')} is closed after a restore, so this brain cannot move to another engine yet. Nothing was changed.`, 'Ask the owner to run gbrain beliefs open at a terminal on this machine, then migrate again.');
   await assertLegacyEngineMigration(sourceEngine, { side: 'source', ...migration });
   const config = loadConfig();
   if (!config) {
