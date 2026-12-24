@@ -606,6 +606,7 @@ test/graduation-verify.test.ts
 test/grandfather-managed.test.ts
 test/gst-7048-sparse-canonical-routing.test.ts
 test/guard-ledger-recreate-errors.test.ts
+test/guess-never-ends-user-fact.test.ts
 test/guest-notes-scoped-role.test.ts
 test/harness-skills-epoch.test.ts
 test/harness-verify-member-credential.test.ts
