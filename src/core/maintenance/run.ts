@@ -142,7 +142,7 @@ export function unattendedPlan(providers: SafePhaseProviders): UpkeepPlan {
 export const PAID_PHASES: readonly CyclePhase[] = ALL_PHASES.filter((phase) => MANAGED_PHASE_TABLE[phase].tier === 'paid');
 
 export type UpkeepStepStatus = 'ok' | 'warn' | 'fail' | 'skipped';
-export interface UpkeepStep { name: string; scope: string; status: UpkeepStepStatus; code?: string; reason?: string }
+export interface UpkeepStep { name: string; scope: string; status: UpkeepStepStatus; code?: string; reason?: string; /** The notes the lint step changed (#13987). */ changed?: string[] }
 export interface UpkeepFailure { step: string; scope: string; code: string; count: number; last_at: string }
 export interface UpkeepRecord {
   at: string;
@@ -306,7 +306,8 @@ function stepsFrom(report: CycleReport, scope: string): UpkeepStep[] {
   return report.phases.map((phase) => {
     const code = phase.status === 'fail' ? phaseCode(phase) ?? 'phase_failed' : phase.status === 'skipped' ? undefined : phaseCode(phase);
     const reason = phase.status === 'skipped' ? String(phase.details?.reason ?? '') || undefined : undefined;
-    return { name: phase.phase, scope, status: phase.status, ...(code ? { code } : {}), ...(reason ? { reason } : {}) };
+    return { name: phase.phase, scope, status: phase.status, ...(code ? { code } : {}), ...(reason ? { reason } : {}),
+      ...(Array.isArray(phase.details?.changed) ? { changed: phase.details.changed as string[] } : {}) };
   });
 }
 
