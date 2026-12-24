@@ -981,14 +981,15 @@ AS \$function\$
       UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*');
     signed_takes := ARRAY(SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit) was
-        WHERE was.cell !~ '^~~.*~~\$' AND gbrain_fact_fingerprint(replace(regexp_replace(was.cell, '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE was.kind WHEN 'facts' THEN signed ELSE signed_takes END)
-        GROUP BY was.kind, was.cell HAVING count(*) > (SELECT count(*) FROM (SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit) is_now
-          WHERE is_now.kind = was.kind AND is_now.cell = was.cell))
-      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND EXISTS (SELECT 1 FROM facts f
-        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))) THEN
+    IF EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+            FROM regexp_matches(COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line
+          EXCEPT ALL SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+            FROM regexp_matches(COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line) gone
+        CROSS JOIN LATERAL regexp_matches(gone.line, '((?:\\\\[|]|[^|])+)', 'g') AS cell
+        WHERE cell[1] !~ '^~~.*~~\$' AND gbrain_fact_fingerprint(replace(regexp_replace(cell[1], '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
+      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND (EXISTS (SELECT 1 FROM facts f
+        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))
+        OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = OLD.id AND t.active AND gbrain_fact_fingerprint(t.claim) = ANY(signed_takes)))) THEN
       RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;

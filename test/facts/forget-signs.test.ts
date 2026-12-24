@@ -229,7 +229,12 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     const [stored] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [ENTITY]);
     expect(stored!.body).toContain(table(`| 1 | ${kept} | fact |`));
     const older = (body: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = $2, content_hash = md5($2), updated_at = now() WHERE slug = $1`, [ENTITY, body]);
-    await expect(older(stored!.body.split('\n').filter(line => !line.startsWith('| 1 |')).join('\n'))).rejects.toThrow('writer_upgrade_required');
+    const without = stored!.body.split('\n').filter(line => !line.startsWith('| 1 |'));
+    await expect(older(without.join('\n'))).rejects.toThrow('writer_upgrade_required');
+    // The same words as another row's context don't keep the fact.
+    const elsewhere = without.map(line => line.startsWith('| 2 |') ? line.replace(/\|[^|]*\|$/, `| ${kept} |`) : line).join('\n');
+    expect(elsewhere.split(kept)).toHaveLength(3);
+    await expect(older(elsewhere)).rejects.toThrow('writer_upgrade_required');
     await older(stored!.body.replace('A synthetic company.', 'A synthetic company, checked again.'));
     expect(await active()).toEqual([kept, 'Alice Example keeps bees']);
   }), 60_000);
@@ -242,6 +247,13 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     await expect(older(`| 1 | ${POSITIVE} |`, '| 2 | Another take |')).rejects.toThrow('writer_upgrade_required');
     await older('Alice Example keeps bees', 'Alice Example keeps goats');
     await engine.executeRaw(`UPDATE pages SET content_hash = 'tagged' WHERE slug = $1`, [ENTITY]);
+    // A page in segments keeps its body elsewhere, so there the row alone can't show that the take stays.
+    await engine.executeRaw(`INSERT INTO takes(page_id, row_num, claim, kind, holder) SELECT id, 1, $2, 'take', 'world' FROM pages WHERE slug = $1`, [ENTITY, POSITIVE]);
+    const newBody = (storage: string) => engine.executeRaw(`UPDATE pages SET body_storage = $2, body_generation = COALESCE(body_generation, 0) + 1, content_hash = md5(content_hash) WHERE slug = $1`, [ENTITY, storage]);
+    await expect(newBody('segmented')).rejects.toThrow('writer_upgrade_required');
+    // Without such a take the guard lets it through, as far as the table's own rule about segments.
+    await engine.executeRaw(`UPDATE takes SET active = false`);
+    await expect(newBody('segmented')).rejects.toThrow('pages_body_storage_chk');
   }), 60_000);
 
   for (const [kept, gone] of [['The bond is rated BBB', 'The bond is rated BBB-'], ['Q3 -5% churn', 'Q3 - 5% churn']] as const) test(`a page purge of "${gone}" stops when it cannot tell "${kept}" on another page from its own`, inHome(async () => {

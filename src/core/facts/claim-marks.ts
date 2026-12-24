@@ -239,16 +239,17 @@ DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
 CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
   FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`;
 
-/** Every cell of the Facts and Takes tables in `body` as written, padding aside. Which column holds the claim is up to the table's header. */
-const claimCellsSql = (body: string) => `(SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit)`;
+/** Every line of the Facts and Takes tables in `body`, padding aside. */
+const tableLinesSql = (body: string) => `SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+            FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line`;
 
 /**
  * A gbrain from before this migration drops or strikes every line on a page whose claim has a purged or forgotten
  * fingerprint, so saving a page there would remove the kept "12%" next to a purged "-12%" for good. Such a save is refused:
- * a write that knows the signs says so with the setting gbrain.ledger_marks. Any other must keep each active claim with
- * such a fingerprint in the Facts and Takes tables; the same words elsewhere on the page don't count. The body of a
- * page stored in segments isn't in the row, so there no other write may change the body while the page has such a fact.
+ * a write that knows the signs says so with the setting gbrain.ledger_marks. Any other must keep the whole row of each
+ * such claim in the Facts and Takes tables, in any column order; the same words in another row or in the prose don't
+ * count. The body of a page stored in segments isn't in the row, so there no other write may change the body while the
+ * page has such a fact or take.
  */
 const UNSIGNED_PAGE_WRITE_SQL = `
 CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
@@ -261,12 +262,13 @@ CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
       UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*');
     signed_takes := ARRAY(SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT 1 FROM ${claimCellsSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")} was
-        WHERE was.cell !~ '^~~.*~~$' AND gbrain_fact_fingerprint(replace(regexp_replace(was.cell, '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE was.kind WHEN 'facts' THEN signed ELSE signed_takes END)
-        GROUP BY was.kind, was.cell HAVING count(*) > (SELECT count(*) FROM ${claimCellsSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")} is_now
-          WHERE is_now.kind = was.kind AND is_now.cell = was.cell))
-      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND EXISTS (SELECT 1 FROM facts f
-        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))) THEN
+    IF EXISTS (SELECT 1 FROM (${tableLinesSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")}
+          EXCEPT ALL ${tableLinesSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")}) gone
+        CROSS JOIN LATERAL regexp_matches(gone.line, '((?:\\\\[|]|[^|])+)', 'g') AS cell
+        WHERE cell[1] !~ '^~~.*~~$' AND gbrain_fact_fingerprint(replace(regexp_replace(cell[1], '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
+      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND (EXISTS (SELECT 1 FROM facts f
+        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))
+        OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = OLD.id AND t.active AND gbrain_fact_fingerprint(t.claim) = ANY(signed_takes)))) THEN
       RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
