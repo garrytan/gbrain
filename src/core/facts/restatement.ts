@@ -39,6 +39,13 @@ const savedStart = (saved: Pick<SavedFact, 'valid_from' | 'created_at'>): Date |
 export const figureDate = (claim: { claim_metric?: string | null; claim_period?: string | null } | null | undefined, asOf: Date | string, end?: Date | string | null): Date | null =>
   claim?.claim_metric && hasCadence(claim.claim_period) && !(end && new Date(end).getTime() <= new Date(asOf).getTime()) ? new Date(asOf) : null;
 
+/**
+ * How far two ends may lie apart and still be one `ttl` counted from two moments, when only the saved fact is known. Less
+ * than a day, so two calendar dates stay apart. Only for an answer that ends no fact.
+ */
+export const rollingEndMs = (saved: Pick<SavedFact, 'valid_until' | 'created_at'>): number =>
+  saved.valid_until ? Math.max(0, Math.min((new Date(saved.valid_until).getTime() - new Date(saved.created_at).getTime()) / 10, DAY_MS - 1000)) : 0;
+
 /** The details a remember call or its stored intent states (`valid_until` is the parsed `ttl`). */
 export function statedDetails(p: Record<string, unknown>, asOf?: Date | null): StatedDetails {
   const claim = storedClaim(p);

@@ -12,6 +12,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { collapseFactReads } from '../src/core/facts/capture-dedup.ts';
 import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
 import { parseFactsFence, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { planFence, type UnfencedFactRow } from '../src/core/facts/unfenced-facts.ts';
@@ -370,6 +371,18 @@ for (const backend of testBackends()) {
       await Bun.sleep(1100);
       await unlinked(short, trial);
       expect(await remember(short, trial)).toMatchObject({ status: 'duplicate' });
+      for (const claim of [{}, mrr]) {
+        const onCall = `${name} is on call${claim === mrr ? ' for sales' : ''}.`;
+        for (let i = 0; i < 3; i++) {
+          await unlinked(onCall, { ...claim, ttl: '30d' });
+          await remember(onCall, {});
+          await Bun.sleep(1100);
+        }
+        const kept = await active(onCall);
+        expect(kept.filter(r => r.entity_slug === entity)).toHaveLength(1);
+        expect(kept.every(r => r.until !== null)).toBe(true);
+        expect(kept.length).toBeLessThanOrEqual(2);
+      }
       const over = `${name} ran at $40k.`;
       await remember(over, { ...mrr, ttl: '2026-01-01' });
       expect((await rows(over)).map(r => [r.from, r.until!.slice(0, 10)])).toEqual([[null, '2026-01-01']]);
@@ -380,6 +393,14 @@ for (const backend of testBackends()) {
       for (const valid_from of ['2026-01-15', '2026-02-15']) await remember(text, { valid_from });
       const res = await call('recall', { entity });
       expect(res.body.facts.filter((f: { fact: string }) => f.fact === text)).toHaveLength(2);
+      const ends = async (gapMs: number) => {
+        const at = new Date('2026-01-01T09:00:00Z');
+        const row = (id: number, ms: number) => ({ id, source_id: 'default', visibility: 'world', fact: `${name} is on call.`, entity_slug: entity, attributed_to: null, source: 'mcp:remember',
+          created_at: new Date(at.getTime() + ms), valid_from: null, valid_until: new Date(Date.UTC(2099, 0, 1) + ms) });
+        return (await collapseFactReads(engine, [row(1, 0), row(2, gapMs)])).length;
+      };
+      expect(await ends(1_000)).toBe(1);
+      expect(await ends(86_400_000)).toBe(2);
       const open = `${name} shop is closed.`;
       await remember(open);
       await remember(open, { valid_from: '2099-01-01' });

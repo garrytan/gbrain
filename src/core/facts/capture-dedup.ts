@@ -40,7 +40,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { isExtractedSource } from './audit-sources.ts';
-import { saysAllOf, type SavedFact } from './restatement.ts';
+import { restatementOf, rollingEndMs, savedDetails, type SavedFact } from './restatement.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
@@ -419,7 +419,7 @@ const textDecides = (row: CollapsibleFact) => row.source === undefined || isExtr
 function sayTheSame(a: CollapsibleFact, b: CollapsibleFact): boolean {
   if (textDecides(a) || textDecides(b)) return true;
   const [x, y] = [a, b].map(r => ({ ...r, ...Object.fromEntries(DETAILS.map(k => [k, r[k] ?? null])) }) as unknown as SavedFact) as [SavedFact, SavedFact];
-  return saysAllOf(x, y) && saysAllOf(y, x);
+  return [[x, y], [y, x]].every(([one, other]) => restatementOf(one!, other!.fact, { ...savedDetails(other!), endToleranceMs: rollingEndMs(other!) }) === 'repeat');
 }
 
 /**

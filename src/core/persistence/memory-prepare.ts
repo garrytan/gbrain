@@ -28,7 +28,7 @@ import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetireme
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { figureDate, matchCopies, sameWording, savedDetails, statedDetails } from '../facts/restatement.ts';
+import { figureDate, matchCopies, rollingEndMs, sameWording, savedDetails, statedDetails } from '../facts/restatement.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
@@ -81,9 +81,10 @@ export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, 
   const rows = await (excludePrivate ? withEngineScope(engine, run) : run());
   const found = input.stated ? matchCopies(rows.filter(r => sameWording(r.fact, input.fact)), input.fact, input.stated)?.copy : rows[0];
   if (!found) return null;
-  // gbrain dated a figure told without a date to the second it was told. A linked figure of the same period is the same one: linking this one too would add a copy each time.
-  if (input.entity_slug !== null && input.stated && !input.stated.valid_from && figureDate(found, found.created_at)) {
-    const stated = { ...savedDetails(found), valid_from: undefined, asOf: new Date(found.valid_from ?? found.created_at), endToleranceMs: input.stated.endToleranceMs };
+  // gbrain dated a figure told without a date, and counted a `ttl`, from the second it was told. A linked fact of the same period and end is the same one: linking this one too would add a copy each time.
+  const dated = !input.stated?.valid_from && figureDate(found, found.created_at) !== null;
+  if (input.entity_slug !== null && input.stated && (dated || found.valid_until)) {
+    const stated = { ...savedDetails(found), ...(dated ? { valid_from: undefined, asOf: new Date(found.valid_from ?? found.created_at) } : {}), endToleranceMs: input.stated.endToleranceMs ?? rollingEndMs(found) };
     if ((await decideSingleFact(engine, sourceId, { ...input, stated }, null, undefined, undefined, { excludePrivate })).status === 'duplicate') return null;
   }
   return Number(found.id);
