@@ -254,15 +254,17 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
       });
       current.ev.on('creds.update', () => login.saveCreds());
       current.ev.on('messages.upsert', ({ messages }) => void upserted(messages).catch(abort));
-      current.ev.on('lid-mapping.update', ({ lid, pn }) => directory.same(baileys.jidNormalizedUser(lid), baileys.jidNormalizedUser(pn)));
+      // Names and numbers of another person's phone are none of the owner's, whatever it is connected for.
+      const learn = (event: string, listener: (value: any) => void) => current.ev.on(event, value => { if (!foreign()) listener(value); });
+      learn('lid-mapping.update', ({ lid, pn }) => directory.same(baileys.jidNormalizedUser(lid), baileys.jidNormalizedUser(pn)));
       const contacts = (list: Array<{ id?: string; name?: string; notify?: string }>) => {
         for (const { id, name, notify } of list) if (id && (name || notify)) directory.rename(baileys.jidNormalizedUser(id), (name ?? notify)!, !!name);
       };
-      current.ev.on('contacts.upsert', contacts);
-      current.ev.on('contacts.update', contacts);
+      learn('contacts.upsert', contacts);
+      learn('contacts.update', contacts);
       const groups = (list: Array<{ id?: string; subject?: string }>) => { for (const { id, subject } of list) if (id && subject) directory.rename(id, subject, true); };
-      current.ev.on('groups.upsert', groups);
-      current.ev.on('groups.update', groups);
+      learn('groups.upsert', groups);
+      learn('groups.update', groups);
       current.ev.on('connection.update', (update: { qr?: string; isNewLogin?: boolean; connection?: string; lastDisconnect?: { error?: { output?: { statusCode?: number } } } }) => {
         if (update.qr && options.pair) {
           if (options.pair.method === 'qr') {
