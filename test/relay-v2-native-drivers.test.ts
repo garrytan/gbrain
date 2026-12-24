@@ -98,6 +98,8 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
   throw new Error(`waitFor timed out after ${timeoutMs}ms`);
 }
 
+const UNFINISHED = { status: 'failed', error_code: 'turn_unfinished', exit_code: 1, agent_exit_code: 0, signal: null };
+
 function lastState(events: RelayV2DriverEmittedEvent[]): Record<string, unknown> | undefined {
   return events.filter((e) => e.kind === 'session.state').pop()?.payload;
 }
@@ -1174,25 +1176,37 @@ describe('Relay v2 PR 4 — Zero-Dep ClaudeCliDriver & ClaudeHookUdsBridge', () 
     await expect(turn).rejects.toThrow('Claude CLI turn timeout after 600ms without output');
     await waitFor(() => !session.isAlive);
     await waitFor(() => lastState(events)?.status === 'failed');
-    expect(lastState(events)).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
+    expect(lastState(events)).toEqual(UNFINISHED);
   });
 
-  test('Claude exiting with code 0 reads completed after its answer or a requested stop, and failed in the middle of a turn (#13496)', async () => {
+  test('a Claude session reads completed only when its last turn finished; a cut-off or cancelled turn ends it failed with a non-zero exit code (#13496)', async () => {
     const cut = await startFakeClaude('ses_claude_cut');
     await expect(cut.session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('Claude CLI process exited (0)');
     await waitFor(() => lastState(cut.events)?.status === 'failed');
-    expect(lastState(cut.events)).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
+    expect(lastState(cut.events)).toEqual(UNFINISHED);
 
     const answered = await startFakeClaude('ses_claude_answered');
     await answered.session.sendPromptTurn('ANSWER_THEN_EXIT').catch(() => {});
     await waitFor(() => lastState(answered.events)?.exit_code === 0);
     expect(lastState(answered.events)).toEqual({ status: 'completed', exit_code: 0, signal: null });
 
-    const stopped = await startFakeClaude('ses_claude_stopped');
-    void stopped.session.sendPromptTurn('SLOW_TURN').catch(() => {});
-    await waitFor(() => stopped.events.some((e) => e.kind === 'tool.start'));
-    expect((await stopped.session.stopGraceful()).stopped).toBe(true);
-    expect(lastState(stopped.events)).toEqual({ status: 'completed', exit_code: 0, signal: null });
+    for (const cancel of ['stop', 'interrupt', 'silence'] as const) {
+      const { session, events } = await startFakeClaude('ses_claude_' + cancel);
+      const turn = session.sendPromptTurn('SLOW_TURN', cancel === 'silence' ? { timeoutMs: 300 } : {});
+      turn.catch(() => {});
+      await waitFor(() => events.some((e) => e.kind === 'tool.start'));
+      if (cancel === 'interrupt') expect(await session.interruptTurn()).toBe(true);
+      if (cancel === 'silence') await waitFor(() => !session.isRunningTurn);
+      expect((await session.stopGraceful()).stopped).toBe(true);
+      expect(lastState(events)).toEqual(UNFINISHED);
+    }
+
+    const recovered = await startFakeClaude('ses_claude_recovered');
+    void recovered.session.sendPromptTurn('SLOW_TURN').catch(() => {});
+    await waitFor(() => recovered.events.some((e) => e.kind === 'tool.start'));
+    await recovered.session.steer('STEADY_TURN', 'interrupt_and_steer', { waitForTurnCompletion: true });
+    await recovered.session.stopGraceful();
+    expect(lastState(recovered.events)).toEqual({ status: 'completed', exit_code: 0, signal: null });
   });
 
   test('claude/channel notification bridge round-trips clean content and blocks secret payloads', () => {
@@ -1439,7 +1453,7 @@ describe('Relay v2 PR 4 — Flag-Gated CodexAppServerDriver', () => {
     expect(stopRes.stopped).toBe(true);
   });
 
-  test('a Codex turn that keeps reporting runs past the turn limit, as first prompt and as follow-up (#13496)', async () => {
+  test('a Codex turn that keeps reporting runs past the turn limit, as first prompt and as follow-up; a cancelled one ends the session failed (#13496)', async () => {
     const root = makeTmpDir('gbrain-rv2-codex-steady-');
     const ws = join(root, 'ws');
     mkdirSync(ws, { recursive: true });
@@ -1469,7 +1483,25 @@ describe('Relay v2 PR 4 — Flag-Gated CodexAppServerDriver', () => {
 
     await expect(session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('Codex app-server exited (0)');
     await waitFor(() => lastState(events)?.status === 'failed');
-    expect(lastState(events)).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
+    expect(lastState(events)).toEqual(UNFINISHED);
+
+    for (const cancel of ['stop', 'interrupt', 'silence'] as const) {
+      const cancelled: RelayV2DriverEmittedEvent[] = [];
+      const s = await startCodexAppServerSession({
+        sessionId: 'ses_codex_' + cancel,
+        cwd: ws,
+        enabled: true,
+        pinnedSchemaHashes: [schema.schemaHash!],
+        env,
+        onEvent: (ev) => cancelled.push(ev),
+      });
+      await s.startInitialPrompt('HOLD_OPEN', cancel === 'silence' ? { timeoutMs: 300 } : {});
+      if (cancel === 'interrupt') expect(await s.interruptTurn()).toBe(true);
+      if (cancel === 'silence') await waitFor(() => !s.isRunningTurn);
+      await s.stopGraceful();
+      expect(lastState(cancelled)).toMatchObject({ status: 'failed', error_code: 'turn_unfinished' });
+      expect(lastState(cancelled)?.exit_code).not.toBe(0);
+    }
   });
 });
 

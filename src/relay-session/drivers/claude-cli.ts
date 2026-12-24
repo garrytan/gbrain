@@ -50,6 +50,7 @@ import {
   bindStdioCloseDrain,
   clampEventPayload,
   exitedSessionState,
+  isUnfinishedTurn,
   killProcessTreeSync,
   locateExecutableBinary,
   type LocatedBinary,
@@ -203,8 +204,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
   private readonly stderrDecoder = new StringDecoder('utf8');
   private stdoutBuf = '';
   private activeTurn: ActiveTurnState | null = null;
-  private exitedMidTurn = false;
-  private stopRequested = false;
+  private turnUnfinished = false;
   private currentTurnAccum = { text: '', bytes: 0 };
   private turnRedacted = false;
   private lastStopReason: string | null = null;
@@ -278,7 +278,6 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
           this.closed = true;
           this.exitCode = code;
           this.exitSignal = signal;
-          this.exitedMidTurn = this.activeTurn !== null && !this.stopRequested;
           this.rejectActiveTurn(new Error(`Claude CLI process exited (${code ?? signal ?? 'unknown'})`));
           this.hookBridge?.cancelAllPending('process_exited');
         },
@@ -286,7 +285,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
           this.drainSanitizersOnClose();
           void this.cleanupResources();
           if (!this.fencedKilled) {
-            this.emitSafe('session.state', exitedSessionState(code, signal, this.exitedMidTurn));
+            this.emitSafe('session.state', exitedSessionState(code, signal, this.turnUnfinished));
           }
           this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
           finishOnce(code, signal);
@@ -544,6 +543,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
         if (this.activeTurn) this.activeTurn.sawAssistantText = true;
         this.pushAssistantText(msg.result);
       }
+      this.turnUnfinished = Boolean(msg.is_error) || isUnfinishedTurn(stopReason);
       this.settleActiveTurn(stopReason);
     }
   }
@@ -577,7 +577,6 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     this.currentTurnAccum = { text: '', bytes: 0 };
     this.turnRedacted = false;
 
-    this.exitedMidTurn = false;
     if (turn) {
       clearTimeout(turn.timer);
       this.activeTurn = null;
@@ -766,6 +765,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       reject: rejectTurn,
       timer,
     };
+    this.turnUnfinished = true;
     this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
 
     const writePromise = this.writeNdjsonAsync({
@@ -983,7 +983,6 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       await this.cleanupResources();
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
-    this.stopRequested = true;
     this.hookBridge?.cancelAllPending('session_stopping');
     try {
       this.child.stdin?.end();

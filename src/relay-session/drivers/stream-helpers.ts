@@ -364,16 +364,26 @@ export function killProcessTreeSync(child: ChildProcess, signal: NodeJS.Signals 
  * truncated), with a bounded fallback timer after `exit` in case an orphan
  * grandchild inherited stdio file descriptors.
  */
-/** Final session state after the agent process ended on its own. An exit in the middle of a turn is a failure, whatever the exit code. */
+/** Whether a turn that ended with this stop reason was cut off, by Relay or by an error, before the agent finished it. */
+export function isUnfinishedTurn(stopReason: string): boolean {
+  return /^(error|failed|interrupted|cancell?ed)/i.test(stopReason);
+}
+
+/**
+ * Final session state after the agent process ended. Agents exit with code 0 also when their
+ * last turn was cancelled, so an unfinished turn makes the session a failure with a non-zero code.
+ */
 export function exitedSessionState(
   code: number | null,
   signal: NodeJS.Signals | null,
-  midTurn: boolean,
+  turnUnfinished: boolean,
 ): Record<string, unknown> {
+  if (!turnUnfinished) return { status: code === 0 ? 'completed' : 'failed', exit_code: code, signal };
   return {
-    status: code === 0 && !midTurn ? 'completed' : 'failed',
-    ...(midTurn ? { error_code: 'exited_mid_turn' } : {}),
-    exit_code: code,
+    status: 'failed',
+    error_code: 'turn_unfinished',
+    exit_code: code === 0 ? 1 : code,
+    agent_exit_code: code,
     signal,
   };
 }

@@ -39,6 +39,7 @@ import {
   bindStdioCloseDrain,
   clampEventPayload,
   exitedSessionState,
+  isUnfinishedTurn,
   killProcessTreeSync,
   locateExecutableBinary,
   type RelayV2ApprovalResolveInput,
@@ -399,8 +400,8 @@ export class AcpStdioSession implements RelayV2ManagedSession {
   private fencedKilled = false;
   private closed = false;
   private exited = false;
-  private promptOpenAtExit: string | number | null = null;
-  private stopRequested = false;
+  private lastPromptRpcId: number | null = null;
+  private turnUnfinished = false;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -449,7 +450,6 @@ export class AcpStdioSession implements RelayV2ManagedSession {
           this.closed = true;
           this.exitCode = code;
           this.exitSignal = signal;
-          if (!this.stopRequested) this.promptOpenAtExit = this.activePromptRpcId;
           for (const [id, p] of this.pendingRpc) {
             clearTimeout(p.timer);
             p.reject(new Error(`ACP process exited (${code ?? signal ?? 'unknown'}) while awaiting ${p.method}`));
@@ -487,7 +487,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
             this.emitSafe('notice', { text: tailErr.emit, stream: 'stderr' });
           }
           if (!this.fencedKilled) {
-            this.emitSafe('session.state', exitedSessionState(code, signal, this.promptOpenAtExit !== null));
+            this.emitSafe('session.state', exitedSessionState(code, signal, this.turnUnfinished));
           }
           this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
           resolve({ code, signal });
@@ -531,7 +531,6 @@ export class AcpStdioSession implements RelayV2ManagedSession {
     if (this.exited) {
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
-    this.stopRequested = true;
     if (this.nativeSessionId) {
       try {
         this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
@@ -673,6 +672,8 @@ export class AcpStdioSession implements RelayV2ManagedSession {
 
     const rpcId = this.nextRpcId++;
     this.activePromptRpcId = rpcId;
+    this.lastPromptRpcId = rpcId;
+    this.turnUnfinished = true;
     try {
       const res = (await this.sendRpcWithId(
         rpcId,
@@ -1042,12 +1043,12 @@ export class AcpStdioSession implements RelayV2ManagedSession {
     if (hasId && !hasMethod) {
       const key = msg.id as string | number;
       const pending = this.pendingRpc.get(key);
+      const resObj = msg.result && typeof msg.result === 'object' ? (msg.result as Record<string, unknown>) : null;
+      const sr = typeof resObj?.stopReason === 'string' ? resObj.stopReason : msg.error ? 'error' : 'end_turn';
+      if (key === this.lastPromptRpcId) this.turnUnfinished = isUnfinishedTurn(sr);
       if (!pending) {
-        if (this.promptOpenAtExit === key) this.promptOpenAtExit = null;
         // Recover from a timed-out prompt turn once ANY correlated response (result or error) settles.
         if (this.turnUncertain && this.activePromptRpcId === key) {
-          const resObj = msg.result && typeof msg.result === 'object' ? (msg.result as Record<string, unknown>) : null;
-          const sr = typeof resObj?.stopReason === 'string' ? resObj.stopReason : msg.error ? 'error' : 'end_turn';
           this.turnUncertain = false;
           this.finishPromptTurn(sr);
         }

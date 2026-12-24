@@ -600,9 +600,34 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
       await expect(session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('ACP process exited (0)');
       const lastState = () => events.filter((e) => e.kind === 'session.state').pop()?.payload;
       await waitFor(() => lastState()?.status === 'failed');
-      expect(lastState()).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
+      expect(lastState()).toEqual({ status: 'failed', error_code: 'turn_unfinished', exit_code: 1, agent_exit_code: 0, signal: null });
     } finally {
       await session.stopGraceful();
+    }
+  });
+
+  test('an ACP session whose last turn was cancelled ends failed with a non-zero exit code, never completed (#13496)', async () => {
+    const dir = makeTmpDir();
+    const bin = writeFakeAcpScript(dir);
+    for (const cancel of ['stop', 'interrupt', 'silence'] as const) {
+      const events: AcpEmittedEvent[] = [];
+      const session = await startAcpStdioSession({
+        sessionId: 'sess_cancel_' + cancel,
+        harnessId: 'codex',
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: dir },
+        overrideBin: process.execPath,
+        overrideArgs: [bin],
+        onEvent: (e) => events.push(e),
+      });
+      session.sendPromptTurn('SLOW_TURN:30000', cancel === 'silence' ? { timeoutMs: 300 } : {}).catch(() => {});
+      await waitFor(() => events.some((e) => e.kind === 'session.state' && e.payload.status === 'running'));
+      if (cancel === 'interrupt') expect(await session.interruptTurn()).toBe(true);
+      if (cancel === 'silence') await waitFor(() => !session.isRunningTurn);
+      await session.stopGraceful();
+      const last = events.filter((e) => e.kind === 'session.state').pop()?.payload;
+      expect(last).toMatchObject({ status: 'failed', error_code: 'turn_unfinished' });
+      expect(last?.exit_code).not.toBe(0);
     }
   });
 
