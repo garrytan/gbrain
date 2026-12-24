@@ -25,7 +25,8 @@ import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { applyGeneratedDemotion, readGeneratedPages } from '../provenance-demotion.ts';
 import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, type RerankerOpts, applyReranker } from '../rerank.ts';
-import { getRerankerModel, requireConfig, type RerankMeta } from '../../ai/gateway.ts';
+import { getRerankerModel, requireConfig, rerank as gatewayRerank, type RerankMeta } from '../../ai/gateway.ts';
+import { rerankerTakesRiders, withRiders } from '../rerank-riders.ts';
 import { rerankerReadiness } from '../../ai/reranker-readiness.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
 import { rerankEgressDenied } from '../decide-retrieval.ts';
@@ -976,6 +977,7 @@ export async function rerankAndPin(
     ? await applyReranker(query, rerankInput, {
         ...(rerankerOpts as any),
         topNIn: effectiveTopNIn,
+        ...(req.opts?.rerankRiders && rerankerTakesRiders(rerankModel) ? { rerankerFn: withRiders((rerankerOpts as RerankerOpts).rerankerFn ?? gatewayRerank, req.opts.rerankRiders) } : {}),
         ...(deferredTopNOut !== null ? { topNOut: null } : {}),
         ...(s1?.effective === 'on' ? { timeoutMs: Math.max(1, Math.min(rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms, req.decide!.budget.remaining())) } : {}),
         onSkip: (reason: RerankSkipReason) => { s1Failure = reason; pushDegraded(degraded, 'reranker_skipped', reason); },

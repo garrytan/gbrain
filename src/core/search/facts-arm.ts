@@ -1,12 +1,14 @@
 /**
- * Facts arm for `query` (`search.query_facts_arm`, default on; gates in
- * docs/eval/decisions/query-facts-arm/). A correction saved with `remember`
- * lives in the facts table, which page search never ranks, so the stale page
- * text answers instead. Unless the key is off, `query` adds the active facts that
- * match the question as rows of their own, inside the caller's row count and
- * token budget, and stamps a page row `superseded_claim` when a newer active
- * fact covers the same entity and typed claim slot as a fact taken from that
- * page.
+ * Facts arm for `search` and `query` (`search.query_facts_arm`, default on; gates in
+ * docs/eval/decisions/query-facts-arm/). A correction or preference saved with
+ * `remember` lives in the facts table, which page search never ranks, so stale
+ * page text answers instead, or nothing does. Unless the key is off, both ops add
+ * the active facts that match the question as rows of their own, inside the
+ * caller's row count and token budget, then one closest-facts row
+ * (`closestFactsRow`): up to MAX_CLOSEST_FACTS more facts, whether or not they
+ * match, labelled as such. A page row is stamped `superseded_claim` when a
+ * newer active fact covers the same entity and typed claim slot as a fact taken
+ * from that page.
  *
  * Matching: query terms against the fact text and entity (at least half of
  * the content terms), cosine against the query embedding hybrid search
@@ -30,7 +32,9 @@ import { configFlagOn, factDateHeader, factObservationDates } from './evidence-d
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
-import { factsFromQuotedPages } from './transcript-quote.ts';
+import { factsFromQuotedPages, isQuotedFactSource } from './transcript-quote.ts';
+import { applySlotEnds } from './slot-ends.ts';
+import type { RerankRiders } from './rerank-riders.ts';
 import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts';
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
@@ -41,6 +45,16 @@ export { queryTerms } from './fact-relevance.ts';
 export const QUERY_FACTS_ARM_KEY = 'search.query_facts_arm';
 /** Fact rows added per query at most. */
 export const MAX_FACT_ROWS = 3;
+/** Facts the closest-facts row names at most. */
+export const MAX_CLOSEST_FACTS = 3;
+/** The nearest facts by embedding the closest-facts row chooses from; the match rule reads only the first MATCH_COSINE_DEPTH. */
+const CLOSEST_POOL = 20;
+const MATCH_COSINE_DEPTH = 10;
+/** The closest-facts row may take the last page row's place from this row count on; below it every page row stays. */
+export const CLOSEST_ROW_MIN_LIMIT = 3;
+const CLOSEST_FACT_MAX_CHARS = 600;
+const CLOSEST_NOTE = 'Closest saved facts, may not apply. These are the facts saved with remember whose meaning is nearest to the question. '
+  + 'Use one only if it fits the task; `recall` with its words as `grep` returns it in full.';
 /** Cosine similarity a fact needs against the query embedding to count as a match on its own. */
 export const FACT_COSINE_MIN = FACTS_ARM_COSINE_MIN;
 /** Share of the query's content terms a fact's text and entity must hold to match by keyword. */
@@ -227,17 +241,61 @@ async function poolScope(engine: BrainEngine, scope: FactsArmScope): Promise<Fac
 
 const day = (v: Date | string | null) => (v ? new Date(v).toISOString().slice(0, 10) : null);
 
-/** The active facts that match `query`, newest valid_from first (at most MAX_FACT_ROWS). */
-export async function matchQueryFacts(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding?: Float32Array | null): Promise<FactCandidate[]> {
-  const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS } });
+/** One request's facts: `matched` by the arm's rule, newest first; `nearest` by embedding, copies of one claim together. */
+interface FactsArmPool { matched: FactCandidate[]; nearest: Array<{ fact: FactCandidate; ids: number[] }> }
+
+async function readFactsArmPool(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding: Float32Array | null | undefined, closest: boolean): Promise<FactsArmPool> {
+  const pool = await poolScope(engine, scope);
+  const { candidates } = await collectFactCandidates(engine, query, pool, queryEmbedding, { depth: { keyword: 50, cosine: closest ? CLOSEST_POOL : MATCH_COSINE_DEPTH, entity: MAX_FACT_ROWS } });
   const ops = scope.operators;
+  const kept = candidates.filter(c => !(ops?.hasExclusions && matchesNegativeFilter(c.fact, ops)));
+  const bySimilarity = candidates.filter(c => c.similarity != null).sort((a, b) => b.similarity! - a.similarity! || Number(b.id) - Number(a.id)).slice(0, CLOSEST_POOL);
+  const similar = new Set(bySimilarity.slice(0, MATCH_COSINE_DEPTH).filter(c => c.similarity! >= FACT_COSINE_MIN).map(c => Number(c.id)));
   const terms = queryTerms(query);
-  const matched = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
-  return candidates
-    .filter(c => !(ops?.hasExclusions && matchesNegativeFilter(c.fact, ops)))
-    .filter(c => c.entity || (c.similarity ?? -1) >= FACT_COSINE_MIN || (terms.length > 0 && matched(c) >= Math.max(Math.min(2, terms.length), Math.ceil(terms.length * TERM_SHARE_MIN))))
+  const held = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
+  const matched = kept
+    .filter(c => c.entity || similar.has(Number(c.id)) || (terms.length > 0 && held(c) >= Math.max(Math.min(2, terms.length), Math.ceil(terms.length * TERM_SHARE_MIN))))
     .sort((a, b) => factRecency(b) - factRecency(a) || Number(b.id) - Number(a.id))
     .slice(0, MAX_FACT_ROWS);
+  if (!closest) return { matched, nearest: [] };
+  const keptIds = new Set(kept.map(c => Number(c.id)));
+  const near = await applySlotEnds(engine, pool, bySimilarity.filter(c => keptIds.has(Number(c.id))).map(c => ({ ...c, id: Number(c.id) })), { activeOnly: true });
+  const byId = new Map(near.map(c => [c.id, c]));
+  const nearest = (await collapseFactReads(engine, near.map(c => ({ ...c, created_at: c.created_at ?? c.valid_from ?? new Date(0), visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null }))))
+    .map(r => ({ fact: byId.get(r.id)!, ids: r.collapsed_ids ?? [r.id] }));
+  return { matched, nearest };
+}
+
+/** The active facts that match `query`, newest valid_from first (at most MAX_FACT_ROWS). */
+export async function matchQueryFacts(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding?: Float32Array | null): Promise<FactCandidate[]> {
+  return (await readFactsArmPool(engine, query, scope, queryEmbedding, false)).matched;
+}
+
+/**
+ * The facts arm's one database read per request. `start` begins it as soon as the query embedding exists, beside the
+ * page search; `riders` hands the nearest facts to the rerank request that search makes anyway and keeps their scores.
+ */
+export interface FactsArmRead {
+  start(queryEmbedding: Float32Array | null | undefined): Promise<FactsArmPool | null>;
+  riders: RerankRiders;
+  /** The nearest facts in display order: by the reranker's score when it scored them, else by similarity. */
+  closest(pool: FactsArmPool): FactsArmPool['nearest'];
+}
+
+export function factsArmRead(engine: BrainEngine, query: string, scope: FactsArmScope): FactsArmRead {
+  let pending: Promise<FactsArmPool | null> | undefined;
+  let scores: ReadonlyMap<number, number> | null = null;
+  return {
+    start: queryEmbedding => pending ??= readFactsArmPool(engine, query, scope, queryEmbedding, true).catch(() => null),
+    riders: {
+      documents: async () => ((await pending)?.nearest ?? []).map(n => n.fact.fact),
+      onScores: s => { scores = s; },
+    },
+    closest: pool => {
+      const s = scores;
+      return s ? pool.nearest.map((n, i) => ({ n, at: s.get(i) ?? -Infinity })).sort((a, b) => b.at - a.at).map(x => x.n) : pool.nearest;
+    },
+  };
 }
 
 /**
@@ -253,7 +311,14 @@ async function observedDates(engine: BrainEngine, facts: FactCandidate[], readSc
   }
 }
 
-function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, fromQuotedPage: boolean, observed: Map<number, string> | null): SearchResult {
+/** `source\0slug` key of a page. */
+const pageKey = (sourceId: string, slug: string) => `${sourceId}\u0000${slug}`;
+/** The page a fact is on (else its entity's page), when `readable` holds it. */
+const factPage = (f: FactCandidate, readable: ReadonlySet<string>) => [f.source_markdown_slug, f.entity_slug].find((s): s is string => !!s && readable.has(pageKey(f.source_id, s)));
+
+function factRow(f: FactCandidate, score: number, readable: ReadonlySet<string>, fromQuotedPage: boolean, observed: Map<number, string> | null): SearchResult {
+  const pageSlug = f.entity_slug && readable.has(pageKey(f.source_id, f.entity_slug)) ? f.entity_slug : undefined;
+  const page = factPage(f, readable);
   const from = day(f.valid_from);
   const until = day(f.valid_until);
   const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: truncateUtf8(f.fact, 60) };
@@ -263,10 +328,30 @@ function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, 
     slug: `facts/${f.id}`, page_id: 0, title: f.entity_slug ? `Saved fact about ${f.entity_slug}` : 'Saved fact', type: 'note',
     chunk_text: `Saved fact (${f.kind}; valid from ${from ?? 'unknown'}${until ? ` to ${until}` : ''}; provenance: ${f.source}): ${f.fact}`,
     chunk_source: 'compiled_truth', chunk_id: -Number(f.id), chunk_index: 0, score, stale: false, source_id: f.source_id,
-    fact_row: { id: Number(f.id), valid_from: f.valid_from == null ? null : new Date(f.valid_from).toISOString(), valid_until: f.valid_until ? new Date(f.valid_until).toISOString() : null, source: f.source,
+    fact_row: { id: Number(f.id), ...(page ? { page } : {}), valid_from: f.valid_from == null ? null : new Date(f.valid_from).toISOString(), valid_until: f.valid_until ? new Date(f.valid_until).toISOString() : null, source: f.source,
       ...(fromQuotedPage ? { from_quoted_page: true as const } : {}),
       ...(observed === null ? { observed_unavailable: true as const } : observed.has(Number(f.id)) ? { observed: observed.get(Number(f.id))! } : {}) },
   } as SearchResult;
+}
+
+const oneLine = (text: string, max: number) => { const flat = text.replace(/\s+/g, ' ').trim(); return flat.length > max ? `${truncateUtf8(flat, max)}…` : flat; };
+
+/**
+ * One row for the nearest facts, labelled as possibly not applying, one line per fact with its own date and provenance.
+ * It is judged as all of them: `fact_row.ids` gates and labels it by the least trusted (eligibility/stamp.ts), and it is
+ * quoted when any of them came from quoted text.
+ */
+function closestFactsRow(facts: FactCandidate[], score: number, readable: ReadonlySet<string>, fromQuoted: ReadonlySet<number>, observed: Map<number, string> | null): SearchResult {
+  const ids = facts.map(f => Number(f.id));
+  const top = factRow(facts[0]!, score, readable, false, observed);
+  const lines = facts.map(f => {
+    const said = observed?.get(Number(f.id)) ?? day(f.valid_from ?? f.created_at ?? null);
+    const until = day(f.valid_until);
+    return `- ${oneLine(f.fact, CLOSEST_FACT_MAX_CHARS)} (${[f.kind, ...(said ? [`said ${said}`] : []), ...(until ? [`valid until ${until}`] : []), `provenance: ${oneLine(f.source, 120)}`].join('; ')})`;
+  });
+  const quoted = facts.some(f => isQuotedFactSource(f.source) || fromQuoted.has(Number(f.id)));
+  return { ...top, title: 'Closest saved facts', fact_ids: ids.map(String), chunk_text: `${CLOSEST_NOTE}\n${lines.join('\n')}`,
+    fact_row: { ...top.fact_row!, ids, ...(quoted ? { from_quoted_page: true as const } : {}) } };
 }
 
 /**
@@ -292,25 +377,25 @@ async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[
   }
 }
 
-/** `source\0slug` keys of the facts' entity pages (page slug = fact entity_slug, same source) the caller may read. */
-async function readableEntityPages(engine: BrainEngine, facts: FactCandidate[], scope: PageReadScope | undefined): Promise<Set<string>> {
-  const slugs = [...new Set(facts.flatMap(f => f.entity_slug ? [f.entity_slug] : []))];
+/** `source\0slug` keys of the pages the facts are on and are about (same source) that the caller may read. */
+async function readableFactPages(engine: BrainEngine, facts: FactCandidate[], scope: PageReadScope | undefined): Promise<Set<string>> {
+  const slugs = [...new Set(facts.flatMap(f => [f.source_markdown_slug, f.entity_slug].filter((s): s is string => !!s)))];
   if (!slugs.length) return new Set();
   const params: unknown[] = [slugs];
   const filter = pageReadFilter('p', scope, params, true);
   const rows = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT p.slug, p.source_id FROM pages p WHERE p.slug = ANY($1::text[]) AND ${filter}`, params);
-  return new Set(rows.map(r => `${r.source_id}\u0000${r.slug}`));
+  return new Set(rows.map(r => pageKey(r.source_id, r.slug)));
 }
 
 /**
- * What a caller sees of a fact row: the fact, its identity and how to follow
- * it, never page fields (slug, id, type, chunk_id) that would invite get_page
- * or fetch on a page that may not exist.
+ * What a caller sees of a fact row: the fact, its identity and how to follow it. `slug` is the page the fact is on (else
+ * its entity's page) when the caller may read one, and '' otherwise, so code that reads `slug` off every row still works;
+ * the other page fields (id, type, chunk_id) stay off, because the row is not that page.
  */
 export function factRowOutput<T extends Partial<SearchResult>>(row: T): T {
   if (row.result_type !== 'fact') return row;
-  const { slug: _slug, id: _id, type: _type, chunk_id: _chunk, page_id: _page, chunk_index: _index, chunk_source: _source, fact_row: _fact, ...rest } = row as T & { id?: string };
-  return rest as T;
+  const { slug: _slug, id: _id, type: _type, chunk_id: _chunk, page_id: _page, chunk_index: _index, chunk_source: _source, fact_row: fact, ...rest } = row as T & { id?: string };
+  return { slug: fact?.page ?? '', ...rest } as unknown as T;
 }
 
 export interface FactsArmOpts extends FactsArmScope {
@@ -320,34 +405,51 @@ export interface FactsArmOpts extends FactsArmScope {
   queryEmbedding?: Float32Array | null;
   /** The caller's row count (explicit limit or the mode's default), read only when a fact matches. */
   rowCap?: () => Promise<number>;
+  /** The request's facts read when the caller started it beside the page search; otherwise the arm reads by itself. */
+  read?: FactsArmRead;
 }
 
 /**
- * The facts arm: matched facts appended as rows in spare capacity only (free
+ * The facts arm. Matched facts are appended as rows in spare capacity only (free
  * slots under the caller's row count, and what the pages leave of the token
- * budget), so no page row is ever displaced; superseded page claims stamped.
- * No match, no spare capacity or any error: the results unchanged.
+ * budget). Then the closest-facts row: the nearest facts not already shown, in a
+ * free slot, or in place of the last page row when none is free, the row count is
+ * at least CLOSEST_ROW_MIN_LIMIT and another page row stays. It needs a query
+ * embedding, so a keyless brain never has one, and appears only when the caller
+ * may read a fact. Superseded page claims are stamped. No fact or any error: the
+ * results unchanged.
  */
 export async function applyFactsArm(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
   try {
-    const facts = await matchQueryFacts(engine, query, opts, opts.queryEmbedding);
-    if (!facts.length) return results;
-    const free = ((await opts.rowCap?.().catch(() => 0)) ?? 0) - results.length;
-    if (free <= 0) return results;
+    const read = opts.read ?? factsArmRead(engine, query, opts);
+    const pool = await read.start(opts.queryEmbedding);
+    if (!pool || (!pool.matched.length && !pool.nearest.length)) return results;
+    const cap = (await opts.rowCap?.().catch(() => 0)) ?? 0;
+    const free = Math.max(0, cap - results.length);
+    const shown = pool.matched.slice(0, free);
+    const shownIds = new Set(shown.map(f => Number(f.id)));
+    const replacesPage = shown.length === free && cap >= CLOSEST_ROW_MIN_LIMIT && results.length > 1;
+    const closest = shown.length < free || replacesPage
+      ? read.closest(pool).filter(n => !n.ids.some(id => shownIds.has(id))).slice(0, MAX_CLOSEST_FACTS).map(n => n.fact) : [];
+    if (!shown.length && !closest.length) return results;
+    const facts = [...shown, ...closest];
     const pages = results.map(r => ({ ...r }));
     const floor = pages.reduce((m, r) => (Number.isFinite(r.score) && r.score < m ? r.score : m), pages[0]?.score ?? 1);
-    const shown = facts.slice(0, free);
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
-    const fromQuoted = await factsFromQuotedPages(engine, shown.map(f => Number(f.id)));
-    const { dates } = await observedDates(engine, shown, opts.readScope);
-    let rows = shown.map((f, i) => factRow(f, floor - (i + 1) * 1e-6, f.entity_slug && pageSlugs.has(`${f.source_id}\u0000${f.entity_slug}`) ? f.entity_slug : undefined, fromQuoted.has(Number(f.id)), dates));
+    const readable = await readableFactPages(engine, facts, opts.readScope).catch(() => new Set<string>());
+    const fromQuoted = await factsFromQuotedPages(engine, facts.map(f => Number(f.id)));
+    const { dates } = await observedDates(engine, facts, opts.readScope);
+    let rows = shown.map((f, i) => factRow(f, floor - (i + 1) * 1e-6, readable, fromQuoted.has(Number(f.id)), dates));
+    let kept = pages;
+    const closestRow = closest.length ? closestFactsRow(closest, floor - (rows.length + 1) * 1e-6, readable, fromQuoted, dates) : null;
+    if (closestRow && replacesPage) kept = pages.slice(0, -1);
     if (opts.tokenBudget) {
-      let left = opts.tokenBudget - enforceTokenBudget(pages, opts.tokenBudget).meta.used;
+      let left = opts.tokenBudget - enforceTokenBudget(kept, opts.tokenBudget).meta.used;
       rows = rows.filter(r => { const cost = resultTokens(r); if (cost > left) return false; left -= cost; return true; });
-    }
+      if (closestRow && resultTokens(closestRow) <= left) rows.push(closestRow); else kept = pages;
+    } else if (closestRow) rows.push(closestRow);
     if (!rows.length) return results;
-    const merged = [...pages, ...rows];
-    await stampSupersededClaims(engine, merged, facts).catch(() => undefined);
+    const merged = [...kept, ...rows];
+    await stampSupersededClaims(engine, merged, [...pool.matched, ...closest]).catch(() => undefined);
     return merged;
   } catch {
     return results;
@@ -444,7 +546,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     // GBRA-574 B2/G4 and F: a slot value's window ends at read time, from the rows the caller may read under every key of its entity (slot-history.ts).
     const ends = await slotWindows(engine, scope, readScope, shown, history?.keys ?? null)
       .catch(() => { historyUnavailable ||= history !== null; return new Map<number, Date>(); });
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
+    const readable = await readableFactPages(engine, shown, opts.readScope).catch(() => new Set<string>());
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
     const lookup: ContestedLookup = {};
@@ -457,7 +559,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const render = (group: FactCandidate[]) => {
       const c = group[0]!;
       const restated = group.length > 1 ? ` (stated ${group.length} times, last ${said(group[group.length - 1]!)})` : '';
-      const row = factRow(c, 0, c.entity_slug && pageSlugs.has(`${c.source_id}\u0000${c.entity_slug}`) ? c.entity_slug : undefined, fromQuoted.has(Number(c.id)), dates);
+      const row = factRow(c, 0, readable, fromQuoted.has(Number(c.id)), dates);
       const window = c.valid_until ? c : { ...c, valid_until: ends.get(Number(group[group.length - 1]!.id)) ?? null };
       const label = contested.has(Number(c.id)) ? ` (contested by #${contested.get(Number(c.id))})` : '';
       row.chunk_text = `${factDateHeader(window, undefined, dates?.get(Number(c.id)), asked)}\n${c.fact}${restated}${label}`;

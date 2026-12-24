@@ -76,6 +76,12 @@ export function factSlot(o: unknown): Slot | null {
   const id = typeof o.id === 'number' ? o.id : typeof o.id === 'string' && /^\d+$/.test(o.id) ? Number(o.id) : null;
   return { holder: o, ref: id === null ? null : { kind: 'fact', id } };
 }
+/** A search row: its page, or for a saved-fact row every fact it shows (its `slug` only says where the fact is kept). */
+export function searchRowSlot(o: unknown, src: string): Slot | null {
+  if (!isObj(o) || o.result_type !== 'fact') return pageSlot(o, src);
+  const [first, ...rest] = (Array.isArray(o.fact_ids) ? o.fact_ids : [o.fact_id]).map(id => factSlot({ id })?.ref ?? null);
+  return { holder: o, ref: rest.includes(null) ? null : first ?? null, ...(rest.length ? { also: rest.filter((r): r is Ref => r !== null) } : {}) };
+}
 export function timelineSlot(o: unknown): Slot | null {
   const s = pageIdSlot(o);
   if (s && typeof s.holder.event_page_id === 'number') s.also = [{ kind: 'page_id', id: s.holder.event_page_id }];

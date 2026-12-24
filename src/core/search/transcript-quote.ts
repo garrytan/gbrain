@@ -86,7 +86,7 @@ const MAX_CANDIDATES = 64;
 const SCAN_WORK_PER_CHAR = 8;
 const SCAN_WORK_FLOOR = 65536;
 
-type Row = Pick<SearchResult, 'slug' | 'type' | 'chunk_text' | 'result_type' | 'quoted' | 'fact_id' | 'fact_row' | 'trust_tier'> & { title?: string; page_id?: number | null; source_id?: string | null };
+type Row = Pick<SearchResult, 'slug' | 'type' | 'chunk_text' | 'result_type' | 'quoted' | 'fact_id' | 'fact_ids' | 'fact_row' | 'trust_tier'> & { title?: string; page_id?: number | null; source_id?: string | null };
 export { loadOperatorMeetings, type OperatorMeetingSet } from './operator-meetings.ts';
 /** The engine reads that verify an operator-authored meeting (operator-meetings.ts). */
 type MeetingReads = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'>;
@@ -166,6 +166,9 @@ export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'listFactQu
   return new Set(rows.filter(r => r.type !== 'meeting' || r.changed || !verified.ids.has(r.page_id)).map(r => r.id));
 }
 
+/** A fact row's marker name: `fact <id>`, or every id of a closest-facts row. */
+const factLabel = (row: Row) => `fact ${row.fact_ids?.join(', ') ?? row.fact_id}`;
+
 /**
  * What a third-party row's marker names (its slug, or `fact <id>` for a fact row); null otherwise. Only these rows get tool calls
  * summarized. GST-4961: a `meeting` row of a verified operator-authored meeting (`operatorMeetings`) whose own text still reads
@@ -173,7 +176,7 @@ export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'listFactQu
  */
 function thirdPartyLabel(row: Row, operatorMeetings?: OperatorMeetingSet): string | null {
   if (typeof row.chunk_text !== 'string' || row.chunk_text.length === 0) return null;
-  if (row.result_type === 'fact') return isQuotedFactSource(row.fact_row?.source) || row.fact_row?.from_quoted_page ? `fact ${row.fact_id}` : null;
+  if (row.result_type === 'fact') return isQuotedFactSource(row.fact_row?.source) || row.fact_row?.from_quoted_page ? factLabel(row) : null;
   return isQuotedPageType(row.type) && !isOperatorMeetingRow(operatorMeetings, row) ? row.slug : null;
 }
 
@@ -185,7 +188,7 @@ function thirdPartyLabel(row: Row, operatorMeetings?: OperatorMeetingSet): strin
 export function quoteLabel(row: Row, untrusted = false, operatorMeetings?: OperatorMeetingSet): string | null {
   const label = thirdPartyLabel(row, operatorMeetings);
   if (label !== null || !untrusted || typeof row.chunk_text !== 'string' || row.chunk_text.length === 0 || !quotesTier(row.trust_tier)) return label;
-  return row.result_type === 'fact' ? `fact ${row.fact_id}` : row.slug;
+  return row.result_type === 'fact' ? factLabel(row) : row.slug;
 }
 
 /** Message anchor lines of one segment: where each line starts, where its message text starts, and where the whitespace before it starts. */

@@ -1,5 +1,6 @@
 /**
- * Facts arm for `query` (`search.query_facts_arm`, search/facts-arm.ts): with
+ * Facts arm for `query` (`search.query_facts_arm`, search/facts-arm.ts; its
+ * closest-facts row and `search` are in search-closest-saved-facts.test.ts): with
  * the key on, an active fact that matches the question comes back as a row of
  * its own in spare capacity only (free slots under the row count, what the
  * pages leave of the token budget), never displacing a page; a remote caller never sees a
@@ -123,7 +124,8 @@ describe('facts arm', () => {
       expect(before.rows.length).toBeGreaterThan(0);
       for (const row of before.rows) {
         expect(row).toMatchObject({ result_type: 'fact', fact_id: expect.stringMatching(/^\d+$/), follow_up: { op: 'recall', args: { entity: 'forge', source_id: sourceId } } });
-        for (const key of ['slug', 'id', 'type', 'chunk_id', 'page_slug', 'fact_row']) expect(row).not.toHaveProperty(key);
+        expect(row.slug).toBe('');
+        for (const key of ['id', 'type', 'chunk_id', 'page_slug', 'fact_row']) expect(row).not.toHaveProperty(key);
         expect(String(row.chunk_text)).toContain(`recall {"entity":"forge","source_id":"${sourceId}"}`);
       }
       expect(before.text).not.toContain('get_page forge');

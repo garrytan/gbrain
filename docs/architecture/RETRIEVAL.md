@@ -354,16 +354,31 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   token budget stay what the caller asked for, and anchored rows take at most
   half the rows. It is skipped with `offset`, type, date, language or symbol
   filters. Verdict and gates: `docs/eval/decisions/entity-anchoring-query/`.
-- **Facts arm in `query` (default on).** `query` adds up to three active
-  saved facts that match the question (by the query embedding it already
+- **Facts arm in `search` and `query` (default on).** Both ops add up to three
+  active saved facts that match the question (by the query embedding already
   computed, by shared terms or by a named entity) as fact rows in spare
   capacity only: free slots under the caller's row count, and what the page
-  rows leave of the token budget. A page row is never displaced. It also marks
+  rows leave of the token budget. After them comes one row headed "Closest
+  saved facts, may not apply": up to three more facts, the nearest to the
+  question by embedding, whether or not they match (`closestFactsRow`). It
+  takes a free slot. When no slot is free it replaces the last page row, from
+  a row count of 3 on and never the only page row; below 3 every page row
+  stays. No similarity floor applies, so the row can show facts that
+  have nothing to do with the question. It appears only when the caller may
+  read at least one saved fact and the request has a query embedding, so never
+  on a keyless brain, with `match: keyword`, or with an offset, date, type,
+  language or symbol filter. The 20 nearest facts go into the rerank request
+  the search makes anyway (`search/rerank-riders.ts`); the reranker's order
+  picks the facts shown and leaves the page rows' scores as they were. Without
+  a reranker, when it fails, or with a `llama-server-reranker` or `typesafe`
+  model, similarity decides. The arm also marks
   a page row `superseded_claim` when a newer fact covers its typed claim
   (`src/core/search/facts-arm.ts`). A fact row is never page-shaped: it carries
-  `result_type: "fact"`, `fact_id` and a `follow_up` recall call, no `slug` or
-  `id`, and `page_slug` only when the caller can read the entity page. No model
-  call. In the B2 corrections suite
+  `result_type: "fact"`, `fact_id` (`fact_ids` when it shows several) and a
+  `follow_up` recall call, no `id`, and `page_slug` only when the caller can
+  read the entity page. Its `slug` is the page the fact is on, else its
+  entity's page, when the caller can read that page, and an empty string
+  otherwise. No extra model call. In the B2 corrections suite
   with correction-dated writes it lifted forget-then-remember from 92% to 100%
   correct. `search.query_facts_arm=false` turns it off. Verdict and gates:
   `docs/eval/decisions/query-facts-arm/`.
@@ -378,8 +393,7 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   (both of a two-word query, and never more than four, so a question asked in
   full finds the short fact that answers it), not counting words that frame a question about a
   figure (count, number, total, amount); the most matched words come first, then the
-  newest. This is the only place `search` returns saved facts: the
-  facts arm, the facts block and the temporal reserve run in `query` alone.
+  newest. The facts block and the temporal reserve run in `query` alone.
   With `search.saved_facts_supersede` (default on; `false` turns it off), a newer fact with a
   correction cue ("correction", "ignore the ...", "not what I posted"; a reply
   that says "corrected" or "correcting" reports a correction and makes none) that

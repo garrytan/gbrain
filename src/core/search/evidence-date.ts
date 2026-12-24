@@ -225,13 +225,13 @@ export function titledPageHeader(header: string, title: string | null | undefine
   return clean ? `${header} ${clean}` : header;
 }
 
-type HeaderHit = { page_id: number; title?: string | null; chunk_text?: string | null; fact_row?: { valid_from: string | null; valid_until: string | null; observed?: string } };
+type HeaderHit = { page_id: number; title?: string | null; chunk_text?: string | null; fact_row?: { ids?: number[]; valid_from: string | null; valid_until: string | null; observed?: string } };
 
 /**
  * The date header line (with its newline) for each delivered block, read for
  * every hit page in one query. A failed read renders `unknown` for every page
  * and calls `onUnavailable` once. A facts-arm row gets its fact header unless
- * its text already starts with one. With `titles`, a page block's line ends
+ * its text already starts with one; the closest-facts row dates each fact itself. With `titles`, a page block's line ends
  * with its title (`search.evidence_titles`); fact headers never change.
  */
 export async function blockDateHeaders(engine: Parameters<typeof loadPageDateHeaders>[0],
@@ -239,7 +239,7 @@ export async function blockDateHeaders(engine: Parameters<typeof loadPageDateHea
   let headers: Map<number, string>;
   try { headers = await loadPageDateHeaders(engine, hits.map(h => h.page_id), opts.prefetched); } catch { headers = new Map(); onUnavailable(); }
   return hit => {
-    if (hit.fact_row) return hit.chunk_text?.startsWith('[observed ') ? '' : `${factDateHeader(hit.fact_row, undefined, hit.fact_row.observed)}\n`;
+    if (hit.fact_row) return hit.fact_row.ids || hit.chunk_text?.startsWith('[observed ') ? '' : `${factDateHeader(hit.fact_row, undefined, hit.fact_row.observed)}\n`;
     const header = headers.get(hit.page_id) ?? pageDateHeader(null);
     return `${opts.titles ? titledPageHeader(header, hit.title) : header}\n`;
   };

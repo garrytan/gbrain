@@ -18,7 +18,7 @@ import { logAudienceAssertion, normalizePrincipals, type AudiencePrincipal } fro
 import { audienceCallerAccess, resolveAudienceIdentities } from './caller.ts';
 import { ownerMemberId } from './owner.ts';
 export { keepRoomEvidence, type RoomEvidence } from './page-items.ts';
-import { arr, bodyPageSlot, factSlot, linkSlot, listOf, pageIdSlot, pageSlot, refKey, refOut, thinkSlot, timelineSlot, walk, type FactRef, type Ref, type Slot } from './page-items.ts';
+import { arr, bodyPageSlot, factSlot, linkSlot, listOf, pageIdSlot, pageSlot, refKey, refOut, searchRowSlot, thinkSlot, timelineSlot, walk, type FactRef, type Ref, type Slot } from './page-items.ts';
 import { factVisibilitySql } from './member-facts.ts';
 import { personalSourcesHiddenFromAny } from './member-sources.ts';
 import {
@@ -103,8 +103,8 @@ export function readRoomDeclaration(channels: RoomChannels | undefined, args: Re
  */
 const EXTRACTORS: Record<string, (result: unknown, src: string, original: unknown) => Array<Slot | null>> = {
   get_page: (r, src, original) => [bodyPageSlot(r, src, original), ...(isObj(r) ? arr(r.timeline_entries).map(timelineSlot) : [])],
-  search: (r, src) => listOf(r).map(i => pageSlot(i, src)),
-  query: (r, src) => listOf(r).map(i => pageSlot(i, src)),
+  search: (r, src) => listOf(r).map(i => searchRowSlot(i, src)),
+  query: (r, src) => listOf(r).map(i => searchRowSlot(i, src)),
   list_pages: (r, src) => listOf(r).map(i => pageSlot(i, src)),
   find_pages: (r, src) => listOf(r).map(i => pageSlot(i, src)),
   get_chunks: r => arr(r).map(pageIdSlot),

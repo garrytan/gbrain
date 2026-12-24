@@ -230,22 +230,36 @@ Remote MCP `recall` responses whose JSON body exceeds 23,000 UTF-8 bytes are aut
 
 When trimmed or compacted, the response adds `truncated: true`, `total_available`, and `inline_budget` (with kept/dropped counts and a `continuation` guide naming `get_page("slug", source_id=...)` where callable, plus `around_chunk_id` on `full`). When rows are dropped, feedback handles (`answer_id`/`feedback`) are suppressed so ratings never update unseen pages, and `delivered`/`delivery` diagnostics are reconciled to the returned rows. Compacted replies reserve per-row `room_access` headroom before room marking so room counts, notices, and audit entries match the emitted rows without shortening room-scoped reads. Responses already within 23,000 bytes pass through untouched. Pass an explicit `budget_tokens` (or `limit`, `max_chars`, or `return_unit` where exposed) — or set `gbrain config set mcp.result_rows full` — to bypass inline compaction; local CLI and thin CLI (`X-Gbrain-Client`) calls are never compacted.
 
-### Fact rows in `query`
+### Fact rows in `search` and `query`
 
-`query` can return saved facts as rows of their own, after the page rows and
-only in slots and token budget the pages left free. A fact row is not a page.
-It has `result_type: "fact"` and `fact_id`, and no `slug`, `id`, `type` or
-`chunk_id`, so it can't be passed to `get_page`, `fetch` or
-`assemble_evidence`. `follow_up` names the call that returns the fact:
+`search` and `query` can return saved facts as rows of their own, after the
+page rows. Facts that match the question use only slots and token budget the
+pages left free. A fact row is not a page.
+It has `result_type: "fact"` and `fact_id`, and no `id`, `type` or
+`chunk_id`, so it can't be passed to `fetch` or
+`assemble_evidence`. `slug` is the page the fact is on (else its entity's
+page) when the caller can read that page, and an empty string otherwise.
+`follow_up` names the call that returns the fact:
 `recall` with the fact's entity, or with a `grep` of its text when it has no
 entity. `page_slug` is present only when the caller can read the entity's page;
 pass it to `get_page`.
 
 ```json
-{"result_type":"fact","fact_id":"412","page_slug":"companies/acme-example","follow_up":{"op":"recall","args":{"entity":"companies/acme-example"}},"title":"Saved fact about companies/acme-example","chunk_text":"Saved fact (fact; valid from 2026-09-01; provenance: user update): The billing contact for Acme Example is Bob.","score":0.42,"source_id":"default"}
+{"slug":"companies/acme-example","result_type":"fact","fact_id":"412","page_slug":"companies/acme-example","follow_up":{"op":"recall","args":{"entity":"companies/acme-example"}},"title":"Saved fact about companies/acme-example","chunk_text":"Saved fact (fact; valid from 2026-09-01; provenance: user update): The billing contact for Acme Example is Bob.","score":0.42,"source_id":"default"}
 ```
 
-`search.query_facts_arm=false` turns these rows off. A `query` that passes
+One more row, headed "Closest saved facts, may not apply", names up to three
+facts nearest to the question by meaning, whether or not they match it. Its
+`fact_ids` lists them and `fact_id` and `follow_up` name the first. At a full
+row count it takes the last page row's place when `limit` is 3 or more; with
+`limit` 1 or 2 every page row stays. It needs an embedding provider and is left
+out with an offset, date, type or language filter and with `match: "keyword"`.
+
+```json
+{"result_type":"fact","fact_id":"57","fact_ids":["57","12","88"],"slug":"","title":"Closest saved facts","follow_up":{"op":"recall","args":{"grep":"Priya wants matte finishes only, never gloss."}},"chunk_text":"Closest saved facts, may not apply. These are the facts saved with remember whose meaning is nearest to the question. Use one only if it fits the task; `recall` with its words as `grep` returns it in full.\n- Priya wants matte finishes only, never gloss. (preference; said 2026-03-02; provenance: chat)\n- ...","score":0.41,"source_id":"default"}
+```
+
+`search.query_facts_arm=false` turns all of these rows off. A `query` that passes
 `token_budget` instead gets the facts block (on by default): dated fact rows
 (copies of one claim take one row, followed by `(stated N times, last DATE)`),
 oldest first, ahead of the pages, within 22% of the budget and at most 40 rows

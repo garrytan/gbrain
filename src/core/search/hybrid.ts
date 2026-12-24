@@ -990,6 +990,8 @@ export interface HybridSearchOpts extends SearchOpts {
   queryEmbedFn?: (text: string) => Float32Array | Promise<Float32Array>;
   /** Receives the text query embedding the vector arm used (not called on keyword-only or cached paths). */
   onQueryEmbedding?: (embedding: Float32Array) => void;
+  /** Texts scored in this search's rerank request beside the page rows, never ranked among them (rerank-riders.ts). */
+  rerankRiders?: import('./rerank-riders.ts').RerankRiders;
 
   /**
    * INTERNAL — cache-consult outcome threaded from `hybridSearchCached` into

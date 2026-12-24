@@ -16,7 +16,7 @@ import { hasAnySupersedeEdges, hybridSearchCached, stampContentFlags, stampUnver
 import { stampKeywordSupersession } from '../search/supersession-chain.ts';
 import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
 import { anchorOpResults } from '../search/entity-anchor.ts';
-import { applyQueryArms } from '../search/query-arms.ts';
+import { applyQueryArms, applySearchFacts, prepareFactsArm } from '../search/query-arms.ts';
 import { factRowOutput } from '../search/facts-arm.ts';
 import { cutoffAsOfDay, resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -461,7 +461,7 @@ async function buildRetrievalResponseMeta(
   const heldBySource = new Map(heldFiles.map(h => [h.source_id, h.missing + h.stale]));
   const freshness = sourceFreshness.map(f => ({ ...f, held_count: held ? heldBySource.get(f.source_id) ?? 0 : undefined }));
   // A fact the facts arm already returned as a row is not repeated beside the blocks.
-  const factRowIds = new Set((results as SearchResult[]).flatMap(r => r.fact_row ? [r.fact_row.id] : []));
+  const factRowIds = new Set((results as SearchResult[]).flatMap(r => r.fact_row ? r.fact_row.ids ?? [r.fact_row.id] : []));
   // #7043: a matched fact may copy an entity fact; the merged list collapses again before the response.
   const merged = await collapseFactReads(ctx.engine, [...entityFacts,
     ...matched.facts.filter(m => !entityFacts.some(e => e.id === m.id)).map(({ corrected_by: _, ...m }) => m)].filter(f => !factRowIds.has(f.id)), { excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) });
@@ -844,8 +844,9 @@ const search: Operation = {
     const searchDone = Promise.withResolvers<void>();
     const keywordCount = ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, readOpts, searchDone.promise));
     const resolving = offset === 0 ? startEntityResolution(ctx, ops.cleanQuery, { ...scope, excludePrivate, ...cutoff }) : undefined;
-    const explainPrep = await setup(() => prepareExplainTarget(ctx, p, { ...scope, ...cutoff }, excludePrivate, 'search'));
-    const pageCap = await setup(() => remotePageCap(ctx, p));
+    const armScope = { ...scope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote), filtered: !!types || !!where, evidencePlan: !!plan, remote: appliesRemoteReadPolicy(ctx.remote), operators: ops };
+    const [explainPrep, pageCap, facts] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, { ...scope, ...cutoff }, excludePrivate, 'search'), remotePageCap(ctx, p), prepareFactsArm(ctx.engine, p, ops.cleanQuery, armScope, 'search')]));
+    let queryEmbedding: Float32Array | null = null;
     const searchOpts = {
       limit,
       offset,
@@ -865,7 +866,7 @@ const search: Operation = {
       _timings: timings,
     };
     const found = await hybridSearchCached(ctx.engine, queryText, {
-      ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, explain: p.explain === true, explainTarget: explainPrep?.trace,
+      ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, onQueryEmbedding: (e) => { queryEmbedding = e; void facts?.start(e); }, rerankRiders: facts?.riders, explain: p.explain === true, explainTarget: explainPrep?.trace,
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
       const capped = capVectorOnlyPages(hits, pageCap);
@@ -878,7 +879,8 @@ const search: Operation = {
         : { results: primary };
       let results = filterExcludedRows(fanned.results.map(r => ({ ...r })), ops);
       if (first) await emitFanoutNotices(ctx, fanned.fanout, { ...scope, ...cutoff });
-      results = filterExcludedRows(await keepFrontmatterMatches(ctx.engine, await timings.stage('anchoring', () => anchorOpResults(ctx.engine, p, ops.cleanQuery, results, { ...scope, excludePrivate, requireSafeChunks, filtered: !!types || !!where, evidencePlan: !!plan })), where), ops);
+      results = filterExcludedRows(await keepFrontmatterMatches(ctx.engine, await timings.stage('anchoring', () => anchorOpResults(ctx.engine, p, ops.cleanQuery, results, armScope)), where), ops);
+      results = await applySearchFacts(ctx.engine, p, ops.cleanQuery, results, { ...armScope, queryEmbedding, rowCap: async () => limit, timer: timings, facts });
       stampDeepResearchIds(results);
       return { capped, declarations, fanned, results };
     };
@@ -897,8 +899,8 @@ const search: Operation = {
 };
 
 /** GST-2762: the query op's stages after retrieval, run over the rows without the keyless fill (first, with its notices) and again with them (queryFillPage). */
-function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
-  timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: DateBounds }) {
+function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds, facts }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
+  timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: DateBounds; facts: Awaited<ReturnType<typeof prepareFactsArm>> }) {
   const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {};
   return async (hits: SearchResult[], first: boolean) => {
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
@@ -907,7 +909,7 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate, ...cutoff },
       { excludePrivate, requireSafeChunks: remoteRead, ...(types ? { types } : {}), ...querySourceScope, ...dateBounds }, () => declarations.scan(primaryRows, queryText), resolving));
     if (first) await emitFanoutNotices(ctx, fanned.fanout, { ...querySourceScope, ...cutoff });
-    const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: remoteRead, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: remoteRead, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators });
+    const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: remoteRead, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: remoteRead, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, facts });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
   };
 }
@@ -1092,7 +1094,7 @@ const query: Operation = {
     types = typeFilter.types;
     const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
     let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate, ...cutoff }), searchDone = Promise.withResolvers<void>(), keywordCount = ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks, ...querySourceScope, ...queryKeywordCountFilters(p, where), ...dateBounds }, searchDone.promise));
-    const [explainPrep, pageCap] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, { ...querySourceScope, ...cutoff }, excludePrivate, 'query'), remotePageCap(ctx, p)]));
+    const [explainPrep, pageCap, facts] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, { ...querySourceScope, ...cutoff }, excludePrivate, 'query'), remotePageCap(ctx, p), prepareFactsArm(ctx.engine, p, ops.cleanQuery, { ...querySourceScope, excludePrivate, requireSafeChunks, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: requireSafeChunks, operators: ops }, 'query')]));
     // v0.32.x search-lite: route the query op through hybridSearchCached so
     // token budget and intent weighting apply at the operation boundary.
     // Semantic cache reuse is suspended in the wrapper.
@@ -1134,7 +1136,7 @@ const query: Operation = {
       intentWeighting: typeof p.intent_weighting === 'boolean' ? (p.intent_weighting as boolean) : undefined,
       // v0.36 cross-modal routing param.
       crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
-      anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, onQueryEmbedding: (e) => { queryEmbedding = e; },
+      anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, onQueryEmbedding: (e) => { queryEmbedding = e; void facts?.start(e); }, rerankRiders: facts?.riders,
       // v0.36 (D15): per-call embedding column override. Resolver rejects
       // unknown names at hybrid entry with EmbeddingColumnNotRegisteredError;
       // the error surfaces back to the agent as the op error envelope.
@@ -1152,7 +1154,7 @@ const query: Operation = {
       relationalRetrieval: typeof p.relational === 'boolean' ? (p.relational as boolean) : undefined,
       explain: p.explain === true, explainTarget: explainPrep?.trace, _timings: timings,
     }).finally(searchDone.resolve);
-    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds });
+    const opStages = queryOpStages(ctx, p, ops.cleanQuery, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators: ops, dateBounds, facts });
     const reference = await opStages(withoutFill(found), true);
     let { results, pageCapMeta } = reference;
     const queryShape = classifyQueryShape(ops.cleanQuery);

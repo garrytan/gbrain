@@ -25,6 +25,7 @@ function formatRow(r: Row): string {
     const header = dateTitle ? ` ${dateTitle}` : '';
     return `${score}${source} ${r.slug}${anchor}${header} -- ${preview}${r.stale ? ' (stale)' : ''}`;
   }
+  if (r.fact_ids) return `${score}${source} closest saved facts, may not apply: ${rowPreview({ ...r, chunk_text: r.chunk_text.slice(r.chunk_text.indexOf('\n- ') + 1) }, 400).replace(/\s*\n\s*/g, ' ')}`;
   const entity = r.page_slug ?? r.follow_up?.args?.entity;
   return `${score}${source} fact:${r.fact_id}${entity ? ` ${entity}` : ''} -- ${preview.replace(/\s*\n\s*/g, ' ')}`;
 }

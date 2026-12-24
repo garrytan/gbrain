@@ -25,7 +25,7 @@ interface PageRef {
   page_id?: number | null; source_id?: string | null; slug: string; chunk_text?: string | null;
   trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested; guest?: GuestStamp; precedence?: string;
   /** A saved-fact row (search/facts-arm.ts): labeled with the fact's own tier, not a page's. */
-  fact_row?: { id: number };
+  fact_row?: { id: number; ids?: number[] };
 }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -75,8 +75,15 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
   if (rows.length === 0) return rows;
   if (hideHeld) rows = await dropHeldFenceRows(engine, rows, hasDateHeader);
   const factRows = rows.filter(row => typeof row.fact_row?.id === 'number');
-  const factTrust = factRows.length ? await stampRowTrust(engine, 'facts', factRows, row => row.fact_row!.id) : [];
-  factRows.forEach((row, i) => Object.assign(row, factTrust[i]));
+  // A closest-facts row is labeled as its least trusted fact and unconfirmed when any fact is; which fact is contested is not a label of the row.
+  const facts = factRows.flatMap(row => (row.fact_row!.ids ?? [row.fact_row!.id]).map(id => ({ row, id })));
+  const lowest = new Map<T, TrustFields>();
+  for (const { row, id: _id, contested, ...fields } of await stampRowTrust(engine, 'facts', facts, f => f.id)) {
+    const have = lowest.get(row);
+    const least = have && compareTrust(have.trust_tier, fields.trust_tier) <= 0 ? have : fields;
+    lowest.set(row, { ...least, ...(have?.unconfirmed || fields.unconfirmed ? { unconfirmed: true as const } : {}), ...(contested && !row.fact_row!.ids ? { contested } : {}) });
+  }
+  for (const [row, fields] of lowest) Object.assign(row, fields);
   const pageRows = rows.filter(row => typeof row.fact_row?.id !== 'number');
   let found: Awaited<ReturnType<typeof loadPageTrust>> | null = null;
   try { found = pageRows.length ? await (pageTrust ?? loadPageTrust(engine, pageRows)) : null; } catch (err) { rethrowCapabilityRefusal(err); found = null; }
