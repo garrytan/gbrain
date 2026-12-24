@@ -481,7 +481,7 @@ async function withholdUnverified(tx: BrainEngine, intent: ReplayedIntent, run: 
 }
 
 /** Searches once for the text of every fact purge this run replayed, after the last one. */
-async function replayedTextElsewhere(tx: BrainEngine, run: ReplayRun, folder: (path: string) => string): Promise<Pick<PurgeReplayResult, 'text_elsewhere' | 'places'>> {
+async function replayedTextElsewhere(tx: BrainEngine, run: ReplayRun, folder: (path: string | null, sourceId: string) => string | null): Promise<Pick<PurgeReplayResult, 'text_elsewhere' | 'places'>> {
   if (!run.facts.size) return {};
   const places: PurgePlace[] = [];
   for (const [sourceId, { requests, ids, claims }] of run.facts) {
@@ -885,8 +885,8 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   restoreId: string;
   allTimes?: boolean;
   deferCoverageRestored?: boolean;
-  /** Where a page folder's files are while the restore runs. */
-  restoredFiles?: (path: string) => string;
+  /** Where a source's files are while the restore runs, also of a source it leaves unconnected. */
+  restoredFiles?: (path: string | null, sourceId: string) => string | null;
   onPage?: (page: { source_id: string; slug: string }) => void;
   onRebuilt?: (rebuilt: Map<string, ReplayedPurgeSourceRebuild>) => void;
   onDeferredCoverage?: (deferred: DeferredCoverageRestored) => void;

@@ -296,7 +296,9 @@ describe('belief ledger restore (pglite archive)', () => {
           tombstones: (await brain.engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM fact_purges WHERE source_id = $1', [SOURCE]))[0]!.n });
       } finally { await close(); }
     }));
-    expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'], ledger: 'absent', text_elsewhere: 'incomplete', places: [] }, left: [], tombstones: 1 });
+    expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'], ledger: 'absent', text_elsewhere: 'incomplete',
+      // The archive's copy of the page file, restored but not connected, still has the text.
+      places: [{ place: 'page_files', status: 'found', holds: 'quoted', where: ['companies/acme-example.md'], count: 1, say: 'the file companies/acme-example.md' }] }, left: [], tombstones: 1 });
   }, 300_000);
 
   /** #9469: one page's text in each store a live page purge sweeps, for a replay parity probe. */
