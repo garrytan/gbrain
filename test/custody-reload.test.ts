@@ -366,5 +366,9 @@ describe('the maintenance pass', () => {
     writeFileSync(join(m.custody, 'state.json'), 'damaged', { mode: 0o600 });
     const phase = await withEnv(m.env, () => runPhaseBookkeepingGc(engine, false));
     expect([phase.status, phase.details.custody_error]).toEqual(['warn', 'custody_state_unusable']);
+    // The same without any record, while encrypted files are still there.
+    rmSync(join(m.custody, 'state.json'));
+    const without = await withEnv(m.env, () => runPhaseBookkeepingGc(engine, false));
+    expect([without.status, without.details.custody_error]).toEqual(['warn', 'custody_state_unusable']);
   });
 });

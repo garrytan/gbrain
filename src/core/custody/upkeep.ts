@@ -56,7 +56,7 @@ async function needsUpload({ dirs, target, reserved }: Upkeep): Promise<boolean>
 export async function custodyUpkeep(engine: BrainEngine, targetNow: () => Promise<StoreTarget | null> = configuredTarget): Promise<Record<string, number | string>> {
   const dirs = custodyDirs();
   try {
-    if (storeStatus(dirs) !== 'present' || versionIdsOf(readState(dirs)).length === 0) return {};
+    if (storeStatus(dirs) === 'absent' || versionIdsOf(readState(dirs)).length === 0) return {};
     const sources = await (await import('../sources-load.ts')).loadSourcePaths(engine), state = readState(dirs);
     const target = state.auto_backup ? await targetNow() : null;
     const how: Upkeep = { dirs, target, reserved: now => reservedIfKnown(dirs, now, sources), signIns: await countSignIns(), automatic: true, tries: { left: 3 } };
