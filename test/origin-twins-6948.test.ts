@@ -140,7 +140,8 @@ for (const backend of testBackends()) describe(`[${backend}] #6948 mergeTwinInto
     expect(out).toEqual([{ link_type: 'advises', link_source: 'acme-example', context: 'custom context' }, { link_type: 'works_with', link_source: 'manual', context: 'manual context' }]);
     const inbound = await engine.executeRaw<{ link_source: string; context: string }>('SELECT link_source, context FROM links WHERE from_page_id=$1 AND to_page_id=$2 ORDER BY link_source', [t.third, t.survivor.page_id]);
     expect(inbound).toEqual([{ link_source: 'manual', context: 'a person said so' }, { link_source: 'markdown', context: 'see [[survivor]]' }]);
-    expect(await engine.executeRaw('SELECT 1 FROM links WHERE from_page_id=$1 OR to_page_id=$1', [t.twin.page_id])).toEqual([]);
+    // #13156: the merge deletes no row, so the exact duplicate, and nothing else, stays with the hidden twin.
+    expect(await engine.executeRaw('SELECT from_page_id, link_source, context FROM links WHERE from_page_id=$1 OR to_page_id=$1', [t.twin.page_id])).toEqual([{ from_page_id: t.third, link_source: 'markdown', context: 'see [[twin]]' }]);
     expect(await engine.executeRaw<{ from_page_id: number }>('SELECT from_page_id FROM link_transitions WHERE to_page_id=$1', [t.third])).toEqual([{ from_page_id: t.survivor.page_id }]);
     expect((await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_aliases WHERE source_id=$1 AND alias_norm=$2', [sourceId, `note alias ${t.tag}`])).map(r => r.slug)).toEqual([t.survivor.slug]);
     expect(await engine.executeRaw<{ canonical_slug: string }>('SELECT canonical_slug FROM slug_aliases WHERE source_id=$1 AND alias_slug=$2', [sourceId, t.twin.slug])).toEqual([{ canonical_slug: t.survivor.slug }]);

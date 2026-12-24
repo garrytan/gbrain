@@ -341,7 +341,7 @@ async function containedMove(engine: BrainEngine, input: { sourceId: string; roo
   const refused = await pairRefusal(engine, old, row, held);
   if (refused) return refused;
   const conflicts = await twinMergeConflicts(engine, Number(row.id), old.page_id);
-  if (conflicts.length) return held('evidence_conflicts', `${old.path} moved to ${row.source_path}, but page ${old.slug} holds ${conflicts.map(c => c.detail).join('; ')}, which a fold would discard`, [row.slug]);
+  if (conflicts.length) return held('evidence_conflicts', `${old.path} moved to ${row.source_path}, but page ${old.slug} holds ${conflicts.map(c => c.detail).join('; ')}, which a fold would hide`, [row.slug]);
   const evidence: MovedEvidence = target.match === 'git_rename' ? 'renamed_contained' : 'named_contained';
   return { verdict: 'moved', survivor: { page_id: row.id, slug: row.slug, revision: target.revision, path: row.source_path }, old_blob: input.blob, move_commit: deletion.commit,
     evidence, evidence_commit: deletion.commit,
@@ -440,7 +440,7 @@ export async function readMovedPage(engine: BrainEngine, input: { sourceId: stri
     return held('survivor_differs', `commit ${short(commit)} gave ${row.source_path}, a path with earlier history, ${old.path}'s content (blob ${short(blob)}), but page ${row.slug} does not hold every line of page ${old.slug} (sync has not imported that commit), so a fold would put ${old.slug}'s evidence under a page that never held it; sync ${row.source_path}, then preview again`, [row.slug]);
   }
   const conflicts = await twinMergeConflicts(engine, survivor.page_id, old.page_id);
-  if (conflicts.length) return held('evidence_conflicts', `${old.path} moved to ${row.source_path}, but page ${old.slug} holds ${conflicts.map(c => c.detail).join('; ')}, which a fold would discard`, [row.slug]);
+  if (conflicts.length) return held('evidence_conflicts', `${old.path} moved to ${row.source_path}, but page ${old.slug} holds ${conflicts.map(c => c.detail).join('; ')}, which a fold would hide`, [row.slug]);
   return { verdict: 'moved', survivor, old_blob: blob, move_commit: commit, evidence: proof.evidence, evidence_commit: proof.commit,
     detail: `moved to ${row.slug}: ${proof.evidence === 'same_commit' ? `commit ${short(commit)} deleted ${old.path} and gave ${row.source_path} its content`
       : `${row.source_path}'s first commit ${short(proof.commit)} holds ${old.path}'s last committed content`} (blob ${short(blob)}), and ${edited ? `page ${row.slug} holds every line of page ${old.slug}, including its database edit` : `page ${old.slug} still holds that content`}` };

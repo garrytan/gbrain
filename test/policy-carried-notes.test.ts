@@ -148,6 +148,20 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
+  test('#13156: past the restore window, an agent session still needs the policy for a merged page, which the automatic purge keeps', async () => {
+    await setRules([{ id: 'delete-deny', verb: 'delete', decision: 'deny' }]);
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try {
+      await putAndDelete('notes/kept-page'); await putAndDelete('notes/merged-copy');
+      await engine.executeRaw("UPDATE pages SET deleted_at=now()-interval '100 days' WHERE slug='notes/merged-copy'");
+      const guard = async () => { const selection = await selectPurgeCandidates(engine, 72); return asAgent(() => guardPurgeSet(localCtx(engine), { older_than_hours: 72 }, selection)); };
+      expect((await guard()).needs_approval).toEqual([]);
+      await engine.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) SELECT 'sync-delete-tombstone', p.id::text, jsonb_build_array(jsonb_build_object('deleted_at', p.deleted_at, 'kept_page_id', k.id))
+        FROM pages p, pages k WHERE p.slug='notes/merged-copy' AND k.slug='notes/kept-page'`);
+      expect(code(await caught(guard))).toBe('policy_denied');
+    } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
   test('(a2) an approved restricted purge is queued under its own job name, so a worker that knows only purge never claims it', async () => {
     await setRules([{ id: 'delete-ask', verb: 'delete', decision: 'ask' }]);
     await setEnforcement(engine, 'enforced', { probe: owner });

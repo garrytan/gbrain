@@ -32,6 +32,8 @@
  * scans only the tail past that sweep's ceiling (the source's watermark).
  */
 
+import { readMergedCopies, recordMergedTwins } from './twin-merge.ts';
+import { withoutMergedPrefix } from '../engine-sql/merged-hash.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -86,6 +88,12 @@ export const PURGE_RESIDUALS = 'Removed from live stores: the page row with its 
   + 'its take proposals, open loops and core notices, the retrieval feedback and captured eval results naming the slug, the volunteer log rows and mention-gazetteer names for it, stored write intents for the slug and its attached file records, and the sealed secret store originals only this page referenced. Still out of reach: the brain repository\'s '
   + 'git history and every other clone or remote, Markdown exports and compiled context files, backups, provider copies (embeddings, decisions), and deleted rows '
   + 'in database pages and the write-ahead log until vacuum. Rotate any exposed credential.';
+
+/** #13156: what an owner purge says about the hidden copies of pages merged into the purged one. */
+export function mergedCopiesNote(sourceId: string, slugs: readonly string[]): string {
+  return `A hidden copy of this page's text remains on ${slugs.length} page(s) merged into it earlier: ${slugs.join(', ')}. Each stays, hidden, until you purge it. `
+    + `To remove one: ${slugs.map(slug => `gbrain delete ${slug} --source-id ${sourceId} --purge`).join('; ')}.`;
+}
 
 function hostOnly(command: string) {
   return opError('trusted_local_only', 'Page purge tombstones are managed only from the trusted local CLI on the brain host.',
@@ -343,8 +351,11 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     const hash = await rewrittenContentHash(tx, pageId, sourceId, body.generation, overlaid, body.meta);
     if (hash) hashes.add(hash);
   }
+  // #13156: a merged copy shares its plain hash with the page it was merged into. That row stays with the page's own purge, so
+  // the tombstones still name both pages; the copy's row is its prefixed hash, which a backup holds it under.
+  const copy = [...hashes].some(hash => hash !== withoutMergedPrefix(hash));
   await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
-    ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()`, [sourceId, [...hashes], slug, requestId]);
+    ON CONFLICT (source_id,content_hash) ${copy ? 'DO NOTHING' : 'DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()'}`, [sourceId, [...hashes], slug, requestId]);
 }
 
 /** Inside the coordinated delete transaction, before the page row is deleted. */
@@ -542,7 +553,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   }
   const actor = `${row.principal_kind}:${row.principal_id}`;
   const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string }>('SELECT content_hash,body_generation FROM pages WHERE id=$1', [page.id]);
-  const storedHash = stored?.content_hash ?? null;
+  const storedHash = withoutMergedPrefix(stored?.content_hash ?? null);
   const lookup = <T>(point: PurgeLookupPoint, fn: () => Promise<T>) => journalLookup(row, point, prepared.slugIndex, fn);
   const retention = prepared.retention;
   const ledgerPresent = !retention && await sourceHasBeliefEvents(tx, sourceId);
@@ -553,8 +564,12 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
+  if (!retention && stored?.content_hash) hashes.add(stored.content_hash);
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
   const { factRows, takeRows, needles } = await readPurgeClaims(tx, sourceId, slug, page.id);
+  // Read while the page exists: only its row says that a copy an older version merged belongs to it.
+  if (!retention) await recordMergedTwins(tx);
+  const mergedCopies = retention ? [] : await readMergedCopies(tx, sourceId, Number(page.id));
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);
   const segmentClaims = await readSegmentClaims(tx, sourceId, slug, page.id);
   const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
@@ -670,7 +685,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (derivedScrub.versionsRedacted) removed.derived_page_versions = derivedScrub.versionsRedacted;
   if (derivedScrub.chunksRemoved) removed.derived_content_chunks = derivedScrub.chunksRemoved;
   if (derivedScrub.tombstonedFacts.length) removed.derived_fact_tombstones = derivedScrub.tombstonedFacts.length;
-  const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
+  const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: mergedCopies.length ? `${mergedCopiesNote(sourceId, mergedCopies)} ${PURGE_RESIDUALS}` : PURGE_RESIDUALS,
+    ...(mergedCopies.length ? { merged_copies: mergedCopies } : {}), journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
     purge: { content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed,
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),

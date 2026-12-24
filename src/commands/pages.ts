@@ -1,7 +1,7 @@
 /**
  * gbrain pages — page-level operator commands. v0.26.5+.
  *
- * The first subcommand: `pages purge-deleted [--older-than HOURS|Nh|Nd] [--retry-parked] [--dry-run] [--json] [--yes]`.
+ * The first subcommand: `pages purge-deleted [--older-than HOURS|Nh|Nd] [--retry-parked] [--include-merged] [--dry-run] [--json] [--yes]`.
  * `pages unsearchable` (#6696 B3) lists embedding-state rows; its body is pages-unsearchable.ts.
  * `pages ghosts [--source <id>] [--json]` (#6696 B5, pages-ghosts.ts) lists ghost pages, read-only.
  * `pages status <slug...> [--source <id>] [--json]` (#7179, pages-status.ts) says whether each page is searchable and why, read-only.
@@ -11,7 +11,7 @@
  * page_links, chunk_relations via existing FKs.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
+import { approvedPurgeFilter, guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, purgeTargets, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -23,11 +23,11 @@ const SOFT_DELETE_TTL_HOURS_DEFAULT = 72;
 
 export { PAGES_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
-export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean; approvalId?: string; allowBulkPurge?: boolean }
+export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean; includeMerged?: boolean; approvalId?: string; allowBulkPurge?: boolean }
 
 /**
  * Strict `purge-deleted` arguments (#6114): exactly `--dry-run`, `--json`,
- * `--retry-parked` (#6741), `--yes` (read by the consent gate) and one `--older-than <HOURS|Nh|Nd>` (also `--older-than=N`).
+ * `--retry-parked` (#6741), `--include-merged` (#13156), `--yes` (read by the consent gate) and one `--older-than <HOURS|Nh|Nd>` (also `--older-than=N`).
  * Anything else throws `invalid_params` before the engine is touched; cli.ts
  * refuses the same tokens earlier through the same table.
  */
@@ -44,26 +44,27 @@ export function parsePurgeArgs(args: readonly string[]): PurgeArgs {
   }
   const at = args.findIndex(a => a === '--approval-id' || a.startsWith('--approval-id='));
   const approvalId = at < 0 ? undefined : args[at]!.includes('=') ? args[at]!.slice('--approval-id='.length) : args[at + 1];
-  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked'), ...(approvalId ? { approvalId } : {}), ...(args.includes('--allow-bulk-purge') ? { allowBulkPurge: true } : {}) };
+  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked'), ...(args.includes('--include-merged') ? { includeMerged: true } : {}), ...(approvalId ? { approvalId } : {}), ...(args.includes('--allow-bulk-purge') ? { allowBulkPurge: true } : {}) };
 }
 
 async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<void> {
-  const { olderThanHours, dryRun, json, retryParked, approvalId, allowBulkPurge } = parsePurgeArgs(args);
+  const { olderThanHours, dryRun, json, retryParked, includeMerged, approvalId, allowBulkPurge } = parsePurgeArgs(args);
   // #6741: one selector for the preview, the consent and the run (selectPurgeCandidates): the same cutoff, rename
   // holds, writer state and parks; --retry-parked puts the parked pages the cutoff selects back among the candidates.
   // GST-2689: the preview reads ahead what the run's carry does (forecastCarry, read-only), so it lists the parked origins
   // the run releases and leaves out the ones it parks; nothing is labelled before the consent.
   const forecast = await (await import('../core/repair/origin-carry.ts')).forecastCarry(engine, olderThanHours);
-  const selection = await selectPurgeCandidates(engine, olderThanHours, { retryParked, forecast, model: (await import('../core/ai/gateway.ts')).isAvailable('chat') });
+  const selection = await selectPurgeCandidates(engine, olderThanHours, { retryParked, forecast, keepMerged: !dryRun && !includeMerged && args.includes('--yes'), model: (await import('../core/ai/gateway.ts')).isAvailable('chat') });
+  const mergedNote = selection.merged_kept ? `Kept ${selection.merged_kept} page(s) that were merged into another page or hidden again by an undo; add --include-merged to purge them too.` : '';
   const retried = selection.parked.filter(park => park.retried).length;
-  const notes = { ...(selection.parked.length ? { parked: selection.parked, retry_parked: retryParked } : {}), ...(selection.blocked.length ? { blocked: selection.blocked } : {}),
+  const notes = { ...(selection.merged_kept ? { merged_kept: selection.merged_kept } : {}), ...(selection.parked.length ? { parked: selection.parked, retry_parked: retryParked } : {}), ...(selection.blocked.length ? { blocked: selection.blocked } : {}),
     ...(selection.released_origins.length ? { released_origins: selection.released_origins } : {}),
     ...(selection.rebuild.held.length ? { rebuild: selection.rebuild, rebuild_note: rebuildNote(selection.rebuild, true) } : {}) };
 
   if (dryRun) {
     // Read-only: the same predicate and DB now() clock as the real purge; only the verb differs.
     if (json) {
-      console.log(JSON.stringify({ dry_run: true, older_than_hours: olderThanHours, count: selection.count, slugs: selection.slugs, sync_unreviewed: selection.sync_unreviewed, ...(selection.phantom_residue_unreviewed ? { phantom_residue_unreviewed: selection.phantom_residue_unreviewed, phantom_residue_pages: selection.phantom_residue_pages ?? [] } : {}), ...(selection.phantom_derived_live_targets?.length ? { phantom_derived_live_targets: selection.phantom_derived_live_targets } : {}), ...notes }, null, 2));
+      console.log(JSON.stringify({ dry_run: true, older_than_hours: olderThanHours, count: selection.count, slugs: selection.slugs, sync_unreviewed: selection.sync_unreviewed, merged_twins: selection.merged_twins, ...(selection.phantom_residue_unreviewed ? { phantom_residue_unreviewed: selection.phantom_residue_unreviewed, phantom_residue_pages: selection.phantom_residue_pages ?? [] } : {}), ...(selection.phantom_derived_live_targets?.length ? { phantom_derived_live_targets: selection.phantom_derived_live_targets } : {}), ...notes }, null, 2));
       return;
     }
     console.log(`(dry-run) Would purge ${selection.count} page(s) soft-deleted more than ${olderThanHours}h ago.`);
@@ -71,6 +72,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     if (selection.sync_unreviewed) console.log(`  ${selection.sync_unreviewed} of them were deleted by a managed sync, not a person, and nobody has reviewed that; their saved versions go too, so restore any you need first (gbrain restore <slug> --source-id <id> --force). A purged page can only come back from a backup.`);
     if (selection.phantom_residue_unreviewed) console.log(`  ${selection.phantom_residue_unreviewed} of them were soft-deleted by a phantom redirect while still holding unmoved data (attachments, raw data, takes, tags, entity identities, or related records); restore any you need first (gbrain restore <slug> --source-id <id> --force; see docs/guides/troubleshooting.md#phantom-redirect-residue). A purged page can only come back from a backup.`);
     if (selection.phantom_derived_live_targets?.length) console.log(`  WARNING: purging will also permanently remove derived facts from other page(s) (live or soft-deleted and still restorable): ${selection.phantom_derived_live_targets.join(', ')}.`);
+    if (selection.merged_twins) console.log(`  ${selection.merged_twins} of them were merged into another page or hidden again by an undo, and whatever only they hold goes with them; the automatic purge and a plain --yes keep these (--include-merged purges them).`);
     for (const p of selection.pages ?? []) console.log(`  ${p.source_id}/${p.slug}  deleted_at=${p.deleted_at.toISOString()}${p.phantom_residue_unreviewed ? ' (phantom-redirect tombstone with unmoved data)' : ''}`);
     for (const c of selection.candidates) console.log(`  ${c.source_id}/${c.slug}${c.park ? ' (parked; retried once more)' : ''}${c.sync_unreviewed ? ' (deleted by a managed sync; not reviewed)' : ''}${c.phantom_residue_unreviewed ? ' (phantom-redirect tombstone with unmoved data)' : ''}`);
     for (const p of selection.parked.filter(park => !park.retried)) console.log(`  parked: ${p.source_id}/${p.slug} after ${p.failures} failures (${p.code ?? 'error'}); skipped unless --retry-parked`);
@@ -87,11 +89,12 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     if (json) console.log(JSON.stringify({ older_than_hours: olderThanHours, count: 0, slugs: [], ...notes }, null, 2));
     else {
       console.log(`No pages to purge (older than ${olderThanHours}h).`);
+      if (mergedNote) console.log(mergedNote);
       for (const b of selection.blocked) console.error(`Not purged: ${b.source_id}/${b.slug}: ${b.reason}`);
     }
     return;
   }
-  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed, approvalId ? ['--approval-id', approvalId] : [], selection.phantom_residue_unreviewed ?? 0, selection.phantom_derived_live_targets ?? []), { json });
+  const authorized = await consentGate(purgeConsentRequest(selection.count, olderThanHours, json, args, retryParked, retried, selection.sync_unreviewed, approvalId ? ['--approval-id', approvalId] : [], selection.phantom_residue_unreviewed ?? 0, selection.phantom_derived_live_targets ?? [], selection.merged_twins), { json });
   if (!authorized) return;
   // GST-4183: this command skips the op wrapper, so it asks the enforced policy itself, with the exact page set.
   const approved = await guardPurgeSet({ engine, remote: false } as never,
@@ -99,7 +102,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
 
   let result: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
   try {
-    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only ?? approvedPurgeFilter(purgeTargets(selection))), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
   } catch (e) {
     if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
       await (await import('../core/policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);
@@ -108,7 +111,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   }
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
-    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
+    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...(selection.merged_kept ? { merged_kept: selection.merged_kept } : {}), ...unapproved,
       ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
@@ -116,6 +119,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   for (const b of result.blocked) console.error(`Not purged: ${b.source_id}/${b.slug}: ${b.reason}`);
   for (const p of approved.needs_approval) console.error(`Not purged: ${p}: soft-deleted after the approval was requested; run the command again to request a new approval`);
   if (result.error) setCliExitVerdict(1);
+  if (mergedNote) console.log(mergedNote);
   if (result.count === 0) {
     console.log(`No pages to purge (older than ${olderThanHours}h).`);
   } else {
@@ -136,7 +140,7 @@ Subcommands:
   unpurge <slug> [--source <id>] [--json]
                                     Clear a page's purge tombstones so its old content can be
                                     imported again. Restores nothing.
-  purge-deleted [--older-than HOURS|Nh|Nd] [--retry-parked] [--dry-run] [--json] [--yes]
+  purge-deleted [--older-than HOURS|Nh|Nd] [--retry-parked] [--include-merged] [--dry-run] [--json] [--yes]
                                     Hard-delete soft-deleted pages older than the cutoff
                                     (default 72h) in every source of the brain (per-source
                                     purge is not supported). Cascades to chunks/links/edges.

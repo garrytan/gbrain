@@ -15,6 +15,9 @@
  * An older gbrain left no trace when a person claimed a folder a save had already claimed, so that person may never have
  * agreed to this sync; its deletions must not become permanent after 72 hours without a review, a live twin or not
  * (`unexplained_claim`).
+ *
+ * A page merged into another one has such a record too, with a `kept_page_id` (twin-merge.ts). It isn't a sync deletion, so
+ * nothing here counts it; only an older gbrain on the same brain does, and so keeps the page.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
@@ -22,6 +25,8 @@ import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { maintenanceTransaction } from './attribution.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
+/** One row per page a merge hid once (fingerprint = the page id), kept while the page exists (twin-merge.ts `noteMergedSql`). */
+export const MERGED_PAGE_OP = 'merged-page';
 
 const keeping = new AsyncLocalStorage<boolean>();
 /** Runs a classic sync whose soft deletes the automatic purge keeps when `keep` is set. */
@@ -60,7 +65,7 @@ export async function recordSyncDeleteTombstone(tx: Pick<BrainEngine, 'executeRa
  * uncompacted committed `managed_sync_delete` receipt that deleted it (completed at or after its `deleted_at`).
  */
 export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = '${SYNC_DELETE_TOMBSTONE_OP}'
-      AND sdt.fingerprint = ${alias}.id::text AND ${alias}.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)
+      AND sdt.fingerprint = ${alias}.id::text AND sdt.completed_keys->0->>'kept_page_id' IS NULL AND ${alias}.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)
     OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = ${alias}.source_id AND sdr.slug = ${alias}.slug AND sdr.page_id = ${alias}.id
       AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'
       AND sdr.completed_at >= ${alias}.deleted_at))`;

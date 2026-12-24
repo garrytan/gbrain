@@ -22,6 +22,7 @@ import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
+import { MERGED_HASH_PREFIX } from './merged-hash.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion } from '../search/safe-chunks.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql, currentCallerAccess } from '../search/private-visibility.ts';
 import { validDateSql } from '../valid-time.ts';
@@ -332,7 +333,8 @@ export async function restorePage(exec: SqlExecutor, slug: string, opts?: { sour
     // GST-2766: a restored page owes no purge; its owed-purge record goes in the same statement.
     const { rows } = await exec.run(sqlFragment`
       WITH restored AS (
-        UPDATE pages SET deleted_at = NULL, updated_at = now()
+        UPDATE pages SET deleted_at = NULL, updated_at = now(),
+          content_hash = regexp_replace(content_hash, ${`^${MERGED_HASH_PREFIX}[0-9]+:`}, '')
         WHERE slug = ${slug} AND deleted_at IS NOT NULL ${sourceCondition}
         RETURNING id, slug
       ), owed AS (

@@ -21,6 +21,7 @@
  * replayed). `coverage.restored` carries the outcome, or `purge_replay:
  * 'unavailable'` when no mirror could be read.
  */
+import { withoutMergedPrefix } from '../engine-sql/merged-hash.ts';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -128,9 +129,15 @@ export const replayState = (records: readonly ReplayRecord[]): PurgeReplayState 
  */
 /** The restored page a page-scope intent names: by a recorded content hash or (with a ledger) a recorded lifetime, the named slug first. */
 async function replayedPage(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boolean): Promise<{ id: number; slug: string; source_path: string | null } | null> {
+  // #13156: a merged copy's recorded hash is `merged:<page id>:<hash>`. Its plain hash belongs to the kept page too, and maybe to a page
+  // nobody purged, so an archive from before the merge gives the copy only by that hash together with its id or name.
+  const all = intent.content_hashes ?? [], copies = all.filter(hash => hash !== withoutMergedPrefix(hash));
+  const plain = copies.length ? [...new Set(all.map(hash => withoutMergedPrefix(hash)!))] : [];
   const [page] = await tx.executeRaw<{ id: number; slug: string; source_path: string | null }>(`SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = $1 AND (p.content_hash = ANY($2::text[])
+      OR (p.content_hash = ANY($5::text[]) AND (p.id = ANY($6::int[]) OR p.slug = $4))
       ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : 'OR $3::uuid[] IS NULL'})
-    ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, [intent.source_id, intent.content_hashes ?? [], intent.lifetimes, intent.slug]);
+    ORDER BY (p.id = ANY($6::int[])) DESC, (p.slug = $4) DESC, p.id LIMIT 1`,
+  [intent.source_id, copies.length ? copies : all, intent.lifetimes, intent.slug, plain, copies.map(hash => Number(hash.split(':')[1]))]);
   return page ? { id: Number(page.id), slug: page.slug, source_path: page.source_path } : null;
 }
 
@@ -405,7 +412,10 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     }
   }
   if (intent.content_hashes?.length) {
-    await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
+    // As in the purge itself: a merged copy's purge leaves a shared hash with the purge of the page it was merged into.
+    const taken = intent.content_hashes.some(hash => hash !== withoutMergedPrefix(hash)) ? new Set((await tx.executeRaw<{ hash: string }>(
+      'SELECT content_hash AS hash FROM page_purges WHERE source_id=$1 AND content_hash=ANY($2::text[]) AND request_id IS DISTINCT FROM $3::uuid', [src, intent.content_hashes, intent.request])).map(row => row.hash)) : new Set<string>();
+    await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes.filter(hash => !taken.has(hash)), slug: intent.slug, request: intent.request });
   }
   const fps = [...new Set([...intent.facts.filter(f => !f.partial).map(f => f.fact_hash), ...intent.takes])];
   let claims: string[] = [];

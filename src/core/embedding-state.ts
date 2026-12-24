@@ -161,12 +161,12 @@ function ratio(embedded: number | undefined, pending: number): number | null {
   return total === 0 ? null : Math.round(((embedded ?? 0) / total) * 10_000) / 10_000;
 }
 
-/** #7825: chunks past the window that `gbrain pages purge-deleted` would remove, under the purge's own holds (`purgeHoldsSql`); counted as the classifier counts them. */
+/** #7825: chunks past the window that `gbrain pages purge-deleted` would remove, under the purge's own holds (`purgeHoldsSql`) and without the merged pages it keeps (#13156); counted as the classifier counts them. */
 async function purgeableDeletedChunks(engine: BrainEngine, opts: { mode: 'ops' | 'full'; sourceIds?: string[] }): Promise<number> {
-  const { purgeHoldsSql } = await import('./persistence/purge-deleted.ts');
+  const [{ purgeHoldsSql }, { mergedTwinSql }] = await Promise.all([import('./persistence/purge-deleted.ts'), import('./persistence/twin-merge.ts')]);
   const [row] = await engine.executeRaw<{ n: string | number }>(`SELECT count(*)::bigint AS n
       FROM pages p JOIN sources s ON s.id = p.source_id JOIN content_chunks cc ON cc.page_id = p.id
-     WHERE p.deleted_at < now() - make_interval(hours => $1::int) AND ${purgeHoldsSql('p', 's')}
+     WHERE p.deleted_at < now() - make_interval(hours => $1::int) AND ${purgeHoldsSql('p', 's')} AND NOT ${mergedTwinSql('p')}
        ${opts.mode === 'full' ? `AND ${chunkGenerationFilter('p', 'cc')}` : ''}${opts.sourceIds ? ' AND p.source_id = ANY($2::text[])' : ''}`,
     opts.sourceIds ? [DELETED_PAGE_PURGE_WINDOW_HOURS, opts.sourceIds] : [DELETED_PAGE_PURGE_WINDOW_HOURS]);
   return Number(row?.n ?? 0);

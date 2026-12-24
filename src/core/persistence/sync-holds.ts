@@ -37,7 +37,7 @@ import { cliRenderContext, renderAction, shellQuote, type Action, type RenderCon
 import type { ContentRefusal } from '../import-screen.ts';
 import { RECOVERY_VERSION, type InvalidFrontmatterReason } from '../markdown.ts';
 import { TAG_MAX_BYTES } from '../tag-limit.ts';
-import { ORIGIN_TWINS_AUTO_RESOLVE_KEY, originTwinsPreviewArgv, type OriginConflictReason } from './origin-twins.ts';
+import { mergeLosses, ORIGIN_TWINS_AUTO_RESOLVE_KEY, originTwinsPreviewArgv, type OriginConflictReason } from './origin-twins.ts';
 import { FENCE_REASONS, type FenceMessageLocation } from '../fence-repair/reasons.ts';
 import type { FenceReason, FenceTier, GateLetter } from '../fence-repair/types.ts';
 import { FENCE_VERSION } from '../fence-repair/refusal.ts';
@@ -214,6 +214,8 @@ export interface GitHoldMeta {
   mismatch_streak?: number;
   /** #6948 `origin_conflict`: the live pages recording the file as their origin, by id (no `reason`: the sync-time heal resolves it). */
   origin_claimants?: Array<{ id: number; slug: string; revision: string }>;
+  /** #13156 `origin_conflict` (`twin_evidence_conflicts`): what the merge would hide, by page (kinds and row ids, never their text). */
+  merge_losses?: string[];
   /** #6948 `origin_conflict`: the slug the file's path gives (the page that keeps the origin). */
   canonical_slug?: string;
   /** GBRA-130 `page_identity_changed`: the pages involved (the tombstones recording the origin, or the page whose slug a file would take over). */
@@ -1091,8 +1093,15 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
       if (!record.meta.reason) {
         return { argv: originTwinsPreviewArgv(source), consent: [], actor: 'agent', requires_exclusive: false, docs: 'docs/guides/write-refusals.md#origin_conflict',
           why: `Pages ${named} all record ${record.path} as their origin and hold the same content, and ${canonical} is the page its path names, so the next managed sync resolves them by itself `
-            + `(${ORIGIN_TWINS_AUTO_RESOLVE_KEY}, on by default): each other page's links move to ${canonical}, its slug becomes an alias of ${canonical}, and it is soft-deleted without touching the file (restorable for 72 h). `
+            + `(${ORIGIN_TWINS_AUTO_RESOLVE_KEY}, on by default): each other page's links move to ${canonical}, its slug becomes an alias of ${canonical}, and it is soft-deleted without touching the file (it can be restored). `
             + `This preview writes nothing; its apply does the same now. The rest of the source is not blocked.`, then, verify };
+      }
+      if (record.meta.merge_losses?.length) {
+        const preview = [...originTwinsPreviewArgv(source), '--slug', canonical];
+        return { argv: preview, consent: [], actor: 'user', requires_exclusive: false, docs: 'docs/guides/write-refusals.md#origin_conflict',
+          user_message: `Pages ${named} all record ${record.path} as their origin and hold the same text, but merging them would hide ${mergeLosses(record.meta.merge_losses)}, so sync merged nothing and held only this file; the rest of the source keeps syncing. `
+            + `Keep ${canonical} for this file: copy to it what you want from the other page, then run ${preview.join(' ')} and the apply command it prints. The other page stays with everything it holds and only forgets the file.`,
+          why: 'Sync never deletes a page that holds something the page it keeps does not have.', then, verify };
       }
       const keep = claimants.find(page => page.slug === canonical);
       const soft = claimants.filter(page => page !== keep).map(page => `gbrain delete --source-id ${source} --expected-revision ${page.revision} -- '${page.slug}'`);

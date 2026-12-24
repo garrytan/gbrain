@@ -60,6 +60,7 @@ import type { Action } from '../agent-output.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import { decideOriginTwins, readOriginClaimants, slugPathOccupied, type OriginConflict } from './origin-twins.ts';
+import { holdLossyMerge } from './twin-merge.ts';
 import { originConflictHold } from './sync-screen.ts';
 import { readSyncFile } from './sync-discovery.ts';
 import { frontmatterIdentity } from '../sync-rename-identity.ts';
@@ -552,9 +553,9 @@ async function passOriginConflict(engine: BrainEngine, level: ShadowLevel, entry
     : (await readBlobs(level.gitRoot, [oid], LEVEL_BLOB_MAX_BYTES).catch(() => new Map<string, Buffer>())).get(oid) ?? null;
   let fileId: string | null | undefined;
   try { fileId = bytes === null ? undefined : frontmatterIdentity(bytes.toString('utf8')).id; } catch { fileId = undefined; }
-  const verdict = decideOriginTwins({ sourcePath, claimants, fileId, slugPathOccupied: slugPathOccupied(level) });
+  const verdict = await holdLossyMerge(engine, decideOriginTwins({ sourcePath, claimants, fileId, slugPathOccupied: slugPathOccupied(level) }));
   return { canonical: verdict.canonical, claimants: verdict.verdict === 'resolve' ? [verdict.survivor, ...verdict.twins] : verdict.claimants,
-    ...(verdict.verdict === 'hold' ? { reason: verdict.reason } : {}) };
+    ...(verdict.verdict === 'hold' ? { reason: verdict.reason, ...(verdict.losses ? { losses: verdict.losses } : {}) } : {}) };
 }
 
 /** One page's import-record write of a round: the record to store and the page revision it must still be at. */

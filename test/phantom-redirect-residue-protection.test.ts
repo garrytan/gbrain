@@ -865,9 +865,11 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(purgePhaseNote(autoRes)).toContain('phantom-redirect tombstone(s) with unmoved data held for review');
       expect(autoRes.blocked).toContainEqual(expect.objectContaining({ source_id: sourceId, slug: 'stranded', code: 'phantom_redirect_residue_unreviewed' }));
       expect(autoRes.blocked).toContainEqual(expect.objectContaining({ source_id: sourceId, slug: 'racedph', code: 'phantom_redirect_residue_unreviewed' }));
-      expect(autoRes.slugs.sort()).toEqual(['bareph', 'origtwin', 'userdel']);
+      expect(autoRes.slugs.sort()).toEqual(['bareph', 'userdel']);
 
-      // Both stranded and racedph tombstones & data survive; bareph/userdel/origtwin purged!
+      // Both stranded and racedph tombstones & data survive, and so does the merged origtwin (#13156); bareph/userdel purged!
+      expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NOT NULL', [twin.id])).length).toBe(1);
+      expect(await engine.getTags('origtwin', { sourceId })).toEqual(['imported-tag']);
       expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NOT NULL', [stranded.id])).length).toBe(1);
       expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [stranded.id])).length).toBe(1);
       expect((await engine.executeRaw('SELECT 1 FROM takes WHERE page_id = $1', [stranded.id])).length).toBe(1);
@@ -922,6 +924,13 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       });
       expect(manualRes.slugs).toEqual(['racedph']);
       expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [raced.id])).length).toBe(0);
+
+      const manualTwin = await purgeDeletedPagesCoordinated(engine, 72, {
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'origtwin',
+      });
+      expect(manualTwin.slugs).toEqual(['origtwin']);
+      expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [twin.id])).length).toBe(0);
     }
   }, 180_000);
 

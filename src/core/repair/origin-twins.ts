@@ -36,7 +36,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { decideOriginTwins, ORIGIN_TWIN_REASON, readOriginClaimants, slugPathOccupied, type OriginClaimant, type OriginConflictReason, type OriginTwinVerdict } from '../persistence/origin-twins.ts';
-import { mergeTwinInto, twinMergeConflicts } from '../persistence/twin-merge.ts';
+import { holdLossyMerge, mergeTwinInto } from '../persistence/twin-merge.ts';
 import { buildOriginIndexIfClean, originTwinsRepairCommand } from '../persistence/origin-index.ts';
 import { legacySyncOrigin, sameSyncOrigin, syncOriginPath, type SyncOriginScope } from '../persistence/sync-origin.ts';
 import { frontmatterIdentity } from '../sync-rename-identity.ts';
@@ -49,7 +49,6 @@ import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type
 export const ORIGIN_TWINS_INTENT = 'managed_maintenance_resolve_origin_twin';
 /** Groups one preview lists; a larger set is applied in rounds (preview, apply, preview again). */
 export const ORIGIN_TWINS_LIMIT = 1000;
-export const ORIGIN_TWINS_PURGE_FUSE_HOURS = 72;
 /** The migration that builds the index; the repair builds it the same way once the brain is clean. */
 const ORIGIN_INDEX_MIGRATION = 257;
 const DOCS = 'docs/guides/repair.md#origin-twins';
@@ -58,7 +57,7 @@ export interface TwinPage { page_id: number; slug: string; revision: string }
 export type OriginTwinMode = 'merge' | 'detach';
 /** One coordinated write: the twin gives up the origin to the survivor. */
 export interface OriginTwinPair { source_id: string; source_path: string; twin_path: string; survivor: TwinPage; twin: TwinPage; mode: OriginTwinMode }
-export interface OriginTwinGroup { source_id: string; source_path: string; canonical: string; claimants: Array<TwinPage & { source_path: string }>; reason: OriginConflictReason | null }
+export interface OriginTwinGroup { source_id: string; source_path: string; canonical: string; claimants: Array<TwinPage & { source_path: string }>; reason: OriginConflictReason | null; losses?: string[] }
 
 interface ApprovedPair extends OriginTwinPair { owner: GhostOwner; selection: string[] }
 interface PairItem extends RepairItem { pair: OriginTwinPair; owner: GhostOwner; hash: string; last: boolean }
@@ -70,8 +69,8 @@ const previewFix = (sourceId: string) => readFix('Previews the duplicate-origin 
 export const ORIGIN_TWINS_CONSENT_TEXT = {
   what: 'Resolve each previewed duplicate-origin group: the canonical page keeps the file; each other page gives it up',
   why: 'Several live pages record the same file, which held that file out of every sync; the preview listed each group with its pages, revisions and verdict.',
-  risk: `A merged twin's inbound links, aliases, tags and facts others assert move to the surviving page, its slug becomes an alias, and it is soft-deleted (the file stays) and purged ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h later; gbrain restore brings back its text as a database-only page, and moved references stay on the survivor. A detached page only forgets the file and stays live.`,
-  user_message: `Resolve the previewed duplicate-origin groups? Merged twins are soft-deleted (the file stays) and purged after ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h`,
+  risk: `A merged twin's inbound links, aliases, tags and facts others assert move to the surviving page, its slug becomes an alias, and it is soft-deleted (the file stays). The automatic purge keeps it; gbrain restore brings back its text and own records as a database-only page, and moved references stay on the survivor. A detached page only forgets the file and stays live.`,
+  user_message: `Resolve the previewed duplicate-origin groups? Merged twins are hidden (the file stays) and can be restored`,
 };
 
 /** The sync mass-delete valve (#2828) over planned twin deletions (pages, not groups). */
@@ -115,18 +114,11 @@ export function originFileId(context: Extract<OwnerContext, { ok: true }>, origi
 
 /**
  * The verdict of one group of live claimants of an origin: `decideOriginTwins` over the rows and the file, then, for a
- * group it would resolve, whether any twin holds evidence the merge would lose (`twin_evidence_conflicts`).
+ * group it would resolve, whether any twin holds evidence the merge would hide (`twin_evidence_conflicts`).
  */
 export async function originGroupVerdict(engine: BrainEngine, context: Extract<OwnerContext, { ok: true }>, origin: string, claimants: OriginClaimant[]): Promise<OriginTwinVerdict> {
-  const verdict = decideOriginTwins({ sourcePath: origin, claimants, fileId: originFileId(context, origin),
-    slugPathOccupied: slugPathOccupied({ root: context.root, gitRoot: context.gitRoot, slugMode: context.scope.slugMode }) });
-  if (verdict.verdict !== 'resolve') return verdict;
-  for (const twin of verdict.twins) {
-    if ((await twinMergeConflicts(engine, verdict.survivor.id, twin.id)).length) {
-      return { verdict: 'hold', canonical: verdict.canonical, reason: 'twin_evidence_conflicts', claimants: [verdict.survivor, ...verdict.twins].sort((a, b) => a.id - b.id) };
-    }
-  }
-  return verdict;
+  return holdLossyMerge(engine, decideOriginTwins({ sourcePath: origin, claimants, fileId: originFileId(context, origin),
+    slugPathOccupied: slugPathOccupied({ root: context.root, gitRoot: context.gitRoot, slugMode: context.scope.slugMode }) }));
 }
 
 export interface OriginTwinScan { owner: GhostOwner; groups: OriginTwinGroup[]; file_backed: number; truncated: boolean; context: Extract<OwnerContext, { ok: true }> }
@@ -167,7 +159,8 @@ export async function scanOriginTwins(engine: BrainEngine, sourceId: string): Pr
       continue;
     }
     const verdict = await originGroupVerdict(engine, context, confined, claimants);
-    groups.push({ source_id: sourceId, source_path: origin, canonical: verdict.canonical, reason: verdict.verdict === 'resolve' ? null : verdict.reason, claimants: listed });
+    groups.push({ source_id: sourceId, source_path: origin, canonical: verdict.canonical, reason: verdict.verdict === 'resolve' ? null : verdict.reason, claimants: listed,
+      ...(verdict.verdict === 'hold' && verdict.losses ? { losses: verdict.losses } : {}) });
   }
   const [counted] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [sourceId]);
   return { owner: context.owner, groups, file_backed: Number(counted?.n ?? 0), truncated, context };
@@ -244,8 +237,8 @@ export const originTwinsRepair: RepairHandler = {
         residuals: { groups: scan.groups.length, decisions: decisions.length, file_backed: scan.file_backed },
         listing: [...pairs.map(pair => ({ item: `${pair.source_id}:${pair.twin.slug}`, class: pair.mode, detail: pairLine(pair) })),
           ...decisions.map(group => ({ item: `${group.source_id}:${group.source_path}`, class: `decision:${group.reason}`,
-            detail: `${group.claimants.map(page => `${page.slug} (id ${page.page_id}, revision ${page.revision})`).join(', ')} record ${group.source_path}` }))],
-        details: { decisions: decisions.map(group => ({ ...group, commands: decisionCommands(group) })), mass_merge: mass, truncated: scan.truncated, purge_fuse_hours: ORIGIN_TWINS_PURGE_FUSE_HOURS, docs: DOCS } };
+            detail: `${group.claimants.map(page => `${page.slug} (id ${page.page_id}, revision ${page.revision})`).join(', ')} record ${group.source_path}${group.losses ? `; a merge would hide ${group.losses.join('; ')}` : ''}` }))],
+        details: { decisions: decisions.map(group => ({ ...group, commands: decisionCommands(group) })), mass_merge: mass, truncated: scan.truncated, docs: DOCS } };
     }
     if (!opts.expect) {
       throw opError('invalid_params', 'gbrain repair origin-twins --apply resolves only the set a preview printed.',
@@ -281,8 +274,9 @@ export const originTwinsRepair: RepairHandler = {
   render(details) {
     const decisions = (details.decisions as Array<OriginTwinGroup & { commands: string[] }> | undefined) ?? [];
     return [...decisions.flatMap(group => [`  decision ${group.reason}: ${group.claimants.map(page => page.slug).join(', ')} record ${group.source_path}`,
+      ...(group.losses ?? []).map(loss => `    a merge would hide ${loss}`),
       ...group.commands.map(command => `    ${command}`)]),
-      `  each merged twin: soft-deleted (its file stays), purged after ${details.purge_fuse_hours} h; guide: ${details.docs}`];
+      `  each merged twin: soft-deleted (its file stays), restorable until someone purges it; guide: ${details.docs}`];
   },
 };
 
@@ -363,8 +357,8 @@ async function applyOriginTwin(tx: BrainEngine, pair: OriginTwinPair, incarnatio
   const merged = await mergeTwinInto(tx, { sourceId: pair.source_id, incarnation, survivor: { page_id: pair.survivor.page_id, slug: pair.survivor.slug }, twin: { page_id: pair.twin.page_id, slug: pair.twin.slug } });
   return { status: 'origin_twin_resolved', ...base, links_moved: merged.links_moved.length, link_ids: merged.links_moved, facts_moved: merged.facts_moved.length,
     transitions_moved: merged.transitions_moved, tags_moved: merged.tags_moved, deduplicated: merged.deduplicated, dropped_frontmatter: dropped, restore_argv: restore,
-    restore_note: `${restore.join(' ')} brings back ${pair.twin.slug}'s own text as a database-only page within ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h; references moved to ${pair.survivor.slug} stay there. `
-      + `${pair.survivor.slug}'s frontmatter comes from ${pair.source_path}, so each key in dropped_frontmatter (the twin's value) is kept only in the twin's page version; `
+    restore_note: `${restore.join(' ')} --force brings back ${pair.twin.slug}'s own text and records as a database-only page; references moved to ${pair.survivor.slug} stay there. `
+      + `${pair.survivor.slug}'s frontmatter comes from ${pair.source_path}, so each key in dropped_frontmatter (the twin's value) is kept only on the twin; `
       + 'its free-text aliases answer for the survivor until the file is next imported. Add any of them to the file to keep them.' };
 }
 

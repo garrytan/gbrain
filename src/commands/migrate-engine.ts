@@ -34,6 +34,7 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { readMergedTwins } from '../core/persistence/twin-merge.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
@@ -1178,6 +1179,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     forgetCopied(manifest, pagesToMigrate);
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
+    const merged = await readMergedTwins(sourceEngine);
+    if (merged.length) console.log(`Deleted pages are not copied. That includes ${merged.length} page(s) merged into another page or hidden again by an undo (${merged.slice(0, 5).map(page => page.slug).join(', ')}${merged.length > 5 ? ', …' : ''}): they stay only in the old brain, so keep it, or restore them there first with gbrain restore (docs/reference/repair-runbook.md#origin-twins).`);
 
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('migrate.copy_pages', pagesToMigrate.length);
