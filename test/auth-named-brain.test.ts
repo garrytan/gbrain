@@ -149,7 +149,15 @@ describe('gbrain auth acts on the named brain', () => {
     await refuses(odd, 'can be changed by anyone', commands.slice(0, 1));
     rmSync(pin);
     symlinkSync(join(project, '.gbrain-mount'), pin);
-    await refuses(odd, 'is a link', commands.slice(0, 1));
+    await refuses(odd, 'is a link', [...commands.slice(0, 1), ['library', 'grant', 'example-library', 'member:alice-example'], ['library', 'revoke', 'example-library', 'member:alice-example']]);
+    const env = join(b.root, 'env');
+    mkdirSync(env);
+    writeFileSync(join(env, '.env'), 'GBRAIN_BRAIN_ID=${EXAMPLE_BRAIN:-example-team}\n');
+    await refuses(env, 'sets GBRAIN_BRAIN_ID to a value gbrain did not use', commands.slice(0, 4));
+    expect((await auth(['auth', 'list'], { GBRAIN_BRAIN_ID: 'example-team' }, env)).stderr).toContain('Brain: example-team');
+    expect((await auth(['--brain', 'host', 'auth', 'list'], {}, env)).stderr).toContain('Brain: host');
+    writeFileSync(join(env, '.env'), 'GBRAIN_BRAIN_ID=example-team\n');
+    expect((await auth(['auth', 'list'], {}, env)).stderr).toContain('Brain: example-team');
     const atHome = join(b.home, '.gbrain-mount');
     writeFileSync(atHome, 'example-team\n');
     const unsafe = await auth(['google', 'attachments', 'backfill', '--source', 'example-mail'], {}, b.home);

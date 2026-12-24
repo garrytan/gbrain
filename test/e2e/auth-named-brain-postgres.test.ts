@@ -14,7 +14,8 @@ const describeDb = hasDatabase() ? describe : describe.skip;
 describeDb('gbrain auth on a mounted PostgreSQL brain', () => {
   let b: Box;
   const auth = (...args: string[]) => authWith({}, ...args);
-  const authWith = (env: Record<string, string>, ...args: string[]) => runCli(args, { cwd: b.root, timeoutMs: 120_000,
+  const authWith = (env: Record<string, string>, ...args: string[]) => authIn(b.root, env, ...args);
+  const authIn = (cwd: string, env: Record<string, string>, ...args: string[]) => runCli(args, { cwd, timeoutMs: 120_000,
     env: { ...CLEAN, HOME: b.home, GBRAIN_HOME: b.home, GBRAIN_BRAIN_ID: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_MOUNTS_PATH: join(b.home, '.gbrain', 'mounts.json'), ...env } });
   const accepted = async (engine: BrainEngine, secret: string) => {
     try { await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine) }).verifyAccessToken(secret); return true; } catch { return false; }
@@ -47,6 +48,18 @@ describeDb('gbrain auth on a mounted PostgreSQL brain', () => {
       expect((await authWith({ [name]: url }, '--brain', 'example-team', 'auth', 'list')).stderr).toMatch(/^Brain: example-team$/m);
     }
     expect((await auth('auth', 'list')).stderr).toMatch(/^Brain: host$/m);
+  }, 300_000);
+
+  test("a .env file whose brain gbrain didn't use refuses and makes no key", async () => {
+    const env = join(b.root, 'env');
+    mkdirSync(env);
+    writeFileSync(join(env, '.env'), 'GBRAIN_BRAIN_ID=${EXAMPLE_BRAIN:-example-team}\n');
+    const r = await authIn(env, {}, 'auth', 'create', 'stray', '--scopes', 'read');
+    expect(r.exitCode, r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('No brain was chosen, and nothing was changed');
+    expect(await getEngine().executeRaw("SELECT 1 FROM access_tokens WHERE name = 'stray'")).toEqual([]);
+    writeFileSync(join(env, '.env'), 'GBRAIN_BRAIN_ID=example-team\n');
+    expect((await authIn(env, {}, 'auth', 'list')).stderr).toMatch(/^Brain: example-team$/m);
   }, 300_000);
 
   test('create and revoke use the named brain', async () => {

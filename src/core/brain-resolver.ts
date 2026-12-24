@@ -26,6 +26,7 @@ import { checkMountPathBoundary, isPathUnderMount, unsafeDotfileRoutingError, un
 import { isTrustedDotfile, realpathOrResolve } from './path-confine.ts';
 import { getCliOptions } from './cli-options.ts';
 import { getDbUrlSource } from './config.ts';
+import { cwdDotenvAssignsKey } from './env-trust.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 import { GBrainError } from './types.ts';
 
@@ -183,7 +184,10 @@ export function unusableFolderBrain(cwd: string = hookSessionCwd(), mountsLoader
  * session's directory, then host. Throws when the directory names a brain that can't be used, instead of taking host.
  */
 export function selectedBrainId(explicit: string | null | undefined = getCliOptions().brain): string {
-  const why = explicit || process.env.GBRAIN_BRAIN_ID ? null : unusableFolderBrain();
+  const named = explicit || process.env.GBRAIN_BRAIN_ID;
+  const why = named ? null
+    : named === undefined && cwdDotenvAssignsKey('GBRAIN_BRAIN_ID') ? 'a .env file in this directory sets GBRAIN_BRAIN_ID to a value gbrain did not use'
+      : unusableFolderBrain();
   if (why) {
     throw new GBrainError('No brain was chosen, and nothing was changed', why,
       "Name the brain with --brain <id>, or use --brain host for this computer's own brain", undefined, 'invalid_brain_id');

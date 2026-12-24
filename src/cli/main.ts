@@ -2719,7 +2719,7 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
 }
 
 const changesAccess = (command: string, args: string[]) =>
-  ['access', 'household', 'guests'].includes(command) || (command === 'agent' && args[0] === 'register') || (command === 'mcp' && args[0] === 'grant');
+  ['access', 'household', 'guests', 'library'].includes(command) || (command === 'agent' && args[0] === 'register') || (command === 'mcp' && args[0] === 'grant');
 
 async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> {
   // Brain axis: resolve WHICH DATABASE this invocation targets before touching
