@@ -25,13 +25,14 @@ fn scan(model: &Model, query: &str, within: Option<&Pages>, count: usize) -> Vec
         .collect();
     let mut hits = Vec::new();
     for (page, text_lsn, number, c) in chunks.iter().filter(|c| inside(c.0)) {
+        let share = words.iter().zip(&weights).filter(|((h, _), _)| often(c, *h).is_some()).map(|(_, w)| w).sum::<f64>() / weights.iter().sum::<f64>();
         let parts: Vec<f64> = words
             .iter()
             .zip(&weights)
             .filter_map(|((h, _), w)| often(c, *h).map(|n| w * (n * 2.2 / (n + 1.2 * (1.0 - 0.45 + 0.45 * (f64::from(c.0) / average))) + 0.5)))
             .collect();
         if !parts.is_empty() {
-            hits.push(Hit { page: *page, text_lsn: *text_lsn, number: *number, score: parts.iter().fold(0.0, |a, b| a + b) });
+            hits.push(Hit { page: *page, text_lsn: *text_lsn, number: *number, score: parts.iter().fold(0.0, |a, b| a + b) * share, share });
         }
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.page.cmp(&b.page)).then(a.number.cmp(&b.number)));
@@ -78,6 +79,12 @@ fn matches_a_full_scan_through_edits_purges_joins_and_restarts() {
                 _ => {
                     let within: Pages = (0..400).filter(|_| r.below(3) == 0).collect();
                     let few: Pages = (0..400).filter(|_| r.below(80) == 0).collect();
+                    for words in ["w1 w2 w3", "w1024", "w600 w5", "w64 w9999", "the"] {
+                        let all = words::count(words).1;
+                        let has = |c: &[(u32, String)], h: u64| c.iter().any(|(_, t)| words::count(t).1.iter().any(|w| w.0 == h));
+                        let on = |p: u32| words == "the" || model.get(&p).is_some_and(|(_, c)| all.iter().all(|(h, _)| has(c, *h)));
+                        assert_eq!(index.with_all(words, &within).unwrap(), within.iter().filter(|p| on(*p)).collect(), "seed {seed}, step {step}, {words}");
+                    }
                     for query in ["w1 w2 w3", "w1024", "w5 w600 w1030 w1030", "w64 w65 w9999", "nothing"] {
                         for w in [None, Some(&within), Some(&few)] {
                             for count in [1, 10, 1000] {
@@ -168,7 +175,28 @@ fn an_accent_is_found_however_it_was_typed() {
     for query in ["Zo\u{eb}", "zoe\u{308}", "ZOE\u{308}"] {
         let found: Pages = index.search(query, None, 5).unwrap().iter().map(|h| h.page).collect();
         assert_eq!(found, [1, 2].into(), "{query}");
+        assert_eq!(index.with_all(query, &(0..9).collect()).unwrap(), found);
     }
+}
+
+#[test]
+fn a_word_is_found_in_its_plural_and_the_other_way() {
+    let temp = Temp::new();
+    let index = Keywords::open(&Dir::open(&temp.0, None).unwrap(), 1).unwrap();
+    index.put(1, 1, &[(0, "The company needs a box, a dish and 1990s glass.")]).unwrap();
+    index.put(2, 1, &[(0, "The companies need boxes, dishes, 1990 glasses.")]).unwrap();
+    for query in ["company", "companies", "need", "needs", "box", "boxes", "dish", "dishes", "glass", "glasses", "1990", "1990s"] {
+        assert_eq!(index.search(query, None, 5).unwrap().len(), 2, "{query}");
+    }
+    // Endings that are part of the word, and short words, are left alone.
+    index.put(3, 1, &[(0, "The bus and the gas analysis.")]).unwrap();
+    for query in ["bu", "ga", "analysi"] {
+        assert!(index.search(query, None, 5).unwrap().is_empty(), "{query}");
+    }
+    // The share counts a rare word for more, and a word that no chunk has.
+    let share = |query: &str| index.search(query, None, 5).unwrap()[0].share;
+    assert_eq!(share("bus gas"), 1.0);
+    assert!(share("bus company") > 0.5 && share("bus zither") < 0.5);
 }
 
 #[test]

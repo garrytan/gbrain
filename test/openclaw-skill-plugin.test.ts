@@ -178,7 +178,8 @@ const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 const history = new Map();
 let assertActiveCalls = 0;
 const h = {};
-m.register({ on: (e, f) => { h[e] = f; } });
+let hostCfg = {};
+m.register({ on: (e, f) => { h[e] = f; }, runtime: { config: { current: () => hostCfg } } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 const out = [];
@@ -204,6 +205,7 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
   else if (kind === 'reset') { h.before_reset({ reason: 'new' }, ctx); out.push('reset'); }
   else if (kind === 'changed') { h.skill_changed({}, ctx); out.push('changed'); }
   else if (kind === 'state') { const s = JSON.parse(readFileSync(statePath, 'utf8')); Object.assign(s.agents.main, a); writeFileSync(statePath, JSON.stringify(s)); await sleep(20); out.push('state'); }
+  else if (kind === 'config') { hostCfg = a; out.push('config'); }
   else if (kind === 'sleep') { await sleep(a.ms); out.push('slept'); }
   else if (kind === 'rm') { const { rmSync } = await import('node:fs'); for (const f of a.files) rmSync(f, { force: true }); out.push('rm'); }
   else if (kind === 'logs') { await waitForLogLines(a.lines); out.push('logs'); }
@@ -470,6 +472,82 @@ describe.skipIf(!NODE)('the OpenClaw eligibility filter', () => {
     const none = box({ openclaw: false });
     expectExit(await setup(none, ['--skill-loading', 'resolve']), 3);
     expect(readState(none).agents.main.exclude_ids).toEqual([]);
+  });
+});
+
+describe.skipIf(!NODE)('OpenClaw' + "'" + 's current skill list for the agent', () => {
+  const ALL = ['deploy-service', 'email-triage', 'calendar-sync'];
+  const TEXT = 'deploy the service to production, triage the email inbox and sync the calendar';
+  const named = (out: unknown) => ALL.filter((n) => JSON.stringify(out ?? {}).includes(n));
+  const turn = (text: string, session: string, ctx: object) => ['turn', { text, session: 'agent:main:' + session, ctx }];
+  const both = (text: string, tag: string | number) => [turn(text, 'o' + tag, OWNER), turn(text, 'g' + tag, CONVERSATION('agent:main:g' + tag))];
+  const config = (agents: object) => ['config', { agents }];
+
+  test('each turn follows the config OpenClaw runs on, for the owner and for anyone else: the agent' + "'" + 's own list, else agents.defaults.skills, else no limit', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(readState(b).agents.main.exclude_ids).toEqual([]);
+    const cases: Array<[object, string[]]> = [
+      [{}, ALL],
+      [{ entries: { main: {} } }, ALL],
+      [{ defaults: { skills: [] }, entries: { main: {} } }, []],
+      [{ defaults: { skills: [' deploy-service '] }, entries: { main: {} } }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] } }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, entries: { other: { skills: ALL } } }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, entries: { main: { skills: [] } } }, []],
+      [{ defaults: { skills: ['deploy-service'] }, entries: { Main: { skills: ['email-triage'] } } }, ['email-triage']],
+      [{ defaults: { skills: [] }, entries: { main: { skills: ['email-triage'] } } }, ['email-triage']],
+      [{ defaults: { skills: ['deploy-service'] }, list: [{ id: 'main' }] }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, list: [{ id: 'main', skills: [] }] }, []],
+      [{ list: [{ id: 'main', skills: ['email-triage'] }] }, ['email-triage']],
+      [{ entries: { main: { skills: ['deploy-service'] } }, list: [{ id: 'main', skills: ['email-triage'] }] }, ['deploy-service']],
+      [{ defaults: { skills: ['deploy-service'] }, entries: {}, list: [{ id: 'main', skills: ['email-triage'] }] }, ['deploy-service']],
+    ];
+    const out = drive(b, cases.flatMap(([agents], i) => [config(agents), ...both(TEXT, i)]));
+    cases.forEach(([agents, want], i) => {
+      expect([JSON.stringify(agents), named(out[i * 3 + 1]), named(out[i * 3 + 2])]).toEqual([JSON.stringify(agents), want, want]);
+    });
+  });
+
+  test('a pin outside the list is left out of the owner' + "'" + 's block, the conversation block and the brief, the other pins stay, and with no list every block is unchanged', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const add = async (...args: string[]) => expect((await runCli(['skills', 'pin', 'add', ...args, '--catalog', 'openclaw-main'], { env: b.env })).exitCode).toBe(0);
+    await add('deploy-service', '--class', 'owner,conversation');
+    await add('email-triage', '--class', 'owner,conversation');
+    await add('calendar-sync', '--brief');
+    const a = readState(b).agents.main;
+    const out = drive(b, [
+      ...both('hello there', 1),
+      config({ defaults: { skills: ['deploy-service'] } }), ...both('hello there', 2),
+      config({ defaults: { skills: [] } }), ...both('hello there', 3),
+    ]);
+    expect(out[0].appendSystemContext).toBe(a.pinned_block);
+    expect(out[0].appendContext).toBe(a.brief_block);
+    expect(out[1].appendSystemContext).toContain(a.conversation_pinned_block);
+    expect(named(out[3])).toEqual(['deploy-service']);
+    expect(named(out[4])).toEqual(['deploy-service']);
+    expect(out[6]).toBeNull();
+    expect(JSON.stringify(out[7] ?? {})).not.toContain('Always-available skills');
+    expect(named(out[7])).toEqual([]);
+  });
+
+  test('OpenClaw never applies the list to workshop skills, so neither does the plugin; a skill indexed after the last refresh is checked too, and the allowed ones still come through', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const a = readState(b).agents.main;
+    const { 'email-triage': _late, ...known } = a.skill_files;
+    const ask = (session: string) => turn('triage the email inbox', session, OWNER);
+    const out = drive(b, [
+      ['state', { skill_files: known }], ask('n1'), config({ defaults: { skills: [] } }), ask('n2'),
+      config({ defaults: { skills: ['deploy-service'] } }), turn(TEXT, 'n4', OWNER), ['sleep', { ms: 500 }], config({}), turn(TEXT + ' now', 'n4', OWNER), config({ defaults: { skills: [] } }),
+      ['state', { skill_files: a.skill_files, skill_roots: a.skill_roots.map((r: any) => ({ ...r, source: 'openclaw-workshop' })) }], ask('n3'),
+    ]);
+    expect(named(out[1])).toEqual(['email-triage']);
+    expect(named(out[3])).toEqual([]);
+    expect(named(out[5])).toEqual(['deploy-service']);
+    expect(named(out[8])).toEqual(['email-triage', 'calendar-sync']);
+    expect(named(out[11])).toEqual(['email-triage']);
   });
 });
 

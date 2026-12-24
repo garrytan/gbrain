@@ -131,6 +131,17 @@ async function ensureSdkLoaded(): Promise<void> {
   }
 }
 
+/**
+ * Hand a compaction to OpenClaw's own summarizer. OpenClaw never falls back to it
+ * by itself, so an engine that stands aside for an excluded agent still has to call
+ * it. `standAside` is the answer when there is no host runtime.
+ */
+export async function delegateCompactionToHost(params: unknown, standAside: CompactResult): Promise<CompactResult> {
+  await ensureSdkLoaded();
+  const delegated = await _delegateCompactionToRuntime?.(params);
+  return !delegated || delegated.reason === 'no-runtime' ? standAside : delegated;
+}
+
 /** #6316: the host SDK surface that reads a transcript by session identity (OpenClaw 2026.9.x). */
 type TranscriptRuntime = { readSessionTranscriptEvents: (target: Record<string, unknown>) => Promise<unknown[]> | unknown[] };
 let _transcriptRuntimeLoader: (() => Promise<unknown>) | undefined;
@@ -1451,7 +1462,7 @@ export function createGBrainContextEngine(ctx: {
         records: [params?.runtimeContext as Record<string, unknown> | undefined, params?.sessionTarget as Record<string, unknown> | undefined, params as Record<string, unknown> | undefined],
         policy: ctx.sessionScopePolicy,
       });
-      if (compactScope.reason === 'agent_excluded') return { ok: true, compacted: false, reason: 'gbrain_context_disabled' };
+      if (compactScope.reason === 'agent_excluded') return delegateCompactionToHost(params, { ok: true, compacted: false, reason: 'gbrain_context_disabled' });
       let gbrainCheckpoint: Record<string, unknown>;
       const checkpointStart = Date.now();
       if (!compactScope.ownerBrainAllowed) {
@@ -1483,7 +1494,7 @@ export function createGBrainContextEngine(ctx: {
         }
       }
       await recordOpenclawCompact(gbrainCheckpoint, Date.now() - checkpointStart);
-      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === 'string' ? params.reason : undefined, compactionTarget: typeof params?.compactionTarget === 'string' ? params.compactionTarget : undefined });
+      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === 'string' ? params.reason : undefined, compactionTarget: typeof params?.compactionTarget === 'string' ? params.compactionTarget : undefined, hostTrigger: (params?.runtimeContext as { preflightCompactionTrigger?: string } | undefined)?.preflightCompactionTrigger });
       if (plan.action === 'fold') {
         return { ok: true, compacted: true, result: { tokensBefore: plan.tokensBefore, gbrain_checkpoint: gbrainCheckpoint, gbrain_fold: { path: 'fold', tokensBefore: plan.tokensBefore, tokenBudget: plan.tokenBudget } } };
       }

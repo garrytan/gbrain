@@ -144,9 +144,9 @@ for (const kind of testBackends()) {
       expect(await row(march.id)).toMatchObject({ expired: false });
       const otherMetric = await remember({ fact: 'SAME-CLAIM Acme ARR 540k', claim_metric: 'arr', claim_unit: 'USD', claim_value: 540000, valid_from: '2026-04-02' });
       expect(otherMetric.status).toBe('inserted');
-      const aprilFix = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20' });
+      const aprilFix = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20', content_origin: 'user_said' });
       expect(aprilFix).toMatchObject({ status: 'superseded', superseded_fact_id: april.id });
-      const untyped = await remember({ fact: 'SAME-CLAIM Acme MRR is about 46k' });
+      const untyped = await remember({ fact: 'SAME-CLAIM Acme MRR is about 46k', content_origin: 'user_said' });
       expect(untyped.status).toBe('superseded');
     });
 

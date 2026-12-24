@@ -366,7 +366,11 @@ export function renderSummary(p: Promotion, notPromotable: readonly NotPromotabl
 
 async function gitOut(deps: PromoteDeps, args: string[], refusal: string, input?: string): Promise<string> {
   const r = await deps.git(args, input);
-  if (r.code !== 0) throw new Refusal(`${refusal}${r.stderr.trim() ? ` (git: ${r.stderr.trim().split('\n').at(-1)})` : ''}`);
+  if (r.code !== 0) {
+    const stderr = r.stderr.trim();
+    if (stderr.includes('\n')) deps.log(`[promote-stable] git ${args[0]} said:\n${stderr}`);
+    throw new Refusal(`${refusal}${stderr ? ` (git: ${stderr.split('\n').at(-1)})` : ''}`);
+  }
   return r.stdout.trim();
 }
 
