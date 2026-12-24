@@ -11,15 +11,19 @@ import { pathToFileURL } from 'node:url';
 import { splitJsonLines } from './json-lines.ts';
 import { ensurePackages } from './packages.ts';
 import { holdLock, messagesDir, openQueue, type MessageQueue } from './queue.ts';
+import { collectSignal, readLeftSignal, type SignalOptions } from './signal/collector.ts';
+import { ensureProgram, SIGNAL_CLI } from './signal/program.ts';
 import type { Baileys, CollectorEvent, WhatsAppOptions } from './whatsapp/collector.ts';
 
 export interface CollectorStart {
-  app: 'whatsapp';
+  app: 'whatsapp' | 'signal';
   root: string;
   /** The brain the messages belong to, as the server read it from its file. */
   brain: string;
-  /** Base64, 32 bytes. Null when the app isn't linked any more: what it left is read, and nothing is connected. */
+  /** Base64, 32 bytes; null for Signal, whose program keeps its login by itself. */
   key: string | null;
+  /** The app isn't linked any more: what it left is read, and nothing is connected. */
+  leftover?: true;
   pair?: WhatsAppOptions['pair'];
 }
 export type CollectorMessage = CollectorEvent | { type: 'unlinked'; told: boolean } | { type: 'failed'; message: string };
@@ -39,7 +43,9 @@ export function ownQueue({ app, root, brain }: Pick<CollectorStart, 'app' | 'roo
   throw new Error('The messages here belong to another brain now.');
 }
 
-export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'> = {}): Promise<number> {
+type TestOptions = Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'> & { signal?: Pick<SignalOptions, 'program' | 'waits'> };
+
+export async function runCollector(test: TestOptions = {}): Promise<number> {
   process.umask(0o077);
   // The WhatsApp library writes session keys to the console when a session ends.
   for (const name of ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const) console[name] = () => {};
@@ -52,7 +58,7 @@ export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'w
 
   const lines = splitJsonLines(Bun.stdin.stream());
   const first = await lines.next();
-  if (first.done) throw new Error('The collector was started without its login key.');
+  if (first.done) throw new Error('The collector was started without a word from its server.');
   const start = JSON.parse(first.value) as CollectorStart;
   const queue = ownQueue(start);
   // Waits a little: the collector of a server that has just been restarted may still be stopping.
@@ -62,20 +68,31 @@ export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'w
   try { return await collect(start, queue, lines, abort, test); } finally { lock.close(); }
 }
 
-async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncIterable<string>, abort: (error: unknown) => never, test: Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'>): Promise<number> {
+async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncIterable<string>, abort: (error: unknown) => never, test: TestOptions): Promise<number> {
+  // Any word from the server, or its end, means stop; an arrival that isn't read yet stays.
+  if (start.leftover) void lines[Symbol.asyncIterator]().next().then(() => process.exit(ENDED));
+  if (start.app === 'signal') {
+    if (start.leftover) { await readLeftSignal(queue); return ENDED; }
+    const program = test.signal?.program ?? await ensureProgram(SIGNAL_CLI, join(start.root, 'packages'));
+    return serve(collectSignal({ queue, program, pair: !!start.pair, emit: send, abort, waits: test.signal?.waits }), lines, abort);
+  }
   const { WHATSAPP_PACKAGES } = await import('./whatsapp/package-list.ts');
   const { collectWhatsApp } = await import('./whatsapp/collector.ts');
   const { makeDirectory } = await import('./whatsapp/directory.ts');
   const { readArrival } = await import('./whatsapp/read.ts');
   const folder = await ensurePackages(WHATSAPP_PACKAGES, join(start.root, 'packages'));
   const baileys = await import(pathToFileURL(join(folder, WHATSAPP_PACKAGES.entry)).href) as Baileys;
-  if (start.key === null) {
-    // Any word from the server, or its end, means stop; an arrival that isn't read yet stays.
-    void lines[Symbol.asyncIterator]().next().then(() => process.exit(ENDED));
+  if (start.leftover) {
     await queue.readArrivals(arrival => readArrival(arrival, makeDirectory(queue), baileys), { retry: true });
     return ENDED;
   }
-  const collector = collectWhatsApp({ queue, key: Buffer.from(start.key, 'base64'), baileys, pair: start.pair, emit: send, abort, ...test });
+  if (!start.key) throw new Error('The collector was started without its login key.');
+  const { signal: _, ...connection } = test;
+  return serve(collectWhatsApp({ queue, key: Buffer.from(start.key, 'base64'), baileys, pair: start.pair, emit: send, abort, ...connection }), lines, abort);
+}
+
+/** Runs a collector until it has ended for good or the server says so. */
+async function serve(collector: { done: Promise<void>; stop(): Promise<void>; unlink(): Promise<boolean> }, lines: AsyncIterable<string>, abort: (error: unknown) => never): Promise<number> {
   let unlinking: Promise<void> | null = null;
   void (async () => {
     for await (const line of lines) {

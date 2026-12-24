@@ -19,8 +19,10 @@ import type { PairingMethod, PairingProblem, PairingStatus } from './pairing.ts'
 import { holdLock, messagesDir, openQueue, type MessageQueue } from './queue.ts';
 import type { PageWriter } from './save.ts';
 import { saveWaiting } from './save.ts';
-import { finishRun, isLinked, isOn, messageConnection, startLinking, startRun, turnOff, type MessageConnection } from './status.ts';
+import { finishRun, isLinked, isOn, messageConnection, startLinking, startRun, turnOff, UNTIL_LINKED, type MessageConnection } from './status.ts';
 import { MESSAGE_APPS, MESSAGES_BRAIN_KEY, type MessageApp } from './types.ts';
+import { SignalLogin } from './signal/collector.ts';
+import { signalRunsHere } from './signal/program.ts';
 import { WhatsAppLogin } from './whatsapp/login.ts';
 
 export interface Pairing {
@@ -35,8 +37,14 @@ export interface Pairing {
 
 /** The apps whose collector is a process here. */
 type Collected = CollectorStart['app'];
-const COLLECTED: readonly Collected[] = ['whatsapp'];
+const COLLECTED: readonly Collected[] = signalRunsHere() ? ['whatsapp', 'signal'] : ['whatsapp'];
 export const isCollected = (app: MessageApp): app is Collected => (COLLECTED as readonly MessageApp[]).includes(app);
+
+/** Each app's login on this machine. `left`: something that arrived is still to be read. `key`: it is encrypted with a key of ours. */
+const LOGINS: Readonly<Record<Collected, { exists(queue: MessageQueue): boolean; left(queue: MessageQueue): boolean; forget(queue: MessageQueue): void; key: boolean }>> = {
+  whatsapp: { exists: queue => WhatsAppLogin.exists(queue), left: queue => queue.arrivalCount() > 0, forget: queue => WhatsAppLogin.forget(queue), key: true },
+  signal: { ...SignalLogin, key: false },
+};
 
 const TIMES = {
   /** Between two saves; a page's Git repository gets one commit per chat and save. */
@@ -186,15 +194,15 @@ export class MessageCollectors {
   startPairing(app: Collected, pair: NonNullable<CollectorStart['pair']>): Promise<Pairing> {
     return this.turn(app, async () => {
       const queue = (await this.ours(app, true))!;
-      if (isLinked(queue) && WhatsAppLogin.exists(queue)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
+      if (isLinked(queue) && LOGINS[app].exists(queue)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
       const before = this.running.get(app);
       if (before) await this.end(before, 'stop', this.times.stop);
       startLinking(queue);
-      WhatsAppLogin.forget(queue);
+      LOGINS[app].forget(queue);
       const pairing: Pairing = { id: randomUUID(), app, method: pair.method, status: 'preparing', code: null, code_expires_at: null, problem: null };
-      const key = await loginKey(this.options.vault, app, true);
+      const key = await this.key(app, true);
       this.pairings.set(app, pairing);
-      this.launch(app, queue, key, pairing, pair);
+      this.launch(app, queue, key, pairing, { pair });
       return pairing;
     });
   }
@@ -387,40 +395,45 @@ export class MessageCollectors {
   private async resume(app: Collected): Promise<void> {
     const queue = await this.oursOrLater(app);
     if (!queue || this.running.has(app)) return;
-    if (!WhatsAppLogin.exists(queue)) {
-      if (!queue.arrivalCount() || Date.now() < (this.reread.get(app) ?? 0)) return;
+    if (!LOGINS[app].exists(queue)) {
+      // Its folder is no part of a backup, so after a restore the owner has to link again.
+      if (isLinked(queue) && !queue.get('problem')?.includes('"logged_out"')) finishRun(queue, startRun(queue), { ok: false, code: 'logged_out', message: 'The login of this app isn’t on this server any more.' }, UNTIL_LINKED);
+      if (!LOGINS[app].left(queue) || Date.now() < (this.reread.get(app) ?? 0)) return;
       this.reread.set(app, Date.now() + this.times.reread);
-      this.launch(app, queue, null, null);
+      this.launch(app, queue, null, null, { leftover: true });
       return;
     }
     // Turned off, or a link that never finished, and the server stopped before the login was gone.
     if (!isLinked(queue)) { await this.unlink(app, queue); return; }
-    try { this.launch(app, queue, await loginKey(this.options.vault, app), null); } catch (error) { this.again(app, queue, error instanceof Error ? error.message : String(error)); }
+    try { this.launch(app, queue, await this.key(app), null); } catch (error) { this.again(app, queue, error instanceof Error ? error.message : String(error)); }
   }
 
   private async unlink(app: Collected, queue: MessageQueue): Promise<boolean> {
     let told = false;
-    if (WhatsAppLogin.exists(queue)) {
+    if (LOGINS[app].exists(queue)) {
       try {
-        const run = this.running.get(app) ?? this.launch(app, queue, await loginKey(this.options.vault, app), null);
+        const run = this.running.get(app) ?? this.launch(app, queue, await this.key(app), null);
         await this.end(run, 'unlink', this.times.unlink);
         told = run.told;
       } catch (error) { this.options.log(`[messages] ${app} could not be told that its link has ended: ${error instanceof Error ? error.message : String(error)}`); }
     }
     const left = this.running.get(app);
     if (left) await this.end(left, 'stop', this.times.stop);
-    WhatsAppLogin.forget(queue);
-    await this.options.vault.delete(keyId(app));
+    LOGINS[app].forget(queue);
+    if (LOGINS[app].key) await this.options.vault.delete(keyId(app));
     return told;
   }
 
-  /** Without a key the collector only reads what the app left when its link ended. */
-  private launch(app: Collected, queue: MessageQueue, key: string | null, pairing: Pairing | null, pair?: CollectorStart['pair']): Running {
+  private key(app: Collected, create = false): Promise<string | null> {
+    return LOGINS[app].key ? loginKey(this.options.vault, app, create) : Promise.resolve(null);
+  }
+
+  private launch(app: Collected, queue: MessageQueue, key: string | null, pairing: Pairing | null, what: Pick<CollectorStart, 'pair' | 'leftover'> = {}): Running {
     const { cmd, env } = this.options.command ?? collectorCommand();
     const child = bunSpawn(cmd, { env, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
     const write = (value: unknown) => { try { child.stdin.write(`${JSON.stringify(value)}\n`); void child.stdin.flush(); } catch { /* it has ended; `exited` says so */ } };
-    write({ app, root: this.root, brain: queue.get('brain')!, key, ...(pair ? { pair } : {}) } satisfies CollectorStart);
-    const run: Running = { send: write, kill: () => child.kill('SIGKILL'), exited: Promise.resolve(0), startedAt: Date.now(), pairing, told: false, lastError: null, leftover: key === null, queue };
+    write({ app, root: this.root, brain: queue.get('brain')!, key, ...what } satisfies CollectorStart);
+    const run: Running = { send: write, kill: () => child.kill('SIGKILL'), exited: Promise.resolve(0), startedAt: Date.now(), pairing, told: false, lastError: null, leftover: !!what.leftover, queue };
     this.running.set(app, run);
     const reading = (async () => { for await (const line of splitJsonLines(child.stdout)) this.heard(run, JSON.parse(line) as CollectorMessage); })()
       .catch(error => this.options.log(`[messages] the ${app} collector said something unreadable: ${error instanceof Error ? error.message : String(error)}`));
