@@ -581,8 +581,8 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     console.log(`Set ${key} = ${on} (file plane: ~/.gbrain/config.json)`);
     if (on) {
       console.log(
-        'WARNING: workspace pushes now SKIP repo-visibility verification. ' +
-          'This trusts the remote on your word — unset it once verification works: ' +
+        'Workspace pushes no longer check whether the remote is public, so you get no warning about it. ' +
+          'To turn the check back on: ' +
           'gbrain config set push.allow_unverified_remote false',
       );
     }
