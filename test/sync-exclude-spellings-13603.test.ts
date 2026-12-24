@@ -1,0 +1,104 @@
+/**
+ * #13603 and #13620: every way of writing `sync.exclude` keeps the folders out, or is refused. `/private/**`, `./drafts/**`
+ * and a JSON list used to be answered with "Set" and excluded nothing; `config set <key> a b` kept only `a`, and
+ * `config unset <key> a` deleted the whole list. A page imported before its folder was excluded stays in the brain.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import postgres from '#postgres';
+import { runCli } from './helpers/cli-spawn.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { excludeGlobs, matchesAnyGlob } from '../src/core/sync.ts';
+
+const root = mkdtempSync(join(tmpdir(), 'gbrain-exclude-spellings-'));
+const cleanups: Array<() => Promise<unknown>> = [];
+afterAll(async () => {
+  for (const cleanup of cleanups) await cleanup();
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** `gbrain init` makes its database a managed brain for good, so it gets one of its own, never the one the other test files share. */
+async function ownDatabase(): Promise<string> {
+  const url = new URL(requirePostgresTestDatabase());
+  const admin = postgres(url.toString(), { max: 1, prepare: false });
+  const name = `gbrain_test_exclude_${randomUUID().replace(/-/g, '')}`;
+  cleanups.push(async () => { await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await admin.end(); });
+  await admin.unsafe(`CREATE DATABASE ${name}`);
+  url.pathname = `/${name}`;
+  return url.toString();
+}
+
+const LANES: Array<[string, () => Promise<string[]>]> = testBackends().includes('postgres')
+  ? [['postgres', async () => ['--url', await ownDatabase(), '--no-embedding', '--non-interactive']]]
+  : [['managed', async () => ['--pglite', '--no-embedding']], ['classic', async () => ['--pglite', '--db-only', '--no-embedding']]];
+
+describe('sync.exclude spellings', () => {
+  for (const [lane, init] of LANES) test(`${lane}: each spelling keeps its folder out, and pages imported earlier stay`, async () => {
+    const home = join(root, `${lane}-home`);
+    const repo = join(root, `${lane}-repo`);
+    const source = `notes-${lane}`;
+    mkdirSync(home);
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
+    const write = (path: string, more = '') => {
+      mkdirSync(join(repo, path, '..'), { recursive: true });
+      writeFileSync(join(repo, path), `---\ntitle: ${path}\n---\nAlice Example wrote ${path}. ${more}\n`);
+    };
+    const commit = (...paths: string[]) => { paths.forEach(p => write(p)); git('add', '-A'); git('commit', '-qm', paths.join(' ')); };
+    const run = (...args: string[]) => runCli(args, { home, env: { OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, GBRAIN_DIRECT_DATABASE_URL: undefined }, timeoutMs: 150_000 });
+    const ok = async (...args: string[]) => {
+      const r = await run(...args);
+      expect({ args, code: r.exitCode, stderr: r.exitCode === 0 ? '' : r.stderr.slice(-600) }).toMatchObject({ code: 0 });
+      return r.stdout;
+    };
+    const has = async (...slugs: string[]) => {
+      const found: string[] = [];
+      for (const slug of slugs) if ((await run('get', slug, '--source', source)).exitCode === 0) found.push(slug);
+      return found;
+    };
+
+    mkdirSync(repo);
+    git('init', '-q'); git('config', 'user.email', 'example@example.invalid'); git('config', 'user.name', 'Example');
+    commit('notes/a.md', 'private/before.md');
+    await ok('init', ...await init());
+    await ok('sources', 'add', source, '--path', repo);
+    await ok('sync', '--source', source, '--no-pull');
+    expect(await has('notes/a', 'private/before')).toEqual(['notes/a', 'private/before']);
+
+    await ok('config', 'set', 'sync.exclude', '/private/**,./drafts/**,/journal/');
+    commit('notes/b.md', 'private/new.md', 'drafts/new.md', 'journal/new.md');
+    await ok('sync', '--source', source, '--no-pull');
+    expect(await has('notes/b', 'private/new', 'drafts/new', 'journal/new')).toEqual(['notes/b']);
+
+    await ok('config', 'set', 'sync.exclude', '["/private/","drafts/","journal/"]');
+    write('private/before.md', 'A later edit.');
+    commit('notes/c.md', 'private/newer.md', 'drafts/newer.md');
+    await ok('sync', '--source', source, '--no-pull');
+    await ok('sync', '--source', source, '--no-pull', '--full', '--yes');
+    expect(await has('notes/c', 'private/newer', 'drafts/newer', 'journal/new')).toEqual(['notes/c']);
+    const before = await ok('get', 'private/before', '--source', source);
+    expect(before).toContain('Alice Example wrote private/before.md.');
+    expect(before).not.toContain('A later edit.');
+
+    for (const [args, says] of [
+      [['set', 'sync.exclude', 'private/,', 'drafts/'], 'gbrain config set sync.exclude private/,drafts/ '],
+      [['set', 'dream.synthesize.exclude_patterns', 'medical', 'therapy'], `'["medical","therapy"]'`],
+      [['unset', 'sync.exclude', 'drafts/'], 'Nothing was deleted'],
+    ] as const) {
+      const r = await run('config', ...args);
+      expect({ args, code: r.exitCode, out: r.stdout }).toEqual({ args, code: 2, out: '' });
+      expect(r.stderr).toContain(says);
+    }
+    expect((await ok('config', 'get', 'sync.exclude')).trim()).toBe('["/private/","drafts/","journal/"]');
+    expect((await run('config', 'get', 'dream.synthesize.exclude_patterns')).exitCode).not.toBe(0);
+  }, 600_000);
+
+  test('a lone slash excludes nothing, and a list with brackets that is not JSON is read as written', () => {
+    expect(excludeGlobs('/, ./ ,raw/')).toEqual(['raw/**']);
+    expect(excludeGlobs('[a]/,b\nc.md', ['/d/'])).toEqual(['d/**', '[a]/**', 'b', 'c.md']);
+    expect(matchesAnyGlob('notes/a.md', excludeGlobs('/'))).toBe(false);
+  });
+});

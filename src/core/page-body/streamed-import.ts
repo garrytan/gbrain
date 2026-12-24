@@ -59,6 +59,7 @@ import { assertSourceFilePath, assertSourceFilesystemActive } from '../minions/s
 import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
+import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
 import { collidingSlugOwner, decideImportIdentity, fileOriginUri } from '../import-identity.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
@@ -396,6 +397,8 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     { slug, sourceId, stripped: false, writeGate, bodyBytes, defaultBytesBlock: input.policy.maxBytes });
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
+  // A page write, unlike a file import, replaces the page: it keeps the labels its text leaves out.
+  if (existing && opts.content) keepLeftOutLabels(parsed, existing.frontmatter, !writer);
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
   const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
   const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);

@@ -18,14 +18,26 @@ export const v024: Migration = {
   //
   // Gated on BYPASSRLS matching the pattern in schema.sql: enabling RLS
   // on a table in a session that does NOT hold BYPASSRLS would lock
-  // the session out of its own data. RAISE WARNING is visible to the
-  // migration runner's log stream.
+  // the session out of its own data.
+  //
+  // Without a PostgREST role (anon, authenticated, authenticator,
+  // service_role; the test doctor's rls check uses) nobody can read the
+  // tables through a Data API, so a role without BYPASSRLS leaves RLS off
+  // with a warning and goes on. A managed Postgres gives an app role no way
+  // to get BYPASSRLS, and stopping here left it at v23 for good (#13986).
+  // With such a role the migration still stops.
   sql: `
       DO $$
       DECLARE
         has_bypass BOOLEAN;
+        has_data_api BOOLEAN;
       BEGIN
         SELECT EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) INTO has_bypass; -- #1385: superuser + inherited-role BYPASSRLS, not just the role's own rolbypassrls
+        SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role')) INTO has_data_api;
+        IF NOT has_bypass AND NOT has_data_api THEN
+          RAISE WARNING 'v24: this server has no Data API role, so row-level security stays off for role %', current_user;
+          RETURN;
+        END IF;
         IF NOT has_bypass THEN
           -- Fail the migration loudly instead of WARNING + version-bump.
           -- The runner unconditionally records schema_version on success,

@@ -123,6 +123,11 @@ export function segmentFileName(sessionId: string, hash: string, stamp?: string 
   return `${safeIdComponent(sessionId)}.seg-${hash.replace(/[^0-9a-f]/g, '')}${stampPart(stamp)}.txt`;
 }
 
+/** The stamp `text`'s segment is stored under: one written before its source was known keeps that name, so a repeated compact reads and pays for it once (#13619). */
+export function segmentStamp(dir: string, sessionId: string, text: string, stamp: string): string {
+  return existsSync(join(dir, segmentFileName(sessionId, segmentHash(text), CORPUS_UNRESOLVED_STAMP))) ? CORPUS_UNRESOLVED_STAMP : stamp;
+}
+
 /** The session-end corpus file: `<sessionId>[.src-<stamp>].txt`. */
 export function sessionCorpusFileName(sessionId: string, stamp?: string | null): string {
   return `${safeIdComponent(sessionId)}${stampPart(stamp)}.txt`;

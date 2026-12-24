@@ -28,7 +28,7 @@ import { operations, operationsByName } from '../src/core/operations.ts';
 import { buildFlagRegistry } from '../scripts/generate-flag-registry.ts';
 
 const BOGUS = '--definitely-not-a-real-flag-xyz';
-const EXEMPT = new Set(['call', 'config']); // jobs is exempt only for `submit`
+const EXEMPT = new Set(['call', 'config', 'custody']); // jobs is exempt only for `submit`; custody refuses in its own parser without repeating the text (custody-cli.test.ts)
 
 describe('#2185 sweep — every command rejects a nonsense flag', () => {
   test('every CLI_ONLY command rejects the bogus flag (validator lane)', () => {
@@ -111,6 +111,11 @@ describe('#2185 acceptance — real usage stays legal', () => {
     expect(validateCommandFlags('serve', ['--watch'])).toBe('--watch');
     expect(validateCommandFlags('sync', ['--watch'])).toBeNull();
     for (const args of [['--access', 'read-only'], ['--access=read-only']]) expect(validateCommandFlags('serve', args)).toBeNull();
+  });
+
+  test('#4135: doctor, sources and repos do not take a flag only extract-conversation-facts reads', () => {
+    expect(validateCommandFlags('extract-conversation-facts', ['--segment-limit', '1'])).toBeNull();
+    for (const command of ['doctor', 'sources', 'repos']) expect(validateCommandFlags(command, ['--segment-limit', '1'])).toBe('--segment-limit');
   });
 
   test('#12377 a search hint in a shared error never legalises --match on another command', () => {
@@ -245,6 +250,14 @@ describe('#2185 red-team regressions', () => {
     // backfill genuinely consumes it (has('--dry-run') in backfill.ts) —
     // the gate must not strip real consumers.
     expect(CLI_FLAG_REGISTRY['backfill']).toContain('--dry-run');
+  });
+
+  test('decide refuses the source selectors it only prints for other commands', () => {
+    // Accepted and ignored, the first would withdraw r7 for good and the second would sweep every source.
+    expect(validateCommandFlags('decide', ['proposals', 'accept', '12', '--source-id', 'r7', '--yes'])).toBe('--source-id');
+    expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', '--source-id', 'work'])).toBe('--source-id');
+    for (const flag of ['--sources', '--all-sources', '--visibility']) expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', flag])).toBe(flag);
+    expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', '--source', 'work'])).toBeNull();
   });
 
   test('the internal run-child argv builder does not legalise its flags for importers', () => {

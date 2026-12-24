@@ -747,17 +747,39 @@ writes the note's file.
 
 Older versions rewrote each note on import (#13398). The brain's database keeps
 the text each import read for 30 days, or for 7 days when its write journal is
-over 8 GiB. After that it is gone. To keep it longer, run this now. It works on
-older versions too:
+over 8 GiB. After that it is gone. To get it back:
 
-```bash
-gbrain config set persistence.receipt_retention_days 365
-```
+1. Keep it from expiring. This works on older versions too:
 
-The database then grows more. Don't purge these pages, and don't run
-`gbrain repair receipt-compaction --force`: both delete the stored text.
-Update gbrain before you put an earlier text back, because an older version
-changes the note again.
+   ```bash
+   gbrain config set persistence.receipt_retention_days 365
+   ```
+
+2. Update gbrain before you restore anything. An older version changes a
+   restored note again.
+3. List the notes that differ from what an import read, then write those
+   texts to a new folder outside your notes:
+
+   ```bash
+   gbrain repair import-originals --source <source-id>
+   gbrain repair import-originals --source <source-id> --out <new-folder>
+   ```
+
+   Each note gets a folder of its own name, with one file per text.
+   `exact bytes` means the file is byte for byte what the note was before that
+   import. The command never changes a note and never overwrites a file. It
+   can't tell gbrain's rewrite from your own later edit. It also lists a note
+   you imported from another folder, where your own file never changed. It
+   doesn't list text you had committed to Git, because that is in your Git
+   history.
+4. Compare each text with its note, and copy back what you want. In a Git
+   checkout, commit the notes you copied back: a sync reads committed files.
+5. Run `gbrain sync --source <source-id>`. The restored notes stay as they are.
+6. Run `gbrain config unset persistence.receipt_retention_days`, or keep the
+   longer time. Keeping it makes the database grow more.
+
+Until you are done, don't purge these pages, and don't run
+`gbrain repair receipt-compaction --force`. Both delete the stored text.
 
 Two details that are easy to miss:
 
@@ -771,10 +793,11 @@ Two details that are easy to miss:
   `gbrain sync --include-gitignored` — it forces a full filesystem walk so
   periodic syncs see ignored/untracked syncable content the git-object walk
   skips (`gbrain import <dir> --include-gitignored` is the one-shot import
-  equivalent). Doctor's `multi_source_drift` advice names this case:
+  equivalent). A managed brain refuses the flag: commit the file there. Doctor's `multi_source_drift` advice names this case:
   a slug stuck at `default` whose file is untracked won't be recreated by a
-  plain re-sync, so reach for the flag (or commit the file) before any
-  delete step.
+  plain re-sync, so reach for the flag (or commit the file). The page at
+  `default` stays after the re-sync, and doctor doesn't tell you to delete it:
+  its links, timeline, facts and history may exist nowhere else.
 - **`--force` registers the source anyway**, skipping the check. Use this if
   you're registering a path before an automated pipeline gets around to
   `git init`-ing it. GBrain never auto-`git init`s a `--path` source for

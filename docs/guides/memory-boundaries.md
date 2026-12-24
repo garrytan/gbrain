@@ -356,7 +356,7 @@ wrong with the page.
 | GitHub | warns at 50 MB, rejects at 100 MB | — |
 | Export | streams a page stored in segments, up to the page ceiling; aborts on an inline page whose payload is over 32 MiB, which the 24 MiB ceiling makes unreachable | — |
 | Company-brain inspection | 5 MB per file | unchanged |
-| Transcript ingest input (Claude Code `.jsonl`) | 10 MiB by default, 50 MiB hard cap | unchanged |
+| Transcript ingest and conversation archive input (Claude Code and Codex `.jsonl`) | no limit: read in pieces (`--max-bytes` sets one) | nothing to do |
 | Code files | 5 MB | unchanged |
 | Document conversion (`gbrain capture --file`, `gbrain import <file>`, `gbrain import <dir> --convert-documents`, inbox drops for `.docx`/`.xlsx`/`.pptx`/`.csv`/`.tsv`/`.svg`) | 32 MiB input (5 MiB `.svg`; ZIP 16 MiB/member, 64 MiB decompressed, 5,000 entries, default 200× ratio after 1 MiB grace via `ingestion.zip_max_ratio`; 50 sheets / 10,000 rows × 100 cols; output capped at 24 MiB minus 64 KiB headroom) | split or shrink the file, or raise `ingestion.zip_max_ratio` (1–10,000) for a known-safe archive |
 | HEIC / HEIF / AVIF image decoding (`gbrain import`, multimodal image sync) | 268,402,689 px default (`ingestion.max_image_pixels`), 32,768 max dimension, 15 s decode timeout | resize the image, or raise `ingestion.max_image_pixels` (1,024–2,000,000,000) for a known-safe photo |
@@ -565,11 +565,13 @@ published in one write (one Git commit on a source that commits through
 gbrain), and the withdrawal commits with it. A forget waits for the source's
 writer like any other write, so while that writer is unavailable the forget is
 accepted and pending, and the fact is still recalled. The withdrawal itself is
-a database row, and only `forget` records one: a page write or sync of a struck
-row imports an expired fact and withdraws nothing, so a brain rebuilt from Git
-can save that claim again until it is forgotten there. A fact saved without an
-entity is a row of the `memory/unattributed` page, so its withdrawal has a file
-too.
+a database row, and it gets a small file of its own in the source's repository
+(`.gbrain/withdrawals/`) with a fingerprint of the claim, never its text. A brain
+rebuilt from Git reads those files and still refuses the claim. Some withdrawals
+have no such file, for example those on private pages that aren't in Git:
+[which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
+Only the database backup has them. A page write or sync of a struck row imports
+an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that
