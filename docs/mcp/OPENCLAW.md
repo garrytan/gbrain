@@ -262,7 +262,9 @@ so it does not certify paid-model recall or provenance.
 
 OpenClaw keeps MCP servers under `mcp.servers` in `~/.openclaw/openclaw.json`
 (`openclaw config schema` shows the key path). Register gbrain with the CLI,
-then run `gbrain setup openclaw` so a new session knows to use it:
+then run `gbrain setup openclaw` so a new session knows to use it. While the
+gateway is running, add `--no-probe` to the first line; without it OpenClaw
+refuses to save the server:
 
 ```bash
 openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
@@ -626,9 +628,8 @@ applies and the larger skills do not load.
 
 `gbrain integrations install` expects `--target` to be the host checkout root
 that contains `.git`. If your OpenClaw workspace and its `AGENTS.md` live in a
-subdirectory (for example, AlphaClaw keeps the checkout at `~/.openclaw` and
-the workspace at `~/.openclaw/workspace`), passing the workspace directory
-fails with `target has no .git`.
+subdirectory (for example, a checkout at `~/.openclaw` with the workspace at
+`~/.openclaw/workspace`), passing the workspace directory fails with `target has no .git`.
 
 Find the checkout root and preview the install first:
 
