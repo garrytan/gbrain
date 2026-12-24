@@ -21,6 +21,14 @@ export function pluginVersion(gbrain: string): string {
   return `${parts[1]}.${parts[2]}.${Number(parts[3]) * 1000 + Number(parts[4])}`;
 }
 
+/** OpenClaw closes an object schema that says nothing about its keys for strict providers; `remember`'s batch items are such an object. */
+function openObjects(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(openObjects);
+  if (schema === null || typeof schema !== 'object') return schema;
+  const copy = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, openObjects(value)]));
+  return copy.type === 'object' && !('properties' in copy) && !('additionalProperties' in copy) ? { ...copy, additionalProperties: true } : copy;
+}
+
 /** Write the complete package folder and return it. */
 export function assemblePlugin(outDir: string): string {
   const dir = join(resolve(outDir), 'package');
@@ -32,7 +40,8 @@ export function assemblePlugin(outDir: string): string {
 
   const ops = filterOpsForSurface([...OPERATION_MANIFEST], 'core');
   const callable = new Set(ops.map((op) => op.name));
-  const tools = buildToolDefs(ops, { isCallable: (name) => callable.has(name) });
+  const tools = buildToolDefs(ops, { isCallable: (name) => callable.has(name) })
+    .map((tool) => ({ ...tool, inputSchema: openObjects(tool.inputSchema) }));
   writeFileSync(join(dir, 'tools.json'), JSON.stringify(tools));
 
   const version = pluginVersion(readFileSync(join(REPO, 'VERSION'), 'utf8'));
