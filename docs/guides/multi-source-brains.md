@@ -231,7 +231,9 @@ over 1 MiB.
 
 **The way back** is the same command with the two sources swapped, plus
 `--open` for a page that everyone could read before. The output of `--apply`
-prints it.
+prints it. Two things don't come back by themselves. Facts about an open page
+that aren't on the page stay in the private source, and the preview counts
+them. Facts on other pages that were marked private stay private.
 
 If the old file was edited while the page moved, it stays where it is and the
 command says so. If gbrain stops halfway, the page is already complete in its

@@ -345,7 +345,9 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
     validate: async tx => {
       const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE', [from.source_id]);
       if (!source || source.archived || source.incarnation !== from.incarnation) throw changedSince(row, 'its source was archived or replaced');
-      await readMoving(tx, row, intent);
+      const { page } = await readMoving(tx, row, intent);
+      // The plan marks a page that is private only through its origin; one still unmarked here turned private since, and the target doesn't know the origin.
+      if (await withoutCallerAccess(() => privacyClassOf(tx, from.source_id, { ...page, id: from.page_id })) === 'lineage_private') throw changedSince(row, 'the page it was made from is private now');
       if ((await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id=$1 AND ${RULED_SQL}`, [from.page_id])).length) throw changedSince(row, 'an access rule covers it now');
       const keys = moveKeys(row, intent);
       if ((await targetLeftovers(tx, keys)).length || await sharedSecret(tx, keys)) throw changedSince(row, 'the target source got rows with its name');

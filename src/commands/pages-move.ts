@@ -55,7 +55,7 @@ function describePlan(plan: MovePlan, args: MoveArgs): string {
   }
   if (plan.blocked.length) lines.push(`Can't move ${plural(plan.blocked.length, 'page')}:`, ...plan.blocked.map(b => `  ${b.slug}: ${b.why} ${b.fix}`));
   if (plan.already_moved.length) lines.push(`Already in ${plan.to}: ${plan.already_moved.join(', ')}`);
-  if (plan.old_files.length) lines.push(`Would remove from ${plan.from} what an earlier run left there: ${plan.old_files.map(file => file.path).join(', ')}`);
+  if (plan.old_files.length) lines.push(`Would remove from ${plan.from} the old copies of pages already in ${plan.to}: ${plan.old_files.map(file => file.path).join(', ')}`);
   if (movable(plan)) lines.push(historyNote(plan.from), `To ${plan.pages.length ? 'move them' : 'remove it'}: ${shellQuote([...command(args), '--apply', '--expect', plan.hash])}`);
   return lines.join('\n');
 }
@@ -80,13 +80,13 @@ export async function runPagesMove(engine: BrainEngine, args: string[]): Promise
     }
     if (parsed.expect !== plan.hash) throw opError('preview_changed', 'The pages changed since that preview.', `Look at a new one: ${shellQuote(command(parsed))}. Nothing was moved.`);
     const outcomes = await applyPageMove(engine, plan);
-    const undo = ['gbrain', 'pages', 'move', ...outcomes.filter(o => o.status.startsWith('moved')).map(o => o.slug), '--from', plan.to, '--to', plan.from,
-      // A page that was open goes back open; one that was private carries its own mark by now.
-      ...(plan.pages.some(page => !page.private) ? ['--open'] : [])];
+    const moved = plan.pages.filter(page => outcomes.some(o => o.slug === page.slug && o.status.startsWith('moved')));
+    // A page that was open goes back open; one that was private carries its own mark by now. A run that only removed old files has nothing to undo.
+    const undo = moved.length ? ['gbrain', 'pages', 'move', ...moved.map(page => page.slug), '--from', plan.to, '--to', plan.from, ...(moved.some(page => !page.private) ? ['--open'] : [])] : null;
     if (json) console.log(JSON.stringify({ status: outcomes.every(o => o.status === 'moved') ? 'moved' : 'partial', from: plan.from, to: plan.to, pages: outcomes, blocked: plan.blocked, history_kept: plan.from, undo }));
     else {
       console.log([...outcomes.map(o => `${o.slug}: ${OUTCOME[o.status](o, plan)}`), ...plan.blocked.map(b => `${b.slug}: not moved: ${b.why} ${b.fix}`), historyNote(plan.from),
-        ...(outcomes.some(o => o.status.startsWith('moved')) ? [`To undo: ${shellQuote(undo)}`] : [])].join('\n'));
+        ...(undo ? [`To undo: ${shellQuote(undo)}`] : [])].join('\n'));
     }
     if (outcomes.some(o => o.status === 'failed' || o.status === 'moved_old_file_kept')) setCliExitVerdict(1);
     else if (outcomes.some(o => o.status === 'pending')) setCliExitVerdict(10);
