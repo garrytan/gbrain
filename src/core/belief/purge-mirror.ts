@@ -691,6 +691,17 @@ async function replayDraft(tx: BrainEngine, intent: PurgeMirrorIntent, lifetimes
     subjectKey: known?.subject_key ?? factKey(slugRef(intent.source_incarnation, f.subject), f.fact_hash, f.visibility) };
 }
 
+/**
+ * The incarnation each source of an archive goes by in the purges made after it, for an archive from before sources had one:
+ * the first that a purge names, since a source added again later has another.
+ */
+export function laterIncarnations(lines: PurgeMirrorLine[] | null, archivedAt: string): Array<{ id: string; incarnation: string }> {
+  const named = new Map<string, string>();
+  const intents = (lines ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.recorded_at > archivedAt && !!l.source_incarnation);
+  for (const l of intents.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)) if (!named.has(l.source_id)) named.set(l.source_id, l.source_incarnation);
+  return [...named].map(([id, incarnation]) => ({ id, incarnation }));
+}
+
 export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRecord[]; ledger?: 'absent' }
 
 /**

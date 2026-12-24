@@ -934,3 +934,10 @@ export async function insertPurgeEffects(raw: EngineRawRead, requestId: string, 
 }
 
 export interface PurgeSourceLock { incarnation: string; archived: boolean }
+
+/** Gives the sources of a database from before sources had an incarnation these ones. The schema upgrade gives a random one to each that is left without. */
+export async function adoptSourceIncarnations(raw: EngineRawRead, sources: ReadonlyArray<{ id: string; incarnation: string }>): Promise<void> {
+  if (!sources.length) return;
+  await raw('ALTER TABLE sources ADD COLUMN IF NOT EXISTS incarnation UUID');
+  await raw('UPDATE sources s SET incarnation = q.incarnation::uuid FROM unnest($1::text[], $2::text[]) AS q(id, incarnation) WHERE s.id = q.id AND s.incarnation IS NULL', [sources.map(s => s.id), sources.map(s => s.incarnation)]);
+}

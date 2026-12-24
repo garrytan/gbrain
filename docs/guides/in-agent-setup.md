@@ -325,7 +325,8 @@ sync, native routine, or paid operation starts.
 
 A backup made by an older GBrain restores too: the restored copy is upgraded to the
 database schema of the GBrain you restore with, and the archive stays as it was. An
-older GBrain can't open that copy afterwards.
+older GBrain can't open that copy afterwards. If the copy can't be upgraded, the restore stops with
+`backup_schema_upgrade_failed` before anything is published and names the version to restore with.
 
 A restore leaves out archived settings that you should choose on this machine:
 commands, addresses, provider keys, approvals given in advance and instructions for
