@@ -5037,6 +5037,7 @@
           "retrieval_reflex?: boolean | undefined",
           "retrieval_reflex_lexical_arms?: boolean | undefined",
           "retrieval_reflex_max_pointers?: number | undefined",
+          "retrieval_reflex_surname_push?: boolean | undefined",
           "retrieval_reflex_volunteer?: boolean | undefined",
           "retrieval_reflex_window_turns?: number | undefined",
           "schema_pack?: string | undefined",
