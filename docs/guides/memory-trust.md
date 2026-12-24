@@ -113,9 +113,10 @@ private or their page is. Nothing is confirmed on your behalf: only
 `gbrain trust release` does that. The upgrade spends at most two minutes on
 it; the next maintenance run (the `bookkeeping_gc` phase) continues, and
 `held_text` in its details counts what came back and what stays held, by
-reason: its page is deleted (`page_deleted`) or can't be settled
-(`page_unknown`), its row on the page was edited since (`row_changed`), or you
-withdrew the fact.
+reason, for example: its page is deleted (`page_deleted`) or can't be settled
+(`page_unknown`), its row on the page was edited since (`row_changed`) or its
+row number belongs to another fact (`row_taken`), or you withdrew the fact
+(`withdrawn`). If the setting can't be read, nothing comes back in that run.
 
 On a managed brain, a released fact whose entity page exists is written as a
 row of that page's `## Facts` table, so the page's file holds it; a fact with

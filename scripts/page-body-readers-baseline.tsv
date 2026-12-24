@@ -834,6 +834,8 @@ src/core/timeline-write-through.ts	writeTimelineEntryThrough	sql	SEGW	assertInli
 src/core/transcripts/recover.ts	userlessCodexSessions	sql	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	
+src/core/trust/held-release.ts	pageOf	field	INLINE	reads the fence rows of the page a held item belongs to from the body materializedPage read back within PAGE_MAX_BYTES (a segmented page over the ceiling reads as empty, so the item stays held)
+src/core/trust/held-release.ts	wayOf	field	INLINE	looks the held row up in the text pageOf read back
 src/core/trust/held-removals.ts	acceptHeldRemoval	field	SEGW	materializeSegmentedBody within the single-string ceiling; over it assertInlineBody refuses (no fences there) and the proposal stays pending
 src/core/trust/held-removals.ts	heldRow	sql	SEGW	inline body only; acceptHeldRemoval reads a segmented page within the single-string ceiling with materializeSegmentedBody
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	field	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt

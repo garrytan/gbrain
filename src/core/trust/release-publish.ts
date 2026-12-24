@@ -53,6 +53,8 @@ import { getWriteGateHold, recordWriteGateReceipt, releaseWriteGateHold, type Wr
 import { gateInput, loadWriteGateConfig } from './gate-outcomes.ts';
 import { storedTrustTier, type WriteOrigin, type WriteTrust } from './tier.ts';
 import { recordTaintEdges } from './taint.ts';
+import { isFactWithdrawn } from '../facts/withdrawal.ts';
+import { ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { holdPage, refuseCandidateHold, releaseEntitySlug, type HoldPageInput } from './hold-page.ts';
 
 export const TRUST_RELEASE_OPERATION = 'trust_release';
@@ -84,6 +86,50 @@ export async function flagReleased(tx: BrainEngine, hold: WriteGateHold, id: num
   const assessment = hold.kind === 'fact' ? assessFactForGate({ fact: String(p.fact ?? ''), context: p.context, value: p.value, source: p.source }, input, cfg)
     : assessTakeForGate({ claim: String(p.claim ?? ''), source: p.source }, input, cfg);
   await recordWriteGateReceipt(tx, { targetTable: hold.kind === 'fact' ? 'facts' : 'takes', targetId: id, sourceId: hold.source_id, assessment, requestId: hold.request_id });
+}
+
+/** The setting that makes the gate hold text is the owner's: anything but a readable `flag`, `off` or unset leaves it held. A failed read throws. */
+export async function ownerHoldsText(engine: BrainEngine): Promise<boolean> {
+  const mode = await engine.getConfig('write_gate.external_mode');
+  return mode != null && !['', 'flag', 'off'].includes(String(mode).trim().toLowerCase());
+}
+
+/**
+ * The hold with its payload under the column names a row is stored by. Loops extraction holds `provenance`, `validUntil` and a free-form
+ * `entity` that its writer (facts/write-single.ts) resolves at the insert; `takes_add` holds `since`.
+ */
+export async function savedHold(engine: BrainEngine, hold: WriteGateHold): Promise<WriteGateHold> {
+  const { provenance, validUntil, entity, since, ...p } = hold.payload as Record<string, unknown>;
+  if (since !== undefined) p.since_date ??= since;
+  if (provenance !== undefined) p.source ??= provenance;
+  if (validUntil !== undefined) p.valid_until ??= validUntil;
+  if (p.entity_slug === undefined && str(entity)) {
+    const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+    const resolved = await resolveEntitySlugWithSource(engine, hold.source_id, str(entity)!);
+    p.entity_slug = resolved?.source === 'fallback_slugify' && !(await managedPersistenceEnabled(engine)) ? null : resolved?.slug ?? null;
+  }
+  return { ...hold, payload: p };
+}
+
+/** The hold names only a sample of what the item was derived from, so an owner-only input may be missing from it. */
+export const heldInputsUnknown = (hold: Pick<WriteGateHold, 'write_origin'>) => (hold.write_origin as WriteOrigin | null)?.taint_inputs_truncated === true;
+
+/**
+ * Whether what comes back has to be private: the page a held item belongs to, or the entity page it names, is private, or
+ * what it was derived from isn't fully known.
+ */
+export async function heldFromPrivate(engine: BrainEngine, hold: WriteGateHold, slugs: ReadonlyArray<string | null | undefined>): Promise<boolean> {
+  if (heldInputsUnknown(hold)) return true;
+  for (const slug of new Set([...slugs, str(hold.payload.entity_slug)])) {
+    if (slug && await engine.readPageSnapshot(slug, { sourceId: hold.source_id, includeDeleted: true })
+      && !await engine.readPageSnapshot(slug, { sourceId: hold.source_id, excludePrivate: true })) return true;
+  }
+  return false;
+}
+
+/** The user withdrew this claim, at any visibility and also on the owned memory page it was saved on: an automatic release never brings it back. */
+export function heldFactWithdrawn(engine: BrainEngine, hold: WriteGateHold, page: string | null): Promise<boolean> {
+  return isFactWithdrawn(engine, hold.source_id, null, String(hold.payload.fact ?? ''), str(hold.payload.entity_slug), ownedPageWithdrawalSubject(page));
 }
 
 /** The held fact as its writer passed it; `slug` is the current name of the page it was held for. */
@@ -150,8 +196,9 @@ export async function releaseCell(engine: BrainEngine, hold: HoldPageInput & Pic
 export async function submitTrustRelease(engine: BrainEngine, holdId: number, by: string, config?: GBrainConfig,
   approved?: (hold: WriteGateHold, cell: ParsedFact | null) => Promise<boolean>, opts: { asSaved?: boolean } = {}): Promise<boolean | null> {
   const managed = await managedPersistenceEnabled(engine);
-  const hold = await getWriteGateHold(engine, holdId);
-  if (!hold || hold.kind !== 'fact' && !opts.asSaved) return null;
+  const stored = await getWriteGateHold(engine, holdId);
+  if (!stored || stored.kind !== 'fact' && !opts.asSaved) return null;
+  const hold = opts.asSaved ? await savedHold(engine, stored) : stored;
   // A bound hold whose page is gone, or one an upgrade could not tie to a page, is refused here, before any release path (the transactional one included).
   const bound = hold.status === 'held' ? await holdPage(engine, hold) : null;
   // GST-2692: on a strict source a release with managed persistence off refuses, never a database-only release.
@@ -159,7 +206,8 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
     throw gitHomeRequired({ source_id: hold.source_id, slug: releaseTarget(hold, bound)?.slug ?? UNATTRIBUTED_MEMORY_SLUG }, 'persistence_disabled', false);
   }
   if (!managed) return null;
-  let target = hold.kind === 'take' ? { slug: bound?.slug ?? hold.slug, mode: 'append' as const } : releaseTarget(hold, bound);
+  // As saved, an item goes back to the page its writer was writing: a fact on a member's own page never moves to the entity's page.
+  let target = opts.asSaved && (bound || hold.kind === 'take') ? { slug: bound?.slug ?? hold.slug, mode: 'append' as const } : releaseTarget(hold, bound);
   let snapshot = target ? await engine.readPageSnapshot(target.slug, { sourceId: hold.source_id, includeDeleted: true }) : null;
   // GST-2492 PR 2: on a strict source a fact with no entity, or whose entity has no page, is released onto its holding page
   // (memory/unattributed, or its folder's under a folder rule; a held row names its entity), so it is committed to Git
@@ -250,8 +298,9 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   }
   const current = (hold: WriteGateHold | null): hold is WriteGateHold =>
     hold !== null && hold.kind === (intent.mode === 'take-as-saved' ? 'take' : 'fact') && hold.status === 'held' && hold.last_seen_at === intent.last_seen_at && hold.source_id === row.source_id;
-  const hold = await getWriteGateHold(engine, intent.hold_id);
-  if (!current(hold)) throw decidedMeanwhile(intent.hold_id);
+  const stored = await getWriteGateHold(engine, intent.hold_id);
+  if (!current(stored)) throw decidedMeanwhile(intent.hold_id);
+  const hold = asSaved ? await savedHold(engine, stored) : stored;
   // A request admitted before the upgrade can name a hold the upgrade has since marked with candidate pages: refused here and again under the final lock.
   refuseCandidateHold(hold);
   const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
@@ -264,18 +313,24 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
     const locked = await getWriteGateHold(tx, intent.hold_id);
     if (!current(locked)) throw decidedMeanwhile(intent.hold_id);
     refuseCandidateHold(locked);
-    if (locked.page_id !== hold.page_id) throw decidedMeanwhile(intent.hold_id);
+    if (locked.page_id !== hold.page_id || asSaved && await ownerHoldsText(tx)) throw decidedMeanwhile(intent.hold_id);
   };
   const saved = heldTrust(hold);
+  if (asSaved && hold.page_id !== null && snapshot?.page.id !== hold.page_id) {
+    throw pageIdentityError(Boolean(snapshot && !snapshot.page.deleted_at), `The page h${hold.id} is bound to is not the page this release was admitted for; the fact stays held.`);
+  }
   if (intent.mode === 'take-as-saved') {
     const p = hold.payload;
     const { prepareTakesMutation } = await import('../persistence/takes-prepare.ts');
     const take = await prepareTakesMutation(engine, { ...row, operation: 'takes_add', intent: { claim: p.claim, kind: p.kind, holder: p.holder,
-      ...(p.weight != null ? { weight: p.weight } : {}), ...(p.source != null ? { source: p.source } : {}), since: p.since ?? p.since_date } }, config, undefined, saved);
+      ...(p.weight != null ? { weight: p.weight } : {}), ...(p.source != null ? { source: p.source } : {}), since: p.since_date } }, config, undefined, saved);
     return { ...take, trust: saved, validate: async tx => { await lockHold(tx); await take.validate?.(tx); },
       apply: async tx => {
         const receipt = await take.apply(tx);
         if (take.noop || !(await releaseWriteGateHold(tx, intent.hold_id, intent.by))) throw decidedMeanwhile(intent.hold_id);
+        const [written] = await tx.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id = $1 AND row_num = $2', [snapshot!.page.id, Number(receipt?.row_num)]);
+        if (!written) throw decidedMeanwhile(intent.hold_id);
+        await recordTaintEdges(tx, { table: 'takes', id: Number(written.id), sourceId: row.source_id }, saved.origin?.taint_inputs ?? []);
         return { ...receipt, status: 'released', hold_ref: `h${intent.hold_id}` };
       } } as PreparedMutation;
   }
@@ -288,16 +343,20 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
     throw pageIdentityError(Boolean(snapshot && !snapshot.page.deleted_at), `The page h${hold.id} is bound to is not the page this release was admitted for; the fact stays held.`);
   }
   const entity = hold.page_id !== null && str(p.entity_slug) === hold.slug ? row.slug : str(p.entity_slug);
-  const hidden = asSaved && snapshot !== null && !(await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, excludePrivate: true }));
+  const hidden = asSaved && await heldFromPrivate(engine, hold, [row.slug]);
   const fact: NewFact & { valid_from: Date | null } = asSaved
-    ? { ...savedFact(hold, null, hidden), entity_slug: entity ?? (isHoldingSlug(row.slug) ? null : row.slug), valid_from: date(p.valid_from) } : {
+    ? { ...savedFact(hold, null, hidden), entity_slug: entity, valid_from: date(p.valid_from) } : {
     fact: String(p.fact ?? ''), kind: (str(p.kind) ?? 'fact') as NewFact['kind'], entity_slug: entity ?? (isHoldingSlug(row.slug) ? null : row.slug),
     visibility: p.visibility === 'world' ? 'world' : 'private', source: str(p.source) ?? `trust release h${hold.id}`, context: str(p.context),
     source_session: str(p.source_session), confidence: 1, valid_from: str(p.valid_from) ? new Date(String(p.valid_from)) : null,
     valid_until: str(p.valid_until) ? new Date(String(p.valid_until)) : null, embedding: null, embedding_model: null, ...claimColumns(p as never),
   };
   const claim = { fact: fact.fact, kind: fact.kind ?? 'fact', visibility: fact.visibility ?? 'private', entity_slug: fact.entity_slug ?? null };
-  await assertFactNotWithdrawn(engine, row.source_id, claim);
+  const refuseWithdrawn = async (e: BrainEngine) => {
+    await assertFactNotWithdrawn(e, row.source_id, claim);
+    if (asSaved && await heldFactWithdrawn(e, hold, row.slug)) throw decidedMeanwhile(intent.hold_id);
+  };
+  await refuseWithdrawn(engine);
   const append = await prepareFenceFactAppend(engine, row, config, snapshot, indexed
     ? { mode: 'index-existing', rowNum: intent.row_num!, fact, pendingTier: 'user_confirmed' }
     : { fact, pendingTier: asSaved ? saved.tier : 'user_confirmed' });
@@ -318,7 +377,7 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
     ...(page ?? {}), observedRevision: snapshot?.revision ?? null,
     trust: asSaved ? saved : { tier: 'user_confirmed', origin: { channel: 'trust_release', ...(hold.request_id ? { request_id: hold.request_id } : {}),
       ...(indexed ? { fields_previewed: true as const } : {}) } },
-    validate: async tx => { await lockHold(tx); await assertFactNotWithdrawn(tx, row.source_id, claim); await page?.validate?.(tx); },
+    validate: async tx => { await lockHold(tx); await refuseWithdrawn(tx); await page?.validate?.(tx); },
     apply: tx => {
       const publish = async () => {
         if (!(await releaseWriteGateHold(tx, intent.hold_id, intent.by))) throw decidedMeanwhile(intent.hold_id);

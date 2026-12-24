@@ -82,7 +82,7 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   const held = await heldText(engine, false);
   // A sweep that failed or could not see its evidence leaves held text it owes; the phase says so instead of ok.
   const sweepOwed = rechecks?.status === 'fail' || rechecks?.status === 'unknown';
-  const warn = sweepOwed || receiptPruneError !== null;
+  const warn = sweepOwed || receiptPruneError !== null || held.held_text?.status === 'fail';
   return {
     phase: 'bookkeeping_gc',
     status: warn ? 'warn' : 'ok',

@@ -1259,7 +1259,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // #5575: the page's tier, computed once before import so the write gate sees exactly it (ENG-18).
   const incoming = typeof content === 'string' && !isFenceEditWrite(row) ? parseMarkdown(content, row.slug, { activePack }).frontmatter : null;
   const trust = provenanceWriteTrust(row, incoming, snapshot?.page.frontmatter);
-  const gateTrust = pageGateTrust(row, trust, storedTier);
+  const gateTrust = clearsGateMarker(row) && p.regate && storedTier ? { tier: storedTier, origin: { channel: 'held', ...p.regate as object } } : pageGateTrust(row, trust, storedTier);
   // GST-2518: a lower-tier local write keeps the page's privacy labels it would widen (GST-2521: and the owner as a reader); its proposal carries the request.
   const labelGuard = await privacyLabelGuard(engine, row, trust, snapshot?.page ?? null, storedTier, incoming);
   let heldLabels: HeldPrivacyLabels | null = null;

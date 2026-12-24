@@ -1015,8 +1015,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         await (await import('../core/mentions/upgrade-notice.ts')).printMentionIndexUpgradeNotice(engine);
         await (await import('../core/page-state/projection-upgrade-notice.ts')).printProjectionUpgradeNotice(engine); // #6803 image projections: read-only [AGENT] drain preview
         await (await import('../core/oversized-backfill.ts')).printOversizedBackfillUpgradeNotice(engine); // pages an older gbrain stored chunkless for size
-        await (await import('../core/junk-quarantine-release.ts')).printJunkQuarantineReleaseNotice(engine); // pages an older gbrain hid for a built-in junk pattern
-        await (await import('../core/trust/held-release.ts')).printHeldTextReleaseNotice(engine); // text an older gbrain held back for reading like an instruction
+        await (await import('../core/trust/held-release.ts')).printReleaseNotices(engine); // pages an older gbrain hid for a junk pattern, and text it held for reading like an instruction
 
         // Temporal typed edges: one-shot [AGENT] notice (live-by-default graph reads + relationship check), best-effort.
         await (await import('../core/temporal-edges-upgrade-notice.ts')).printTemporalEdgesUpgradeNotice(engine);

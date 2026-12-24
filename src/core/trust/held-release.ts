@@ -6,16 +6,18 @@
  *
  * - As saved: the text and every field the writer passed are stored unchanged. The row keeps the tier and origin it was
  *   held with, so a stranger's words are never shown as the user's (`gbrain trust release` is the owner's confirmation
- *   and raises the tier; this never does). Its visibility is kept, and it is private when its page is private.
+ *   and raises the tier; this never does). Its visibility is kept, and it is private when the page it came from, or the
+ *   entity page it names, is private.
  * - Where its writer would have put it: the fence row the page already holds, the conversation page's facts, or a new row
  *   on the entity's page (through the page door on a managed brain, trust/release-publish.ts), else a database row.
  * - One transaction or one journaled request per item: the row is stored and the hold marked `released` together. The
  *   work list is what is still held, so an interrupted run continues and a finished item is never stored twice.
  * - Nothing is dropped. An item that can't be stored now stays held and is counted by its reason: its page is deleted
  *   (`page_deleted`) or was never tied to one page (`page_unknown`), its row on the page was edited or removed since
- *   (`row_changed`), the user withdrew the fact, or another error.
+ *   (`row_changed`), another fact or take is stored under its row number (`row_taken`), the user withdrew the fact
+ *   (`withdrawn`), a take's inputs aren't fully known and one may be the owner's alone (`inputs_unknown`), the page is code or an image (`page_not_text`), or another error.
  * - The gate's default (`flag`) marks what comes back like any other save of it, and never holds it again.
- * - The owner's own `write_gate.external_mode` of `quarantine` or `reject` leaves everything held.
+ * - The owner's own `write_gate.external_mode` of `quarantine` or `reject`, or one that can't be read, leaves everything held.
  */
 import type { BrainEngine, NewFact, TakeBatchInput } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -26,7 +28,7 @@ import { insertConversationFacts } from '../facts/conversation-publication.ts';
 import { assertFactNotWithdrawn } from '../facts/single-prepare.ts';
 import { nextFreeRowNum } from '../fence-repair/normalize.ts';
 import { storedFenceRows } from '../fence-repair/import-step.ts';
-import { releaseHiddenPages } from '../junk-quarantine-release.ts';
+import { printJunkQuarantineReleaseNotice, releaseHiddenPages } from '../junk-quarantine-release.ts';
 import { queuePageProjection } from '../page-state/projections.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withWriteAttribution } from '../persistence/context.ts';
@@ -35,8 +37,7 @@ import { materializedPage, segmentedOverCeiling } from '../persistence/segmented
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { getWriteGateHold, releaseWriteGateHold, type WriteGateHold } from '../write-gate-store.ts';
-import { loadWriteGateConfig } from './gate-outcomes.ts';
-import { flagReleased, heldTrust, savedFact, submitTrustRelease } from './release-publish.ts';
+import { flagReleased, heldFactWithdrawn, heldFromPrivate, heldInputsUnknown, heldTrust, ownerHoldsText, savedFact, savedHold, submitTrustRelease } from './release-publish.ts';
 import { recordTaintEdges } from './taint.ts';
 
 /** `write_gate_holds.decided_by` of an item released here. */
@@ -66,7 +67,7 @@ export async function countHeldText(engine: BrainEngine): Promise<HeldText> {
   return { facts: Number(row?.facts ?? 0), takes: Number(row?.takes ?? 0), pages: Number(row?.pages ?? 0) };
 }
 
-interface HeldPage { id: number; slug: string; compiled_truth: string; timeline: string; hidden: boolean }
+interface HeldPage { id: number; slug: string; compiled_truth: string; timeline: string }
 
 /** The live page an item belongs to, as text; `null` when there is none. */
 async function pageOf(engine: BrainEngine, hold: WriteGateHold): Promise<HeldPage | null> {
@@ -77,8 +78,7 @@ async function pageOf(engine: BrainEngine, hold: WriteGateHold): Promise<HeldPag
   const snapshot = slug ? await engine.readPageSnapshot(slug, { sourceId: hold.source_id }) : null;
   if (!snapshot) return null;
   const page = segmentedOverCeiling(snapshot.page) ? { compiled_truth: '', timeline: '' } : await materializedPage(engine, snapshot.page);
-  return { id: Number(snapshot.page.id), slug: slug!, compiled_truth: page.compiled_truth, timeline: page.timeline ?? '',
-    hidden: !await engine.readPageSnapshot(slug!, { sourceId: hold.source_id, excludePrivate: true }) };
+  return { id: Number(snapshot.page.id), slug: slug!, compiled_truth: page.compiled_truth, timeline: page.timeline ?? '' };
 }
 
 const CONVERSATION_FACT = /^cli:extract-conversation-facts/;
@@ -100,8 +100,9 @@ function wayOf(hold: WriteGateHold, page: HeldPage | null, managed: boolean): Wa
   return row?.active && sameText(row.claim, p.fact) && sameText(row.context, p.context) && row.visibility === (p.visibility ?? 'private') ? 'fence' : 'row_changed';
 }
 
-async function storeFact(tx: BrainEngine, hold: WriteGateHold, page: HeldPage | null, way: Way): Promise<number | null | 'withdrawn'> {
-  const fact: NewFact = savedFact(hold, page?.slug ?? null, way !== 'fence' && page?.hidden === true);
+async function storeFact(tx: BrainEngine, hold: WriteGateHold, page: HeldPage | null, way: Way): Promise<number | null | 'withdrawn' | 'row_taken'> {
+  if (await heldFactWithdrawn(tx, hold, page?.slug ?? null)) return 'withdrawn';
+  const fact: NewFact = savedFact(hold, page?.slug ?? null, way !== 'fence' && await heldFromPrivate(tx, hold, [page?.slug]));
   const same = await tx.executeRaw(`SELECT 1 FROM facts WHERE source_id = $1 AND fact = $2 AND entity_slug IS NOT DISTINCT FROM $3 AND visibility = $4 AND expired_at IS NULL
       AND ($5::text IS NULL OR source_markdown_slug = $5) LIMIT 1`,
   [hold.source_id, fact.fact, fact.entity_slug ?? null, fact.visibility ?? 'private', way === 'database' ? null : page!.slug]);
@@ -109,14 +110,14 @@ async function storeFact(tx: BrainEngine, hold: WriteGateHold, page: HeldPage | 
   if (way === 'conversation') return (await insertConversationFacts(tx, hold.source_id, page!.slug, [fact as Parameters<typeof insertConversationFacts>[3][number]], { skipRelinkCarry: true })).ids[0] ?? 'withdrawn';
   await assertFactNotWithdrawn(tx, hold.source_id, { fact: fact.fact, kind: fact.kind ?? 'fact', visibility: fact.visibility ?? 'private', entity_slug: fact.entity_slug ?? null });
   if (way === 'database') return (await tx.insertFact(fact, { source_id: hold.source_id })).id; // gbrain-allow-direct-insert: a held fact stored as its writer would have, inside an attributed transaction
-  return (await tx.insertFacts([{ ...fact, row_num: Number(hold.payload.row_num), source_markdown_slug: page!.slug }], { source_id: hold.source_id })).ids[0]!; // gbrain-allow-direct-insert: the row of a fence cell the page already holds
+  return (await tx.insertFacts([{ ...fact, row_num: Number(hold.payload.row_num), source_markdown_slug: page!.slug }], { source_id: hold.source_id })).ids[0] ?? 'row_taken'; // gbrain-allow-direct-insert: the row of a fence cell the page already holds
 }
 
-async function storeTake(tx: BrainEngine, hold: WriteGateHold, page: HeldPage, way: Way): Promise<number | null> {
+async function storeTake(tx: BrainEngine, hold: WriteGateHold, page: HeldPage, way: Way): Promise<number | null | 'row_taken'> {
   const p = hold.payload;
-  const same = await tx.executeRaw('SELECT 1 FROM takes WHERE page_id = $1 AND claim = $2 AND holder = $3 AND ($4::int IS NULL OR row_num = $4) LIMIT 1',
-    [page.id, p.claim, p.holder, way === 'fence' ? Number(p.row_num) : null]);
-  if (same.length) return null;
+  const stored = await tx.executeRaw<{ same: boolean }>(`SELECT claim = $2 AND holder = $3 AND active AS same FROM takes
+    WHERE page_id = $1 AND (row_num = $4 OR $4::int IS NULL AND claim = $2 AND holder = $3 AND active) FOR UPDATE`, [page.id, p.claim, p.holder, way === 'fence' ? Number(p.row_num) : null]);
+  if (stored.length) return stored[0]!.same ? null : 'row_taken';
   const rowNum = way === 'fence' ? Number(p.row_num) : nextFreeRowNum(page, await storedFenceRows(tx, hold.source_id, page.slug, page.id));
   await tx.addTakesBatch([{ ...p, page_id: page.id, row_num: rowNum } as unknown as TakeBatchInput]);
   const [row] = await tx.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id = $1 AND row_num = $2', [page.id, rowNum]);
@@ -131,13 +132,15 @@ async function releaseInPlace(engine: BrainEngine, hold: WriteGateHold, managed:
     await tx.executeRaw('SELECT id FROM write_gate_holds WHERE id = $1 FOR UPDATE', [hold.id]);
     const run = async () => {
       const entity = typeof hold.payload.entity_slug === 'string' ? hold.payload.entity_slug : '';
+      if (await ownerHoldsText(tx)) return 'owner_setting';
       const first = await pageOf(tx, hold);
+      if (!first && hold.page_id !== null) return 'page_deleted';
       return lockedBeliefBatch(tx, { sourceId: hold.source_id, slugs: [first?.slug ?? '', entity], op: 'trust_release', remote: false, cause: { hold: `wh${hold.id}` } }, async () => {
         const page = first && await pageOf(tx, hold);
         const now = await getWriteGateHold(tx, hold.id);
-        if (now?.status !== 'held' || now.last_seen_at !== hold.last_seen_at || page?.slug !== first?.slug || wayOf(now, page, managed) !== (way === 'database' && managed ? 'door' : way)) return 'changed_meanwhile';
+        if (now?.status !== 'held' || now.last_seen_at !== hold.last_seen_at || page?.id !== first?.id || page?.slug !== first?.slug || wayOf(hold, page, managed) !== (way === 'database' && managed ? 'door' : way)) return 'changed_meanwhile';
         const id = hold.kind === 'fact' ? await storeFact(tx, hold, page, way) : await storeTake(tx, hold, page!, way);
-        if (id === 'withdrawn') return 'withdrawn';
+        if (typeof id === 'string') return id;
         if (id !== null) await flagReleased(tx, hold, id);
         if (id !== null) await recordTaintEdges(tx, { table: hold.kind === 'fact' ? 'facts' : 'takes', id, sourceId: hold.source_id }, trust.origin?.taint_inputs ?? []);
         await releaseWriteGateHold(tx, hold.id, HELD_RELEASED_BY);
@@ -150,15 +153,19 @@ async function releaseInPlace(engine: BrainEngine, hold: WriteGateHold, managed:
 }
 
 async function releaseOne(engine: BrainEngine, id: number, managed: boolean, config?: GBrainConfig): Promise<'released' | string> {
-  const hold = await getWriteGateHold(engine, id);
-  if (hold?.status !== 'held') return 'decided';
+  const stored = await getWriteGateHold(engine, id);
+  if (stored?.status !== 'held') return 'decided';
+  const hold = await savedHold(engine, stored);
   if (hold.page_id === null && hold.page_candidates?.length) return 'page_unknown';
+  if (hold.kind === 'take' && heldInputsUnknown(hold)) return 'inputs_unknown';
   const page = await pageOf(engine, hold);
   if (!page && (hold.page_id !== null || hold.kind === 'take')) return 'page_deleted';
+  if (hold.kind === 'fact' && await heldFactWithdrawn(engine, hold, page?.slug ?? null)) return 'withdrawn';
   let way = wayOf(hold, page, managed);
   if (way === 'row_changed') return way;
   if (way === 'door') {
-    if (await submitTrustRelease(engine, id, HELD_RELEASED_BY, config, undefined, { asSaved: true }) !== null) return 'released';
+    const done = await submitTrustRelease(engine, id, HELD_RELEASED_BY, config, undefined, { asSaved: true });
+    if (done !== null) return done ? 'released' : 'decided';
     way = 'database';
   }
   return releaseInPlace(engine, hold, managed, way);
@@ -177,8 +184,7 @@ export async function releaseHeldText(engine: BrainEngine, opts: { deadlineMs?: 
     throw error;
   }
   if (!total(before)) return out;
-  const { externalMode } = await loadWriteGateConfig(engine);
-  if (externalMode === 'quarantine' || externalMode === 'reject') return { ...out, kept: { owner_setting: total(before) }, skipped: 'owner_setting' };
+  if (await ownerHoldsText(engine)) return { ...out, kept: { owner_setting: total(before) }, skipped: 'owner_setting' };
   const now = opts.now ?? Date.now;
   const started = now();
   const late = () => opts.deadlineMs !== undefined && now() - started >= opts.deadlineMs;
@@ -201,8 +207,16 @@ export async function releaseHeldText(engine: BrainEngine, opts: { deadlineMs?: 
     out.released.pages = pages.released;
     if (pages.failed.length) { keep('page_failed', pages.failed.length); out.first_error ??= pages.failed[0]!.error; }
     if (pages.remaining) keep('not_reached', pages.remaining);
+    const other = (await countHeldText(engine)).pages - pages.failed.length - pages.remaining;
+    if (other > 0) keep('page_not_text', other);
   }
   return out;
+}
+
+/** `gbrain post-upgrade`: gives back pages hidden for a built-in junk pattern, then text held for reading like an instruction. */
+export async function printReleaseNotices(engine: BrainEngine): Promise<void> {
+  await printJunkQuarantineReleaseNotice(engine);
+  await printHeldTextReleaseNotice(engine);
 }
 
 /** `gbrain post-upgrade`: a two-minute pass and its result in numbers. Best-effort: never blocks an upgrade; maintenance continues it. */

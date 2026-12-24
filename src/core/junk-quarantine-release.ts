@@ -21,6 +21,7 @@ import { rewritePage } from './oversized-backfill.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { materializedSnapshot } from './persistence/segmented-apply.ts';
 import { isQuarantined, QUARANTINE_KEY } from './quarantine.ts';
+import { storedTrustTier } from './trust/tier.ts';
 
 const HIDDEN_SQL = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.frontmatter ? '${QUARANTINE_KEY}' AND p.frontmatter->'${QUARANTINE_KEY}'->>'reason' = $1`;
 
@@ -40,8 +41,8 @@ export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlin
 /** Writes every page hidden for `reason` again without that marker; the caller has checked the owner's own setting. */
 export async function releaseHiddenPages(engine: BrainEngine, reason: 'junk_pattern' | 'instruction_like', opts: { deadlineMs?: number; now?: () => number } = {}): Promise<JunkQuarantineRelease> {
   const receipt: JunkQuarantineRelease = { released: 0, failed: [], remaining: 0 };
-  const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(
-    `SELECT p.id, p.slug, p.source_id FROM pages p WHERE ${HIDDEN_SQL} ORDER BY p.id`, [reason]);
+  const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string; trust_tier: string; channel: string | null; source_uri: string | null }>(
+    `SELECT p.id, p.slug, p.source_id, p.trust_tier, p.write_origin->>'channel' AS channel, p.write_origin->>'source_uri' AS source_uri FROM pages p WHERE ${HIDDEN_SQL} ORDER BY p.id`, [reason]);
   if (pages.length === 0) return receipt;
   const now = opts.now ?? Date.now;
   const started = now();
@@ -58,7 +59,8 @@ export async function releaseHiddenPages(engine: BrainEngine, reason: 'junk_patt
       const fm = { ...((snapshot.page.frontmatter ?? {}) as Record<string, unknown>) };
       if ((fm[QUARANTINE_KEY] as { reason?: unknown } | undefined)?.reason !== reason) continue;
       delete fm[QUARANTINE_KEY];
-      await rewritePage(engine, page, snapshot, fm, managed);
+      await rewritePage(engine, page, snapshot, fm, managed,
+        reason === 'instruction_like' ? { tier: storedTrustTier(row.trust_tier), origin: { channel: row.channel, source_uri: row.source_uri } } : undefined);
       if (!isQuarantined((await engine.getPage(page.slug, { sourceId: page.source_id }))?.frontmatter)) receipt.released++;
     } catch (error) {
       receipt.failed.push({ slug: page.slug, source_id: page.source_id, error: (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 300) });
