@@ -178,6 +178,11 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   withEngineScope(engine, () => consumer.start());
   return consumer;
 }
+/** #13794: `finishCliTeardown` calls this before it disconnects: with no process that keeps running, nobody else would commit what the command wrote. */
+export async function commitBeforeCliExit(engine: object): Promise<void> {
+  const service = services.get(engine as BrainEngine);
+  if (service && !service.stopping && service.consumer instanceof PersistenceConsumer) await service.consumer.commitBeforeExit();
+}
 export async function stopPersistenceConsumer(engine: BrainEngine): Promise<void> {
   const service = services.get(engine);
   if (!service) return;

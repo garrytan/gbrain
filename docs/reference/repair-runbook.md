@@ -187,7 +187,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | Kind | Doctor check that points here | What it does | Left alone and counted |
 | --- | --- | --- | --- |
 | `timeline` | `timeline_history` | Re-saves each page with its current body through a revision-bound `put_page`. The save writes each database-only timeline entry back into the page as a bullet preceded by `<!-- gbrain:materialized v1 <hash> -->`. | `kept_unrenderable_rows`: entries that would change if written as a bullet (for example an empty source). They stay in the database. |
-| `visibility` | `derived_visibility` | Stamps an explicit `visibility` on extracted atoms and synthesized concepts. An atom takes its origin page's visibility, and becomes `private` when a rename moved its origin to a private page; transcript atoms and atoms whose origin is gone become `private`; a concept takes the strictest visibility of its input atoms. A concept input found only through an atom's `concepts:` list counts as private. Atoms are repaired before concepts. It never loosens an explicit value: `private` stays `private`, and `world` can only become `private`. A missing value is stamped with the origin's value, which is `world` when the origin page is public. | `concepts_without_lineage`: concepts whose inputs cannot be found. One with no visibility is stamped `private` (what remote readers already treat it as), so the doctor warning clears; an explicit value stays as it is. `atoms_origin_gone_to_private` counts atoms made private because their origin page no longer exists. |
+| `visibility` | `derived_visibility` | Stamps an explicit `visibility` on extracted atoms and synthesized concepts. An atom takes its origin page's visibility, and becomes `private` when a rename moved its origin to a private page; transcript atoms and atoms whose origin is gone become `private`; a concept takes the strictest visibility of its input atoms. A Life Chronicle event becomes `private` when its source page, or a page a rename moved that page to, is private. A concept input found only through an atom's `concepts:` list counts as private. Atoms are repaired before concepts. It never loosens an explicit value: `private` stays `private`, and `world` can only become `private`. A missing value is stamped with the origin's value, which is `world` when the origin page is public. | `concepts_without_lineage`: concepts whose inputs cannot be found. One with no visibility is stamped `private` (what remote readers already treat it as), so the doctor warning clears; an explicit value stays as it is. `atoms_origin_gone_to_private` counts atoms made private because their origin page no longer exists. |
 | `request-indexes` | `persistence_request_indexes` | Creates a missing request-table index (the managed sync checkpoint pair, the purge slug index, the dream postprocess request-id index, the write claims' foreground-commit index, the failed-writes replay and page-sequence indexes, the gate evidence read's `persistence_requests_created` and `persistence_requests_committed_seen`, the sync tail's `persistence_requests_pass` and the atom batch read's `persistence_requests_atom_run`), or drops an INVALID one (left by an interrupted concurrent build) and rebuilds it, on a brain whose schema version is already current. Postgres builds each index `CONCURRENTLY`, one at a time, so writes continue; PGLite builds inline. It changes no user data, takes no journal admission and runs brain-wide (`--source` does not narrow it). See [managed sync request indexes](#request-indexes). | `building`: an index another session is still building; it is never dropped. |
 | `connector-fences` | none (a `connector_fence_below_timeline` refusal names it) | Moves a facts or takes fence that sits below the timeline sentinel of a Google or GitHub page into the page body through a revision-bound `put_page`, so the connector's next re-render carries the fence instead of refusing. Then re-attempt the held item with `gbrain sources retry-held <source>`. | `kept_ambiguous_pages`: pages whose fences are duplicated, unbalanced or unparseable. Move the fence by hand: read the page, place the fence above the `<!-- timeline -->` line, and save it with the current `expected_revision`. |
 | `take-supersession` | none | Rebuilds `takes.superseded_by` for supersession chains written before the pointer moved onto the old fence row (#5886). Each struck take is linked to the row that replaced it only from evidence: a committed `takes_supersede` receipt, a stored `superseded_by`, or a row carrying the old `superseded by #<own row>` pointer with exactly one possible predecessor. The pointer is written onto the old row (`<source>; superseded by #N`) and stale self-pointers are dropped through a revision-bound `put_page`; a page whose fence is already right but whose stored pointers differ is reprojected without a page write. See [take supersession](#take-supersession). | `ambiguous_pages` / `ambiguous_rows`: pages where a new row has two or more possible predecessors, or where evidence conflicts. The preview lists each with its candidates and the manual edit; nothing on them changes. `unparsed_pages`: pages whose takes fence does not parse cleanly. |
@@ -595,9 +595,10 @@ results stay incomplete until every queued page is sealed. That activation
 (migration 153) keeps a Markdown or code page indexed at or after the
 safe-chunk fence in search from its old index until its own rebuild, when the
 page has no facts or takes fence, no private-key text and no quarantine marker
-and has not changed since; every other queued page stays out of search until
-it is sealed. Every queued row
-falls in exactly one class, and doctor `text_projection_readiness` counts each
+and has not changed since. A page queued again at its current revision, because
+a row of its facts fence changed state, also stays in search with the index it
+has. Every other queued page stays out of search until it is sealed. Every
+queued row falls in exactly one class, and doctor `text_projection_readiness` counts each
 one (counts only, never page names):
 
 | Class | What it is | What seals it |
@@ -1177,7 +1178,18 @@ recovery whose file matches neither recorded version. For each file it prints th
 `deleted on disk`), what recovery sees, and a private diff written under
 `~/.gbrain/backups/stuck-recovery/<request>/` with the exact `diff -u`
 command that reproduces it. It prints only the choices available for every
-listed record. The hash binds each record's identity, each file's disk bytes
+listed record.
+
+The same directory keeps what the write was given: `write.json` is the whole
+request (for an `edit_page`, the text to replace and its replacement; for a
+restored version, only which one), and `write.md` the page text, when the
+request had one. The preview prints the path, or says that an upload's text
+could not be read back whole; `write.partial.md` then holds what was readable, with
+each gap marked.
+A withdrawal mirror has no such text. A backup file you change is kept as
+`<name>.changed-<hash>` when the repair writes that name again.
+
+The hash binds each record's identity, each file's disk bytes
 and the page's database revision, so an edit or a page write after the
 preview refuses the apply with `preview_changed`.
 
@@ -1204,6 +1216,12 @@ The choice is the user's: there is no default `--keep`, the kind never runs
 from `--all`, `gbrain doctor --remediate` or a remediation step, and a
 non-interactive apply without `--yes` exits 3 with the consent payload and
 changes nothing. The backups never authorize an apply by themselves.
+
+A write that ends here is not on the page, and once its receipt is compacted
+only the backup directory still holds what it was given. The item's `next` and
+`write_text_path` name the file, or say that the text could not be read back.
+Show it to the user; to put the text on the page after all, save it again.
+Backups are never removed automatically.
 
 What a choice does depends on the request's state:
 
@@ -2422,7 +2440,14 @@ fence edited since is refused. A consolidation restore reopens the chain's
 Life Chronicle events publish the same way (`--kind chronicle-event`, key
 `depth:<slug>`): a restore brings back the events a re-judgment or a deleted
 depth page retired, with their timeline rows on the depth page, and it runs on
-managed brains as one coordinated request.
+managed brains as one coordinated request. It cannot bring back events an earlier
+release retired because their page was renamed: the apply can refuse with
+`generation_live_conflict` and writes nothing. To extract them again, change the
+renamed page's text and sync. A recent page runs in the next Chronicle phase,
+usually for one paid chat call. A page older than `chronicle.auto_recent_days`
+(default 30) also needs a
+[previewed, paid backfill](../guides/life-chronicle.md#history-backfill-on-request)
+after the sync.
 
 Dream synthesis outputs publish as a generation per transcript (`--kind
 synthesis`, key `transcript:<root>/<path>`): a complete re-synthesis retires an
@@ -3603,7 +3628,10 @@ working fence reproduces the file byte for byte. Any other difference is
 named with its class (`non_fence_edit`, `unparsed_fence`, `staged_change`,
 `deleted`, `not_in_head`, `unreadable_checkout`) and the file is left alone; resolve it in the clone (keep
 the edit upstream, or discard it with `git checkout -- <path>`), then preview
-again. A file whose HEAD bytes would not import as its page is listed under the
+again. `gbrain lint --fix` and the dream cycle of older releases also repaired
+pages in such a clone (#13794): look at `git diff -- <path>` there first,
+because the file can hold an edit of yours as well. Current releases only
+report lint findings in a clone gbrain owns or a read-only mirror. A file whose HEAD bytes would not import as its page is listed under the
 hold's code (`visibility_noncanonical` for a `Visibility: private` that page privacy
 does not read): apply keeps its rows database-only and restores the file from
 HEAD so the clone can pull the upstream fix, but does not import HEAD, reports
@@ -5532,8 +5560,9 @@ persistence owner's resident projection rebuild (`gbrain serve` or autopilot);
 an `embed` or `import` run can be one too. Nothing was installed by the losing
 command, and the newer projection is kept. `detail` names what changed:
 `text_projection_revision` (the page was sealed), `chunk_digest` (its chunk
-set changed) or `indexing_context` (the embedding column, model, chunker
-version or another indexing input changed).
+set changed), `indexing_context` (the embedding column, model, chunker
+version or another indexing input changed) or `fence_overlay` (a row of the
+page's facts fence changed state).
 
 Callers that install a projection re-read the page and prepare again up to
 three times before reporting this code. To recover, re-run the same command;

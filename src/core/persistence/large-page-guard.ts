@@ -139,7 +139,8 @@ async function segmentedProjectionBytes(engine: BrainEngine, snapshot: PageSnaps
   }
 }
 
-async function storedAuthorityView(
+/** What a stored write's caller read of a page: held rows, the owner's own view, a segmented page as stored. */
+export async function storedAuthorityView(
   engine: BrainEngine,
   authority: WriteAuthority,
   keepHiddenRows: boolean,

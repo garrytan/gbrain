@@ -54,6 +54,12 @@ export interface FenceChunkOverlay {
   held?: ReadonlySet<number>;
 }
 
+/** Two overlays with the same key split every body the same way. */
+export function fenceOverlayKey(overlay: FenceChunkOverlay | null | undefined): string {
+  const sorted = (rows: Iterable<number> | undefined) => [...rows ?? []].sort((a, b) => a - b);
+  return JSON.stringify([sorted(overlay?.omit), [...overlay?.demote ?? []].sort(([a], [b]) => a - b), sorted(overlay?.unconfirmed)]);
+}
+
 export function fenceOverlayIsEmpty(overlay: FenceChunkOverlay | null | undefined): boolean {
   return !overlay || (overlay.omit.size === 0 && overlay.demote.size === 0);
 }
@@ -176,6 +182,12 @@ const pendingRows = new AsyncLocalStorage<PendingFenceRows>();
  */
 export function withPendingFenceRows<T>(rows: PendingFenceRows, fn: () => Promise<T>): Promise<T> {
   return pendingRows.run(rows, fn);
+}
+
+/** `fn` with the pending rows declared here, wherever it is called later (a publication applied outside the preparation's context). */
+export function bindPendingFenceRows<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const pending = pendingRows.getStore();
+  return (...args) => pending ? pendingRows.run(pending, () => fn(...args)) : fn(...args);
 }
 
 /**

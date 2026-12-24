@@ -1,5 +1,5 @@
-//! Search indexes for a brain's pages, facts and takes. The record store holds the text and the embeddings; everything here can be
-//! rebuilt from it.
+//! Search indexes for a brain's pages, facts and takes. The record store holds the text, so the keyword index can be rebuilt from it at any
+//! time. It doesn't have to hold the embeddings: the ones here can be the only ones, and making them again costs money.
 //!
 //! - **An entry names a page by its number and `text_lsn`,** the save that last changed its text. The caller checks both against the page's
 //!   row before it shows a hit.
@@ -40,6 +40,8 @@ pub struct Hit {
     /// The chunk or take within the page.
     pub number: u32,
     pub score: f64,
+    /// How much of the question's words the chunk has, a rare word counting for more: 1 if it has them all. A vector hit always has 1.
+    pub share: f64,
 }
 
 pub(crate) fn best_first(a: &Hit, b: &Hit) -> Ordering {
@@ -67,8 +69,10 @@ pub struct Indexes {
 
 impl Indexes {
     /// Opens the indexes in `dir`, or starts empty ones. `columns` names each embedding column and its number of dimensions: one for every
-    /// column of chunks, and one each for facts and takes. Columns found on disk but not named are removed. Only one process can have them
-    /// open. If this fails because of a name, a lock or something that isn't part of an index, nothing was removed.
+    /// column of chunks, and one each for facts and takes. Only one process can have them open.
+    ///
+    /// No embedding is ever removed here. A column on disk that isn't named, or that was made for another brain or number of dimensions, is an
+    /// error: it can't stay unnoticed either, because no purge would reach it. To drop a column, delete its directory while nothing has it open.
     pub fn open(dir: &Path, brain: u128, columns: &[(&str, usize)]) -> io::Result<Self> {
         Self::open_watched(dir, brain, columns, None)
     }
@@ -76,19 +80,15 @@ impl Indexes {
     pub fn open_watched(dir: &Path, brain: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
         let mut named = HashSet::new();
         for (column, _) in columns {
-            if !is_column(column) || !named.insert(format!("vectors-{column}")) {
+            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !named.insert(format!("vectors-{column}")) {
                 return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}, or named twice")));
             }
         }
         let dir = Dir::open(dir, watch)?;
         let lock = dir.lock()?;
-        let dropped: Vec<String> = dir.names()?.into_iter().filter(|n| n.starts_with("vectors-") && !named.contains(n)).collect();
-        for name in &dropped {
-            if !is_column(&name["vectors-".len()..]) || !vectors::is_index(&dir, name)? {
-                return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't part of these indexes; move it elsewhere")));
-            }
+        if let Some(name) = dir.names()?.iter().find(|n| n.starts_with("vectors-") && !named.contains(*n)) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't one of the columns named. Name it, or move it elsewhere")));
         }
-        dropped.iter().try_for_each(|name| vectors::remove(&dir, name))?;
         let mut opened = BTreeMap::new();
         for (column, dims) in columns {
             opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, brain, *dims)?);
@@ -153,11 +153,6 @@ impl Indexes {
     pub fn written(&self) -> u64 {
         self.dir.written()
     }
-}
-
-/// Whether an embedding column can have this name. `open` takes nothing else for one of its own.
-fn is_column(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Refuses a put that would leave something no purge can find: one without a version, or with two items under one number.
