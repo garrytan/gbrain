@@ -453,6 +453,9 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     propose: ['--description'],
     // the messages about a purge record name `gbrain forget --purge --match`; these commands print them and never read it.
     ...Object.fromEntries(['backup', 'doctor', 'migrate'].map(command => [command, ['--match']])),
+    // decide prints commands for other brains and for remember; it reads none of these itself, and an ignored source
+    // selector would sweep every source, or let its value be taken for a proposal id.
+    decide: ['--source-id', '--sources', '--all-sources', '--visibility'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);
