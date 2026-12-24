@@ -6,8 +6,9 @@
  * 1. Protects: the text an earlier model read isn't sent to a new one, for conversation facts and the facts backstop:
  *    after the switch an unchanged page calls no model, and an append calls it for the new windows only and keeps every
  *    live window's fact (same ids). It holds for rows written before they named their model (a priced model), for rows of a
- *    model without a price that do, and back again. A window the earlier model failed on goes to the new one.
- * 2. Fails when: a model change makes a page's windows due again, or replaces facts of text nobody changed.
+ *    model without a price that do, and back again. A window the earlier model failed on goes to the new one. After the
+ *    switch, --since reads the new text in its range and leaves an edit before it to the next full run.
+ * 2. Fails when: a model change makes a page's windows due again, replaces facts of text nobody changed, or hides new text.
  */
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -80,6 +81,32 @@ export function defineFactsModelChangeCases(opts: { getBrain: () => AppendBrain 
       const { calls } = await extract(engine, slug);
       expect({ failedOneTried: calls.includes(bad), few: calls.length < 7, receipts: (await derivations(engine, slug)).receipts.filter(Boolean) })
         .toEqual({ failedOneTried: true, few: true, receipts: [] });
+    } finally { await useModel(engine, ''); }
+  }, 600_000);
+
+  test('conversation facts: after the switch, --since reads the new text in its range, and the next full run reads the edit before it', async () => {
+    const { engine, seed } = opts.getBrain();
+    const slug = `notes/model-change-since-${randomUUID().slice(0, 8)}`;
+    const EDIT = 'an edit made after the switch';
+    try {
+      await useModel(engine, OLD);
+      const chat = chatDays(1900, 100, 24);
+      await seed(slug, chatPage('Model change since', chat));
+      const read = new Set((await extract(engine, slug)).calls);
+      await useModel(engine, NEW);
+      const lines = chat.split('\n');
+      const middle = lines.findIndex((line, i) => i > lines.length / 2 && line.startsWith('**'));
+      lines[middle] = lines[middle]!.replace(/\): .*$/, `): ${EDIT}.`);
+      await seed(slug, chatPage('Model change since', lines.join('\n')));
+      const added = chatDays(2000, 1, 24);
+      await append(slug, added);
+      const messages = added.split('\n').filter(line => line.startsWith('**')).map(line => line.replace(/^.*?\): /, ''));
+      const since = await extract(engine, slug, { sinceIso: new Date(Date.UTC(2025, 0, 1) + 2000 * 86_400_000).toISOString() });
+      expect({ unread: messages.filter(text => !since.calls.some(call => call.includes(text))).length, repeats: since.calls.filter(text => read.has(text)).length, edit: since.calls.some(call => call.includes(EDIT)) })
+        .toEqual({ unread: 0, repeats: 0, edit: false });
+      const rest = await extract(engine, slug);
+      expect({ edit: rest.calls.some(call => call.includes(EDIT)), states: [...new Set((await derivations(engine, slug)).states)], left: (await extract(engine, slug)).calls.length })
+        .toEqual({ edit: true, states: ['done'], left: 0 });
     } finally { await useModel(engine, ''); }
   }, 600_000);
 
