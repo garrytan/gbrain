@@ -1657,6 +1657,150 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(drive(b, [['turn', { text: 'sync the calendar', session: 'agent:main:main' }]], undefined, { DRIVE_LOG_LINES: '4' })[0]).toBeNull();
   });
 
+  // The ctx OpenClaw 2026.12.18 sends on its own turns: the run that started a finished command is named, a subagent's result names only the child session.
+  const EXEC_DONE = (run: string, chat?: string) => ({ trigger: 'event', inputProvenance: { kind: 'internal_system', sourceTool: 'exec', runId: run }, execRequestOwners: [{ runId: run }], ...(chat ? { channel: 'telegram', messageProvider: 'telegram', channelId: chat, chatId: chat } : {}) });
+  const SUBAGENT_DONE = (chat?: string) => ({ trigger: 'user', inputProvenance: { kind: 'inter_session', sourceTool: 'subagent_announce', sourceSessionKey: 'agent:main:subagent:child' }, ...(chat ? { channel: 'telegram', messageProvider: 'telegram', channelId: chat, chatId: chat } : {}) });
+  const FROM = (id: string) => ({ channel: 'telegram', messageProvider: 'telegram', channelId: id, chatId: id });
+
+  test('OpenClaw\'s own follow-up turns keep the system text of the last user turn, so Claude keeps its earlier thinking; a chat with no user turn gets nothing', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--operator-rule', 'Ask first.']), 0);
+    await pin(b, 'deploy-service');
+    const main = 'agent:main:main', text = 'triage the email inbox';
+    const out = drive(b, [
+      ['turn', { text, session: main, run: 'u1' }],
+      ['turn', { text, session: main, run: 'f1', ctx: EXEC_DONE('u1') }],
+      ['turn', { text, session: main, run: 'f2', ctx: EXEC_DONE('f1') }],
+      ['turn', { text, session: main, ctx: SUBAGENT_DONE() }],
+      ['turn', { text, session: main, ctx: { trigger: 'heartbeat' } }],
+      ['turn', { text, session: main, provenance: 'internal_system', ctx: { trigger: 'cron' } }],
+      ['turn', { text, session: main, ctx: { trigger: 'user', inputProvenance: { kind: 'internal_system', sourceTool: 'session_goal_continue' } } }],
+      ['turn', { text: 'sync the calendar', session: main, run: 'u2' }],
+      ['turn', { text, session: 'agent:main:s-silent', ctx: { trigger: 'heartbeat' } }],
+      ['turn', { text, session: 'agent:main:cron:nightly', provenance: 'internal_system', ctx: { trigger: 'cron' } }],
+      ['turn', { text, session: 'agent:main:subagent:1' }],
+    ], undefined, { DRIVE_LOG_LINES: '11' });
+    const owner = out[0].appendSystemContext;
+    expect(owner).toContain('Ask first.');
+    expect(owner).toContain('"deploy-service"');
+    for (const i of [1, 2, 3, 4, 5, 6]) expect([i, out[i]]).toEqual([i, { appendSystemContext: owner }]);
+    expect(out[7].appendSystemContext).toBe(owner);
+    expect(out.slice(8)).toEqual([null, null, null]);
+    expect(logLines(b).map((l) => l.kept ?? null)).toEqual([null, 'owner', 'owner', 'owner', 'owner', 'owner', 'owner', null, null, null, null]);
+  });
+
+  test('on a session the owner shares, a follow-up of somebody else\'s work never gets the owner\'s rule or pins, even right after the owner\'s turn', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', 'owner-1', '--operator-rule', 'Ask first.', '--conversation-operator-rule', 'Be brief.']), 0);
+    await pin(b, 'deploy-service');
+    const main = 'agent:main:main', text = 'triage the email inbox';
+    const owner = (run: string, session = main) => ['turn', { text, session, run, sender: 'owner-1', ctx: FROM('owner-1') }];
+    const guest = (run: string, session = main) => ['turn', { text, session, run, sender: 'guest-1', ctx: FROM('guest-1') }];
+    const own = (ctx: Record<string, unknown>, session = main) => ['turn', { text, session, ctx }];
+    const solo = 'agent:beta:main', direct = 'agent:main:telegram:direct:guest-1';
+    const s = JSON.parse(readFileSync(statePath(b), 'utf8'));
+    s.agents.beta = s.agents.main;
+    writeFileSync(statePath(b), JSON.stringify(s));
+    const beta = (step: unknown[]) => [step[0], { ...(step[1] as any), ctx: { ...(step[1] as any).ctx, agentId: 'beta' } }];
+    const out = drive(b, [
+      guest('g1'),
+      own(EXEC_DONE('g1', 'guest-1')),
+      own({ ...FROM('guest-1'), trigger: 'user', inputProvenance: { kind: 'internal_system', sourceTool: 'session_goal_continue' } }),
+      owner('o1'),
+      own(EXEC_DONE('g1', 'guest-1')),
+      own(EXEC_DONE('g1')),
+      own(EXEC_DONE('unknown-run', 'owner-1')),
+      own({ ...EXEC_DONE('o1', 'owner-1'), execRequestOwners: [{ runId: 'o1' }, { runId: 'g1' }] }),
+      own(SUBAGENT_DONE('guest-1')),
+      own(SUBAGENT_DONE()),
+      own({ ...EXEC_DONE('o1', 'owner-1'), memoryAudience: { kind: 'conversation' } }),
+      own({ ...EXEC_DONE('o1', 'owner-1'), senderIsOwner: false }),
+      own(EXEC_DONE('o1', 'owner-1')),
+      beta(owner('b1', solo)),
+      beta(own(SUBAGENT_DONE('owner-1'), solo)),
+      beta(own(SUBAGENT_DONE('guest-1'), solo)),
+      beta(own({ trigger: 'user', inputProvenance: { kind: 'inter_session', sourceTool: 'sessions_send', sourceSessionKey: 'agent:main:telegram:group:-7' } }, solo)),
+      beta(own({ trigger: 'user', inputProvenance: { kind: 'inter_session' } }, solo)),
+      beta(own({ trigger: 'event' }, solo)),
+      guest('g2'),
+      own(EXEC_DONE('o1', 'owner-1')),
+      own(EXEC_DONE('g2', 'guest-1')),
+      own(EXEC_DONE('g1', 'guest-1')),
+      own({ trigger: 'heartbeat' }),
+      own({ trigger: 'cron', inputProvenance: { kind: 'internal_system', sourceTool: 'cron_execution', runId: 'g2' } }),
+      own({ trigger: 'event', inputProvenance: { kind: 'internal_system', sourceTool: 'hook' } }),
+      own({ trigger: 'user', inputProvenance: { kind: 'inter_session', sourceTool: 'sessions_send' } }),
+      own({ ...EXEC_DONE('g2', 'guest-1'), memoryAudience: { kind: 'owner-private' } }),
+      guest('d1', direct),
+      own({ trigger: 'heartbeat', ...FROM('guest-1') }, direct),
+      own(SUBAGENT_DONE('guest-1'), direct),
+    ], undefined, { DRIVE_LOG_LINES: '31' });
+    const guestText = out[0].appendSystemContext, ownerText = out[3].appendSystemContext;
+    expect(guestText).toBe(WITHDRAWN + '\n\n<operator_rule>\nBe brief.\n</operator_rule>');
+    expect(ownerText).toContain('Ask first.');
+    expect(ownerText).toContain('"deploy-service"');
+    expect(out.slice(1, 3)).toEqual([{ appendSystemContext: guestText }, { appendSystemContext: guestText }]);
+    for (const i of [4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18]) expect([i, out[i]]).toEqual([i, null]);
+    expect(out[12]).toEqual({ appendSystemContext: ownerText });
+    expect(out[13].appendSystemContext).toBe(ownerText);
+    expect(out[14]).toEqual({ appendSystemContext: ownerText });
+    expect(out[19].appendSystemContext).toBe(guestText);
+    for (const i of [21, 22]) expect([i, out[i]]).toEqual([i, { appendSystemContext: guestText }]);
+    for (const i of [20, 23, 24, 25, 26, 27, 29]) expect([i, out[i]]).toEqual([i, null]);
+    expect(out[30]).toEqual({ appendSystemContext: out[28].appendSystemContext });
+    for (const i of [0, 1, 2, 19, 21, 22, 28, 30]) for (const leak of ['Ask first.', 'deploy-service']) expect(JSON.stringify(out[i]), 'turn ' + i).not.toContain(leak);
+  });
+
+  test('a follow-up turn renders from the current settings: a changed rule applies at once, and new owner checks, a turn seen while the resolver was off, or shadow mode send no owner text', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--operator-rule', 'Ask first.']), 0);
+    await pin(b, 'deploy-service');
+    const main = 'agent:main:main', text = 'triage the email inbox';
+    const user = (run: string, sender = 'owner-1') => ['turn', { text, session: main, run, sender, ctx: FROM(sender) }];
+    const done = (run: string) => ['turn', { text, session: main, ctx: EXEC_DONE(run, 'owner-1') }];
+    const out = drive(b, [
+      user('u1'),
+      ['state', { operator_rule: 'Ask twice.' }],
+      done('u1'),
+      user('u2'),
+      ['state', { mode: 'shadow' }],
+      done('u2'),
+      ['state', { mode: 'live', owner_sender_ids: ['owner-1'], require_owner_sender: true }],
+      done('u2'),
+      user('u3'),
+      done('u2'),
+      ['turn', { text, session: main, ctx: SUBAGENT_DONE('owner-1') }],
+      done('u3'),
+      ['state', { mode: 'off' }],
+      user('g1', 'guest-1'),
+      ['state', { mode: 'live' }],
+      done('u3'),
+      ['state', { pins_route: 'first_turn' }],
+      user('u4'),
+      done('u4'),
+    ], undefined, { DRIVE_LOG_LINES: '11' });
+    expect(out[0].appendSystemContext).toContain('Ask first.');
+    expect(out[2].appendSystemContext).toContain('Ask twice.');
+    expect(out[3].appendSystemContext).toBe(out[2].appendSystemContext);
+    expect([out[5], out[7], out[9], out[10]]).toEqual([null, null, null, null]);
+    expect(out[11]).toEqual({ appendSystemContext: out[8].appendSystemContext });
+    expect(out[15]?.appendSystemContext ?? '').not.toContain('Ask twice.');
+    expect(out[17].appendContext).toContain('"deploy-service"');
+    expect(out[18]).toEqual({ appendSystemContext: '<operator_rule>\nAsk twice.\n</operator_rule>' });
+  });
+
+  test('a follow-up after a conversation turn withholds conversation pins rendered from an older catalog build, like a user turn does', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    await pin(b, 'calendar-sync', '--class', 'conversation');
+    const group = 'agent:main:telegram:group:-7';
+    const step = (ctx = {}) => ['turn', { text: 'sync the calendar', session: group, run: 'g1', ctx: { ...CONVERSATION(group), ...ctx } }];
+    const out = drive(b, [step(), step(EXEC_DONE('g1')), ['state', { pins_built_at: '2020-01-01T00:00:00.000Z' }], step(EXEC_DONE('g1'))], undefined, { DRIVE_LOG_LINES: '3' });
+    expect(out[0].appendSystemContext).toContain('"calendar-sync"');
+    expect(out[1]).toEqual({ appendSystemContext: out[0].appendSystemContext });
+    expect(out[3]).toBeNull();
+  });
+
   test('--owner-skill keeps a host-local copy with no audience: owner front matter out of conversations by name, adds across runs, shows in the output and the state, and --no-owner-skill removes it (GST-4030)', async () => {
     const b = box();
     const first = await setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'email-triage', '--owner-skill', 'not-installed-yet']);

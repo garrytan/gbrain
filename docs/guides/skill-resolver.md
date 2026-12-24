@@ -389,7 +389,7 @@ cleanup of the old worker so active turns never hit a cold respawn inside the de
   `~/.gbrain/openclaw-skill-resolver.json` show the list. A name not in the
   catalog yet is kept, with a note, so it is owner-only once installed.
 - `--suggest-in owner|conversation|cron|relay` (comma-separated, default `owner,conversation`): which session classes
-  get suggestions. Pins are unaffected. Opting in to `cron` (isolated `agentTurn` crons only) or `relay` (inter-session relays) delivers read-only, non-owner suggestions only: `appendContext` only (no `appendSystemContext`, pins, brief, or withdrawal), `owner_sender: false`, `audience: owner` skills never included, no session dedupe or brief state written to disk, and `read_only: true` logged. Heartbeats, webhooks, subagents, `event` triggers, and non-isolated crons stay silent.
+  get suggestions. Pins are unaffected. Opting in to `cron` (isolated `agentTurn` crons only) or `relay` (inter-session relays) delivers read-only, non-owner suggestions only: `appendContext` only (no brief, and rule and pins only as on any [follow-up turn](#follow-up-turns)), `owner_sender: false`, `audience: owner` skills never included, no session dedupe or brief state written to disk, and `read_only: true` logged. Heartbeats, webhooks, subagents, `event` triggers, and non-isolated crons get no suggestions.
 - `--skill-loading off`: uninstalls the plugin and removes its files and
   state. Pins stay in config.json. While an agent still has a
   [send guard](#send-guard) set, it refuses before touching `AGENTS.md`, the
@@ -549,8 +549,8 @@ Each turn gets a session class, and the class decides what the plugin adds:
 |---|---|---|---|---|
 | `owner`, `main` | the agent owner's own session | operator rule and owner pins every turn, the session-start brief once | yes | yes |
 | `direct`, `group`, `channel`, `conversation`, `unknown` | anyone else's DM, a group, a channel, or a session gbrain cannot place | conversation rule and pins | yes | never, except a verified owner sender's turn in a `group` |
-| `relay`, `cron` | an inter-session relay or isolated `agentTurn` scheduled run | none | none by default; read-only non-owner suggestions when opted in via `--suggest-in` | never |
-| `heartbeat`, `webhook`, `internal` | a heartbeat, a webhook, a subagent, or a non-isolated cron | none | none | never |
+| `relay`, `cron` | an inter-session relay or isolated `agentTurn` scheduled run | those of the chat's last user turn, else none ([follow-up turns](#follow-up-turns)) | none by default; read-only non-owner suggestions when opted in via `--suggest-in` | never |
+| `heartbeat`, `webhook`, `internal` | a heartbeat, a webhook, a finished background command, a subagent, or a non-isolated cron | those of the chat's last user turn, else none ([follow-up turns](#follow-up-turns)) | none | never |
 
 The class comes from what OpenClaw resolved for the turn: its trigger and
 input provenance first (cron, heartbeat, a webhook's `event` trigger, an
@@ -575,19 +575,46 @@ sender's group turn ([shared group sessions](#shared-group-sessions)). Without o
 whoever wrote: under OpenClaw's default `session.dmScope: main` that includes
 anyone who messages the agent directly, which is why setup and doctor warn.
 
-**Shared sessions.** OpenClaw pins a session's system prompt when the
-session starts and sends later changes as appended updates, so an owner turn's
-rule and pins stay in the prompt of a session the owner shares with others
-(OpenClaw's default `session.dmScope: main`) until something replaces them.
+**Shared sessions.** OpenClaw sends a session's whole transcript with every
+turn, so on a session the owner shares with others (OpenClaw's default
+`session.dmScope: main`) what an owner turn got can still be in front of the
+model later: older OpenClaw versions keep the session's first system prompt and
+append changes to it, and newer ones replace it but keep the messages.
 On every live conversation turn the plugin therefore sends an
 `<owner_context_withdrawn>` block ahead of the conversation rule and pins,
 which tells the model that any owner rule, pins, brief or suggestions from an
 earlier turn no longer apply; the log line says `withdrawn: true`. The
-owner's next turn on that session gets their rule, pins and brief again. Silent
-turns (relay, cron, heartbeat, webhook, internal) are the owner's own
-machinery and get nothing, as before. The other person still shares the
+owner's next turn on that session gets their rule, pins and brief again. The other person still shares the
 session's transcript, so give each DM its own session (`per-channel-peer`)
 when others message the agent.
+
+### Follow-up turns
+
+OpenClaw also continues a chat by itself: a background command or a subagent
+finished, a scheduled job reports, a heartbeat runs. Claude's earlier thinking
+is only valid while the system prompt stays the same, so such a turn keeps the
+rule and pins that the last user turn in that chat got (and the withdrawal
+block, if it had one). It gets no suggestions and no brief. The log line says
+`kept: "owner"` or `kept: "conversation"`. If you change a rule or a pin in
+between, the new text applies at once.
+
+A turn keeps that text only when it belongs to the same person as the last user
+turn:
+
+- **OpenClaw names the run that started a finished command.** That run must have
+  been that person's. On a session the owner shares, a command somebody else
+  started never gets the owner's rule or pins, even when the owner wrote last.
+- **OpenClaw names no run** (a subagent's result, for example). Then nobody else
+  may have written in that chat since the gateway started, and the answer must go
+  to the chat the person wrote from.
+- **Scheduled jobs, heartbeats and outside events** are the owner's own. They
+  keep the owner's text after the owner's turn and get nothing after somebody
+  else's.
+- **A message from another session** (`sessions_send`) gets nothing.
+
+A turn also gets nothing in a chat with no user turn since the gateway started,
+or when `--owner-sender` or `--require-owner-sender` changed since that user
+turn. Where a turn gets nothing, Claude can lose its earlier thinking once.
 
 ### Shared group sessions
 
