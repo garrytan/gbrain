@@ -153,14 +153,16 @@ async function violations(engine: BrainEngine, slug: string, before: Fact[], o: 
 
 type PropertyPath = 'moved' | 'failed_window' | 'marked_failed' | 'collected' | 'since' | 'cap' | 'grammar_lost' | 'held_quoted' | 'held_two_grammars';
 
-/** The windows a --since run extracts from `text` on the brain `fresh`, configured like `engine`. */
+/** The windows a --since run extracts from `text` on the brain `fresh`, configured like `engine`. It stores no fact there: a later page with the same facts would skip its own as duplicates. */
 async function windowsSince(fresh: AppendBrain, engine: BrainEngine, text: string, sinceIso: string): Promise<string[]> {
   const slug = `notes/property-since-${randomUUID().slice(0, 8)}`;
   for (const key of ['facts.extraction_model', 'facts.default_visibility']) await fresh.engine.setConfig(key, (await engine.getConfig(key)) ?? '');
   for (const key of [PAGE_DERIVATION_CAP_KEY, PAGE_EMBED_CAP_KEY]) await fresh.engine.setConfig(key, 'off');
   await fresh.seed(slug, text);
-  expect(await run(fresh.engine, slug, { sinceIso })).toMatchObject({ threw: false, failed: 0 });
-  return (await pageState(fresh.engine, slug)).windowShas;
+  const windows: string[] = [];
+  const result = await runExtractConversationFactsCore(fresh.engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, sinceIso, extractor: async input => { windows.push(sha(input.turnText)); return []; } });
+  expect(result.pages_failed).toBe(0);
+  return windows;
 }
 
 /** Whether some built-in conversation format parses a message in the page's text `body`. */
