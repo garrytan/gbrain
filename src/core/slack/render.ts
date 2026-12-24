@@ -22,7 +22,7 @@ import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSkippable, Slac
 /** A rendered page larger than this is held, never truncated. */
 export const MAX_SLACK_PAGE_BYTES = 2 * 1024 * 1024;
 /** Bumped when the render changes, so every day in the lookback re-renders once. */
-const RENDER_VERSION = 1;
+const RENDER_VERSION = 2;
 
 export class SlackPageTooLargeError extends Error {
   readonly code = 'connector_item_too_large';
@@ -96,6 +96,34 @@ export function slackText(text: string, userName: (id: string) => string): strin
   }).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
+/** A fence line as slackCodeFences writes it, inside a quote or not. */
+const isFenceLine = (line: string | undefined) => /^(> )?`{3,}$/.test(line ?? '');
+/** Slack text outside code: a ``` or ~~~ fence it could still open is escaped, so it renders as Slack shows it, as text. */
+const slackProse = (text: string) => text.replace(/`{3,}/g, run => '\\`'.repeat(run.length)).replace(/^([ \t]*)(~{3,})/gm, '$1\\$2');
+/**
+ * Slack code blocks to Markdown fences. Slack opens and closes a block at any ``` run, with text glued to it
+ * (```SELECT *\nFROM orders```); Markdown needs each fence on its own line, and a glued opener at the start of a
+ * line is a fence that never closes, so the rest of the day reads as code to the page's readers and to
+ * stripCodeBlocks (mentions, attendance, lint). Runs of three or more pair in order, as in Slack; backticks past the
+ * third stay inside the block, under a fence longer than any run left in it. A block opened inside a `>` quote stays
+ * quoted. The unpaired last run and any line-start ~~~ are escaped, so no message can mask the turns after it.
+ */
+function slackCodeFences(text: string): string {
+  const parts = text.split(/(`{3,})/);
+  let out = slackProse(parts[0]!);
+  for (let i = 1; i < parts.length; i += 4) {
+    if (i + 2 >= parts.length) return out + slackProse(parts.slice(i).join(''));
+    const quoted = /(^|\n)>[ \t]?$/.test(out);
+    out = (quoted ? out.replace(/>[ \t]?$/, '') : out).replace(/[ \t]+$/, '');
+    const q = quoted ? '> ' : '';
+    const inner = `${parts[i]!.slice(3)}${parts[i + 1]}${parts[i + 2]!.slice(3)}`.replace(/^\n+|\n+$/g, '');
+    const code = inner.split('\n').map(line => q + (quoted ? line.replace(/^>[ \t]?/, '') : line));
+    const fence = '`'.repeat(Math.max(3, ...(inner.match(/`+/g) ?? []).map(run => run.length + 1)));
+    out += `\n${q}${fence}\n${code.join('\n')}\n${q}${fence}\n${slackProse(parts[i + 3] ?? '')}`;
+  }
+  return out;
+}
+
 /** Outside text on one line: whitespace collapsed, then neutralized. */
 const inline = (text: string) => neutralizeOutsideText(text.replace(/\s+/g, ' ').trim());
 /** A speaker name inside gbrain's own anchor: no emphasis, colon, bracket or parenthesis can break out of it. */
@@ -142,9 +170,11 @@ function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>
   const userName = (id: string) => users[id]?.name ?? id;
   const files = (m.files ?? []).map(f => `[file: ${(f.name ?? f.title ?? 'attachment').replace(/[[\]]/g, ' ')}]`);
   const lines = m.subtype === 'tombstone' ? ['_(message deleted)_']
-    : neutralizeOutsideText([slackText(m.text ?? '', userName), files.join(' ')].filter(Boolean).join('\n').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
-  const edited = m.edited ? ' _(edited)_' : '';
-  const text = `${marker}${lines.shift() ?? ''}`;
+    : neutralizeOutsideText([slackCodeFences(slackText(m.text ?? '', userName)), files.join(' ')].filter(Boolean).join('\n').split('\n').map(line => line.trimStart()).filter(Boolean).join('\n')).split('\n');
+  // A fence keeps its own line: one that opens the message stays below the anchor, and `(edited)` never trails a closing one.
+  let edited = m.edited ? ' _(edited)_' : '';
+  if (edited && isFenceLine(lines.at(-1))) { lines.push('_(edited)_'); edited = ''; }
+  const text = `${marker}${isFenceLine(lines[0]) ? '' : lines.shift() ?? ''}`;
   for (let i = 0; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!))) lines[i] = `\\${lines[i]}`;
   if (!lines.length) return [`**${speaker}** (${anchorTime(m.ts)}): ${text}${edited}`];
   return [`**${speaker}** (${anchorTime(m.ts)}): ${text}`, ...lines.slice(0, -1), `${lines.at(-1)}${edited}`];

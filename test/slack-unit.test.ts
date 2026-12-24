@@ -22,6 +22,7 @@ import { runConnectorStatus } from '../src/commands/connectors/status.ts';
 import { connectorIdentity } from '../src/core/persistence/connector-identity.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { parseConversation } from '../src/core/conversation-parser/parse.ts';
+import { stripCodeBlocks } from '../src/core/markdown-code.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { json } from './helpers/connector-fixture.ts';
 import { slackFetch, slackTs, type FakeSlack, slackTestToken } from './helpers/slack-fixture.ts';
@@ -119,6 +120,45 @@ describe('Slack day page render', () => {
     expect(body).not.toContain('[Source: ');
     expect(body).not.toMatch(/gbrain:takes/);
     expect(body.split('\n').filter(line => /^\*\*Mallory\*\* \(/.test(line.trim()))).toEqual([]);
+  });
+
+  test('a Slack code block with text glued to its backticks becomes a closed fence and hides nothing after it', () => {
+    const page = renderSlackDay(input({ messages: [
+      { ts: ts(9), user: 'UALICE0001', text: 'Run this:\n```SELECT *\nFROM orders```' },
+      { ts: ts(9, 5), user: 'UBOB000001', text: '```npm test```', edited: { ts: ts(9, 6) } },
+      { ts: ts(9, 10), user: 'UBOB000001', text: 'Thanks, <@UCAROL0001> confirmed.' },
+    ] }));
+    const body = page.split('\n---\n')[1]!;
+    expect(body).toContain('**Alice Example** (2026-06-14 9:00 AM): Run this:\n```\nSELECT *\nFROM orders\n```\n');
+    expect(body).toContain('**Bob Example** (2026-06-14 9:05 AM): \n```\nnpm test\n```\n_(edited)_\n');
+    expect(stripCodeBlocks(body)).toContain('Thanks, @Carol Example confirmed.');
+    expect(stripCodeBlocks(body)).not.toContain('FROM orders');
+    const parsed = parseConversation(body, { fallbackDate: day, noPolish: true, noFallback: true });
+    expect(parsed.messages.map(m => m.speaker)).toEqual(['Alice Example', 'Bob Example', 'Bob Example']);
+  });
+
+  test('unpaired, tilde, quoted, longer and threaded code blocks mask only themselves', () => {
+    const tricky = ['use ``` to start a block', 'see\n```SELECT *', 'notes\n~~~\nraw', '> ```SELECT *\n> FROM orders```', '````foo````', '``````\nfoo\n``````'];
+    const parent = { ts: ts(8), user: 'UALICE0001', text: 'Deploying.', reply_count: 1 };
+    const page = renderSlackDay(input({
+      messages: [parent, ...tricky.flatMap((text, i) => [
+        { ts: ts(9, i * 2), user: 'UALICE0001', text, ...(i === 3 ? { files: [{ name: 'plan.pdf' }] } : {}) },
+        { ts: ts(9, i * 2 + 1), user: 'UBOB000001', text: `seen ${i}` }])],
+      replies: new Map([[parent.ts, [{ ts: ts(8, 1), user: 'UBOB000001', text: '```git push```' }]]]),
+    }));
+    const body = page.split('\n---\n')[1]!;
+    expect(body).toContain('**Bob Example** (2026-06-14 8:01 AM): ↳ \n```\ngit push\n```\n');
+    expect(body).toContain('**Alice Example** (2026-06-14 9:00 AM): use \\`\\`\\` to start a block\n');
+    expect(body).toContain('see\n\\`\\`\\`SELECT *\n');
+    expect(body).toContain('notes\n\\~~~\nraw\n');
+    expect(body).toContain('**Alice Example** (2026-06-14 9:06 AM): \n> ```\n> SELECT *\n> FROM orders\n> ```\n[file: plan.pdf]\n');
+    expect(body).toContain('**Alice Example** (2026-06-14 9:08 AM): \n```\n`foo`\n```\n');
+    expect(body).toContain('**Alice Example** (2026-06-14 9:10 AM): \n````\n```\nfoo\n```\n````\n');
+    const visible = stripCodeBlocks(body);
+    for (let i = 0; i < tricky.length; i++) expect(visible).toContain(`seen ${i}`);
+    for (const code of ['git push', 'FROM orders', '`foo`']) expect(visible).not.toContain(code);
+    const parsed = parseConversation(body, { fallbackDate: day, noPolish: true, noFallback: true });
+    expect(parsed.messages).toHaveLength(2 + tricky.length * 2);
   });
 
   test('lines shaped like any builtin chat anchor cannot win the parser and forge another speaker', () => {
