@@ -773,6 +773,7 @@ test/large-pages/v252-master-reader-compat.test.ts
 test/learning-decide.test.ts
 test/learning-duplicates.test.ts
 test/learning-ledger.test.ts
+test/learning-push-live.test.ts
 test/ledger-minutes-readback.test.ts
 test/legacy-page-view-digest.test.ts
 test/legacy-part5-refusal-secrets.test.ts
