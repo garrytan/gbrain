@@ -177,7 +177,7 @@ const SELF_HELP_WITHOUT_ENGINE: Record<string, true | (() => Promise<(engine: ne
   founder: true, profile: true, 'graph-query': true, orphans: true, salience: true, think: true,
   brainstorm: true, lsd: true, migrate: true, pages: true, pricing: true, 'retrieval-upgrade': true, whoknows: true, core: true, trust: true, wakeshift: true,
   secrets: true,
-  dedupe: true, identity: true, 'apple-contacts': true, works: true, library: true, onboarding: true, value: true, propose: true,
+  dedupe: true, identity: true, 'apple-contacts': true, 'imessage-attachment': true, works: true, library: true, onboarding: true, value: true, propose: true,
 };
 
 /** Returns true when the command's own help was printed. */
@@ -532,6 +532,7 @@ async function main() {
     const { rewriteEpisodeQuerySourceFlag } = await import('./commands/episodes.ts');
     return runSharedOperation(command, rewriteEpisodeQuerySourceFlag(subArgs.slice(1)), cliOpts);
   }
+  if (!['serve', 'jobs', 'autopilot', 'mcp', 'hook'].includes(command)) (await import('../core/persistence/commit-at-exit.ts')).markCommitsAtExit();
   if (CLI_ONLY.has(command)) {
     const endRead = (await import('./slow-read.ts')).beginCommandRead(command, subArgs); try { await handleCliOnly(command, subArgs); } finally { endRead(); }
     return;

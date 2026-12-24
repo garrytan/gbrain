@@ -686,7 +686,7 @@ export async function computeConversationFactsBacklogCheck(
             'cli:extract-conversation-facts:non-extractable:v2'
           )
           AND p.content_hash IS NOT NULL
-          AND f.source_session = f.source || ':' || p.slug || ':page-' ||
+          AND f.source_session LIKE f.source || ':%:page-' ||
             p.content_hash || '-' ||
             COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none')
          WHERE ${conversationFactsEligibleSql('p', '$1', strict)}
@@ -784,7 +784,7 @@ export async function computeConversationFactsBacklogCheck(
       return {
         name,
         status: 'warn',
-        message: `${backlog} eligible pages without extraction. Fix: ${fixHint}`,
+        message: `${backlog} eligible pages without an extraction outcome. See which of them can be extracted (free): gbrain extract-conversation-facts --dry-run. Extract them: ${fixHint}. A page with no parseable speaker turns is skipped and stays in this count.`,
         details: {
           backlog,
           completed,

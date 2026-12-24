@@ -148,6 +148,16 @@ for (const backend of testBackends()) describe(`[${backend}] identity backfill`,
     expect(await engine.executeRaw('SELECT extractor_version, state, campaign_id, cost_usd::float8 AS cost_usd FROM chronicle_page_state WHERE page_id=$1 AND content_hash=$2 ORDER BY extractor_version',
       [p.id, live.items[0]!.new_content_hash])).toEqual([{ extractor_version: 1, state: 'extracted', campaign_id: null, cost_usd: 0 }]);
   }, 60_000);
+  test('a page renamed after its extraction stays fresh when its marker is written', async () => {
+    const { previewIdentityBackfill: preview, applyIdentityBackfill: apply } = await backfill();
+    const old = slug + '-before', renamed = slug + '-after', opts = { sourceId, slugs: [renamed] };
+    await importFromContent(engine, renamed, markdown, { sourceId, noEmbed: true, content_author: 'connector:imessage' });
+    const page = async () => (await engine.getPage(renamed, { sourceId }))!;
+    await engine.executeRaw(`INSERT INTO facts(source_id, source_markdown_slug, fact, source, source_session) VALUES($1,$2,'EXTRACTION_COMPLETE',$3,$4)`,
+      [sourceId, renamed, TERMINAL_AUDIT_SOURCE, outcomeSession(TERMINAL_AUDIT_SOURCE, old, regularPageVersionToken(await page()))]);
+    expect(await apply(engine, { engine: backend, embedding_disabled: true }, { ...opts, expect: (await preview(engine, opts)).preview_hash })).toMatchObject({ applied: 1 });
+    expect((await findFreshExtractionOutcomes(engine, sourceId, [await page()])).has(renamed)).toBe(true);
+  }, 60_000);
   test('stale extraction tokens are not promoted, and a remote edit loses writer proof', async () => {
     const { previewIdentityBackfill: preview, applyIdentityBackfill: apply } = await backfill();
     const stale = slug + '-stale', edited = 'emails/edited', mailSource = 'remote-mail';
@@ -229,6 +239,26 @@ for (const backend of testBackends()) test(`[${backend}] managed approval surviv
     await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify({ kind: 'google', g_account: account })]);
     mkdirSync(dirname(join(root,rel)), { recursive: true });
     writeFileSync(join(root,rel), bytes);
+    await importFromContent(engine, slug, bytes, { sourceId, sourcePath: rel, noEmbed: true, content_author: 'connector:google' });
+  } });
+}, 120_000);
+
+for (const backend of testBackends()) test(`[${backend}] a private email in a private source is stamped in its committed file too`, async () => {
+  const sourceId = 'default', slug = 'emails/private-example', rel = slug + '.md';
+  const bytes = renderThreadPage({ threadId: 'private-example', account, messages: [msg('Alice Example <alice@example.com>', ['SENT'])] })!.markdown.replace('---\n', '---\nvisibility: private\n');
+  await managedBrain(async ({ engine, ctx, root }) => {
+    const { previewIdentityBackfill: preview, applyIdentityBackfill: apply } = await backfill();
+    const live = await preview(engine, { sourceId, slugs: [slug] });
+    expect(live.items).toMatchObject([{ slug, file_mode: 'managed' }]);
+    expect(await apply(engine, ctx.config, { sourceId, slugs: [slug], expect: live.preview_hash })).toMatchObject({ applied: 1 });
+    const file = readFileSync(join(root, rel), 'utf8');
+    expect(file).toMatch(/^speaker_owner: /m);
+    expect(file.replace(/^speaker_owner: .*\n/m, '')).toBe(bytes);
+  }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: async ({ engine, root }) => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify({ kind: 'google', g_account: account, private_to: 'owner' })]);
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), bytes);
     await importFromContent(engine, slug, bytes, { sourceId, sourcePath: rel, noEmbed: true, content_author: 'connector:google' });
   } });
 }, 120_000);

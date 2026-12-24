@@ -7,7 +7,8 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
-import { factsFenceEditor, factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
+import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
+import { factRowEditor, rowHoldsFact } from '../facts/fence-in-place.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -42,6 +43,7 @@ import { minTrust, type TaintInput, type WriteTrust } from '../trust/tier.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 
 const requestFix = (row: WriteRequest): Action => row.principal_kind === 'local_cli'
   ? readFix(`Reads fact request ${row.request_id}'s durable receipt: its state and recorded error, read-only.`, { argv: ['gbrain', 'write-request', '--', row.request_id] })
@@ -260,14 +262,24 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const taint = await managedFactsTrust(engine, p);
   const page0 = snapshot?.page ?? (holding ? { slug: row.slug, source_id: row.source_id, type: 'note', title: 'Unattributed memory', compiled_truth: '', timeline: '', frontmatter: newHoldingPageFrontmatter(row, taint?.trust.tier) } as unknown as NonNullable<typeof snapshot>['page'] : null);
   // #6188 (D20): the entity's stored fence is normalized in this same write; a residual refuses typed `target_fence_malformed`.
-  const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }) : null;
+  // A page a connector writes takes no new row (connector-pages.ts); only a row these facts replace is struck in the table
+  // it has, so a table that cannot be read refuses the facts only when one of them replaces a row of it.
+  const connectorPage = snapshot !== null && await isConnectorPage(engine, row.source_id, row.slug);
+  let unreadableTable: OperationError | null = null;
+  const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }).catch((error: unknown) => {
+    if (!connectorPage || !(error instanceof OperationError) || error.reason !== 'target_fence_malformed') throw error;
+    unreadableTable = error;
+    return null;
+  }) : null;
   // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
-  const fenced = await withHeldFactsFence(engine, row.source_id, row.slug, { compiled_truth: target?.page.compiled_truth ?? '', timeline: target?.page.timeline ?? '' });
+  const stated = { compiled_truth: target?.page.compiled_truth ?? '', timeline: target?.page.timeline ?? '' };
+  const fenced = connectorPage ? stated : await withHeldFactsFence(engine, row.source_id, row.slug, stated);
   const section = factsFenceSection(fenced);
   // #6898 follow-up: the fence is parsed once and rendered once for the whole group, not once per fact.
-  const fence = factsFenceEditor({ ...fenced, slug: row.slug }, section);
+  const fence = factRowEditor({ ...fenced, slug: row.slug }, section);
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
-  let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
+  const rows = [fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts);
+  let nextRow = Math.max(maximum, ...rows.map(fact => fact.rowNum)) + 1;
   const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
@@ -307,8 +319,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
-    const rowNum = fact.entity_slug !== null && !fallback(fact) || await holdable(fact) ? nextRow++ : undefined;
-    const filed = rowNum !== undefined && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
+    const rowNum = !connectorPage && (fact.entity_slug !== null && !fallback(fact) || await holdable(fact)) ? nextRow++ : undefined;
+    const filed = (rowNum !== undefined || connectorPage) && fact.valid_from == null && pageDate ? { ...fact, valid_from: pageDate } : fact;
     // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
     if (rowNum !== undefined) refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.append({
       rowNum, claim: fact.fact, kind: fact.kind, visibility: fact.visibility,
@@ -319,13 +331,19 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       ...(fact.attributed_to ? { attributedTo: fact.attributed_to } : {}),
       ...(fact.entity_slug && fact.entity_slug !== row.slug ? { entity: fact.entity_slug } : {}) }));
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
-    if (supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null) {
-      const until = supersededValidUntil(supersedes, filed.valid_from ?? null);
-      fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined);
+    // #13266: a row that says something else took the number since the fact was indexed, and is left alone.
+    if (unreadableTable && supersedes && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null) throw unreadableTable;
+    const struck = supersedes && (rowNum !== undefined || connectorPage) && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null
+      ? rows.find(held => held.rowNum === Number(supersedes.row_num)) : undefined;
+    if (struck && rowHoldsFact(struck, supersedes!, row.slug)) {
+      const until = supersededValidUntil(supersedes!, filed.valid_from ?? null);
+      refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
+        fence.strike(struck.rowNum, rowNum ?? null, until ? formatFenceDate(until) : undefined));
     }
     entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
   }
-  const next = fence.page();
+  const next = refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.page());
+  const struckOnly = connectorPage && (next.compiled_truth !== fenced.compiled_truth || next.timeline !== fenced.timeline);
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
   for (const entry of entries) {
@@ -338,7 +356,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       embedding: entry.fact.embedding, source_session: entry.fact.source_session };
   }
   let page: PreparedMutation | undefined;
-  if (page0 && entries.some(entry => entry.rowNum !== undefined)) {
+  if (page0 && (struckOnly || entries.some(entry => entry.rowNum !== undefined))) {
     // #5575 ENG-1: the appended rows have no facts rows yet; their chunks are cut at the append's tier.
     const rowNums = entries.flatMap(entry => entry.rowNum === undefined ? [] : [entry.rowNum]);
     const moved = () => factsRefusal('revision_conflict', FACTS_ENTITY_CHANGED_IN_PREPARATION_MESSAGE, row,
@@ -351,7 +369,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     });
     if (page.observedRevision !== (snapshot?.revision ?? null)) throw moved();
   }
-  return { observedRevision: snapshot?.revision ?? null, file: page?.file, ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), noop: entries.every(entry => entry.duplicateId !== null || entry.duplicateOf !== undefined),
+  return { observedRevision: snapshot?.revision ?? null, file: page?.file, ...(connectorPage ? { databaseOnlyReason: 'connector_page' as const } : {}), ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), noop: entries.every(entry => entry.duplicateId !== null || entry.duplicateOf !== undefined),
     ...(taint ? { trust: taint.trust } : {}),
     additionalPageKeys, validate: async tx => {
       await validate(tx, true);

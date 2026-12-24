@@ -719,7 +719,7 @@ per-token price), obtain each value as `how` describes and substitute it for
 | `paid` | spends money with a provider | `--yes` (cap derived from the estimate × 1.5, floor $0.25), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
-| `egress` | sends brain content off the machine | `--yes` (or `--apply`/`--trust`) |
+| `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
 | `persistent_install` | installs a service, hook, registration or scheduled job | `--yes`, the command's `--apply`, or the user's install preapproval (never covers credentials) |
 
 ### Actors
@@ -1054,10 +1054,9 @@ model's per-token rates (for example by web search) and register them with
   `--remediation-plan`, MCP `run_doctor`, readiness, `features` without
   `--auto-fix` and `onboard --check` make no provider call: the embedding
   provider check reports `configured, not probed` with a fix that runs the
-  live probe (`gbrain doctor --only embedding_provider --probe --yes`,
-  `consent: ["paid", "egress"]`; one tiny request). Run it only after the
-  user agrees. Local providers that bill nothing (ollama, llama-server,
-  LM Studio) need no consent for either.
+  live probe (`gbrain doctor --only embedding_provider --probe`; one tiny
+  request, a fraction of a cent). Asking for the probe is the approval, so it
+  runs without `--yes`.
 
 ### Queued paid jobs
 
@@ -1094,9 +1093,10 @@ wait while workers run.
 
 ### A brain whose automatic repair failed
 
-When gbrain's automatic PGLite WAL repair fails, it records that next to the
-brain (`<brain>.repair-failed.json`, never inside the data directory) and from
-then on refuses to open the brain at all: every command exits 3 with the
+When gbrain's automatic PGLite WAL repair fails, it records that inside the
+brain folder (`.repair-failed.json`; older versions wrote
+`<brain>.repair-failed.json` next to it) and from then on refuses to open that
+folder, wherever it is moved or copied: every command exits 3 with the
 consent payload (`effects: ["destructive"]`, `fix` =
 `gbrain pglite-repair --yes --expect <plan_hash>`, preview
 `gbrain pglite-repair --dry-run --json`), so nothing keeps writing into a
@@ -1104,7 +1104,9 @@ damaged brain. Over stdio MCP, `gbrain serve` starts in status-only mode with
 `reason: "repair_failed"`. What still works: `gbrain pglite-repair --dry-run`,
 the consented `pglite-repair --yes --expect …` (which clears the record),
 `gbrain reinit-pglite` (its own consent), engine-free `doctor --only` checks
-and `--help`. **Do not copy, rebuild, move or modify the brain.pglite files
+and `--help`. A backup the user puts in place of the damaged folder opens
+normally; if a record from an older version is next to it, the user deletes
+that file first. **Do not copy, rebuild, move or modify the brain.pglite files
 yourself**: no hand-made WAL or catalog surgery, no swapping in a rebuilt
 copy, no moving the directory aside. Relay `user_message` and let the user
 choose the recovery.

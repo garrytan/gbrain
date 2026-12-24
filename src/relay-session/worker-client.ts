@@ -54,7 +54,8 @@ import {
   type HandoffWorkerContext,
   type StagedHandoffEntry,
 } from './handoff-worker.ts';
-import { validatePinnedGitRemoteUrl, validateRemoteName } from './handoff-git.ts';
+import { resolveSessionWorktree, validatePinnedGitRemoteUrl, validateRemoteName } from './handoff-git.ts';
+import { relayV2Sanitize, type RelayV2SanitizeOpts } from './sanitize.ts';
 import { sha256Hex } from './store-rows.ts';
 import type {
   RelayV2ApprovalDecision,
@@ -459,7 +460,10 @@ export class RelayV2WorkerRpcClient {
     kind: RelayV2ArtifactKind;
     content: string;
     chunkBytes?: number;
+    /** The worker's own logins to look for; the server can't know them. */
+    sanitizeOpts?: RelayV2SanitizeOpts;
   }): Promise<WorkerRpcCallResult> {
+    if (!relayV2Sanitize(params.content, { ...params.sanitizeOpts, detectOnly: true }).ok) return { ok: false, status: 422, data: { code: 'relay_secret_blocked' } };
     const chunkLimit = Math.max(1024, Math.min(params.chunkBytes ?? RELAY_V2_ARTIFACT_CHUNK_BYTES, 256 * 1024));
     const wholeSha = sha256Hex(params.content);
     const parts: string[] = [];
@@ -949,7 +953,9 @@ export class RelayV2WorkerDaemon {
       await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'approval_policy_unenforceable' });
       return;
     }
-    const cwd = this.resolveWorkspaceRoot(cmd.session.workspace_handle);
+    const ownWorktree = resolveSessionWorktree(cmd.session_id, cmd.expected_epoch, this.opts.env);
+    if (ownWorktree.state === 'missing') { await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'session_worktree_missing' }); return; }
+    const cwd = ownWorktree.state === 'found' ? ownWorktree.dir : this.resolveWorkspaceRoot(cmd.session.workspace_handle);
     if (!cwd) { await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'unknown_workspace_handle' }); return; }
 
     let mcpPassthrough: { sessionId: string; sessionToken: string; mcpUrl: string } | undefined;
@@ -1388,7 +1394,10 @@ export class RelayV2WorkerDaemon {
   }
 
   private async forwardApprovalRequest(sessionId: string, leaseEpoch: number, req: RelayV2DriverApprovalEvent): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const shown = [req.action, req.display_title, req.display_summary, req.form_schema, req.url_target];
+    const blocked = !relayV2Sanitize(shown, { ...this.registry.hostSanitizeOpts(), detectOnly: true }).ok;
+    if (blocked) this.opts.onLog?.(`approval_blocked session=${sessionId} req=${req.native_request_id}: relay_secret_blocked`);
+    for (let attempt = 0; attempt < 3 && !blocked; attempt++) {
       if (this.stopping.signal.aborted || !this.selfFence.checkSessionSync(sessionId)) return;
       try {
         const res = await this.opts.rpc.submitApproval({
