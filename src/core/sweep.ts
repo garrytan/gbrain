@@ -99,6 +99,7 @@ const CORPUS_WINDOW_SKIP = {
   unavailable: 'corpus_chat_unavailable',
   backoff: 'corpus_window_backoff',
   dead_lettered: 'corpus_window_dead_lettered',
+  switched_off: 'extraction_disabled',
 } as const;
 
 export interface SweepOpts {
@@ -967,12 +968,13 @@ async function runCorpusIngestPass(
           source: { id: fileSource.sourceId, incarnation: fileSource.incarnation },
           maxWindows: Math.min(windows.CORPUS_WINDOWS_PER_SWEEP, windowsLeft),
           extract: text => runFactsPipeline(text, pipelineCtx),
+          switchedOff: async () => !(await isFactsExtractionEnabled(engine)),
           failures, attempted,
         });
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });
         if (run.shadowWouldSkip || run.shadowStrippedBytes) log(`[sweep] corpus shadow scrubber ${label}: would_skip=${run.shadowWouldSkip ?? 0} stripped_bytes=${run.shadowStrippedBytes ?? 0}`);
         if (run.status !== 'complete') {
-          abortLoop = run.status === 'aborted' || run.status === 'unavailable';
+          abortLoop = run.status === 'aborted' || run.status === 'unavailable' || run.status === 'switched_off';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);
           if (run.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
