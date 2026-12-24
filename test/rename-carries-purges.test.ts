@@ -21,7 +21,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { carryPurgeRecords } from '../src/core/page-state/rename-alias.ts';
 import { deletePurgedPageFacts } from '../src/core/engine-sql/page-purge.ts';
-import { classifyPurgedPageFacts } from '../src/core/repair/purged-page-facts.ts';
+import { classifyPurgedPageFacts, countPurgedPageFacts } from '../src/core/repair/purged-page-facts.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -187,6 +187,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and keep
     const classes = Object.fromEntries(await Promise.all((await classifyPurgedPageFacts(engine, ['default'])).map(async row =>
       [(await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = $1', [row.id]))[0]!.fact, `${row.class}: ${row.reason}`])));
     expect(classes).toEqual({ 'from the renamed page': 'ambiguous: page_left_by_rename', 'from the next page': 'evidenced: page_purge_recorded' });
+    expect(await countPurgedPageFacts(engine, ['default'], 10)).toEqual({ evidenced: 1, ambiguous: 1, capped: false });
   }), 120_000);
 
   test('undoing the purge of another page does not lift the purge a rename brought along', () => plain(async engine => {

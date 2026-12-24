@@ -13,8 +13,8 @@
  *   - evidenced: the page purge ledger (`page_purges`) records a purge of that slug in the source after the fact was
  *     written, and no page left the slug by a rename since (leftByRenameSql: the fact may be that page's; one written after
  *     the purge belongs to a later page under the slug);
- *   - ambiguous: no purge record (a retention purge of a soft-deleted page leaves none, and neither does a rename that
- *     did not carry the facts); retired only with `--include-ambiguous` and that preview's hash.
+ *   - ambiguous: no purge record (a retention purge of a soft-deleted page leaves none, and neither does a rename), or one
+ *     that a rename makes inconclusive; retired only with `--include-ambiguous` and that preview's hash.
  *
  * The preview lists every candidate, prints a hash over all of it and saves the approved set; a preview that approves
  * nothing (only ambiguous or excluded rows) prints the empty set's hash, so its apply answers with nothing to do instead
@@ -115,7 +115,7 @@ export async function countPurgedPageFacts(db: BrainEngine, sourceIds: string[],
     SELECT f.id, f.source_id, f.fact, f.context, f.entity_slug, f.visibility, f.superseded_by, f.created_at FROM facts f
      WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
        AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD}))
-    SELECT ${PURGED_SQL} AS purged FROM f ${factFingerprintsLateralSql('f', 'fp')} WHERE (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL}) AND ${notWithdrawnFactSql({ subjectSql: "(w.subject = '*' OR w.subject = f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })} AND NOT (${EXCLUDED_SQL.superseded} OR ${EXCLUDED_SQL.referenced} OR ${EXCLUDED_SQL.open_loop}) LIMIT $2`,
+    SELECT ${PURGED_SQL} AND NOT ${LEFT_SQL} AS purged FROM f ${factFingerprintsLateralSql('f', 'fp')} WHERE (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL}) AND ${notWithdrawnFactSql({ subjectSql: "(w.subject = '*' OR w.subject = f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })} AND NOT (${EXCLUDED_SQL.superseded} OR ${EXCLUDED_SQL.referenced} OR ${EXCLUDED_SQL.open_loop}) LIMIT $2`,
     [sourceIds, cap + 1]);
   const kept = rows.slice(0, cap);
   return { evidenced: kept.filter(r => r.purged).length, ambiguous: kept.filter(r => !r.purged).length, capped: rows.length > cap };

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
+import { leftByRenameSql } from '../src/core/facts/gone-page-facts.ts';
 import * as factsTrust from '../src/core/engine-sql/facts-trust.ts';
 import * as versionReasons from '../src/core/engine-sql/version-reasons.ts';
 import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
