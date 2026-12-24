@@ -205,6 +205,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
   private stdoutBuf = '';
   private activeTurn: ActiveTurnState | null = null;
   private turnUnfinished = false;
+  private turnCancelRequested = false;
   private currentTurnAccum = { text: '', bytes: 0 };
   private turnRedacted = false;
   private lastStopReason: string | null = null;
@@ -537,13 +538,12 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
         typeof msg.result === 'string' &&
         msg.result.length > 0 &&
         !this.activeTurn?.sawStreamDelta &&
-        !this.activeTurn?.sawAssistantText &&
-        !this.activeTurn?.timedOut
+        !this.activeTurn?.sawAssistantText
       ) {
         if (this.activeTurn) this.activeTurn.sawAssistantText = true;
         this.pushAssistantText(msg.result);
       }
-      this.turnUnfinished = Boolean(msg.is_error) || isUnfinishedTurn(stopReason);
+      this.turnUnfinished = Boolean(msg.is_error) || isUnfinishedTurn(stopReason) || this.turnCancelRequested;
       this.settleActiveTurn(stopReason);
     }
   }
@@ -766,6 +766,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       timer,
     };
     this.turnUnfinished = true;
+    this.turnCancelRequested = false;
     this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
 
     const writePromise = this.writeNdjsonAsync({
@@ -909,6 +910,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     if (!this.isAlive) return false;
     this.hookBridge?.cancelAllPending('turn_interrupted');
     if (!this.activeTurn) return true;
+    this.turnCancelRequested = true;
     try {
       this.writeNdjson({
         type: 'control_request',
@@ -983,6 +985,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       await this.cleanupResources();
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
+    this.turnCancelRequested = this.turnCancelRequested || this.activeTurn !== null;
     this.hookBridge?.cancelAllPending('session_stopping');
     try {
       this.child.stdin?.end();

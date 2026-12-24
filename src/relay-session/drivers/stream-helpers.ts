@@ -358,15 +358,9 @@ export function killProcessTreeSync(child: ChildProcess, signal: NodeJS.Signals 
   }
 }
 
-/**
- * Bind final stdio drain/sanitizer finish strictly to child `close` (so
- * buffered stdout/stderr chunks arriving between `exit` and `close` are not
- * truncated), with a bounded fallback timer after `exit` in case an orphan
- * grandchild inherited stdio file descriptors.
- */
-/** Whether a turn that ended with this stop reason was cut off, by Relay or by an error, before the agent finished it. */
+/** ACP ends a finished turn with `end_turn`, Claude with `success`, Codex with `completed`. Any other reason means it was cut off. */
 export function isUnfinishedTurn(stopReason: string): boolean {
-  return /^(error|failed|interrupted|cancell?ed)/i.test(stopReason);
+  return !['end_turn', 'success', 'completed'].includes(stopReason);
 }
 
 /**
@@ -382,12 +376,18 @@ export function exitedSessionState(
   return {
     status: 'failed',
     error_code: 'turn_unfinished',
-    exit_code: code === 0 ? 1 : code,
+    exit_code: code || 1,
     agent_exit_code: code,
     signal,
   };
 }
 
+/**
+ * Bind final stdio drain/sanitizer finish strictly to child `close` (so
+ * buffered stdout/stderr chunks arriving between `exit` and `close` are not
+ * truncated), with a bounded fallback timer after `exit` in case an orphan
+ * grandchild inherited stdio file descriptors.
+ */
 export function bindStdioCloseDrain(
   child: ChildProcess,
   onExited: (code: number | null, signal: NodeJS.Signals | null) => void,

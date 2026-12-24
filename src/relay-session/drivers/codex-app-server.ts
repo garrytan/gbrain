@@ -230,6 +230,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private exited = false;
   private lastTurnId: string | null = null;
   private turnUnfinished = false;
+  private cancelledTurnId: string | null = null;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -587,7 +588,11 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private handleNotification(method: string, rawParams: unknown): void {
     const params = rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams) ? (rawParams as Record<string, unknown>) : {};
 
+    const msgThreadId = typeof params.threadId === 'string' ? params.threadId : null;
+    const otherThread = msgThreadId !== null && this.nativeSessionId !== null && msgThreadId !== this.nativeSessionId;
+
     if (method === 'turn/started') {
+      if (otherThread) return;
       const turnObj = params.turn && typeof params.turn === 'object' ? (params.turn as Record<string, unknown>) : null;
       const turnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : this.activeTurnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
       this.markTurnRunning(turnId);
@@ -652,11 +657,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     }
     if (method === 'turn/completed') {
       const turnObj = params.turn && typeof params.turn === 'object' ? (params.turn as Record<string, unknown>) : null;
-      const msgThreadId = typeof params.threadId === 'string' ? params.threadId : null;
-      if (msgThreadId && this.nativeSessionId && msgThreadId !== this.nativeSessionId) return;
+      if (otherThread) return;
       const rawTurnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : null;
       const stopReason = typeof turnObj?.status === 'string' ? turnObj.status : typeof params.stopReason === 'string' ? params.stopReason : 'completed';
-      if (!rawTurnId || rawTurnId === this.lastTurnId) this.turnUnfinished = isUnfinishedTurn(stopReason);
+      if (!rawTurnId || rawTurnId === this.lastTurnId) this.turnUnfinished = this.cancelledTurnId === this.lastTurnId || isUnfinishedTurn(stopReason);
       if (!this.activeTurnId || (rawTurnId && rawTurnId !== this.activeTurnId)) {
         if (rawTurnId) this.completedTurnIds.add(rawTurnId);
         return;
@@ -931,6 +935,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     if (!this.isAlive || !this.nativeSessionId) return false;
     const turnId = this.activeTurnId;
     if (!turnId) return true;
+    this.cancelledTurnId = turnId;
     try { await this.sendRpc('turn/interrupt', { threadId: this.nativeSessionId, turnId }, Math.min(timeoutMs, 5_000)); } catch { /* race */ }
     const deadline = Date.now() + Math.max(50, timeoutMs);
     while (this.activeTurnId !== null && this.isAlive && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
@@ -1002,6 +1007,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   async stopGraceful(graceMs = 2_000): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }> {
     if (this.exited) return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     if (this.activeTurnId && this.nativeSessionId) {
+      this.cancelledTurnId = this.activeTurnId;
       try { this.writeJsonRpc({ jsonrpc: '2.0', method: 'turn/interrupt', params: { threadId: this.nativeSessionId, turnId: this.activeTurnId } }); } catch { /* closed */ }
     }
     try { this.unixSocket?.end(); this.child.stdin?.end(); } catch { /* closed */ }

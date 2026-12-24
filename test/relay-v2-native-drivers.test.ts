@@ -362,6 +362,11 @@ async function handleLine(line: string): Promise<void> {
     return;
   }
 
+  if (text === 'LATE_ANSWER') {
+    setTimeout(() => emit({ type: 'result', subtype: 'success', result: 'late but whole', session_id: sessionId }), 600);
+    return;
+  }
+
   if (text === 'STEADY_TURN') {
     inSlowTurn = true;
     let step = 0;
@@ -639,6 +644,13 @@ async function handleRpc(line: string): Promise<void> {
     if (text === 'HOLD_OPEN') {
       send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: 'holding-turn' } });
       activeTimer = setTimeout(() => completeTurn(tid), 30_000);
+      return;
+    }
+
+    if (text === 'OTHER_THREAD') {
+      send({ jsonrpc: '2.0', method: 'turn/started', params: { threadId: 'thread_other', turn: { id: 'cturn_other' } } });
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId: 'thread_other', turn: { id: 'cturn_other', status: 'completed' } } });
+      completeTurn(tid);
       return;
     }
 
@@ -1201,6 +1213,13 @@ describe('Relay v2 PR 4 — Zero-Dep ClaudeCliDriver & ClaudeHookUdsBridge', () 
       expect(lastState(events)).toEqual(UNFINISHED);
     }
 
+    const late = await startFakeClaude('ses_claude_late');
+    await expect(late.session.sendPromptTurn('LATE_ANSWER', { timeoutMs: 300 })).rejects.toThrow('Claude CLI turn timeout after 300ms');
+    await waitFor(() => !late.session.isRunningTurn);
+    expect(late.events.filter((e) => e.kind === 'message.complete').pop()?.payload.text).toBe('late but whole');
+    await late.session.stopGraceful();
+    expect(lastState(late.events)).toEqual(UNFINISHED);
+
     const recovered = await startFakeClaude('ses_claude_recovered');
     void recovered.session.sendPromptTurn('SLOW_TURN').catch(() => {});
     await waitFor(() => recovered.events.some((e) => e.kind === 'tool.start'));
@@ -1481,6 +1500,7 @@ describe('Relay v2 PR 4 — Flag-Gated CodexAppServerDriver', () => {
     expect(completed()[1]).toContain('step12');
     expect(events.filter((e) => e.kind === 'error')).toEqual([]);
 
+    expect((await session.sendPromptTurn('OTHER_THREAD', { timeoutMs: 2_000 })).stopReason).toBe('completed');
     await expect(session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('Codex app-server exited (0)');
     await waitFor(() => lastState(events)?.status === 'failed');
     expect(lastState(events)).toEqual(UNFINISHED);
@@ -1500,7 +1520,7 @@ describe('Relay v2 PR 4 — Flag-Gated CodexAppServerDriver', () => {
       if (cancel === 'silence') await waitFor(() => !s.isRunningTurn);
       await s.stopGraceful();
       expect(lastState(cancelled)).toMatchObject({ status: 'failed', error_code: 'turn_unfinished' });
-      expect(lastState(cancelled)?.exit_code).not.toBe(0);
+      expect(lastState(cancelled)?.exit_code).toBe(1);
     }
   });
 });

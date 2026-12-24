@@ -326,6 +326,12 @@ rl.on('line', (raw) => {
       process.exit(0);
     }
 
+    if (promptText.startsWith('STOP_REASON:')) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'last words' } } } });
+      send({ jsonrpc: '2.0', id, result: { stopReason: promptText.slice('STOP_REASON:'.length) } });
+      process.exit(0);
+    }
+
     if (promptText === 'LATE_ANSWER') {
       activePromptId = null; // finishes in spite of session/cancel
       setTimeout(() => {
@@ -627,7 +633,25 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
       await session.stopGraceful();
       const last = events.filter((e) => e.kind === 'session.state').pop()?.payload;
       expect(last).toMatchObject({ status: 'failed', error_code: 'turn_unfinished' });
-      expect(last?.exit_code).not.toBe(0);
+      expect(last?.exit_code).toBe(1);
+    }
+    for (const [reason, status] of [['end_turn', 'completed'], ['max_tokens', 'failed'], ['max_turn_requests', 'failed']]) {
+      const events: AcpEmittedEvent[] = [];
+      const session = await startAcpStdioSession({
+        sessionId: 'sess_reason_' + reason,
+        harnessId: 'codex',
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: dir },
+        overrideBin: process.execPath,
+        overrideArgs: [bin],
+        onEvent: (e) => events.push(e),
+      });
+      session.sendPromptTurn('STOP_REASON:' + reason).catch(() => {});
+      const last = () => events.filter((e) => e.kind === 'session.state').pop()?.payload;
+      await waitFor(() => last()?.status === 'completed' || last()?.status === 'failed');
+      expect(last()?.status).toBe(status);
+      expect(last()?.exit_code).toBe(status === 'completed' ? 0 : 1);
+      expect(JSON.stringify(events)).toContain('last words');
     }
   });
 

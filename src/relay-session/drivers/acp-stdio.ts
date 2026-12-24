@@ -402,6 +402,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
   private exited = false;
   private lastPromptRpcId: number | null = null;
   private turnUnfinished = false;
+  private turnCancelRequested = false;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -531,6 +532,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
     if (this.exited) {
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
+    if (this.activePromptRpcId !== null) this.turnCancelRequested = true;
     if (this.nativeSessionId) {
       try {
         this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
@@ -674,6 +676,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
     this.activePromptRpcId = rpcId;
     this.lastPromptRpcId = rpcId;
     this.turnUnfinished = true;
+    this.turnCancelRequested = false;
     try {
       const res = (await this.sendRpcWithId(
         rpcId,
@@ -693,6 +696,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
       const isTimeout = err instanceof AcpRpcTimeoutError;
       if (isTimeout) {
         this.turnUncertain = true;
+        this.turnCancelRequested = true;
         this.cancelPendingPermissions();
         if (this.isAlive && this.nativeSessionId) {
           try {
@@ -700,7 +704,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
           } catch { // silent-read-ok: best-effort cancel on prompt timeout
           }
         }
-      } else if (this.activePromptRpcId === rpcId) {
+      } else if (this.activePromptRpcId === rpcId && !this.exited) {
         this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
         this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
         this.activePromptRpcId = null;
@@ -884,6 +888,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
   async interruptTurn(timeoutMs = 5_000): Promise<boolean> {
     if (!this.nativeSessionId || !this.isAlive) return false;
     this.cancelPendingPermissions();
+    if (this.activePromptRpcId !== null) this.turnCancelRequested = true;
     this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
     const deadline = Date.now() + timeoutMs;
     while (this.activePromptRpcId !== null && this.isAlive && Date.now() < deadline) {
@@ -1045,7 +1050,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
       const pending = this.pendingRpc.get(key);
       const resObj = msg.result && typeof msg.result === 'object' ? (msg.result as Record<string, unknown>) : null;
       const sr = typeof resObj?.stopReason === 'string' ? resObj.stopReason : msg.error ? 'error' : 'end_turn';
-      if (key === this.lastPromptRpcId) this.turnUnfinished = isUnfinishedTurn(sr);
+      if (key === this.lastPromptRpcId) this.turnUnfinished = this.turnCancelRequested || isUnfinishedTurn(sr);
       if (!pending) {
         // Recover from a timed-out prompt turn once ANY correlated response (result or error) settles.
         if (this.turnUncertain && this.activePromptRpcId === key) {
