@@ -27,6 +27,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ALL_PHASES, runCycle, type CycleOpts, type CyclePhase, type PhaseResult } from '../src/core/cycle.ts';
 import { MANAGED_PHASE_TABLE } from '../src/core/cycle/phase-table.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
 import { LINK_EXTRACTOR_VERSION_TS } from '../src/core/link-extraction.ts';
@@ -117,8 +118,16 @@ async function seedFacts(engine: BrainEngine, sourceId: string, slug: string) {
 
 const MATRIX: Record<CyclePhase, Entry> = {
   lint: {
-    seed: async ({ engine, sourceId }) => put(engine, sourceId, 'notes/lint-example', page('note', 'Lint example', 'Of course. Here is a detailed brain page.\n\n# Lint example\n\nBody.')),
-    // #5180: the seeded page has a fixable issue (an LLM preamble; #5433 took the capture-timestamp promotion out);
+    seed: async ({ engine, sourceId, root }) => {
+      git(root, 'init', '-q');
+      mkdirSync(join(root, 'notes'));
+      writeFileSync(join(root, 'notes/lint-example.md'), `\`\`\`markdown\n${page('note', 'Lint example', '# Lint example\n\nBody.\n')}\`\`\`\n`);
+      git(root, 'add', '.');
+      git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'notes');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await performSync(engine, { repoPath: root, sourceId, noPull: true, noEmbed: true });
+    },
+    // #5180: the seeded page has the one issue an unattended run repairs (#13987), a wrapper fence around the whole page;
     // the repair is admitted and committed by the coordinator, never written to the worktree by lint itself.
     assert: async ({ engine, sourceId, result }) => {
       expect(await committed(engine, sourceId, 'notes/lint-example')).not.toHaveLength(0);
