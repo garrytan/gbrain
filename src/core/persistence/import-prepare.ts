@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
@@ -14,6 +15,7 @@ import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { OperationError, opError } from '../ops/contract.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
@@ -129,6 +131,24 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
   return opError('skill_bundle_required', 'Import cannot publish skill paths. Use the shared skill publisher.',
     `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
+
+const FILE_NOT_UTF8_DOCS = 'docs/guides/write-refusals.md#file_not_utf8';
+
+/** The hash of the file an import would replace (null: none). #11623: a text file that is not UTF-8 is never replaced by an `input` from elsewhere; imported in place it keeps its bytes. */
+export function importTargetHash(target: string, input: string): string | null {
+  if (!existsSync(target)) return null;
+  const bytes = readImportBytes(target);
+  if (input !== target && !isImageFilePath(target) && !isUtf8(bytes)) throw opError('invalid_params', 'The file already at this path in the source is not UTF-8 text, so nothing was imported over it and its bytes were not changed.',
+    `Save ${target} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1) or move it away, then import again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
+  return sha256(bytes);
+}
+
+/** #11623: a text file from another folder is stored here as gbrain reads it, so its letters would be missing from this copy. A file already in place keeps its bytes (#13398), and is indexed as it reads. */
+export function assertUtf8Input(sourcePath: string, input: string, target: string, bytes: Buffer): void {
+  if (input !== target && !isImageFilePath(sourcePath) && !isUtf8(bytes)) throw inputNotUtf8(sourcePath);
+}
+const inputNotUtf8 = (sourcePath: string) => opError('invalid_params', 'The file is not UTF-8 text, so it was not imported and its bytes were not changed. Save it as UTF-8, then import it again.',
+  `Save ${sourcePath} as UTF-8 (it holds bytes from another encoding, often Windows-1252 or Latin-1), then import it again.`, { reason: FILE_NOT_UTF8, docs: FILE_NOT_UTF8_DOCS });
 
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
@@ -264,7 +284,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     if (sha256(readImportBytes(p.inputPath)) !== p.inputHash) throw opError('source_changed', 'The input file changed after import admission.',
       `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
-    if ((existsSync(path) ? sha256(readImportBytes(path)) : null) !== p.targetHash) throw targetChanged();
+    if (importTargetHash(path, p.inputPath) !== p.targetHash) throw targetChanged();
   };
   if (!screen) await checkPaths(engine);
   const normalized = screen ? { slug: row.slug, content } : managedImportContent(p.sourcePath, readImportBytes(p.inputPath), p.activePack);

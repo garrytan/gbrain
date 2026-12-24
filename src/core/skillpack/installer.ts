@@ -41,6 +41,7 @@ import {
 } from './bundle.ts';
 import { findResolverFile } from '../resolver-filenames.ts';
 import { SKILLPACK_MANAGED_BEGIN } from '../skill-manifest.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -343,6 +344,7 @@ export function updateManagedBlock(
 
 function writeAtomic(file: string, content: string): void {
   assertLegacySkillFilesystemWrite(file);
+  assertNotLossyRewrite(file, content);
   const tmp = file + '.tmp.' + process.pid + '.' + Date.now();
   assertLegacySkillFilesystemWrite(tmp);
   mkdirSync(dirname(file), { recursive: true });

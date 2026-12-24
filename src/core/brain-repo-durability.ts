@@ -570,12 +570,8 @@ export function ensureExcluded(repoPath: string, relPath: string): void {
   const exclude = gitDirPath(repoPath, 'info/exclude');
   try {
     mkdirSync(dirname(exclude), { recursive: true });
-    let body = existsSync(exclude) ? readFileSync(exclude, 'utf-8') : '';
-    if (!body.split('\n').some(l => l.trim() === relPath)) {
-      if (body.length && !body.endsWith('\n')) body += '\n';
-      body += `${relPath}\n`;
-      writeFileSync(exclude, body);
-    }
+    const body = existsSync(exclude) ? readFileSync(exclude, 'utf-8') : '';
+    if (!body.split('\n').some(l => l.trim() === relPath)) appendFileSync(exclude, `${body && !body.endsWith('\n') ? '\n' : ''}${relPath}\n`);
   } catch { /* best-effort */ }
 }
 
@@ -597,7 +593,7 @@ function installLocalHook(repoPath: string, dryRun: boolean): { status: StepStat
       return { status: 'fixed', detail: `refreshed ${relative(repoPath, hookPath)}` };
     }
     // Foreign post-commit hook present — back it up, then install ours.
-    if (!dryRun) writeFileSync(hookPath + '.bak', cur);
+    if (!dryRun) writeFileSync(hookPath + '.bak', readFileSync(hookPath));
   }
   if (dryRun) return { status: 'fixed', detail: `would install ${relative(repoPath, hookPath)} (dry-run)` };
   mkdirSync(dir, { recursive: true });

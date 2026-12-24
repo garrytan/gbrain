@@ -450,6 +450,8 @@ test('a purge that leaves a hand-edited file alone names that file and never rep
     writeFileSync(path, still);
     expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
   }
+  writeFileSync(path, Buffer.concat([Buffer.from(without), Buffer.from('caf\u00e9\n', 'latin1')])); // gbrain can't tell what a file that is not UTF-8 says
+  expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
   renameSync(root, `${root}-away`); // a checkout this machine can't read
   expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
   renameSync(`${root}-away`, root);

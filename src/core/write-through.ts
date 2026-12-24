@@ -23,6 +23,7 @@ import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesyst
  */
 
 import { existsSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
+import { FILE_NOT_UTF8, fileNotUtf8, fileNotUtf8Token, fileStillHolds } from './file-encoding.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
 import { flushDirectory } from './fs-durable.ts';
@@ -100,12 +101,13 @@ export interface WriteThroughResult {
    *   - file_changed: the caller passed `expectedFileBytes` and the file on
    *     disk no longer holds them (an edit landed after the caller read it) —
    *     the edit is kept and nothing is written.
+   *   - file_not_utf8: the file on disk is not UTF-8 text (#11623); the page holds it with U+FFFD, so the file is kept.
    *   - over_push_scan_cap: the rendered file is over the pre-push secret-scan
    *     cap (PUSH_SCAN_MAX_FILE_BYTES), so committing it would block every push.
    *   - mirror_read_only / url_clone: the source is a read-only mirror (#5409,
    *     #7098) or a clone gbrain owns and pulls (#6946); its checkout is never written.
    */
-  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page';
+  skipped?: 'disabled_by_config' | 'file_not_utf8' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page';
   /** Caller-visible advisory when a permitted DB-only outcome is still risky. */
   warning?: string;
   /** Set when the render/write/rename itself threw (EACCES, ENOTDIR, disk full). */
@@ -542,23 +544,29 @@ export async function writePageThrough(
     // EEXIST when the directory already exists (POSIX no-ops it). That aborts
     // the put_page / enrich / capture write-through whenever the prefix dir
     // already exists, silently leaving the DB and the .md file plane out of sync.
-    const fileChanged = () => (opts.expectedFileBytes !== undefined
-      && (existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== opts.expectedFileBytes)
-      || (opts.expectedFileHash !== undefined && hashFile(filePath) !== opts.expectedFileHash);
-    if (fileChanged()) return { written: false, skipped: 'file_changed' };
+    const fileKept = (): 'file_changed' | typeof FILE_NOT_UTF8 | null =>
+      (opts.expectedFileBytes !== undefined && !fileStillHolds(filePath, opts.expectedFileBytes))
+      || (opts.expectedFileHash !== undefined && hashFile(filePath) !== opts.expectedFileHash) ? 'file_changed'
+        : fileNotUtf8(filePath) ? FILE_NOT_UTF8 : null;
+    const keep = (skipped: NonNullable<ReturnType<typeof fileKept>>): WriteThroughResult => {
+      if (skipped === FILE_NOT_UTF8) opts.logger?.warn(`[write-through] ${fileNotUtf8Token(slug, sourceId, 'the change is in the database only')}`);
+      return { written: false, skipped };
+    };
+    const keptBefore = fileKept();
+    if (keptBefore) return keep(keptBefore);
 
     await engine.transaction(tx => bindOrigin(tx, { sourceId, slug, sourcePath: sourcePathToBind, onlyIfUnset: true, liveOnly: true }));
     assertSourceFilesystemActive();
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     assertSourceFilesystemActive();
-    if (fileChanged()) return { written: false, skipped: 'file_changed' };
-    const changedWhileStaging = new Error('file_changed');
-    const verify = () => { assertSourceFilesystemActive(); if (fileChanged()) throw changedWhileStaging; };
+    let keptWhileStaging: ReturnType<typeof fileKept> = fileKept();
+    if (keptWhileStaging) return keep(keptWhileStaging);
+    const verify = () => { assertSourceFilesystemActive(); keptWhileStaging = fileKept(); if (keptWhileStaging) throw new Error(keptWhileStaging); };
     try {
       if (md !== null) atomicWriteFileSync(filePath, md, { verify });
       else await writeStreamedFile(engine, filePath, streamed!, verify);
     } catch (error) {
-      if (error === changedWhileStaging) return { written: false, skipped: 'file_changed' };
+      if (keptWhileStaging) return keep(keptWhileStaging);
       throw error;
     }
 
@@ -708,7 +716,7 @@ export async function deletePageThrough(
     if (!existsSync(filePath)) {
       return { removed: false, path: filePath, skipped: 'file_not_present' };
     }
-    if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
+    if (opts.expectedFileBytes !== undefined && !fileStillHolds(filePath, opts.expectedFileBytes)) {
       return { removed: false, path: filePath, skipped: 'file_changed' };
     }
 

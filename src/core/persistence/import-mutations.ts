@@ -16,7 +16,7 @@ import { assertPersistenceAccepting, waitForWrites } from './service.ts';
 import type { WriteAdmission } from './journal.ts';
 import type { WriteRequest } from './model.ts';
 import { digest, sha256 } from './digest.ts';
-import { assertImportPaths, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, reservedSkillPathRefusal, type ImportPack, type ManagedImportBodyRef,
+import { assertImportPaths, assertUtf8Input, importTargetHash, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, reservedSkillPathRefusal, type ImportPack, type ManagedImportBodyRef,
   type ManagedImportIntent } from './import-prepare.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { submissionAuthority } from './authority.ts';
@@ -157,6 +157,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       await assertImportPaths(reads, sourceId, root, inputPath, target);
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);
       const bytes = streamed ? null : readImportBytes(inputPath);
+      if (bytes) assertUtf8Input(sourcePath, inputPath, target, bytes);
       const { slug, content, frontmatter_recovery } = streamed ? { slug: streamed.slug, content: undefined, frontmatter_recovery: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
       if (slugs.has(slug)) { rest = i; break; }
       slugs.add(slug);
@@ -214,7 +215,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         if (stored) { resume(member, stored); continue; }
         const snapshot = screened ? screened.get(pageSnapshotKey(sourceId, member.slug)) ?? null : await engine.readPageSnapshot(member.slug, { sourceId, includeDeleted: true });
         // The input is the canonical file itself (the common case): its hash was taken from the bytes just read.
-        const targetHash = member.target === member.inputPath ? member.inputHash : existsSync(member.target) ? sha256(readImportBytes(member.target)) : null;
+        const targetHash = member.target === member.inputPath ? member.inputHash : importTargetHash(member.target, member.inputPath);
         const intent: ManagedImportIntent = { kind: 'managed_file_import', slug: member.slug, ...(member.bodyRef ? { body_ref: member.bodyRef } : { content: member.content }),
           sourcePath: member.sourcePath, path: member.path,
           inputPath: member.inputPath, inputHash: member.inputHash, targetHash, ...(opts.plainDirectorySync ? { plainDirectorySync: true as const } : {}),

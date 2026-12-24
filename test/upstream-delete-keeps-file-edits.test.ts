@@ -322,6 +322,29 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
   }, long.repeat(1600));
   on('a long page whose file gbrain cannot parse still leaves the brain', ISSUE, async b => { writeFileSync(b.file, `---ruby\n${readFileSync(b.file, 'utf8')}`); await stays(b); }, long.repeat(1600));
 
+  // #11623: read as UTF-8, such a file says exactly what the page says; only the file has the letter.
+  for (const [size, text] of [['short', 'The caf\uFFFD opens at nine.\n'], ['long', `The caf\uFFFD opens at nine.\n${long.repeat(1600)}`]] as const) {
+    on(`the file of a ${size} page stays when someone put back a letter in Latin-1`, ISSUE, async b => {
+      const file = readFileSync(b.file), at = file.indexOf('\uFFFD');
+      writeFileSync(b.file, Buffer.concat([file.subarray(0, at), Buffer.from([0xe9]), file.subarray(at + 3)]));
+      expect(readFileSync(b.file, 'utf8')).toBe(file.toString('utf8'));
+      await stays(b);
+    }, text);
+  }
+
+  on('a file in Latin-1 stays when it is saved as UTF-8 and back while the sync compares it', ISSUE, async b => {
+    const utf8 = readFileSync(b.file), at = utf8.indexOf('\uFFFD'), latin = Buffer.concat([utf8.subarray(0, at), Buffer.from([0xe9]), utf8.subarray(at + 3)]);
+    writeFileSync(b.file, latin);
+    const saves: string[] = [], read = b.engine.executeRaw.bind(b.engine);
+    b.engine.executeRaw = (async (sql: string, ...rest: never[]) => {
+      const rows = await (read as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
+      if (!saves.length && sql.includes('FROM persistence_requests r JOIN pages p')) { writeFileSync(b.file, utf8); saves.push('UTF-8'); }
+      else if (saves.length === 1 && sql.includes('FROM page_versions v JOIN pages p')) { writeFileSync(b.file, latin); saves.push('Latin-1'); }
+      return rows;
+    }) as typeof b.engine.executeRaw;
+    await stays(b);
+  }, 'The caf\uFFFD opens at nine.\n');
+
   on('a file whose page is already gone stays, and the sync does not claim it was edited', CONTACT, async b => {
     await b.engine.deletePages([b.slug], { sourceId: b.source });
     await stays(b, 'the brain has no page left to compare it with');

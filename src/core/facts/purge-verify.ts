@@ -34,6 +34,7 @@ import { scannerSlugRootMode } from '../write-through.ts';
 import { resolveSourceLocalFilePath } from '../markdown.ts';
 import { SKIPPED_TARGET_LIMIT } from '../persistence/effect-model.ts';
 import { parseTakesFence } from '../takes-fence.ts';
+import { readUtf8File } from '../file-encoding.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { derivationAfterSql, derivationBatchRows, derivationNeedles, derivationPurgeState, recordDerivationStatement,
@@ -760,7 +761,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
 /**
  * The page files a purge's mirror left alone, because each differs from its page, that still hold the claim: in a table
  * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. So does each file this
- * machine can't read, because another machine owns the checkout or the file isn't where its page says.
+ * machine can't read, because another machine owns the checkout, the file isn't where its page says or it is not UTF-8.
  */
 async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHash: string): Promise<string[]> {
   // An effect records at most SKIPPED_TARGET_LIMIT pages it left alone; at that limit every target is checked.
@@ -780,8 +781,8 @@ async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id
   for (const page of left) {
     const file = resolveSourceLocalFilePath(root, page.source_path, page.slug, mode) ?? slugPathFile(root, page.slug, mode);
     if (!existsSync(file)) { if (!page.deleted) holding.push(name(page)); continue; }
-    const text = readFileSync(file, 'utf8'), takes = parseTakesFence(text);
-    if (hasAmbiguousWithdrawalFence(text) || takes.warnings.length) { holding.push(name(page)); continue; }
+    const text = readUtf8File(file), takes = parseTakesFence(text ?? '');
+    if (text === null || hasAmbiguousWithdrawalFence(text) || takes.warnings.length) { holding.push(name(page)); continue; }
     const cells = text.split('\n').flatMap(line => [line, line.replace(/^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?/, ''), ...(line.includes('|') ? parseRowCells(`|${line.trim().replace(/^\|/, '')}|`) ?? [] : [])])
       .map(cell => stripStrikethrough(cell.trim()).text);
     const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts), ...takes.takes].map(entry => entry.claim);

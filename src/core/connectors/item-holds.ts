@@ -36,6 +36,7 @@
  */
 import { OperationError } from '../ops/contract.ts';
 import { isCredentialError } from '../creds/errors.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 
 /** Hold records are stored in jsonb: keys and values are well-formed, NUL-free text (#5752). */
@@ -109,13 +110,18 @@ const SOURCE_CODES = new Set([
 ]);
 const CONTENT_CODES = new Set([
   'invalid_params', 'invalid_connector_text', 'request_too_large', 'page_identity_changed', 'take_row_collision',
-  'connector_fence_below_timeline', 'malformed', 'http_4xx', 'file_database_drift', 'page_body_segmented',
+  'connector_fence_below_timeline', 'malformed', 'http_4xx', 'file_database_drift', 'file_not_utf8', 'page_body_segmented',
   'connector_shape_drift', 'connector_item_too_large', 'connector_response_too_large', 'contact_page_owned',
 ]);
 const POSTGRES_SOURCE_CODES: Record<string, string> = {
   '57014': 'statement_timeout', '55P03': 'lock_timeout', '40001': 'database_contention', '40P01': 'database_contention',
   '53300': 'database_contention', '57P01': 'database_contention', '08006': 'database_contention', '08003': 'database_contention',
 };
+
+/** #11623: whether one page's file, which is not UTF-8, refused the item before anything was submitted. Unlike other `source_changed` refusals it is that item's failure alone. */
+export function isFileNotUtf8Refusal(error: OperationError): boolean {
+  return error.code === 'source_changed' && error.reason === FILE_NOT_UTF8 && !error.writeRequest;
+}
 
 /**
  * The one classification table: normalizes an error raised while processing a
@@ -137,6 +143,7 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return { code: Number.isFinite(status) ? 'http_5xx' : 'network', scope: 'item', class: 'transient', message };
   }
   if (error instanceof OperationError) {
+    if (isFileNotUtf8Refusal(error)) return { code: FILE_NOT_UTF8, scope: 'item', class: 'content', message };
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
@@ -249,15 +256,16 @@ export class ItemHoldsRun {
 
   /**
    * False when the item is held and nothing re-admits it this run: no
-   * `retry-held` request, no upstream change, and no transient
-   * reconsideration due. A false answer is a skip that neither counts nor
+   * `retry-held` request, no upstream change, no transient
+   * reconsideration due, and it is not held for a file that is not UTF-8. A false answer is a skip that neither counts nor
    * resets the item's count.
    */
   shouldAttempt(key: string, upstreamVersion: string | null = null): boolean {
     key = clean(key);
     upstreamVersion = cleanOrNull(upstreamVersion);
     const record = this.state.items[key];
-    if (!record || record.state !== 'held') return true;
+    // #11623: tried again on every run: the owner may have saved the file as UTF-8, or the item may have turned private.
+    if (!record || record.state !== 'held' || record.code === FILE_NOT_UTF8) return true;
     if (this.retryKeys.has(key)) return true;
     if (upstreamVersion !== null && record.upstream_version !== null && upstreamVersion !== record.upstream_version) return true;
     if (record.class === 'transient' && record.next_attempt_at && this.now() >= Date.parse(record.next_attempt_at)) return true;

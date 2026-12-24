@@ -768,13 +768,14 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           for (let index = 0; index < files.length; index++) {
             hooks.fileBoundary?.('before_file', row, index);
             const record = records[index];
-            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+            const unmoved = () => { if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication'); };
+            unmoved();
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
             else publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
-              // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
-              if (fileHash(record.path) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+              // #11623: an editor's save while the new bytes were staged and flushed is never renamed over.
+              unmoved();
             });
             hooks.fileBoundary?.('after_file', row, index);
           }
@@ -941,13 +942,15 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
           hooks.fileBoundary?.('before_restore', current, index);
           const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
           if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and');
+          // Checked again right before the file is replaced: preparing the restored copy takes time an editor can save in.
+          const assertUnedited = () => { if ((isBundleRecovery(current.recovery!) ? bundleFileHash(record) : fileHash(record.path)) !== actual) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and'); };
           // G2: a strict publication whose commit landed keeps the committed file; Git holds it.
           if (!isBundleRecovery(current.recovery) && await doorCommitLanded(record)) {
             landed = await landedCommit(record.door!.root, record.door!.head, record.path);
             if (record.staging?.before) await withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record, { priorIntact: true }));
           } else if (record.staging?.before) {
             await withFilesystemPublication([record.root], async () => {
-              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
+              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index), assertUnedited);
               else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash });
             });
           } else if (actual === record.afterHash && actual !== record.beforeHash) {
@@ -961,7 +964,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
                 if (file.content !== null) hooks.fileBoundary?.('restoration_staging_flushed', current, index);
                 publishStagedBundleFile(restored, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
               } else publishFile(file, record.staging?.restoration?.path,
-                () => hooks.fileBoundary?.('restoration_staging_flushed', current, index), record.mode);
+                () => { hooks.fileBoundary?.('restoration_staging_flushed', current, index); assertUnedited(); }, record.mode);
             });
           }
           hooks.fileBoundary?.('after_restore', current, index);

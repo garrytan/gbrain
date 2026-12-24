@@ -15,6 +15,7 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 import { execFileSync } from '../spawn.ts';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -178,6 +179,7 @@ export function runEndorse(opts: EndorseOptions): EndorseResult {
   const tmp = endPath + '.tmp';
   assertLegacySkillFilesystemWrite(endPath);
   assertLegacySkillFilesystemWrite(tmp);
+  assertNotLossyRewrite(endPath, stableStringify(next));
   writeFileSync(tmp, stableStringify(next));
   assertLegacySkillFilesystemWrite(endPath);
   renameSync(tmp, endPath);

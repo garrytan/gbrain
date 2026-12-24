@@ -279,6 +279,7 @@ export async function writeSingleFact(
   // can still hold that row, so it is struck there too, whether or not gbrain writes files.
   if (supersedeId !== null && resolvedSlug !== null && await isConnectorPage(engine, sourceId, resolvedSlug)) { strikeId = supersedeId; supersedeId = null; }
 
+  if (supersedeId !== null && await (await import('./forget.ts')).factExpiryHeld(engine, supersedeId)) supersedeId = null;
   const inserted = await maintenanceTransaction(engine, async tx => {
     const row = await tx.insertFact(newFact, { // gbrain-allow-direct-insert: writeSingleFact legacy path for unparented / thin-client / stub-guarded facts (mirrors the pipeline's fallback buckets)
       source_id: sourceId,

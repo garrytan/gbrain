@@ -45,6 +45,7 @@ import { isThinClient } from '../config.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
+import { fileUndo, rewritableDays } from '../file-encoding.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
@@ -1062,7 +1063,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     // A repo commit carries the last batch's days with their index pages, so a small run is one commit.
     const view = new Map(ledger);
     const days = new Set(touched);
-    for (const w of batch) if (w.ledger) { view.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger); days.add(w.outcome.day); }
+    for (const w of rewritableDays(source.local_path!, sourceId, batch)) if (w.ledger) { view.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger); days.add(w.outcome.day); }
     indexWrites = buildDayIndexWrites(days, view, tz.timezone, owners);
     batch.push(...indexWrites);
     await flushBatch();
@@ -1255,20 +1256,23 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   let hasRunError = false;
   if (writeMode === 'repo') {
     if (recheck) await recheck();
-    const root = target.root!;
-    const paths: string[] = [];
-    for (const w of writes) {
-      for (const part of w.parts) {
-        const file = join(root, part.slug + '.md');
-        mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, part.content);
-        paths.push(relative(root, file).split(sep).join('/'));
-      }
-      for (const stale of w.staleSlugs) {
-        const file = join(root, stale + '.md');
-        if (existsSync(file)) { rmSync(file); paths.push(relative(root, file).split(sep).join('/')); }
-      }
-    }
+    const root = target.root!, paths: string[] = [];
+    writes = writes.filter(w => { // every file is checked right before it changes: writing the ones before it takes time an editor can save in
+      if (!rewritableDays(root, sourceId, [w]).length) return false;
+      const undo = fileUndo(), changed: string[] = [];
+      const written = [...w.parts, ...w.staleSlugs.map(slug => ({ slug, content: null }))].every(({ slug, content }) => {
+        const file = join(root, slug + '.md');
+        if (content === null && !existsSync(file)) return true;
+        undo.changing(file, content);
+        if (!rewritableDays(root, sourceId, [w], slug).length) return false;
+        if (content === null) rmSync(file); else { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content); }
+        changed.push(relative(root, file).split(sep).join('/'));
+        return true;
+      });
+      if (written) paths.push(...changed); else undo.undo();
+      return written;
+    });
+    if (!writes.length) return;
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);

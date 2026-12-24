@@ -10,13 +10,14 @@
  * never writes them. `mirrorFileBody` re-reads the stored body under a row lock inside the caller's transaction and
  * writes only when it still equals the body the caller compared, keeping the replaced body in page_versions first.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { classifyItemFailure } from '../item-failure.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Token, readUtf8File } from '../file-encoding.ts';
 
 export interface StoredBody {
   compiled_truth: string | null;
@@ -93,6 +94,13 @@ export async function mirrorFileBody(tx: BrainEngine, sourceId: string, slug: st
   return replaceStoredBody(tx, sourceId, slug, mirroredBody(fileBytes, slug), expected, hash);
 }
 
+export type ReplaceableFile = { ok: true; expectedFileBytes: string | null } | { ok: false; reason: 'file_database_drift' | typeof FILE_NOT_UTF8 };
+
+/** Why `replaceableFile` left the file of `slug` alone, as the run reports it. */
+export function heldFileToken(reason: Extract<ReplaceableFile, { ok: false }>['reason'], slug: string, sourceId: string, disposition: string): string {
+  return reason === FILE_NOT_UTF8 ? fileNotUtf8Token(slug, sourceId, disposition) : fileDatabaseDriftToken(slug, sourceId, 'before', disposition);
+}
+
 /** Writes that leave a page's own text alone: labels and links, and facts, which outlive the page. */
 const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'confirm_memory', 'submit_job'];
 
@@ -148,6 +156,9 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
  * `expectedFileBytes` is what the caller passes to `writePageThrough` (null: the file must still be absent), so a file
  * that changes between this check and the write is refused there too.
  *
+ * #11623: a file that is not UTF-8 is never replaceable (`reason: 'file_not_utf8'`): the page holds it with U+FFFD in place of
+ * the bytes gbrain could not read, so the two compare equal while only the file has the letters.
+ *
  * `alsoHeldAs` (GBRA-133, #7292): other bytes the file stands for when compared with one stored state, or null. A
  * connector passes the file with that state's `## Facts` fence put back: that fence is gbrain's own content, which the
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
@@ -161,9 +172,10 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
  * file lacks is no edit then either: the page has it, and an import that cannot add it leaves the file so (#13398).
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null }; alsoCompare?: readonly string[] } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null }; alsoCompare?: readonly string[] } = {}): Promise<ReplaceableFile> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
-  const bytes = readFileSync(filePath, 'utf-8');
+  const bytes = readUtf8File(filePath);
+  if (bytes === null) return { ok: false, reason: FILE_NOT_UTF8 };
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
@@ -178,5 +190,5 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
     if (fileHeldBy(bytes, slug, state, fewerTags, opts.alsoCompare)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;
     return candidate !== null && fileHeldBy(candidate, slug, state, fewerTags, opts.alsoCompare);
-  }) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
+  }) ? { ok: true, expectedFileBytes: bytes } : { ok: false, reason: 'file_database_drift' };
 }

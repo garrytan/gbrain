@@ -954,7 +954,8 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
     process.stderr.write('Usage: gbrain takes revisit <slug>\n');
     process.exit(1);
   }
-  const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { appendFileSync, existsSync } = await import('node:fs');
+  const { readUtf8File } = await import('../core/file-encoding.ts');
   const { join } = await import('node:path');
   const { execFileSync, spawnSync } = await import('node:child_process');
   const { loadConfig } = await import('../core/config.ts');
@@ -978,11 +979,11 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
     process.stderr.write(`Page not found: ${filePath}\n`);
     process.exit(1);
   }
-  // Append a cursor marker if not already present.
-  const existing = readFileSync(filePath, 'utf8');
+  // Append a cursor marker if not already present; a file that is not UTF-8 (#11623) opens unchanged.
+  const existing = readUtf8File(filePath);
   const marker = '\n<!-- gbrain:revisit -->\n';
-  if (!existing.includes('<!-- gbrain:revisit -->')) {
-    writeFileSync(filePath, existing + marker);
+  if (existing !== null && !existing.includes('<!-- gbrain:revisit -->')) {
+    appendFileSync(filePath, marker);
   }
   const editor = process.env.EDITOR || process.env.VISUAL || 'vi';
   process.stderr.write(`Opening ${filePath} in ${editor}...\n`);

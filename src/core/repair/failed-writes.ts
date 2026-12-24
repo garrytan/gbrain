@@ -60,6 +60,7 @@ import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Token } from '../file-encoding.ts';
 import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
@@ -341,26 +342,27 @@ async function replayWalks(engine: BrainEngine, failedIds: string[]): Promise<Ma
 }
 
 /** W4.11: the reconcile step for a page whose file and database differ. */
-function driftDetail(sourceId: string, slug: string): string {
+function driftDetail(sourceId: string, slug: string, error: unknown): string {
+  if (error instanceof OperationError && error.reason === FILE_NOT_UTF8) return `${fileNotUtf8Token(slug, sourceId, 'the replay was refused')}, then run gbrain repair failed-writes again`;
   return `the page's file and database differ, so the replay was refused (source_changed); reconcile first: gbrain sources reconcile ${sourceId} ${slug} --preview, then run gbrain repair failed-writes again`;
 }
 
 /**
  * #6429: whether the page's canonical file still differs from its database copy, the same check the replay's
- * preparation applies. A reconcile that rewrites only the file leaves the page row untouched, so the row's
+ * preparation applies, and what settles it (null: they agree). A reconcile that rewrites only the file leaves the page row untouched, so the row's
  * `updated_at` alone cannot tell that the drift is gone. A page that no longer exists has no file to drift (the
  * supersession rules below decide); without the owner binding on this host the drift is assumed to remain.
  */
-async function stillDrifted(engine: BrainEngine, write: FailedWrite): Promise<boolean> {
+async function stillDrifted(engine: BrainEngine, write: FailedWrite): Promise<string | null> {
   const snapshot = await engine.readPageSnapshot(write.slug, { sourceId: write.source_id });
-  if (!snapshot) return false;
+  if (!snapshot) return null;
   const binding = await getWorktreeBinding(engine, write.source_id);
-  if (!binding) return true;
+  if (!binding) return driftDetail(write.source_id, write.slug, null);
   try {
-    await prepareFileTarget(engine, { source_id: write.source_id, worktree_id: binding.worktree_id, slug: write.slug }, snapshot, null);
-    return false;
+    await prepareFileTarget(engine, { source_id: write.source_id, worktree_id: binding.worktree_id, slug: write.slug }, snapshot, null, undefined, { willWrite: !PAGE_REMOVALS.includes(write.operation) });
+    return null;
   } catch (error) {
-    return !(error instanceof OperationError) || error.code === 'source_changed';
+    return !(error instanceof OperationError) || error.code === 'source_changed' ? driftDetail(write.source_id, write.slug, error) : null;
   }
 }
 
@@ -398,7 +400,7 @@ async function supersessionBatches(engine: BrainEngine, open: FailedWrite[]): Pr
 async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise<Map<string, Verdict>> {
   const verdicts = new Map<string, Verdict>();
   const walks = await replayWalks(engine, writes.map(write => write.id));
-  const drift = new Map<string, Promise<boolean>>();
+  const drift = new Map<string, Promise<string | null>>();
   const open: FailedWrite[] = [];
   for (const write of writes) {
     const walk = walks.get(write.id)!;
@@ -407,9 +409,10 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
     if (drifted?.error_code === 'source_changed') {
       const [written] = await engine.executeRaw<{ later: boolean }>(
         'SELECT updated_at > $3::timestamptz AS later FROM pages WHERE source_id=$1 AND slug=$2', [write.source_id, write.slug, drifted.updated_at]);
-      const page = `${write.source_id}\0${write.slug}`;
+      const page = `${write.source_id}\0${write.slug}\0${PAGE_REMOVALS.includes(write.operation)}`;
       if (!written?.later && !drift.has(page)) drift.set(page, stillDrifted(engine, write));
-      if (!written?.later && await drift.get(page)) { verdicts.set(write.id, { class: 'file_database_drift', detail: driftDetail(write.source_id, write.slug) }); continue; }
+      const detail = written?.later ? null : await drift.get(page);
+      if (detail) { verdicts.set(write.id, { class: 'file_database_drift', detail }); continue; }
     }
     open.push(write);
   }
@@ -620,7 +623,7 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
     else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}) });
   } catch (error) {
     if (error instanceof OperationError && error.code === 'source_changed') {
-      return { applied: false, outcome: 'file_database_drift', reason: driftDetail(failed.source_id, failed.slug) };
+      return { applied: false, outcome: 'file_database_drift', reason: driftDetail(failed.source_id, failed.slug, error) };
     }
     if (error instanceof OperationError && !['write_pending', 'owner_unavailable', 'writer_lock_unavailable', 'writer_busy'].includes(error.code)) {
       return { applied: false, outcome: ['revision_conflict', 'revision_required'].includes(error.code) ? 'conflict' : 'refused', reason: `${error.code}: ${error.message}` };

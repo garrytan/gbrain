@@ -46,6 +46,7 @@ import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 
 export const DECIDE_PROPOSAL_OPERATION = 'decide_proposal';
 
@@ -250,21 +251,29 @@ class ProposalFileDrift extends ProposalConflictError {}
 const proposalDrift = (slug: string, sourceId: string, when: 'before' | 'during') =>
   fileDatabaseDriftToken(slug, sourceId, when, 'the proposal and its facts are unchanged');
 
+/** The page file's text (null when there is none), or the refusal of an action whose file is not UTF-8 (#11623). */
+function readProposalFile(filePath: string | null, slug: string, sourceId: string): { body: string | null } | { refusal: string } {
+  if (!filePath || !existsSync(filePath)) return { body: null };
+  const body = readUtf8File(filePath);
+  return body === null ? { refusal: fileNotUtf8Token(slug, sourceId, 'the proposal and its facts are unchanged') } : { body };
+}
+
 function publishFile(filePath: string, body: string, expected: string, slug: string, sourceId: string): void {
-  if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== expected) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
+  const assertUnchanged = () => { if (!fileStillHolds(filePath, expected)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during')); };
+  assertUnchanged();
   const tmp = `${filePath}.tmp`;
   assertSourceFilesystemActive();
   writeFileSync(tmp, body, 'utf-8');
-  if (parseFactsFenceFor(readFileSync(tmp, 'utf-8'), { slug }).warnings.length > 0) {
-    rmSync(tmp, { force: true });
-    throw new ProposalConflictError('the rewritten facts fence failed validation');
-  }
+  try {
+    if (parseFactsFenceFor(readFileSync(tmp, 'utf-8'), { slug }).warnings.length > 0) throw new ProposalConflictError('the rewritten facts fence failed validation');
+    assertUnchanged();
+  } catch (error) { rmSync(tmp, { force: true }); throw error; }
   renameSync(tmp, filePath);
 }
 
 /** Restore a failed publication only while the checkout still carries this operation's published bytes. */
 function restorePublishedFile(filePath: string, before: string, published: string, slug: string, sourceId: string): void {
-  if (existsSync(filePath) && readFileSync(filePath, 'utf-8') === published) {
+  if (fileStillHolds(filePath, published)) {
     writeFileSync(filePath, before, 'utf-8');
     return;
   }
@@ -314,7 +323,9 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
     }
     const fenceBacked = isFenceBackedFact(oldF!);
     const slug = fenceBacked ? oldF!.source_markdown_slug : null;
-    const fileBody = fenceBacked && filePath && existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null;
+    const read = readProposalFile(fenceBacked ? filePath : null, slug!, fresh.source_id);
+    if ('refusal' in read) return { id: fresh.id, action: 'accept', status: 'refused', reason: read.refusal };
+    const fileBody = read.body;
     const snapshot = slug ? await engine.readPageSnapshot(slug, { sourceId: fresh.source_id }) : null;
     if (snapshot && bodyUnread(snapshot.page)) return { id: fresh.id, action: 'accept', status: 'refused', reason: `${slug} (page_body_segmented: this proposal needs an inline page; nothing changed)` };
     const stored = slug ? await readStoredBody(engine, fresh.source_id, slug) : null;
@@ -366,7 +377,9 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
     let fileBody: string | null = null;
     let stored: StoredBody | null = null;
     if (before.fence && after.fence) {
-      fileBody = before.fence.file && filePath && existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null;
+      const read = readProposalFile(before.fence.file ? filePath : null, before.fence.slug, fresh.source_id);
+      if ('refusal' in read) return { id: fresh.id, action: 'undo', status: 'refused', reason: read.refusal };
+      fileBody = read.body;
       if (before.fence.file && fileBody === null && !await isWriteThroughDisabled(engine)) return { id: fresh.id, action: 'undo', status: 'refused', reason: 'fence_file_missing' };
       const page = await engine.getPage(before.fence.slug, { sourceId: fresh.source_id });
       if (page && bodyUnread(page)) return { id: fresh.id, action: 'undo', status: 'refused', reason: `${before.fence.slug} (page_body_segmented: this proposal needs an inline page; nothing changed)` };

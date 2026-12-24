@@ -6,6 +6,7 @@
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { FILE_NOT_UTF8, connectorFileNotUtf8, fileNotUtf8Token, fileStillHolds } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { CredentialEntry } from '../creds/vault.ts';
@@ -25,7 +26,7 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
-import type { ParseOpts } from '../markdown.ts';
+import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -290,11 +291,17 @@ export async function importRendered(
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
     return null;
   }
-  const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredFactsFence : undefined);
+  let databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
+  let guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredFactsFence : undefined);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
+  if (guard && !guard.ok && guard.reason === FILE_NOT_UTF8) {
+    // An item that is private changes in the database whatever its file holds; the file stays as it is.
+    if (!isPrivatePage(parseMarkdown(markdown, relPath))) throw connectorFileNotUtf8(slug, deps.sourceId);
+    console.warn(`[google] ${fileNotUtf8Token(slug, deps.sourceId, 'the page is private in the database only')}`);
+    databaseOnly = true; guard = null;
+  }
   if (guard && !guard.ok) throw existing ? drift() : fileWithoutPage(slug, filePath, deps.sourceId);
   const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the
@@ -319,8 +326,7 @@ export async function importRendered(
       throw new Error(result.error ?? `Import failed for ${relPath}`);
     }
     if (guard?.ok) {
-      const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
-      if (current !== guard.expectedFileBytes) throw drift();
+      if (!fileStillHolds(filePath, guard.expectedFileBytes)) throw drift();
       renameSync(tmpPath, filePath);
     }
     if (result.status === 'imported') {

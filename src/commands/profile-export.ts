@@ -13,6 +13,7 @@ import { EXPORT_FORMATS, EXPORT_PRESET_FORMAT, INSTRUCTION_BOXES, isFacetFilter,
 import { PROFILE_CLAIM_CAP, type ProfileBlock, type ProfileFact } from '../core/profile/read.ts';
 import type { ImportCall } from '../core/profile/import-run.ts';
 import { opError } from '../core/ops/contract.ts';
+import { fileNotUtf8 } from '../core/file-encoding.ts';
 import { replaceSignedStorageLinks } from '../core/signed-storage-links.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 
@@ -113,6 +114,10 @@ function writeWhole(path: string, text: string, before: string, ownerOnly: boole
     try { writeFileSync(fd, text); fchmodSync(fd, mode); } finally { closeSync(fd); }
     if ((existsSync(path) ? readFileSync(path, 'utf8') : '') !== before) {
       throw opError('invalid_params', `profile export: ${path} changed while the export was writing it; it was left as it is.`, 'Export again.');
+    }
+    if (text.includes('\uFFFD') && fileNotUtf8(path)) {
+      throw opError('invalid_params', `profile export: ${path} is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left as it is: rewriting it would lose the letters gbrain cannot read.`,
+        'Save the file as UTF-8 in your editor, then export again.');
     }
     renameSync(tmp, path);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }

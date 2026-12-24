@@ -31,6 +31,7 @@ import { phaseFInstall } from './v0_11_0-install.ts';
 import { cliChildStdio } from '../../core/cli-force-exit.ts';
 import { savePreferences, loadPreferences } from '../../core/preferences.ts';
 import { configPath, gbrainPath } from '../../core/config.ts';
+import { assertNotLossyRewrite } from '../../core/lossy-rewrite.ts';
 // Bug 3 — appendCompletedMigration moved to the runner (apply-migrations.ts).
 import { promptLine } from '../../core/cli-util.ts';
 import { VERSION } from '../../version.ts';
@@ -198,6 +199,7 @@ function injectAgentsMdMarker(path: string, opts: OrchestratorOpts): { injected:
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const bakPath = `${path}.bak.${stamp}`;
   try {
+    assertNotLossyRewrite(path, content);
     writeFileSync(bakPath, content);
     const snippet = `\n\n${AGENTS_MD_MARKER}\n## Subagent routing (gbrain v0.11.0)\n\nSee \`skills/conventions/subagent-routing.md\` for the runtime routing convention.\n\`~/.gbrain/preferences.json\` controls \`minion_mode\` (always / pain_triggered / off).\n`;
     // Re-check mtime
@@ -322,6 +324,7 @@ function rewriteCronManifest(
     const beforeMtime = statSync(path).mtimeMs;
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     try {
+      assertNotLossyRewrite(path, content);
       writeFileSync(`${path}.bak.${stamp}`, content);
       const nowMtime = statSync(path).mtimeMs;
       if (nowMtime !== beforeMtime) {

@@ -20,6 +20,7 @@ import { assertManagedFilesystemWrite, managedFilesystemRootFor } from '../core/
  * validate. Pass an explicit path to validate a non-source-registered tree.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { readFileSync, writeFileSync, existsSync, lstatSync, readdirSync } from 'fs';
 import { execFileSync } from '../core/spawn.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -221,7 +222,7 @@ interface FileValidation {
   remaining_hold?: ContentRefusal | null;
   /** --staged: whether the working-tree copy passes the same check (false when absent or failing). */
   working_copy_ok?: boolean;
-  /** Why the file could not be checked at all. */
+  /** Why the file could not be checked at all, or why --fix left it unchanged. */
   note?: string;
   failed: boolean;
 }
@@ -457,7 +458,8 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
       const brainRoot = findBrainRoot(resolved);
       const inGit = existsSync(join(brainRoot, '.git'));
       for (const file of files) {
-        const content = readFileSync(file, 'utf8');
+        const bytes = readFileSync(file);
+        const content = bytes.toString('utf8');
         const rel = relative(brainRoot, file);
         // Files above/outside the brain root fall back to basename rather than
         // emitting a "../"-prefixed slug for non-brain files.
@@ -466,7 +468,10 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
         const result = toResult(file, check);
         const rescuable = flags.includeAmbiguous && check.warnings.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE');
 
-        if (flags.fix && (check.errors.length > 0 || rescuable)) {
+        if (flags.fix && (check.errors.length > 0 || rescuable) && !isUtf8(bytes)) {
+          // #11623: rewriting it would replace the bytes gbrain could not read with U+FFFD.
+          result.note = 'not fixed: the file is not UTF-8 text, so it was left unchanged; save it as UTF-8, then run this again';
+        } else if (flags.fix && (check.errors.length > 0 || rescuable)) {
           // #5053: the fixer derives the slug from the same path validate used;
           // the absolute path re-keyed every declared slug as a mismatch.
           const auto = autoFixFrontmatter(content, { filePath: slugPath });
@@ -475,8 +480,13 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
           if (result.fixesApplied.length > 0 && !flags.dryRun) {
             assertManagedFilesystemWrite(file);
             result.backupPath = createFrontmatterBackup(file, { sourcePath: resolved, runId: backupRunId });
-            writeFileSync(file, repaired.content, 'utf8');
-            if (inGit) fixedInGit.push(relative(brainRoot, file));
+            if (readFileSync(file).equals(bytes)) {
+              writeFileSync(file, repaired.content, 'utf8');
+              if (inGit) fixedInGit.push(relative(brainRoot, file));
+            } else {
+              result.fixesApplied = [];
+              result.note = 'not fixed: the file was saved while it was being fixed, so it was left unchanged; run this again';
+            }
           }
           const after = result.fixesApplied.length > 0 ? checkContent(repaired.content, slugPath, flags.importable) : check;
           result.remaining_errors = after.errors;
@@ -791,6 +801,7 @@ async function runGenerate(args: string[]): Promise<void> {
   let skippedCatchAll = 0;
   let generated = 0;
   let written = 0;
+  const notUtf8: string[] = [];
   const backupRunId = makeFrontmatterBackupRunId();
 
   function processFile(absPath: string, relPath: string) {
@@ -803,7 +814,12 @@ async function runGenerate(args: string[]): Promise<void> {
     let content: string;
     // #4798: strip a UTF-8 BOM so heading-title inference (and --fix's
     // written body) match what `gbrain sync` / `import` produce.
-    try { content = readFileSync(absPath, 'utf-8').replace(/^\uFEFF/, ''); } catch { return; }
+    let utf8: boolean, bytes: Buffer;
+    try {
+      bytes = readFileSync(absPath);
+      utf8 = isUtf8(bytes);
+      content = bytes.toString('utf-8').replace(/^\uFEFF/, '');
+    } catch { return; }
 
     const inferred = inferFrontmatter(relPath, content);
     if (inferred.skipped) {
@@ -824,12 +840,19 @@ async function runGenerate(args: string[]): Promise<void> {
       rule: inferred.matchedRule || '(default)',
     });
 
-    if (doFix && !dryRun) {
+    if (doFix && !utf8) {
+      notUtf8.push(relPath);
+      console.error(`[frontmatter] ${relPath}: not written, the file is not UTF-8 text; save it as UTF-8, then run this again`);
+    } else if (doFix && !dryRun) {
       const fm = serializeFrontmatter(inferred);
       const newContent = fm + '\n' + content;
       // Safety: write a centralized backup first.
       createFrontmatterBackup(absPath, { sourcePath: brainRoot, runId: backupRunId });
       assertManagedFilesystemWrite(absPath);
+      if (!readFileSync(absPath).equals(bytes)) {
+        console.error(`[frontmatter] ${relPath}: not written, the file was saved while its frontmatter was generated; run this again`);
+        return;
+      }
       writeFileSync(absPath, newContent, 'utf-8');
       written++;
     }
@@ -852,6 +875,7 @@ async function runGenerate(args: string[]): Promise<void> {
       skippedCatchAll,
       generated,
       written,
+      ...(notUtf8.length ? { not_utf8: notUtf8 } : {}),
       dryRun: !doFix || dryRun,
       results: results.slice(0, 100), // Cap JSON output
       totalResults: results.length,
@@ -871,6 +895,7 @@ async function runGenerate(args: string[]): Promise<void> {
   if (doFix && !dryRun) {
     console.log(`  Written: ${written} (with centralized backups)`);
   }
+  if (notUtf8.length > 0) console.log(`  Not UTF-8, left unchanged: ${notUtf8.length}`);
 
   // Show sample by type
   const byType: Record<string, number> = {};

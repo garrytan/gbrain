@@ -18,9 +18,12 @@
  * became private leaves the checkout. A page whose content changed upstream,
  * or that was deleted upstream, retires the facts extracted from it.
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { connectorFileNotUtf8, fileNotUtf8, fileStillHolds, fileUndo } from '../file-encoding.ts';
+import { isFileNotUtf8Refusal } from './item-holds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -31,14 +34,15 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { assertFactsRetirable, connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
+import { sameContentAnyKeyOrder } from '../page-state/import-guard.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { folderRestricted, isDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
@@ -75,10 +79,11 @@ export function connectorDryRunResult(label: string, sourceId: string): SyncResu
 
 /**
  * The run's lease or its source is gone (the lock was lost, or the source was archived, replaced or reconfigured
- * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on.
+ * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on. One page whose
+ * file is not UTF-8 (#11623) refuses with the same code and is that item's failure alone.
  */
 export function isLeaseLoss(error: unknown): boolean {
-  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed');
+  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed' && !isFileNotUtf8Refusal(error));
 }
 
 /** Errors that stop the whole run (credential, permission, quota, budget, cancel) rather than hold one item. */
@@ -132,7 +137,7 @@ export interface StagedConnectorWrite {
 }
 
 /** One read of a working-tree file: the byte SHA and the text both come from the same buffer, so what was checked is what the SHA names. */
-function readWorkingFile(filePath: string): { sha: string; text: string } | null {
+function readWorkingFile(filePath: string): { sha: string; text: string; utf8: boolean } | null {
   let bytes: Buffer;
   try {
     bytes = readFileSync(filePath);
@@ -140,7 +145,7 @@ function readWorkingFile(filePath: string): { sha: string; text: string } | null
     if ((error as { code?: string }).code === 'ENOENT') return null;
     throw error;
   }
-  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8') };
+  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8'), utf8: isUtf8(bytes) };
 }
 
 function sha256FileIfExists(filePath: string): string | null {
@@ -184,7 +189,7 @@ async function assertReplaceableWorkingFile(
   root: string,
   relPath: string,
   disk: { sha: string; text: string },
-  incoming: string,
+  incoming: string | null,
   indexedHash: string | null | undefined,
   indexed: boolean,
 ): Promise<void> {
@@ -317,7 +322,8 @@ async function stagePrivateRemoval(
   if (queued) return;
   const disk = readWorkingFile(filePath);
   if (!disk) return;
-  await assertReplaceableWorkingFile(ctx, root, relPath, disk, target.markdown, target.indexedHash, target.indexed);
+  // #11623: a file that is not UTF-8 reads equal to a page that lost its letters, so only its committed bytes count.
+  await assertReplaceableWorkingFile(ctx, root, relPath, disk, disk.utf8 ? target.markdown : null, target.indexedHash, target.indexed);
   batch.removals.push({ relPath, filePath, expectedFileSha: disk.sha, commitMessage });
 }
 
@@ -329,8 +335,16 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
+  // A page that turns private leaves the checkout and its public facts go with it, whatever another page's file allows.
+  // While its file is still in the checkout the change is not finished (an interrupted run, a folder restricted later).
+  let becamePrivate = false;
+  const fileLeft = () => ctx.record === 'git' && !!ctx.dir && existsSync(join(ctx.dir, relPath));
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
+    if (isPrivacyPrivatePage(parseMarkdown(markdown, relPath))) {
+      const before = await engine.getPage(slug, { sourceId });
+      becamePrivate = !!before && !isPrivacyPrivatePage(before);
+    }
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
@@ -340,11 +354,12 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
-    const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
-      || (existing ? (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)) : false);
-    const isPrivate = hasPrivateFence
+    const wasPrivate = !!existing && (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)
+      || isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }));
+    const isPrivate = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
       || isDerivationPrivate({ type: parsed.type, frontmatter: parsed.frontmatter, folder_restricted: folderRestr })
-      || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
+      || wasPrivate;
+    becamePrivate = isPrivate && (!wasPrivate || fileLeft());
 
     const { importFromContent } = await import('../import-file.ts');
     const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
@@ -382,6 +397,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     if (screenRes.status === 'error' || screenRes.error) throw new Error(screenRes.error ?? `Import failed for ${relPath}`);
     const quarantined = screenRes.quarantined === true;
     const isNoop = prepared ? prepared.noop : screenRes.status === 'skipped';
+    if (existing && !isNoop && !becamePrivate) await assertFactsRetirable(engine, { sourceId, slug });
 
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
@@ -402,11 +418,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
         const removalIdx = ctx.stagedGit.removals.findIndex((r) => r.relPath === relPath);
         let expectedFileSha: string | null;
+        // A write that replaces a queued one keeps its preimage, which the first one checked; a queued removal checks no encoding.
+        if (removalIdx >= 0 && fileNotUtf8(filePath)) throw connectorFileNotUtf8(slug, sourceId);
         if (idx >= 0) expectedFileSha = ctx.stagedGit.writes[idx]!.expectedFileSha;
         else if (removalIdx >= 0) expectedFileSha = ctx.stagedGit.removals[removalIdx]!.expectedFileSha;
         else {
           // One read: the bytes that pass the check are the bytes the flush expects to find.
           const disk = readWorkingFile(filePath);
+          if (disk && !disk.utf8) throw connectorFileNotUtf8(slug, sourceId);
           if (disk && (!existing || existing.content_hash)) {
             await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
           }
@@ -431,12 +450,17 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
+    becamePrivate = isPrivate && !!existing && (fileLeft() || !isPrivacyPrivatePage(existing));
+    const unchanged = !!existing && !existing.deleted_at && (markdownContentHash(markdown, relPath) === existing.content_hash
+      || await sameContentAnyKeyOrder(engine, existing, null, parseMarkdown(markdown, relPath), sourceId));
+    if (existing && !becamePrivate && !unchanged) await assertFactsRetirable(engine, { sourceId, slug });
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const disk = readWorkingFile(filePath);
+      if (disk && !disk.utf8 && !(existing && isPrivate)) throw connectorFileNotUtf8(slug, sourceId);
       if (disk && (!existing || (!isPrivate && existing.content_hash))) {
         await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
       }
@@ -445,12 +469,17 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-        atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+        atomicWriteFileSync(filePath, markdown, { mode: 0o600, verify: () => {
+          if (!fileStillHolds(filePath, disk?.text ?? null)) {
+            throw new OperationError('revision_conflict', `Working-tree file ${relPath} changed before sync could commit.`,
+              `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`);
+          }
+        } });
         try {
           commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true });
         } catch (error) {
-          if (readWorkingFile(filePath)?.text === markdown) {
-            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+          if (fileStillHolds(filePath, markdown)) {
+            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600, verify: () => { if (!fileStillHolds(filePath, markdown)) throw error; } });
             else try { rmSync(filePath); } catch { /* already gone */ }
           }
           throw error;
@@ -470,7 +499,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
+  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, gone: becamePrivate });
   summary.factsRetired += retired.retired;
   return 'modified';
 }
@@ -516,17 +545,18 @@ export async function flushStagedConnectorGit(
       lockWaitMs: 30_000,
       beforeCommit: () => {
         // Every path is checked against its staged preimage before any file changes, so a conflict leaves the tree as it was.
-        for (const w of batch.writes) {
-          const liveSha = sha256FileIfExists(w.filePath);
-          if (liveSha !== w.expectedFileSha) {
+        // Each is checked again right before its own replacement: writing the files before it takes time an editor can save in.
+        const unchanged = (w: StagedConnectorWrite) => {
+          if (sha256FileIfExists(w.filePath) !== w.expectedFileSha) {
             throw new OperationError(
               'revision_conflict',
               `Working-tree file ${w.relPath} changed while the staged batch was running.`,
               `Commit or discard local changes to ${w.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
             );
           }
-        }
-        for (const r of removalsToApply.values()) {
+        };
+        batch.writes.forEach(unchanged);
+        const stillRemovable = (r: StagedConnectorRemoval) => {
           const liveSha = sha256FileIfExists(r.filePath);
           if (liveSha !== r.expectedFileSha) {
             throw new OperationError(
@@ -535,12 +565,18 @@ export async function flushStagedConnectorGit(
               `Commit or discard local changes to ${r.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
             );
           }
-        }
-        for (const r of removalsToApply.values()) rmSync(r.filePath, { force: true });
+        };
+        const removals = [...removalsToApply.values()];
+        removals.forEach(stillRemovable);
         for (const w of batch.writes) {
           mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
-          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
+          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600, verify: () => unchanged(w) });
         }
+        // A removal the run cannot commit is put back: the next run would no longer see the file, and Git would keep its page.
+        const removed = fileUndo();
+        try {
+          for (const r of removals) { removed.changing(r.filePath, null); stillRemovable(r); rmSync(r.filePath, { force: true }); }
+        } catch (error) { removed.undo(); throw error; }
       },
     });
   }
@@ -585,7 +621,7 @@ export async function flushStagedConnectorGit(
 export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
+  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed, gone: true });
   summary.factsRetired += retired.retired;
   if (managed) {
     if (await managed.delete(slug, relPath)) summary.deleted++;

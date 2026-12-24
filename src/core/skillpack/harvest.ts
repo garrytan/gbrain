@@ -27,6 +27,7 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
+import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { dirname, join, sep } from 'path';
@@ -94,7 +95,11 @@ const DEFAULT_PRIVATE_PATTERNS_PATH = join(
 
 export function runHarvest(opts: HarvestOptions): HarvestResult {
   const dryRun = opts.dryRun ?? false;
-  if (!dryRun) assertLegacySkillFilesystemWrite(opts.gbrainRoot);
+  if (!dryRun) {
+    assertLegacySkillFilesystemWrite(opts.gbrainRoot);
+    const plugin = join(opts.gbrainRoot, PLUGIN_JSON); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- fixed file name in the folder the local operator passes
+    if (existsSync(plugin)) assertNotLossyRewrite(plugin, readFileSync(plugin, 'utf-8'));
+  }
   const hostSkillDir = join(opts.hostRepoRoot, 'skills', opts.slug);
   const hostSkillMd = join(hostSkillDir, 'SKILL.md');
 

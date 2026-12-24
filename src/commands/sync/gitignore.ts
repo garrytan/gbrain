@@ -1,6 +1,6 @@
 /** Post-sync `.gitignore` management for db_only directories. */
 import { assertManagedFilesystemWrite } from '../../core/persistence/filesystem-guard.ts';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { serr } from '../../core/console-prefix.ts';
 import { loadStorageConfig, findDbOnlyCollisions } from '../../core/storage-config.ts';
@@ -174,14 +174,12 @@ export function manageGitignore(
 
   if (linesToAdd.length === 0) return;
 
-  if (gitignoreContent && !gitignoreContent.endsWith('\n')) {
-    gitignoreContent += '\n';
-  }
-  gitignoreContent += '\n# Auto-managed by gbrain (db_only directories)\n';
-  gitignoreContent += linesToAdd.join('\n') + '\n';
+  // Appended, never rewritten: the user's lines keep their bytes whatever encoding the file was saved in (#11623).
+  const separator = gitignoreContent && !gitignoreContent.endsWith('\n') ? '\n' : '';
+  const added = `${separator}\n# Auto-managed by gbrain (db_only directories)\n${linesToAdd.join('\n')}\n`;
 
   try {
-    writeFileSync(gitignorePath, gitignoreContent);
+    appendFileSync(gitignorePath, added);
   } catch (error) {
     console.warn(
       `Could not update ${gitignorePath} (${error instanceof Error ? error.message : String(error)}) — ` +

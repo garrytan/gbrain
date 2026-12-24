@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
+import { fileNotUtf8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { basename, join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -33,8 +34,8 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import { persistenceFileHash, type PreparedMutation } from './coordinator.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
-import { materializedSnapshot } from './segmented-apply.ts';
-import { withholdsPrivatePages } from './git-declared.ts';
+import { materializedSnapshot } from './segmented-apply.ts'; import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
+import { orKeepUnreadableFile } from './connector-kept-file.ts'; import { withholdsPrivatePages } from './git-declared.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -299,15 +300,14 @@ function stableId(value: unknown): string {
 
 async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'>,
   snapshot: PageSnapshot | null, content: string | null, sourcePath: string | null, root: string | null): Promise<PreparedMutation['file']> {
-  if (!row.worktree_id || snapshot || !sourcePath || !root) return prepareFileTarget(engine, row, snapshot, content);
+  if (!row.worktree_id || snapshot || !sourcePath || !root) return orKeepUnreadableFile(engine, row, snapshot, content, sourcePath, root, prepareFileTarget(engine, row, snapshot, content));
   const path = resolve(root, sourcePath);
   if (!isWriteTargetContained(path, root)) throw opError('source_changed', 'The canonical file target is outside its registered source.',
     `The file for ${row.slug} would resolve outside the registered root of ${row.source_id}, so nothing was written. Check the root with gbrain sources writer status --source ${row.source_id} --json before syncing again.`,
     { fix: ownerStatusFix(row.source_id, 'Shows the registered canonical root the connector file must stay inside.') });
   const before = persistenceFileHash(path);
-  if (before && content !== null && before !== sha256(content)) {
-    throw new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
-  }
+  if (before && content !== null && before !== sha256(content)) throw fileNotUtf8(path) ? fileNotUtf8Refusal(row.slug, row.source_id)
+    : new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   return { path, root, content, expectedBeforeHash: before };
 }
 
@@ -764,8 +764,8 @@ export class ManagedConnectorSync {
     const reads = callReads(this.engine);
     await this.recover(slug, reads);
     const snapshot = await materializedSnapshot(this.engine, await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId }));
-    if (snapshot && this.binding) await prepareFileTarget(reads,
-      { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, serializePageToMarkdown(snapshot.page, snapshot.tags));
+    const row = { source_id: this.sourceId, worktree_id: this.binding?.worktree_id ?? null, slug }; if (snapshot && this.binding && bodyUnread(snapshot.page)) assertInlineBody(snapshot.page, 'connector page');
+    if (snapshot && this.binding) await orKeepUnreadableFile(reads, row, snapshot, undefined, null, this.canonicalRoot, prepareFileTarget(reads, row, snapshot, null));
     return snapshot?.page ?? null;
   }
   /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
@@ -1376,7 +1376,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     throw connectorPublicationRefusal('revision_conflict', 'The connector page changed after admission.', row,
       `Page ${row.slug} in ${row.source_id} changed after this connector write was admitted.`);
   }
-  const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
+  const deleteFile = p.kind === 'connector_v2_delete' ? await orKeepUnreadableFile(engine, row, snapshot, null, p.sourcePath, p.canonicalRoot, prepareFileTarget(engine, row, snapshot, null)) : undefined;
   if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {

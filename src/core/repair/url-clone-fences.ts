@@ -30,9 +30,11 @@
  * idempotent, so a run stopped between them previews the same file again. Facts stay active and recallable. To
  * undo, copy the backup over the file. Unmanaged brains only.
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { FILE_NOT_UTF8, fileNotUtf8, fileStillHolds } from '../file-encoding.ts';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -73,9 +75,12 @@ function git(root: string, args: string[]): string {
   return execFileSync('git', ['-C', root, ...args], { env: gitChildEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }) as string;
 }
 
-/** HEAD's bytes of a root-relative path; null when HEAD has no such file. */
-function headBytes(root: string, path: string): string | null {
-  try { return git(root, ['show', `HEAD:${path}`]); } catch { return null; }
+/** HEAD's text of a root-relative path; `text` is null when HEAD has no such file. #11623: `utf8` is false when HEAD's bytes are not UTF-8, so writing the text back would not restore them. */
+function headFile(root: string, path: string): { text: string | null; utf8: boolean } {
+  try {
+    const bytes = execFileSync('git', ['-C', root, 'show', `HEAD:${path}`], { env: gitChildEnv(), stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }) as Buffer;
+    return { text: bytes.toString('utf8'), utf8: isUtf8(bytes) };
+  } catch { return { text: null, utf8: true }; }
 }
 
 type Proof = { ok: true; added: ParsedFact[] } | { ok: false; class: string; reason: string };
@@ -140,8 +145,9 @@ async function survey(engine: BrainEngine, sourceIds: string[]): Promise<{ files
     for (const path of paths) {
       const item = `${source.id}:${path}`;
       const work = existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : null;
-      const head = headBytes(root, path);
-      const proof: Proof = staged.has(path) ? { ok: false, class: 'staged_change', reason: 'the file has a staged change, which gbrain never makes' } : proveFenceRowsOnly(head, work);
+      const { text: head, utf8 } = headFile(root, path);
+      const proof: Proof = staged.has(path) ? { ok: false, class: 'staged_change', reason: 'the file has a staged change, which gbrain never makes' }
+        : !utf8 || fileNotUtf8(join(root, path)) ? { ok: false, class: FILE_NOT_UTF8, reason: 'the file (in the checkout or in HEAD) is not UTF-8 text, so restoring it from the text gbrain reads would change its bytes' } : proveFenceRowsOnly(head, work);
       if (!proof.ok) {
         listing.push({ item, class: proof.class, detail: `${proof.reason}, so it is left as it is. Keep or remove that change yourself (git -C ${root} diff HEAD -- ${path} shows it), then preview again: ${preview(source.id)}` });
         continue;
@@ -189,10 +195,10 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
     return { applied: false, outcome: 'preview_changed', reason: `${file.path} has a staged change since the preview, which gbrain never makes`, detail: { path: file.path } };
   }
   const abs = join(file.root, file.path);
-  const head = headBytes(file.root, file.path);
+  const { text: head, utf8 } = headFile(file.root, file.path);
   const work = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
   const proof = proveFenceRowsOnly(head, work);
-  if (!proof.ok || sha256(head!) !== file.head_sha256 || sha256(work!) !== file.work_sha256) {
+  if (!utf8 || fileNotUtf8(abs) || !proof.ok || sha256(head!) !== file.head_sha256 || sha256(work!) !== file.work_sha256) {
     return { applied: false, outcome: 'changed_since_preview', detail: { path: file.path } };
   }
   const backup = createFrontmatterBackup(abs, { sourcePath: file.root, backupRoot: gbrainPath('backups', 'url-clone-fences', runId) });
@@ -200,8 +206,13 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const hold = headHold(head!, file.slug)
     ?? (await importFromContent(engine, file.slug, head!, { sourceId: file.source_id, sourcePath: file.path, sourceRoot: file.root, noEmbed: true, holdNoncanonicalPrivate: true })).refusal;
   assertSourceFilesystemActive();
-  atomicWriteFileSync(abs, head!);
   const detail = { path: file.path, slug: file.slug, backup, rows_moved: moved, rows_inserted: inserted };
+  let saved = false;
+  try { atomicWriteFileSync(abs, head!, { verify: () => { saved = !fileStillHolds(abs, work); if (saved) throw new Error('file_changed'); } }); }
+  catch (error) {
+    if (!saved) throw error;
+    return { applied: false, outcome: 'changed_since_preview', detail, reason: `${file.path} was saved while it was being repaired, so the file was left as it is; its fence rows are already kept in the database. Run the preview again.` };
+  }
   return hold ? { applied: true, outcome: 'held', reason: hold.code, detail: { ...detail, message: hold.message } } : { applied: true, outcome: 'restored', detail };
 }
 

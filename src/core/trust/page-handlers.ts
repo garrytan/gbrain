@@ -394,7 +394,8 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
  * repair's write was committed. Best-effort: the caller rethrows the database failure either way.
  */
 async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInput, target: OwnerRepairTarget, rendered: WriteThroughResult): Promise<void> {
-  const { existsSync, readFileSync, rmSync } = await import('node:fs');
+  const { rmSync } = await import('node:fs');
+  const { fileStillHolds } = await import('../file-encoding.ts');
   const { atomicWriteFileSync } = await import('../atomic-write.ts');
   const { commitWriteThroughFile } = await import('../brain-repo-durability.ts');
   const { withSourceFilesystemLock } = await import('../minions/source-filesystem.ts');
@@ -402,10 +403,10 @@ async function restoreOwnerRepairFile(engine: BrainEngine, input: PageActionInpu
   const path = rendered.path!;
   try {
     await withSourceFilesystemLock(engine, target.writeRoot, async () => {
-      if ((existsSync(path) ? readFileSync(path, 'utf-8') : null) !== rendered.content) return;
       if ((await engine.readPageSnapshot(slug, { sourceId: input.sourceId }))?.revision !== input.expectedRevision) return;
+      if (rendered.content === undefined || !fileStillHolds(path, rendered.content)) return;
       if (target.expectedFileBytes === null) rmSync(path, { force: true });
-      else atomicWriteFileSync(path, target.expectedFileBytes);
+      else atomicWriteFileSync(path, target.expectedFileBytes, { verify: () => { if (!fileStillHolds(path, rendered.content!)) throw new Error('the file was saved again and was left as it is'); } });
       if (rendered.committed) commitWriteThroughFile(target.writeRoot, path, slug, 'restore write-through');
     });
   } catch (error) {
@@ -422,7 +423,8 @@ const DATABASE_ONLY_TARGETS = ['no_repo_configured', 'disabled_by_config', 'not_
 /**
  * The checkout file an owner repair mode on an unmanaged brain renders the page to: `target: null` when the page has
  * none on purpose (DATABASE_ONLY_TARGETS), the bytes the write must still find, or why the page cannot be repaired:
- * `file_database_drift` when the file holds an edit the database lacks (a hand edit sync has not imported), else the
+ * `file_database_drift` when the file holds an edit the database lacks (a hand edit sync has not imported), `file_not_utf8`
+ * when its bytes are not UTF-8 (#11623), else the
  * unresolvable target (a missing checkout, a path outside the source root), `mirror_read_only` or `url_clone` (a mirror or a clone gbrain pulls, whose
  * next pull would undo a database-only repair). Read-only.
  */
@@ -436,7 +438,7 @@ export async function ownerRepairFile(engine: BrainEngine, sourceId: string, slu
   if (readOnly) return { ok: false, reason: readOnly };
   const { replaceableFile } = await import('../facts/file-body-guard.ts');
   const file = await replaceableFile(engine, sourceId, slug, resolved.target.filePath);
-  return file.ok ? { ok: true, target: { expectedFileBytes: file.expectedFileBytes, writeRoot: resolved.target.writeRoot } } : { ok: false, reason: 'file_database_drift' };
+  return file.ok ? { ok: true, target: { expectedFileBytes: file.expectedFileBytes, writeRoot: resolved.target.writeRoot } } : file;
 }
 
 /** Admits the journaled owner page mutation and waits for its publication (the decide_proposal precedent). */

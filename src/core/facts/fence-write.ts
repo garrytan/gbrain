@@ -70,6 +70,7 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 import { isConnectorPage } from './connector-pages.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
@@ -476,13 +477,15 @@ export async function writeFactsToFence(
       let body: string;
       const fromFile = existsSync(filePath);
       const stored = fromFile ? await readStoredBody(engine, target.sourceId, target.slug) : null;
-      const drift = (when: 'before' | 'during'): FenceWriteResult => {
-        const warning = fileDatabaseDriftToken(target.slug, target.sourceId, when);
+      const databaseOnly = (warning: string): FenceWriteResult => {
         console.warn(`[facts.fence] ${warning}`);
         return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'file_database_drift', warning, ...withdrawnSkipped };
       };
+      const drift = (when: 'before' | 'during') => databaseOnly(fileDatabaseDriftToken(target.slug, target.sourceId, when));
       if (fromFile) {
-        body = readFileSync(filePath, 'utf-8');
+        const text = readUtf8File(filePath);
+        if (text === null) return databaseOnly(fileNotUtf8Token(target.slug, target.sourceId, 'the facts are recorded in the database only'));
+        body = text;
         const refusal = refuseUnparsedFence(body, target, filePath);
         if (refusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal: refusal, ...withdrawnSkipped };
         const page = await engine.getPage(target.slug, { sourceId: target.sourceId });
@@ -715,7 +718,7 @@ async function commitFenceWriteTransaction(
   },
 ) {
   const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
-  const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
+  const unchanged = () => fileStillHolds(filePath, fileBefore);
   return maintenanceTransaction(engine, async tx => {
     await tx.lockSourceShared(target.sourceId);
     const part = await partitionFenceFacts(tx, target, facts);

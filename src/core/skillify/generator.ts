@@ -193,7 +193,9 @@ export function applyScaffold(plan: Omit<ScaffoldPlan, 'skipped'>): void {
 /** A new file is created exclusively, so two scaffolds of one name never overwrite each other; --force overwrites. */
 function writeScaffoldFiles(plan: Omit<ScaffoldPlan, 'skipped'>): void {
   for (const f of plan.files) assertLegacySkillFilesystemWrite(f.path);
-  if (plan.resolverFile && plan.resolverAppend !== null) assertLegacySkillFilesystemWrite(plan.resolverFile);
+  if (plan.resolverFile && plan.resolverAppend !== null) {
+    assertLegacySkillFilesystemWrite(plan.resolverFile);
+  }
   let current = '';
   const created: string[] = [];
   try {

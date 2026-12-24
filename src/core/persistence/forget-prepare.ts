@@ -17,11 +17,13 @@ import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PageSnapshot, PageWithdrawal } from '../page-state/types.ts';
-import { verbError } from '../ops/contract.ts';
+import { OperationError, verbError } from '../ops/contract.ts';
+import { FILE_NOT_UTF8 } from '../file-encoding.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, recordFactWithdrawal, refuseClaimStatedElsewhere, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import type { GoneItem } from '../facts/retire.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -247,6 +249,12 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const withdrawnAt = new Date().toISOString();
   const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
   const struck = new Set(plan.affected.map(page => page.slug));
+  // #11623: a deleted or private source item's fact is withdrawn even when its page's file cannot be struck (facts/retire.ts); every other forget is refused.
+  const goneItem = remote ? undefined : p.gone_item as GoneItem | undefined;
+  const unlessUnreadable = <T>(file: Promise<T>): Promise<T | undefined> => file.catch((error: unknown) => {
+    if (goneItem !== undefined && error instanceof OperationError && error.reason === FILE_NOT_UTF8) return undefined;
+    throw error;
+  });
   const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
     if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;
     const target = { source_id: sourceId, worktree_id: row.worktree_id, slug, operation: row.operation };
@@ -255,7 +263,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       // never rendered as one string, so a page of any size can be struck.
       const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, withdrawal] });
       if (struckFile.hash === (await unreadPageFile(engine, snapshot)).hash) return undefined;
-      const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets });
+      const file = await unlessUnreadable(prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets }));
       return file && file.content !== null && existsSync(file.path) ? file : undefined;
     }
     const page = await materializedPage(engine, snapshot.page);
@@ -263,7 +271,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
       { sourceId, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
     if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
-    const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets });
+    const file = await unlessUnreadable(prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets }));
     // A removal (a strict page turning private, git-declared.ts) is that transition's own write, never a withdrawal's.
     return file && file.content !== null && existsSync(file.path) ? file : undefined;
   };
@@ -274,7 +282,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
   const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
     && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
-    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
+    ? await unlessUnreadable(prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal))
     : null;
   const file = held ? held.file : await strike(row.slug, own);
   const companions: CompanionPage[] = [];
@@ -289,9 +297,9 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  // For an undo, the source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
+  // For an undo or a gone item, the source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
   const undo = p.only_copy === true;
-  const prepared: PreparedMutation = { ...(undo ? { sourceExclusive: true } : {}), observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
+  const prepared: PreparedMutation = { ...(undo || goneItem !== undefined ? { sourceExclusive: true } : {}), observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
       const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage, remote, row.authority);
@@ -303,6 +311,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       if (remote && await moreTrustedCopyTier(tx, sourceId, id)) throw remoteForgetRaced(id);
       if (!remote) await assertNoSavedRuleReached(tx, id);
       if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
+      await refuseClaimStatedElsewhere(tx, id, sourceId, goneItem);
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {

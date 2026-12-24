@@ -164,6 +164,18 @@ describe('takes revisit by a stored spelling', () => {
     expect(opened).toEqual({ exitCode: 0, notFound: false, marked: true });
   });
 
+  test('a file that is not UTF-8 opens without the marker, its bytes unchanged (#11623)', async () => {
+    await storeWithTake('Companies/Encoded-Example', 'Encoded claim');
+    const { home, repo } = newBrain();
+    const file = writeMarkdown(join(repo, 'Companies', 'Encoded-Example.md'));
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('---\ntitle: Revisit\n---\nCrème brûlée.\n', 'utf16le')]);
+    writeFileSync(file, utf16);
+    const result = await revisit('Companies/Encoded-Example', home);
+    const opened = { exitCode: result.exitCode, opening: result.stderr.includes('Opening'), kept: readFileSync(file).equals(utf16) };
+    rmSync(home, { recursive: true, force: true });
+    expect(opened).toEqual({ exitCode: 0, opening: true, kept: true });
+  });
+
   test('a name in normal form opens the file under that name', async () => {
     await storeWithTake('companies/plain-revisit-example', 'Plain claim');
     const { home, repo } = newBrain();

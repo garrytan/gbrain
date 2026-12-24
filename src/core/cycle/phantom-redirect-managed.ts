@@ -34,6 +34,7 @@ import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { hashFile } from '../persistence/large-file.ts';
+import { fileNotUtf8, fileNotUtf8Refusal } from '../file-encoding.ts';
 import { prepareFileTarget, preparePageMutation } from '../persistence/page-prepare.ts';
 import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import { writeFailureDiagnostic } from '../persistence/verb-errors.ts';
@@ -55,6 +56,7 @@ async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, rem
 const PHANTOM_FILE_DRIFT_ORIGINS = new Set<string>([
   CANONICAL_FILE_MISSING,
   'file_database_drift',
+  'file_not_utf8',
   'raw_file_changed',
   'unsafe_file_target',
   'path_escapes_source_root',
@@ -105,6 +107,7 @@ function isPhantomFileDriftRefusal(err: unknown): err is OperationError {
   );
 }
 
+/** The file of one side of a redirect. The redirect moves the stored text and deletes the phantom's file, so a file whose bytes that text lost (#11623) refuses. */
 async function verifyManagedPhantomFileTarget(
   engine: BrainEngine,
   target: Pick<WriteRequest, 'source_id' | 'worktree_id'> & Partial<Pick<WriteRequest, 'source_incarnation'>>,
@@ -113,7 +116,7 @@ async function verifyManagedPhantomFileTarget(
   activePack?: ParseOpts['activePack'],
   remote = false,
 ): Promise<PreparedMutation['file']> {
-  return prepareFileTarget(
+  const file = await prepareFileTarget(
     engine,
     {
       source_id: target.source_id,
@@ -126,6 +129,8 @@ async function verifyManagedPhantomFileTarget(
     undefined,
     { activePack, remote },
   );
+  if (file && fileNotUtf8(file.path)) throw fileNotUtf8Refusal(phantomSlug, target.source_id);
+  return file;
 }
 
 function reverifyManagedPhantomFile(
@@ -378,6 +383,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
   };
   await noResidue(engine, false);
   const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config);
+  if (page.file && fileNotUtf8(page.file.path)) throw fileNotUtf8Refusal(row.slug, row.source_id);
   return { ...page, additionalPageKeys: [...(page.additionalPageKeys ?? []), { sourceId: row.source_id, slug: canonicalSlug }],
     validate: async tx => { await page.validate?.(tx); await noResidue(tx, true); },
     apply: async tx => {

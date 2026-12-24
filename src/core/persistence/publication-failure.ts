@@ -77,7 +77,7 @@ export interface CheckoutRefusalDetail { origin: CheckoutRefusalOrigin; stage?: 
 export interface PendingImportDetail { origin: 'pending_import' | 'sync_held'; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /** GST-1601: the cause of any other source_changed refusal, from its message (verb-errors.ts writeFailureDiagnostic). */
 export const SOURCE_CHANGED_ORIGINS = ['file_database_drift', 'canonical_path_occupied', 'raw_file_changed', 'pinned_git_worktree_conflict', 'unsafe_file_target',
-  'source_binding_changed', 'unbound_source', 'uncommitted_local_edit'] as const;
+  'source_binding_changed', 'unbound_source', 'uncommitted_local_edit', 'file_not_utf8'] as const;
 export type SourceChangedOrigin = typeof SOURCE_CHANGED_ORIGINS[number];
 export interface SourceChangedDetail { origin: SourceChangedOrigin; reason?: SourceChangedOrigin; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /**

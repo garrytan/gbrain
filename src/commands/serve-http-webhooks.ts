@@ -3,6 +3,7 @@
  * POST /ingest webhook source (v0.38) and the HMAC-verified
  * POST /webhooks/github push / item-event sync trigger (v0.40, v0.46).
  */
+import { isUtf8 } from 'node:buffer';
 import express, { type Express, type Request, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { createHash, createHmac, randomBytes } from 'crypto';
@@ -410,6 +411,17 @@ function mountIngest(app: Express, ctx: ServeHttpContext): void {
   );
 }
 
+/** #11623: a byte that is not UTF-8 would be stored as U+FFFD, and the sender's letter would be gone. */
+function refusedNotUtf8(body: Buffer, res: Response): boolean {
+  if (isUtf8(body)) return false;
+  res.status(400).json({
+    error: 'body_not_utf8',
+    message: 'The body is not UTF-8 text, so nothing was saved. POST /ingest reads UTF-8 only, whatever charset the request names. '
+      + 'Convert the text (often Windows-1252 or Latin-1) to UTF-8, then send it again.',
+  });
+  return true;
+}
+
 async function handleIngest(
   ctx: ServeHttpContext,
   ingestQueue: MinionQueue,
@@ -465,8 +477,7 @@ async function handleIngest(
     return;
   }
 
-  // Express raw() returns a Buffer. Decode as UTF-8; reject non-UTF-8
-  // bytes loudly so callers know their payload was garbled.
+  // Express raw() returns a Buffer, still in the sender's encoding.
   let body: Buffer;
   if (Buffer.isBuffer(req.body)) {
     body = req.body;
@@ -519,6 +530,7 @@ async function handleIngest(
     return;
   }
 
+  if (refusedNotUtf8(body, res)) return;
   const content = body.toString('utf8');
   const contentHash = computeContentHash(content);
   const sourceUri = (req.header('x-gbrain-source-uri') || `mcp-webhook:${authInfo.clientId}:${Date.now()}`).slice(0, 1024);

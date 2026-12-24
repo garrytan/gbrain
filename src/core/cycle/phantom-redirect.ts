@@ -68,6 +68,7 @@ import { OperationError } from '../ops/contract.ts';
 import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-claims.ts';
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
+import { FILE_NOT_UTF8, fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { isConnectorPage } from '../facts/connector-pages.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -341,15 +342,16 @@ async function mergeIntoCanonicalFile(
   if (!canonicalHasRecordedFile) {
     await materializeCanonicalToDisk(engine, canonical, sourceId, canonicalPath);
   }
-  let bytes: string;
+  let bytes: string | null;
   try {
-    bytes = fs.readFileSync(canonicalPath, 'utf-8');
+    bytes = readUtf8File(canonicalPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
     }
     throw err;
   }
+  if (bytes === null) return { held: fileNotUtf8Token(canonical, sourceId, `the phantom ${phantomSlug} was not redirected`) };
   const { body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum);
   const stored = await readStoredBody(engine, sourceId, canonical);
   if (stored && !fileBodyMatchesStored(bytes, canonical, stored)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
@@ -462,16 +464,14 @@ async function commitPhantomRedirectTx(
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {
-        let currentBytes: string;
         try {
           if (inspectRegularFile(plan.canonicalPath) !== 'regular') throw fileMoved;
           if (fs.realpathSync(path.dirname(plan.canonicalPath)) !== plan.realCanonicalDir) throw fileMoved;
-          currentBytes = fs.readFileSync(plan.canonicalPath, 'utf-8');
+          if (!fileStillHolds(plan.canonicalPath, plan.bytes)) throw fileMoved;
         } catch (err) {
           if (err === fileMoved || (err as NodeJS.ErrnoException).code === 'ENOENT') throw fileMoved;
           throw err;
         }
-        if (currentBytes !== plan.bytes) throw fileMoved;
         fs.renameSync(plan.tmpPath, plan.canonicalPath);
       }
       return { outcome: 'deleted' as const, migrated };
@@ -694,7 +694,7 @@ async function materializeCanonicalToDisk(
       '',
       { type: 'concept', title: titleFromSlug, tags: [] },
     );
-    fs.writeFileSync(canonicalPath, stubBody, 'utf-8');
+    createMissingFile(canonicalPath, stubBody);
     return;
   }
   const tags = await engine.getTags(canonicalSlug, { sourceId });
@@ -709,7 +709,13 @@ async function materializeCanonicalToDisk(
     },
   );
   fs.mkdirSync(path.dirname(canonicalPath), { recursive: true });
-  fs.writeFileSync(canonicalPath, body, 'utf-8');
+  createMissingFile(canonicalPath, body);
+}
+
+/** Creates a file that was missing when its text was rendered; one saved there since then is kept, and the merge compares it with the page. */
+function createMissingFile(filePath: string, text: string): void {
+  try { fs.writeFileSync(filePath, text, { encoding: 'utf-8', flag: 'wx' }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
@@ -786,14 +792,12 @@ function unlinkVerifiedClassicStubFile(args: {
   }
   if (!preUnlinkSafe) return phantomFileDriftToken(slug, sourceId, 'during');
 
-  let current: string | null = null;
   try {
-    current = fs.readFileSync(targetToUnlink, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if (!fs.existsSync(targetToUnlink)) return undefined;
+    if (!fileStillHolds(targetToUnlink, expectedFileBytes)) return phantomFileDriftToken(slug, sourceId, 'during');
+  } catch {
     return phantomFileDriftToken(slug, sourceId, 'during');
   }
-  if (current !== expectedFileBytes) return phantomFileDriftToken(slug, sourceId, 'during');
 
   try {
     fs.unlinkSync(targetToUnlink);
@@ -939,6 +943,7 @@ export async function tryRedirectPhantom(
     phantomRoot = resolvedPhantom.root;
     phantomRecordedUri = resolvedPhantom.recordedUri;
     const checked = await replaceableFile(engine, sourceId, page.slug, phantomPath);
+    if (!checked.ok && checked.reason === FILE_NOT_UTF8) return driftHold(page.slug, sourceId, canonical, fileNotUtf8Token(page.slug, sourceId, 'the phantom was not redirected'));
     if (!checked.ok || (resolvedPhantom.hasRecordedFile && checked.expectedFileBytes === null)) {
       return driftHold(page.slug, sourceId, canonical, phantomFileDriftToken(page.slug, sourceId, 'before'));
     }

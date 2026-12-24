@@ -9,6 +9,7 @@ import { lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
+import { bytesNotUtf8 } from '../file-encoding.ts';
 import { parseMarkdown, parseMarkdownHead, serializeMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -59,6 +60,8 @@ const FOREIGN = 'it holds text that did not come from the sync';
 /** Null when the file holds nothing but what the sync or gbrain stored; otherwise why it stays. */
 async function reasonToKeep(source: PageFileSource, slug: string, file: string, bytes: Buffer): Promise<string | null> {
   const { engine, sourceId } = source;
+  // Asked of the bytes that are compared and deleted: `replaceableFile` below reads the file again (#11623).
+  if (bytesNotUtf8(bytes)) return FOREIGN;
   const text = bytes.toString('utf8');
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return 'the brain has no page left to compare it with';

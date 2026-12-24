@@ -30,6 +30,7 @@ import {
   type WorkingTreeStatus as _WorkingTreeStatus,
 } from './skill-fix-gates.ts';
 import { parseSkillFrontmatter } from './skill-frontmatter.ts';
+import { assertNotLossyRewrite } from './lossy-rewrite.ts';
 import {
   analyzeSkillBrainFirst,
   CONVENTION_CALLOUT_RE,
@@ -61,7 +62,8 @@ export type SkipReason =
   | 'block_is_callout'
   | 'file_missing'
   | 'read_error'
-  | 'write_error';
+  | 'write_error'
+  | 'file_not_utf8';
 
 export interface FixOutcome {
   skill: string;
@@ -473,9 +475,10 @@ function attemptInsertFix(
 
   assertLegacySkillFilesystemWrite(skillPath);
   try {
+    assertNotLossyRewrite(skillPath, next);
     writeFileSync(skillPath, next, 'utf-8');
-  } catch {
-    return { ...base, status: 'error', reason: 'write_error' };
+  } catch (error) {
+    return { ...base, status: 'error', reason: (error as { code?: string }).code === 'file_not_utf8' ? 'file_not_utf8' : 'write_error' };
   }
 
   return {
@@ -581,9 +584,10 @@ function attemptFix(
 
   assertLegacySkillFilesystemWrite(skillPath);
   try {
+    assertNotLossyRewrite(skillPath, next);
     writeFileSync(skillPath, next, 'utf-8');
-  } catch {
-    return { ...base, status: 'error', reason: 'write_error' };
+  } catch (error) {
+    return { ...base, status: 'error', reason: (error as { code?: string }).code === 'file_not_utf8' ? 'file_not_utf8' : 'write_error' };
   }
 
   return {

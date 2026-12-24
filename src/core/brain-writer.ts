@@ -38,6 +38,7 @@ import {
 import { DEFAULT_METAFILE_PAGES_MODE, isMarkdownFilePath, isSyncable, pruneDir, readMetafilePagesMode, slugifyPath, type MetafilePagesMode } from './sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from './sync-metafile-pages.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
+import { assertNotLossyRewrite } from './lossy-rewrite.ts';
 
 export type { ParseValidationCode };
 
@@ -559,6 +560,7 @@ export function writeBrainPage(
     fixes = result.fixes;
   }
 
+  assertNotLossyRewrite(filePath, toWrite);
   let backupPath: string | undefined;
   if (existsSync(filePath)) {
     backupPath = createFrontmatterBackup(filePath, {

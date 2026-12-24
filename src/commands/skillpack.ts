@@ -27,7 +27,7 @@ import { runMigrateFence } from '../core/skillpack/migrate-fence.ts';
 import { runScrubLegacy } from '../core/skillpack/scrub-legacy.ts';
 import { runHarvest, HarvestError } from '../core/skillpack/harvest.ts';
 import { computeSkillCurrency } from '../core/skillpack/skill-currency.ts';
-import { registerManifestEntries } from '../core/skill-manifest.ts';
+import { assertManifestRewritable, registerManifestEntries } from '../core/skill-manifest.ts';
 import { parseSkillFrontmatter } from '../core/skill-frontmatter.ts';
 import { parsePrecondition, type Precondition } from '../core/skillpack/preconditions.ts';
 import { resolveAbs, findGbrainOrDie, resolveWorkspace } from './skillpack/shared.ts';
@@ -443,6 +443,8 @@ async function cmdSync(args: string[]): Promise<void> {
     // Scaffold NEW skills only. runScaffold refuses to overwrite any existing
     // file by design, so drifted/current files are never touched — the
     // ownership model. In --dry-run nothing is written.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the same operator workspace root runScaffold writes under.
+    if (!dryRun && newSlugs.length) assertManifestRewritable(join(targetWorkspace, 'skills'));
     const scaffolded: string[] = [];
     const scaffoldedFiles: ScaffoldedFile[] = [];
     for (const slug of newSlugs) {

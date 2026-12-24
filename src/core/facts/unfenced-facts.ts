@@ -97,6 +97,7 @@ import { UNBOUND_WRITE_KEY } from '../persistence/unbound-source.ts';
 import { contentHash } from '../utils.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirroredBody, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { fileNotUtf8Token, fileStillHolds, readUtf8File } from '../file-encoding.ts';
 import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { commitFactFenceFile, gitPathState } from './fence-write.ts';
@@ -731,7 +732,11 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       if (segmentedOverCeiling(page)) throw pageBodyOverCeilingError(page, 'extract_facts');
       if (statSync(filePath).size > PAGE_MAX_BYTES) throw pageBodyOverCeilingError(page, 'extract_facts');
     }
-    const bytes = readFileSync(filePath, 'utf-8');
+    const bytes = readUtf8File(filePath);
+    if (bytes === null) {
+      outcome.failed_pages.push(fileNotUtf8Token(entitySlug, sourceId, 'its rows stay unfenced, active and searchable'));
+      return;
+    }
     let stored: Awaited<ReturnType<typeof readStoredBody>> = null;
     let segSnapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>> = null;
     if (segmented) {
@@ -839,7 +844,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     // everything if the file drifts or renameSync fails).
     const written = await maintenanceTransaction(engine, async tx => {
       if (segmented && segSnapshot && staged && segCtx) {
-        if (readFileSync(filePath, 'utf-8') !== bytes) return false;
+        if (!fileStillHolds(filePath, bytes)) return false;
         // Canonical lock order: sources -> page_write_guards -> pages (avoids AB-BA deadlock on Postgres).
         await tx.lockPageKeys([{ sourceId, slug: entitySlug }]);
         if (!await readStoredBody(tx, sourceId, entitySlug, true)) return false;
@@ -857,7 +862,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
           source_kind: null, source_uri: null, ingested_via: null,
         }, segCtx);
         await sealAppliedPage(tx, applied.pageId, applied);
-      } else if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {
+      } else if (!fileStillHolds(filePath, bytes) || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {
         return false;
       }
       const current = await readFacts(tx, sourceId, fence.assignments.map(a => Number(a.id)), true, 'target', entitySlug);
@@ -874,7 +879,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(entitySlug) });
       }
       assertSourceFilesystemActive();
-      if (readFileSync(filePath, 'utf-8') !== bytes) throw new FileChangedDuringFence();
+      if (!fileStillHolds(filePath, bytes)) throw new FileChangedDuringFence();
       renameSync(tmpPath, filePath);
       return true;
     }).catch(async error => {

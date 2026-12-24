@@ -11,6 +11,7 @@
  */
 
 import { readFileSync, readdirSync, statSync, lstatSync, existsSync } from 'fs';
+import { fileStillHolds, readUtf8File } from '../core/file-encoding.ts';
 import { join, relative, basename } from 'path';
 import { extractEntityRefs as canonicalExtractEntityRefs } from '../core/link-extraction.ts';
 import { createProgress, startHeartbeat } from '../core/progress.ts';
@@ -345,7 +346,12 @@ export async function fixBacklinkGaps(
     const lockKey = targetPage.replace(/\.md$/, '');
     try {
       await withPageLock(lockKey, async () => {
-        let content = readFileSync(targetPath, 'utf-8');
+        const text = readUtf8File(targetPath);
+        if (text === null) {
+          outcome.skipped.push({ page: targetPage, reason: 'file is not UTF-8 text (save it as UTF-8, then run this again) — file left untouched' });
+          return;
+        }
+        let content = text;
 
         const preError = firstEditBlockingError(content, targetPath);
         if (preError) {
@@ -391,6 +397,7 @@ export async function fixBacklinkGaps(
             verify: (onDisk) => {
               const diskError = firstEditBlockingError(onDisk, targetPath);
               if (diskError) throw new Error(`on-disk validation failed (${diskError})`);
+              if (!fileStillHolds(targetPath, text)) throw new Error('file was saved while it was being fixed (run this again) — file left untouched');
             },
           });
         }
