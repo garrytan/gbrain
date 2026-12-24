@@ -116,7 +116,7 @@ export function projectNumberFromClientId(clientId: string): string | null {
 }
 
 /** Deep link to enable an API for the client's project. */
-export function apiEnableLink(api: 'gmail' | 'calendar-json' | 'people', clientId?: string): string {
+export function apiEnableLink(api: 'gmail' | 'calendar-json' | 'people' | 'drive', clientId?: string): string {
   const project = clientId ? projectNumberFromClientId(clientId) : null;
   const base = `https://console.cloud.google.com/apis/library/${api}.googleapis.com`;
   return project ? `${base}?project=${project}` : base;

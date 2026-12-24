@@ -45,7 +45,7 @@ import { PASS_BATCH_KEY_PREFIX, readConvergedWatermark, SyncAdmissionPaused, typ
 import { assertDrainLease, currentDrainLease } from './sync-lease.ts';
 import { idleClear, readIdleFacts } from './sync-idle-skips.ts';
 import { digest } from './digest.ts';
-import { readSyncTail } from './sync-tail-record.ts';
+import { readSyncTail, recordPassTail } from './sync-tail-record.ts';
 import { movedDriftHolds } from './sync-prescreen.ts';
 import { CARRIED_SAMPLE, carriedHolds, clearGitHold, clearGitHoldRetryPaths, holdRescreenDue, readGitHoldRetryPaths, readSyncHoldPolicy, readGitSourceHolds, readSyncImportProvenances, syncImportParserFor } from './sync-holds.ts';
 import { settledDeletionHolds } from './sync-hold-delete.ts';
@@ -533,9 +533,11 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
     telemetry: { pass_id: passId, target: head, started_at: startedAt, ended_at: null, kind, round: 0, outcome: 'open', stop_reason: null, candidates: 0, settled: 0, remaining: 0,
       counts: {}, duration_ms: null, timings_ms: {} } };
   // The incarnation's legacy markers (§2.7 b1) are owed until a local pass wrote them, not only by its first row.
+  // An earlier pass left this run unfinished, so its imports are part of the run's: the tail this pass owes covers them.
+  const resumed = !!prior && !['synced', 'up_to_date'].includes(prior.value.telemetry.outcome);
   const markersOwed = () => remote ? !prior : !value.obligations.legacy_markers_at;
   return { prior, admission, tail, retry, failed, holds, idleFacts, head, mode, selection, configured, selectionFp, parserFp, obligations, passId, optOutEpisode, episode,
-    processingOptions, inherited, pack, converged, cacheKey, kindStarted, working, kind, value, markersOwed, heldDeletions, levelReuse };
+    processingOptions, inherited, pack, converged, cacheKey, kindStarted, working, kind, value, markersOwed, heldDeletions, levelReuse, resumed };
 }
 
 /**
@@ -645,7 +647,7 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
  */
 async function stampUnchangedPass(engine: BrainEngine, input: SyncPassInput, round: { value: ManagedSyncPassValue; level: ShadowLevel; head: string; kind: PassKind;
   converged: ManagedSyncPassValue['obligations']['converged']; parserFp: string; pack: string | null; selectionFp: string; passId: string; startedAt: string; started: number;
-  counts: Record<string, number>; applied: ReturnType<typeof newPassApplyState> }): Promise<void> {
+  counts: Record<string, number>; applied: ReturnType<typeof newPassApplyState>; owesLinks: boolean }): Promise<void> {
   const { context, authority, assertActive } = input;
   const { sourceId, incarnation } = context;
   const { value, level, head, kind, converged, parserFp, pack, selectionFp, passId, startedAt, started, counts, applied } = round;
@@ -665,6 +667,7 @@ async function stampUnchangedPass(engine: BrainEngine, input: SyncPassInput, rou
     value.telemetry = { ...value.telemetry, outcome: 'up_to_date', ended_at: at, remaining: 0, duration_ms: Math.round(performance.now() - started), counts: { ...counts, ...passApplyCounts(applied) },
       classes: applied.classes, ...(applied.summary ? { summary: applied.summary } : {}) };
     await writePassRow(tx, value);
+    if (round.owesLinks) await recordPassTail(tx, sourceId, passId, { changed: 0, extract: true, resumed: true });
   }, principalAttribution(authority.writer.principal)));
 }
 
@@ -754,7 +757,7 @@ function retryConsumer(engine: BrainEngine, sourceId: string, incarnation: strin
 /** The pass stamp (design v3.2 §3.3): what its converged checkpoint publishes; closing the open episode counts what it released. */
 async function passStampFor(engine: BrainEngine, input: { context: ManagedSyncContext; head: string; slugMode: Cursor['slugMode']; episode: PassEpisode | undefined; selection: SyncSelection;
   configured: boolean; mode: SyncSelection['mode']; leaseToken: string; retry: string[]; level: ShadowLevel; selectionFp: string; parserFp: string; pack: string | null; full: boolean;
-  counts: { added: number; modified: number; deleted: number; renamed: number; episodeReleased: number }; extract: boolean; since: string; rescreen: boolean;
+  counts: { added: number; modified: number; deleted: number; renamed: number; episodeReleased: number }; extract: boolean; since: string; resumed: boolean; rescreen: boolean;
   closures: typeof passEpisodeClosure }): Promise<PassStamp> {
   const { context, episode, configured, counts } = input;
   // Design §6: an open episode closes by inclusion (a) or at the configured selection (b); chunker_version only by (b) over U_config.
@@ -765,7 +768,7 @@ async function passStampFor(engine: BrainEngine, input: { context: ManagedSyncCo
   if (closure?.released) counts.episodeReleased = closure.released;
   return { leaseToken: input.leaseToken, incarnation: context.incarnation, configured, stampChunker: configured && (context.source.last_commit === null || (closesEpisode && !!episode?.full_id && closure!.stampChunker)),
     closesEpisode, retryTaken: [...input.retry], releasedHolds: input.level.releasableHolds, ...(input.level.deletionCandidates.length ? { deletionCandidates: input.level.deletionCandidates } : {}), ...(input.level.removalPending !== undefined ? { removalPending: input.level.removalPending } : {}), selectionFp: input.selectionFp, parserFp: input.parserFp, pack: input.pack, full: input.full,
-    changed: counts.added + counts.modified + counts.deleted + counts.renamed, extract: input.extract, since: input.since, ...(input.rescreen ? { rescreen: true as const } : {}) };
+    changed: counts.added + counts.modified + counts.deleted + counts.renamed, extract: input.extract, since: input.since, ...(input.resumed ? { resumed: true as const } : {}), ...(input.rescreen ? { rescreen: true as const } : {}) };
 }
 
 /**
@@ -867,7 +870,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   const pinned = await pinPass(engine, input, lease, startedAtMs);
   if (pinned.ended) return pinned.ended;
   const { prior, admission, tail, retry, failed, holds, mode, selection, configured, selectionFp, parserFp, obligations, passId, optOutEpisode,
-    processingOptions, inherited, pack, converged, cacheKey, working, kind, value, markersOwed, heldDeletions, levelReuse } = pinned;
+    processingOptions, inherited, pack, converged, cacheKey, working, kind, value, markersOwed, heldDeletions, levelReuse, resumed } = pinned;
   let { head, episode } = pinned;
 
   if (kind === 'idle' && working.cache) rememberWorkingStatCache(cacheKey, working.cache);
@@ -909,7 +912,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   const doneKey = () => JSON.stringify([counts, passApplyCounts(applied)]);
   const closures = passClosureMemo();
   const stampFor = (level: ShadowLevel) => passStampFor(engine, { context, head, slugMode: levelSlugMode, episode, selection, configured, mode, leaseToken: lease.token, retry, level, selectionFp, parserFp,
-    pack, full: kind === 'full', counts, extract: !processingOptions.noExtract, since: value.telemetry.started_at, rescreen: legacyWaived.size > 0, closures });
+    pack, full: kind === 'full', counts, extract: !processingOptions.noExtract, since: value.telemetry.started_at, resumed, rescreen: legacyWaived.size > 0, closures });
 
   const levelCache = openPassLevelCache(sourceId, incarnation, levelReuse);
   /** GST-3534: the last round's `I⋈P` for this process's next pass, kept at a synced end and at a resumable one alike (the next pass proves it `across`). */
@@ -1090,7 +1093,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         if (mismatch.length || owed.length) break;
         if (round === 1 && configured && context.source.last_commit === head && !episode && !retry.length && !tail && !value.obligations.slug_mode) {
           // v3 §3.3: a pass that finds nothing at last_commit = T admits no checkpoint (`stampUnchangedPass`).
-          await stampUnchangedPass(engine, input, { value, level, head, kind, converged, parserFp, pack, selectionFp, passId, startedAt, started, counts, applied });
+          await stampUnchangedPass(engine, input, { value, level, head, kind, converged, parserFp, pack, selectionFp, passId, startedAt, started, counts, applied, owesLinks: resumed && !processingOptions.noExtract });
           rememberLevel();
           await clearPassFailures(engine, sourceId, incarnation);
           await finishPassApply(engine, sourceId, applied);

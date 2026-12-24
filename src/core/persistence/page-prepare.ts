@@ -1,6 +1,7 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
+import { writeContentAuthor } from './content-author-schema.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -45,6 +46,7 @@ import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
 import { remoteFactsPreservationOptions, remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { rebuildDue } from '../search/safe-chunks.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
@@ -64,7 +66,7 @@ import { fileIsOldRendering } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
-import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { materializedSnapshot, sealAppliedPage, segmentedRebuildOwed } from './segmented-apply.ts';
 import { isStagingBodyRef, prepareStagedUpload } from './page-upload.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
@@ -957,10 +959,11 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
     validate: async tx => { await core?.validate(tx); },
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
+      const rebuildOwed = await segmentedRebuildOwed(tx, pageId);
       await tx.createVersion(row.slug, source);
       await tx.restorePage(row.slug, source);
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
-      if (complete) await sealSegmentedPage(tx, pageId);
+      await sealAppliedPage(tx, pageId, { complete, rebuildOwed });
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
       return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false,
         ...(complete ? {} : { projection: 'pending' }), ...await sizeStateField(tx, row.source_id, row.slug, snapshot.page),
@@ -1034,16 +1037,17 @@ export async function prepareSegmentedTagMutation(engine: BrainEngine, row: Writ
   const hash = noop ? snapshot.page.content_hash : await segmentedContentHash(engine, snapshot, tags);
   const file = row.worktree_id ? await prepareFileTarget(engine, row, snapshot, await unreadPageFile(engine, { ...snapshot, tags }), undefined,
     { activePack: pack?.manifest, remote: row.authority.remote }) : undefined;
-  const sealed = snapshot.page.text_projection_revision === snapshot.revision;
+  const sealed = snapshot.page.text_projection_revision === snapshot.revision || rebuildDue(snapshot.page);
   return { observedRevision: snapshot.revision, noop, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
+      const rebuildOwed = await segmentedRebuildOwed(tx, pageId);
       const priorAck = await captureBenignSegmentedTagAck(tx, snapshot, tags);
       await tx.createVersion(row.slug, source);
       for (const tag of snapshot.tags) if (!tags.includes(tag)) await tx.removeTag(row.slug, tag, source);
       for (const tag of tags) if (!snapshot.tags.includes(tag)) await tx.addTag(row.slug, tag, source);
       await tx.executeRaw('UPDATE pages SET content_hash=$2, updated_at=now() WHERE id=$1', [pageId, hash]);
-      if (sealed) await sealSegmentedPage(tx, pageId);
+      await sealAppliedPage(tx, pageId, { complete: sealed, rebuildOwed });
       if (priorAck) await reapplyPreservedTranscriptAck(tx, { pageId, contentHash: '', detectorVersion: -1, priorAck });
       segmentedTagWork.flips++;
       return { ...remoteLinkHint(row), status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false,
@@ -1277,8 +1281,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     source_kind: typeof p.source_kind === 'string' ? p.source_kind : null,
     source_uri: typeof p.source_uri === 'string' ? p.source_uri : null,
     ingested_via: typeof p.ingested_via === 'string' ? p.ingested_via : null,
-    keepIngestColumns: keepsIngestColumns(row),
-    content_author: row.authority.remote ? `mcp:${row.operation}` : typeof p.content_author === 'string' ? p.content_author : typeof p.ingested_via === 'string' ? p.ingested_via : null,
+    keepIngestColumns: keepsIngestColumns(row), content_author: writeContentAuthor(row),
     ...(gateTrust ? { writeGate: { ...gateInput(gateTrust, row.id), ...(versionTags ? { replaceTags: versionTags } : snapshot?.tags?.length ? { existingTags: snapshot.tags } : {}) } } : {}),
     // Provenance compares the caller's page with the stored one, so it runs before the server's trust marker is stamped.
     prepareFrontmatter: page => {
@@ -1406,7 +1409,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         const final = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
         const live = final && final.page.deleted_at == null ? final : null;
         await verifyPageReadable(tx, row.slug, ready.contentHash!, row.source_id, 'importFromContent', live?.page ?? null);
-        if (applied?.segmented) { if (applied.segmented.complete && live) await sealSegmentedPage(tx, Number(live.page.id)); }
+        if (applied?.segmented) { if (live) await sealAppliedPage(tx, Number(live.page.id), applied.segmented); }
         else if (applied?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, applied.chunkerSeal, applied.pageId);
         else if (live && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);
         if (core) await core.record(tx, final?.revision ?? null);
@@ -1415,7 +1418,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         if (targetDeleted) await tx.softDeletePage(row.slug, source);
         // Index installation and terminal receipt share this transaction. The import sealed the projection
         // as its last revision-changing step; only a later revision change (restore, tags, links, delete) reseals.
-        if (applied?.segmented) { if (applied.segmented.complete && applied.pageId !== undefined) await sealSegmentedPage(tx, applied.pageId); }
+        if (applied?.segmented) { if (applied.pageId !== undefined) await sealAppliedPage(tx, applied.pageId, applied.segmented); }
         else if (!applied?.projectionPending && !(applied?.sealed && row.operation !== 'restore_page' && !versionTags && !links && !targetDeleted)) await sealPageTextProjection(tx, row.slug, row.source_id);
         if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
       }

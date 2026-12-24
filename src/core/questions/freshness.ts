@@ -243,7 +243,7 @@ export async function evaluateAnswer(
      LEFT JOIN takes k ON e.kind = 'take' AND k.id = e.item_id
      WHERE e.question_id = $1 AND e.answer_revision = $2`,
     opts.ownerRead ? [pin.id, pin.answer_revision, pin.source_id, pin.scope_slug_prefix ? `${pin.scope_slug_prefix.replace(/[\\%_]/g, '\\$&')}%` : null, pin.scope_entity ?? '']
-      : [pin.id, pin.answer_revision]);
+      : [pin.id, pin.answer_revision], opts.ownerRead ? { jitOff: true } : undefined);
   const narrowed = opts.ownerRead !== undefined
     && (opts.ownerRead.takesHolders !== undefined || rows.length === 0 || rows.some(r => r.scope_unreadable !== false));
   const bySentence = new Map<string, EvidenceJoinRow[]>();

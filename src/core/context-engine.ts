@@ -1181,7 +1181,7 @@ export function createGBrainContextEngine(ctx: {
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
     (await import('./context/capture-consent.ts')).recordCaptureIfOff(cfg, `${dir}/${segName(segs.segmentHash(rendered.text))}`, rendered.text, source);
     const w = segs.writeSegment(dir, sessionId, rendered.text, stamp);
-    const ordinal = segs.appendSegmentLedger(dir, sessionId, w.hash);
+    const ordinal = segs.appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
     resetMemoForNewSegment(memo, w.hash);
     memoSet(sessionId, memo);

@@ -328,6 +328,51 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
     });
   });
 
+  test('audience members without a credential do not turn it off; one with a credential, or a second person, does', async () => {
+    await withDisposableHome(async () => {
+      const eligibility = () => resolvePersonalEpisodesEligibility(engine, { remote: false, config: null, brainId: 'host' });
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.setConfig('access.owner_member', 'owner-example');
+      await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('owner-example', 'Owner')");
+      await engine.executeRaw("INSERT INTO access_members (id, display_name, kind) VALUES ('group-one-example', 'Group One', 'audience'), ('group-two-example', 'Group Two', 'audience')");
+      expect(await eligibility()).toMatchObject({ eligible: true, source: 'default', audience: 'personal' });
+      expect((await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', tool: 'get_page' },
+      ], { remote: false, config: null, brainId: 'host', sync: true })).recorded).toBe(1);
+      const ownerRead = await queryPersonalEpisodes(engine, {}, { remote: false, config: null, brainId: 'host' });
+      expect((ownerRead.items as Array<{ tool?: string }>).map(i => i.tool)).toEqual(['get_page']);
+
+      await engine.setConfig('access.serves', 'several');
+      expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
+      await engine.setConfig('access.serves', 'one');
+      expect(await eligibility()).toMatchObject({ eligible: true });
+
+      const tokenId = (await engine.executeRaw<{ id: string }>("INSERT INTO access_tokens (name, token_hash, member_id) VALUES ('group-token-example', 'hash-example', 'group-one-example') RETURNING id::text AS id"))[0]!.id;
+      expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
+      // The group chat asks over a remote connection for what was recorded before it had a login: refused, with publication off and on.
+      const groupAuth: AuthInfo = { ...makeRemoteReaderAuth(PERSONAL_EPISODES_DEFAULT_SOURCE), principal: { kind: 'legacy_token', id: tokenId }, member: { id: 'group-one-example', groups: [] } };
+      const askAsGroup = async () => {
+        const res = await dispatchToolCall(engine, 'episode_query', { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT },
+          { remote: true, transport: 'http', sourceId: PERSONAL_EPISODES_DEFAULT_SOURCE, auth: groupAuth });
+        expect(res.content[0]!.text).not.toContain('get_page');
+        return { isError: res.isError, code: JSON.parse(res.content[0]!.text).code };
+      };
+      expect(await askAsGroup()).toEqual({ isError: true, code: 'episodes_disabled' });
+      await engine.setConfig('mcp.publish_episodes', 'true');
+      expect(await askAsGroup()).toEqual({ isError: true, code: 'episodes_unavailable' });
+      await engine.executeRaw("UPDATE access_tokens SET revoked_at = now() WHERE name = 'group-token-example'");
+      expect(await eligibility()).toMatchObject({ eligible: true });
+
+      await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name, redirect_uris, member_id) VALUES ('group-client-example', 'Group Client', '{}', 'group-two-example')");
+      expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
+      await engine.executeRaw("UPDATE oauth_clients SET deleted_at = now() WHERE client_id = 'group-client-example'");
+      expect(await eligibility()).toMatchObject({ eligible: true });
+
+      await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice')");
+      expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
+    });
+  });
+
   test('negative controls: unknown audience brain (unset, invalid, unreadable) stays OFF with zero auto-capture', async () => {
     await withDisposableHome(async () => {
       // Case A: brain.audience unset

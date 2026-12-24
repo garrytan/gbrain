@@ -1579,7 +1579,9 @@ jobs:
 
   # PR stress gate (docs/TESTING.md#stress-gate): every added or modified test
   # file, plus direct importers of changed test/helpers/ files by the fan-in
-  # rule, runs 10 times with a fresh database per iteration. Named exception
+  # rule, runs once per pull-request push with a fresh database per iteration
+  # (10 times on merge_group and a stress dispatch; ready-check.yml runs a pull
+  # request's 10 before it lands). Named exception
   # (docs/TESTING.md#event-parity): outside pull_request and merge_group it
   # succeeds with "not a PR event", since push and nightly runs execute every
   # file. Its conclusion is success or failure, never skipped, so test-status
