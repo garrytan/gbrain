@@ -204,7 +204,13 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
+retired. When Slack returns no messages for a previously synced day (whether
+deleted upstream or aged out under workspace, custom, or Slack Connect
+retention), gbrain never deletes the page automatically: it keeps the page,
+its facts, and its Git copy as they were, and prints `gbrain delete <slug>
+--source <id> [--brain <id>] --expected-revision <rev>` to soft-delete it
+(recoverable for 72 hours via `gbrain restore`). Days where only some messages
+aged out are still rebuilt from the messages Slack returns. Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
 

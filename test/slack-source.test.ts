@@ -124,7 +124,7 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
   });
 
-  test('an edit upstream rebuilds the day and retires its facts; a day emptied upstream is deleted and its facts retired', async () => {
+  test('an edit upstream rebuilds the day and retires its facts; a day emptied upstream is kept as it was with a delete command', async () => {
     const fake = workspace();
     const { id, cfg } = await slackSource(fake);
     await run(id, cfg, fake);
@@ -138,10 +138,14 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     general.messages[0]!.replies!.splice(1, 1);
     const result = await run(id, cfg, fake, { now: NOW + 3_600_000 });
     expect(result.modified).toBe(1);
-    expect(result.deleted).toBe(1);
-    expect(await activeFacts(id)).toEqual([]);
+    expect(result.deleted).toBe(0);
+    expect(await activeFacts(id)).toEqual(['Day two had an update']);
     const rows = await pages(id);
-    expect(rows.map(r => r.slug)).not.toContain(emptied);
+    expect(rows.find(r => r.slug === emptied)?.visibility).toBeNull();
+    expect(rows.find(r => r.slug === emptied)?.body).toContain('Day two update.');
+    expect(result.slackKeptUnverified?.map(k => k.slug)).toEqual([emptied]);
+    const snap = await engine.readPageSnapshot(emptied, { sourceId: id });
+    expect(result.slackKeptUnverified?.[0]?.command).toBe(`gbrain delete ${emptied} --source ${id} --expected-revision ${snap!.revision}`);
     expect(rows.find(r => r.slug === edited)!.body).toContain('Pricing moves to annual plans. _(edited)_');
   });
 
