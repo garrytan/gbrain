@@ -26,7 +26,7 @@ export async function recordRenameAliasRows(
         AND EXISTS (SELECT 1 FROM slug_rename_history o WHERE o.source_id = $1 AND o.old_slug = h.old_slug AND o.new_slug = $3)`, [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw('UPDATE slug_rename_history SET new_slug = $3 WHERE source_id = $1 AND new_slug = $2', [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3)
-        ON CONFLICT (source_id, old_slug, new_slug) DO UPDATE SET created_at = now()`, [sourceId, oldSlug, newSlug]);
+        ON CONFLICT DO NOTHING`, [sourceId, oldSlug, newSlug]);
     });
   } catch (error) {
     if (!isMissingSchemaObject(error, 'table', 'slug_rename_history') && !isMissingSchemaObject(error, 'table', 'slug_aliases')) throw error;

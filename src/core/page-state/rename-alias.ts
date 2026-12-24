@@ -5,6 +5,7 @@ import { opError } from '../ops/contract.ts';
 import { readsCompleteSql } from '../access/reads-complete-sql.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryGuards } from '../repair/slug-spelling-guards.ts';
+import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql/rename-derived-bindings.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 
@@ -38,7 +39,7 @@ export async function recordRenameAlias(
         AND EXISTS (SELECT 1 FROM slug_rename_history o WHERE o.source_id = $1 AND o.old_slug = h.old_slug AND o.new_slug = $3)`, [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw('UPDATE slug_rename_history SET new_slug = $3 WHERE source_id = $1 AND new_slug = $2', [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3)
-        ON CONFLICT (source_id, old_slug, new_slug) DO UPDATE SET created_at = now()`, [sourceId, oldSlug, newSlug]);
+        ON CONFLICT DO NOTHING`, [sourceId, oldSlug, newSlug]);
     });
   } catch (error) {
     if (!isMissingSchemaObject(error, 'table', 'slug_rename_history') && !isMissingSchemaObject(error, 'table', 'slug_aliases')) throw error;
@@ -92,7 +93,8 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * row a fallback rename retires) move too, so `file_list` finds them under the new slug. A row with no page_id stays:
  * nothing the database keeps proves which page it belonged to (a reused name, a purged page's scrubbed rename history). An ontology observation the new slug
  * already holds is dropped before its key moves (B-10, dropRekeyDuplicates).
- * A brain whose schema predates the facts or alias tables skips them inside a
+ * The page's Life Chronicle ledger rows and event generations move with it (#13022, engine-sql/rename-derived-bindings.ts).
+ * A brain whose schema predates the facts, alias or chronicle tables skips them inside a
  * savepoint.
  * #10003: the move re-keys facts and authors no text, so every fact it moves keeps its stored trust tier (the tier
  * trigger counts entity_slug and source_markdown_slug as content), whoever calls it.
@@ -136,12 +138,14 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     // The page's attachments bound by page_id (a row bound to another page never moves by slug).
     sql(`UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
+    savepoint => moveChronicleLedgerSlug(savepoint, sourceId, newSlug),
+    savepoint => moveChronicleGenerations(savepoint, sourceId, oldSlug, newSlug),
   ];
   for (const statement of statements) {
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
