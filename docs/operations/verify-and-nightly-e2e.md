@@ -16,7 +16,8 @@ checks and the admin build each use more than one core, so the self-test
 (15-19 s alone on a Ubicloud standard-2 or standard-8) reached 31 s on the
 8-vCPU verify runner and 32 s on macOS 26.
 
-Add a new check as one line in the right block of `CHECKS`. Add to
+Add a new check as one line in the right block of `CHECKS`. It blocks unless it
+is also in `SHOWN_CHECKS` ([when](../ci-guards.md#shown-checks)). Add to
 `SOLO_CHECKS` only a check that times itself. The 120 s per-check cap
 (`GBRAIN_VERIFY_TIMEOUT`) applies to both phases.
 

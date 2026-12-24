@@ -164,7 +164,8 @@ describe('System One quickstart (docs/guides/system-one.md)', () => {
       }
     }
     expect(sentBodies.length).toBeGreaterThan(0);
-    for (const body of sentBodies) expect(body).not.toContain('Private board prep');
+    // The owner's own provider gets the private result too, as the guide's output shows.
+    expect(sentBodies.some((body) => body.includes('Private board prep'))).toBe(true);
     // The guide says the probes change and store nothing: no receipt, and no config write.
     expect(await engine.executeRaw('SELECT 1 FROM decision_receipts')).toHaveLength(0);
     expect(await engine.executeRaw(`SELECT 1 FROM config WHERE key LIKE 'decide.%'`)).toHaveLength(0);

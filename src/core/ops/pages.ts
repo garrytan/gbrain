@@ -37,6 +37,7 @@ import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
+import { savedClaimsOf } from '../eligibility/saved-claims.ts';
 import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
 import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
@@ -255,7 +256,7 @@ const get_page: Operation = {
     }
     if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
-      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote),
+      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, saved_claims: await savedClaimsOf(ctx.engine, page, visibleBody, readable.trust), ...quoteFlags, remote: appliesRemoteReadPolicy(ctx.remote),
       ...(timelineEntries ? { timeline_entries: timelineEntries } : {}),
       ...fileHeld,
     });
@@ -327,7 +328,7 @@ const fetch_page: Operation = {
       const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
       return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
     }
-    const meta = quotedPageMeta(page, quoteFlags.quote, tags);
+    const meta = quotedPageMeta(page, quoteFlags.quote, tags); const savedClaims = quarantined?.body_omitted ? undefined : await savedClaimsOf(ctx.engine, page, visibleBody as Page, readable.trust);
     return { id: identity ? id : page.slug, title: meta.title,
       text: projectFetchText(visibleBody as Page, tags, quarantined, readable.trust, quoteFlags.quote, quoteFlags.neutralize),
       // Pages have no public http home; a stable brain-local URI satisfies
@@ -338,7 +339,7 @@ const fetch_page: Operation = {
         type: page.type,
         source_id: page.source_id,
         updated_at: page.updated_at,
-        tags: meta.tags, ...(quarantined ? { quarantined } : {}), ...readable.trust, ...(quoteFlags.quote ? { quoted: 'transcript' } : {}),
+        tags: meta.tags, ...(savedClaims ? { saved_claims: savedClaims } : {}), ...(quarantined ? { quarantined } : {}), ...readable.trust, ...(quoteFlags.quote ? { quoted: 'transcript' } : {}),
       },
     };
   },

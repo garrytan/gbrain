@@ -561,11 +561,14 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
-/** Refuses a request_id that was used for another write. delete_page leaves `force` out of a purge; an earlier version's request has it. */
-function assertPriorIntent(prior: WriteRequest, sourceId: string, operation: string, callerIntent: Record<string, unknown>, purging: boolean): void {
+/** The digest a repeated request_id must have. delete_page leaves `force` out of a purge; an earlier version's request has it. */
+function repeatedDigest(prior: WriteRequest, sourceId: string, operation: string, callerIntent: Record<string, unknown>, purging: boolean): string {
   const digest = (intent: Record<string, unknown>) => intentDigest({ operation, sourceId, slug: prior.slug, callerIntent: intent });
-  assertReplayIntent(prior, purging && prior.digest === digest({ ...callerIntent, force: true }) ? prior.digest : digest(callerIntent));
+  return purging && prior.digest === digest({ ...callerIntent, force: true }) ? prior.digest : digest(callerIntent);
 }
+/** A local job that resends exactly its own write gets the receipt although the page is private by now (a dream child saves such pages itself): it holds only what the job sent. */
+const resendsOwnWrite = (ctx: OperationContext, prior: WriteRequest, digest: string): boolean =>
+  ctx.viaSubagent === true && !ctx.auth && prior.authority.restrictedNamespace === true && !prior.authority.delegated && prior.digest === digest;
 
 /**
  * Every check a page mutation passes before it is journaled, without admitting
@@ -675,13 +678,13 @@ export async function preparePageAdmission(ctx: OperationContext,
     const reason = admitChangeReason(p.reason);
     if (reason === null) delete p.reason; else p.reason = reason;
   } else delete p.reason;
-  const callerIntent = { ...p };
-  delete callerIntent.request_id;
+  const { request_id: _request, ...callerIntent } = p;
   const purging = input.operation === 'delete_page' && p.purge === true && p.retention === undefined;
   if (prior) {
-    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
-    await authorizeStoredRequest(ctx.engine, prior);
-    assertPriorIntent(prior, sourceId, input.operation, callerIntent, purging);
+    const digest = repeatedDigest(prior, sourceId, input.operation, callerIntent, purging), check = { pageVisibility: !resendsOwnWrite(ctx, prior, digest) };
+    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug, check);
+    await authorizeStoredRequest(ctx.engine, prior, false, check);
+    assertReplayIntent(prior, digest);
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
