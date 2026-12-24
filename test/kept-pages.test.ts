@@ -97,6 +97,23 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await at.copies()).toEqual([]);
   });
 
+  it('a purged claim that a copy spells with a letter that grows in lowercase goes, and the text around it stays', async at => {
+    const claim = 'the i\u0307stanbul office closed in may', ending = 'closed by the taxi';
+    const body = (office: string, again: string, taxi: string) => `Quarterly plan with many other lines.\n\n${office}, said Bob.\n\nAgain: ${again}.\n\nThe street was ${taxi}!\n\nBob also owes Carol 40 dollars.`;
+    await at.put(PAGE, note('The first draft.'));
+    await at.put(PAGE, note(body('The \u0130stanbul office closed in May', claim, 'CLOSED BY THE TAX\u0130')));
+    await at.remove(PAGE);
+    await at.night();
+    for (const text of [claim, ending]) {
+      const fact = await at.raw(() => at.engine.insertFact({ fact: text, kind: 'fact', source: 'test', entity_slug: PERSON } as never, { source_id: 'default' }));
+      const dry = await at.call('purge_fact', { id: fact.id, dry_run: true });
+      await at.call('purge_fact', { id: fact.id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    }
+    const [copy] = await at.copies(PAGE);
+    expect(copy!.rows.pages![0]!.compiled_truth).toContain(body('[purged]', '[purged]', '[purged]'));
+    expect(JSON.stringify(copy!.rows.page_versions)).toContain('The first draft.');
+  });
+
   it('a fact purged by order is in no copy of the source any more', async at => {
     await fill(at);
     await at.remove(PAGE);

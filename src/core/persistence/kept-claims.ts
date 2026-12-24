@@ -37,9 +37,29 @@ function cutClaims(text: string, needles: readonly string[], sameSize = false): 
   let out = text;
   // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the claim is escaped in full, so the expression matches it literally
   for (const needle of needles) out = out.replace(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'), cut);
-  // A case fold that changes the length (as in Turkish) can hide a match from the expression.
-  const low = out.toLowerCase();
-  return needles.some(needle => low.includes(needle.toLowerCase())) ? cut(out) : out;
+  // The expression misses a letter that grows when lowercased, such as `İ`; every other word of the text has to stay.
+  for (const needle of needles) for (const [from, to] of claimPlaces(out, needle).reverse()) out = out.slice(0, from) + cut(out.slice(from, to)) + out.slice(to);
+  return out;
+}
+
+const folded = (text: string) => text.toLowerCase().replaceAll('ς', 'σ');
+
+/** Where `text` states the claim once both are lowercase, as offsets in `text`: each lowercase character keeps the place of the letter it came from. */
+function claimPlaces(text: string, needle: string): Array<[number, number]> {
+  const claim = folded(needle), places: Array<[number, number]> = [], at: number[] = [];
+  if (!folded(text).includes(claim)) return places;
+  let low = '', offset = 0;
+  for (const letter of text) {
+    const lower = folded(letter);
+    low += lower;
+    for (let i = 0; i < lower.length; i++) at.push(offset);
+    offset += letter.length;
+  }
+  for (let i = low.indexOf(claim); i >= 0; i = low.indexOf(claim, i + claim.length)) {
+    const last = at[i + claim.length - 1]!;
+    places.push([at[i]!, last + String.fromCodePoint(text.codePointAt(last)!).length]);
+  }
+  return places;
 }
 
 const cutClaimsDeep = (value: unknown, needles: readonly string[]): unknown => typeof value === 'string' ? cutClaims(value, needles)
