@@ -287,6 +287,19 @@ mode wires them in one command, with no `agent.json` and no interview:
   hooks, nothing minted), `--force` replaces a foreign same-name MCP
   registration, `--name` renames the server, `--harness` picks the hosts,
   and `--no-hooks` skips hook wiring entirely.
+- `--harness claude-code`, `codex` or `opencode` connects that app and leaves
+  the others as they are: their MCP entry, hooks, token and entries on the
+  receipt stay, also when the new app uses another serve, name or source.
+  `--harness all` (the default) plans every app again and takes one that is
+  gone from the machine off the receipt; `--remove` covers every app. While
+  the connection of another app is not confirmed, a run for one app revokes no
+  earlier token; `gbrain bootstrap harness` finishes that. Switching
+  `memory.auto_writeback` off removes its instruction block for every app.
+  When the receipt has no entry for the app a run connects, the run prints what
+  the new token may do and the `gbrain auth rescope --id <id>` command that
+  narrows it.
+- Without `--skills`, every app keeps the shared-skills choice it was connected
+  with, also when `--harness all` connects them together.
 - A receipt that exists but cannot be read (damaged, empty, no permission, or
   written by a newer gbrain) stops the install before it changes anything;
   a missing one is a first install. For a damaged receipt, name the source:

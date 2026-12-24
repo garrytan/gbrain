@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, runSkillResolverLane, skillResolverOwner, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, runSkillResolverLane, SESSION_START_DEADLINE_MS, skillResolverOwner, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
 import { readHookFields } from '@gskills/core/hooks';
@@ -1066,6 +1066,28 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
       }
       expect(contextOf(await hook(b, cmd, turn, WIDE))).toContain('triage-bug');
       expect(laneLog(b).filter((l) => l.event === 'session-start').map((l) => l.outcome)).toEqual(['delivered', 'delivered', 'delivered', 'delivered']);
+    });
+  }
+
+  for (const harness of ['claude-code', 'codex'] as const) {
+    test(`${harness}: a core that exceeds the per-message limit still delivers the pins, and one that hangs ends the start at its own limit`, async () => {
+      const b = box();
+      seedSkills(harness === 'codex' ? codexSkills(b) : claudeSkills(b));
+      await setup(b, harness);
+      expect((await cli(b, ['skills', 'pin', 'add', 'deploy-widget', '--catalog', `${harness}-user`])).exitCode).toBe(0);
+      const start = wired(b, harness, 'SessionStart');
+      const event = { source: 'startup', session_id: 'sess-slow-core', hook_event_name: 'SessionStart' };
+      const slow = await hook(b, start, event, { GBRAIN_TEST_SKILL_LANE_STALL: 'late' });
+      expect(slow.exitCode).toBe(0);
+      expect(laneLog(b).at(-1)).toMatchObject({ event: 'session-start', outcome: 'delivered' });
+      expect(startContext(slow)).toContain('id: "deploy-widget"');
+      const hung = await hook(b, start, event, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
+      expect(hung.exitCode).toBe(0);
+      expect(hung.stdout).toBe('');
+      expect(laneLog(b).at(-1)).toMatchObject({ event: 'session-start', outcome: 'timeout', deadline_ms: SESSION_START_DEADLINE_MS });
+      const turn = await hook(b, wired(b, harness), { prompt: 'triage this bug report', session_id: 'sess-slow-core', hook_event_name: 'UserPromptSubmit' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'late' });
+      expect(turn.stdout).toBe('');
+      expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', deadline_ms: LANE_DEADLINE_MS });
     });
   }
 
