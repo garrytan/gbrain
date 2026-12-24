@@ -24,6 +24,9 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat TEX
 const FIELDS = 'id,chat,coalesce(sent_to,chat) AS "to",text,members,state,message,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
 /** How long a message may wait for the collector. */
 export const TAKE_WITHIN_MS = 60_000;
+/** A message from further ahead than this was asked for before the machine's clock was set back, so nobody knows how old it is. */
+const AHEAD_MS = 5000;
+export const NO_CONNECTION_NOW = 'The gbrain server has no connection to WhatsApp right now, so nothing was sent.';
 
 type Row = Omit<Outgoing, 'members'> & { members: string | null };
 const outgoing = (row: Row | null): Outgoing | null => row && { ...row, members: row.members === null ? null : JSON.parse(row.members) as string[] };
@@ -47,7 +50,8 @@ export class Outbox {
     this.queue.db.query("INSERT INTO outbox(id,chat,text,state,wire_id,at,members) VALUES(?,?,?,'waiting',?,?,?) ON CONFLICT(id) DO NOTHING")
       .run(id, chat, text, newWireId(), now, people(members));
     const row = this.get(id)!;
-    if (row.chat !== chat || row.text !== text || people(row.members) !== people(members)) throw new Error(`The ID "${id}" belongs to another message or group already, so nothing was ${members ? 'created' : 'sent'}.`);
+    // A person's hidden ID and phone number may have turned out to be one since.
+    if (this.queue.resolve(row.chat) !== this.queue.resolve(chat) || row.text !== text || people(row.members) !== people(members)) throw new Error(`The ID "${id}" belongs to another message or group already, so nothing was ${members ? 'created' : 'sent'}.`);
     return row;
   }
 
@@ -60,10 +64,16 @@ export class Outbox {
     for (const row of rows) add.run(row.id, row.members ? NEW_GROUP : row.chat, row.text, row.state, row.message, row.wireId ?? newWireId(), row.at, row.chat, people(row.members));
   }
 
+  /** What was not taken in time is over for good. */
+  private expire(now: number): void {
+    this.queue.db.query("UPDATE outbox SET state='failed', message=? WHERE state='waiting' AND (at<=? OR at>?)").run(NO_CONNECTION_NOW, now - TAKE_WITHIN_MS, now + AHEAD_MS);
+  }
+
   /** Takes the next message for sending; from here on it counts as possibly sent. */
   take(now: number = Date.now()): Outgoing | null {
     return this.queue.tx(() => {
-      const next = outgoing(this.queue.db.query<Row, [number]>(`SELECT ${FIELDS} FROM outbox WHERE state='waiting' AND at>? ORDER BY at,rowid LIMIT 1`).get(now - TAKE_WITHIN_MS));
+      this.expire(now);
+      const next = outgoing(this.queue.db.query<Row, []>(`SELECT ${FIELDS} FROM outbox WHERE state='waiting' ORDER BY at,rowid LIMIT 1`).get());
       if (next) this.settle(next.id, 'sending', null);
       return next;
     });

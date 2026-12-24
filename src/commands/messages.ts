@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { messagesDir, openQueue } from '../core/messages/queue.ts';
-import { NEW_GROUP, Outbox, TAKE_WITHIN_MS, type Outgoing } from '../core/messages/outbox.ts';
+import { NEW_GROUP, NO_CONNECTION_NOW, Outbox, TAKE_WITHIN_MS, type Outgoing } from '../core/messages/outbox.ts';
 import { isOn } from '../core/messages/status.ts';
 
 const HELP = `Usage: gbrain messages send whatsapp --to <phone number or chat ID> --text-file <file> --id <your ID> [--json]
@@ -100,10 +100,11 @@ export async function runMessages(args: string[], io: { root?: string; print?: (
     if (!before && !isOn(queue)) return tell('failed', 'WhatsApp is not connected.');
     let row: Outgoing;
     try { row = members ? outbox.addGroup(values.id, text, members) : outbox.add(values.id, chat, text); } catch (error) { return tell('failed', error instanceof Error ? error.message : String(error)); }
-    const started = Date.now();
+    // Not the wall clock, which can be set back while this waits.
+    const started = performance.now();
     while (row.state === 'waiting' || row.state === 'sending') {
-      const waited = Date.now() - started;
-      if (row.state === 'waiting' && waited >= times.take) outbox.withdraw(row.id, 'The gbrain server has no connection to WhatsApp right now, so nothing was sent.');
+      const waited = performance.now() - started;
+      if (row.state === 'waiting' && waited >= times.take) outbox.withdraw(row.id, NO_CONNECTION_NOW);
       else if (waited >= times.result) return tell('unknown', 'WhatsApp has not answered. Look at the chat before you send it again.');
       else await Bun.sleep(times.look);
       row = outbox.get(row.id)!;
