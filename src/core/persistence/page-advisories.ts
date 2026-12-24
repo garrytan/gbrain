@@ -208,7 +208,7 @@ function withAdvisoryDeadline<T>(
   });
 }
 
-function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
+export function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
   if (!isValidSourceId(sourceId)) return false;
   try {
     federatedSearchScope(ctx, sourceId);
@@ -219,8 +219,8 @@ function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): bool
 }
 
 /**
- * Resolve the caller's read-equivalent context and CallerAccess for write advisories and confirm_memory:
- * enforces the read gate (one of `readOps` in a credential's operation list), requester-scope gate, and
+ * Resolve the caller's read-equivalent context and CallerAccess for a read inside a write (null: this caller's own read
+ * is refused): enforces the read gate (one of `readOps` in a credential's operation list), requester-scope gate, and
  * member personal-source floor, while restoring any explicit privatePages read grant that MCP dispatch withholds
  * from mutating calls so put_page and get_write_request see identical target visibility.
  */

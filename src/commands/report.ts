@@ -8,13 +8,33 @@
  *   gbrain report --type enrichment-sweep --title "Enrichment Sweep" --content "..."
  *   echo "report body" | gbrain report --type meeting-sync --title "Meeting Sync"
  *   gbrain report --type enrichment-sweep --dir /path/to/brain
+ *   cat report.md | gbrain report --type maintenance --expect-bytes "$(wc -c < report.md)"
  */
 
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { readStdinPayload } from '../core/stdin-read.ts';
+import { exitCliError } from '../cli/cli-error.ts';
+import { assertExpectedInput, inlineExpectationError, takeInputExpectation, type InputExpectation } from '../cli/input-check.ts';
 
-export async function runReport(args: string[]) {
+const HELP = `Usage: gbrain report --type <name> --title "..." --content "..." [--dir <brain>]
+  Or pipe content via stdin:
+    echo "report body" | gbrain report --type meeting-sync --title "Daily Sync"
+
+  --expect-bytes N     Write the report only if the text read from stdin is exactly N bytes
+  --expect-sha256 HEX  Write the report only if the text read from stdin has this SHA-256
+
+  A sender that dies partway closes the pipe like one that finished. Without one of
+  those flags, report cannot tell and saves the part it got.
+
+  Common types: enrichment-sweep, meeting-sync, maintenance, backlink-check, lint
+  Creates: brain/reports/{type}/{YYYY-MM-DD-HHMM}.md`;
+
+export async function runReport(argv: string[]) {
+  if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); return; }
+  let args: string[];
+  let expect: InputExpectation | null;
+  try { ({ expect, rest: args } = takeInputExpectation(argv)); } catch (error) { exitCliError(error, 'report'); }
   const typeIdx = args.indexOf('--type');
   const titleIdx = args.indexOf('--title');
   const contentIdx = args.indexOf('--content');
@@ -30,17 +50,13 @@ export async function runReport(args: string[]) {
   }
 
   if (!reportType) {
-    console.error('Usage: gbrain report --type <name> --title "..." --content "..." [--dir <brain>]');
-    console.error('  Or pipe content via stdin:');
-    console.error('    echo "report body" | gbrain report --type meeting-sync --title "Daily Sync"');
-    console.error('');
-    console.error('  Common types: enrichment-sweep, meeting-sync, maintenance, backlink-check, lint');
-    console.error('  Creates: brain/reports/{type}/{YYYY-MM-DD-HHMM}.md');
+    console.error(HELP);
     process.exit(1);
   }
 
   // Read content from --content arg or stdin
   let content = contentIdx >= 0 ? args[contentIdx + 1] : null;
+  if (content && expect) exitCliError(inlineExpectationError('report'), 'report');
   if (!content && !process.stdin.isTTY) {
     // Async, bounded read: SIGTERM still works and an open-but-silent pipe times out (C5).
     const read = await readStdinPayload('echo "report body" | gbrain report --type <name>');
@@ -48,6 +64,7 @@ export async function runReport(args: string[]) {
       console.error(`gbrain report: ${read.message}`);
       process.exit(1);
     }
+    try { assertExpectedInput(expect, read.raw, 'stdin'); } catch (error) { exitCliError(error, 'report'); }
     content = read.text;
   }
 

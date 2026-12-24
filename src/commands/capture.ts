@@ -39,6 +39,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
+import { assertExpectedInput, assertWholeCharacters, inlineExpectationError, isInputMismatch, takeInputExpectation, type InputExpectation } from '../cli/input-check.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import { computeContentHash } from '../core/ingestion/types.ts';
 import { operations, opError } from '../core/operations.ts';
@@ -79,6 +80,7 @@ interface RunOpts {
   json?: boolean;
   expected_revision?: string;
   request_id?: string;
+  expect?: InputExpectation;
   force?: boolean;
   // v0.42.x — Life Chronicle (#2390): manual `--type event` frontmatter sugar.
   who?: string;    // comma-separated entity slugs
@@ -88,8 +90,9 @@ interface RunOpts {
   depth?: string;  // the depth page this event backlinks
 }
 
-function parseArgs(args: string[]): RunOpts | { help: true; positional: string | undefined } {
-  const opts: RunOpts = {};
+function parseArgs(argv: string[]): RunOpts | { help: true; positional: string | undefined } {
+  const { expect, rest: args } = takeInputExpectation(argv);
+  const opts: RunOpts = expect ? { expect } : {};
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -135,7 +138,7 @@ function parseArgs(args: string[]): RunOpts | { help: true; positional: string |
     if (a === '--kind') { const v = args[++i]; if (v) opts.kind = v; continue; }
     if (a === '--depth') { const v = args[++i]; if (v) opts.depth = v; continue; }
     if (a.startsWith('--')) throw opError('invalid_params', `Unsupported capture option '${a.split('=')[0]}'.`,
-      `Remove ${a.split('=')[0]}; gbrain capture accepts --file, --stdin, --slug, --type, --source, --who, --what, --where, --kind, --depth, --request-id, --expected-revision, --force, --json and --quiet.`,
+      `Remove ${a.split('=')[0]}; gbrain capture accepts --file, --stdin, --slug, --type, --source, --who, --what, --where, --kind, --depth, --request-id, --expected-revision, --expect-bytes, --expect-sha256, --force, --json and --quiet.`,
       { fix: { argv: ['gbrain', 'capture', '--help'], consent: [], actor: 'agent', why: 'Prints the capture forms and flags.', requires_exclusive: false } });
     positional.push(a);
   }
@@ -167,6 +170,8 @@ Options:
   --quiet, -q          Print just the slug on stdout (for shell pipelines)
   --json               JSON output for agents
   --request-id UUID     Retry the same logical capture with its original UUID
+  --expect-bytes N     Capture only if the text read is exactly N bytes
+  --expect-sha256 HEX  Capture only if the text read has this SHA-256
   --expected-revision UUID  Replace only this version of an existing page
   --force              Explicitly replace an existing page without a revision
   --help, -h           Show this help
@@ -182,6 +187,10 @@ Notes:
     command. --source maps to the source_id DB column, NOT to source_kind.
     Replacing an existing slug requires --expected-revision or --force.
     Keep --request-id unchanged when retrying the same capture.
+  - A sender that dies partway closes the pipe like one that finished. Without
+    --expect-bytes or --expect-sha256, capture cannot tell and saves the part
+    it got. With either, it saves nothing, and the same --request-id works for
+    the retry.
 
 Examples:
   gbrain capture "remember to follow up on the X deal"
@@ -329,6 +338,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     }
     rawBuffer = read.raw;
     inputLabel = 'stdin';
+    assertExpectedInput(parsed.expect, rawBuffer, 'stdin', parsed.request_id);
   } else if (parsed.filePath) {
     inputLabel = parsed.filePath;
     // GST-5463 (sb2-06): sniff magic bytes + extension from a single open handle
@@ -353,7 +363,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
           ? parseZipMaxRatioConfig(await readOptionalEngineConfig(localEngine, 'ingestion.zip_max_ratio'))
           : undefined;
         return ratio !== undefined ? { maxCompressionRatio: ratio } : undefined;
-      });
+      }, bytes => assertExpectedInput(parsed.expect, bytes, parsed.filePath!, parsed.request_id));
       if (prepared.converted) {
         convertedMarkdown = prepared.markdown;
         if (prepared.truncated) {
@@ -363,6 +373,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         }
       }
     } catch (error) {
+      if (isInputMismatch(error)) throw error;
       if (isDocumentConversionError(error)) {
         if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
         console.error(`gbrain capture: ${error.message}`);
@@ -386,6 +397,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
             return printReceipt({ ...receipt, written: false, source_kind: 'capture-cli', captured_at }, parsed.quiet ?? false, parsed.json ?? false);
           }
         } catch (error) {
+          if (isInputMismatch(error)) throw error;
           if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
           console.error(`gbrain capture: ${error instanceof Error ? error.message : String(error)}`);
           const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
@@ -401,8 +413,10 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         );
         process.exit(1);
       }
+      assertExpectedInput(parsed.expect, rawBuffer, parsed.filePath, parsed.request_id);
     }
   } else if (parsed.content) {
+    if (parsed.expect) throw inlineExpectationError('capture');
     // Positional content: already a JS string, but route through a Buffer
     // for guard parity (a positional string with a literal `\x00` would
     // also be rejected). Inline thoughts almost never trigger this; it's
@@ -445,6 +459,8 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     );
     process.exit(1);
   }
+
+  assertWholeCharacters(rawBuffer!, inputLabel, parsed.request_id);
 
   // Decode to UTF-8 string AFTER the binary guard.
   const rawBody = rawBuffer!.toString('utf8');

@@ -73,6 +73,9 @@ function flagValidationExempt(command: string, subArgs: string[]): boolean {
     || (command === 'eval' && subArgs[0] === 'brainbench');
 }
 
+/** put's input flags, read before its op arguments: cli/commands/append.ts runPutFile and cli/input-check.ts. */
+const PUT_INPUT_FLAG = /^--(file|expect-bytes|expect-sha256)(=|$)/;
+
 /** Returns the first unknown flag (e.g. '--dry-run') or null when clean. */
 export function validateCommandFlags(command: string, subArgs: string[]): string | null {
   if (flagValidationExempt(command, subArgs)) return null;
@@ -91,7 +94,7 @@ export function validateCommandFlags(command: string, subArgs: string[]): string
     return unknown && command === 'engine' && subArgs[0] === 'shadow' ? redactedShadowFlag(subArgs, unknown) : unknown;
   }
   const op = cliOps.get(command) ?? cliAliases.get(command);
-  if (op) return findUnknownOpFlag(op, op.name === 'put_page' ? subArgs.filter((a, i) => !/^--file(=|$)/.test(a) && subArgs[i - 1] !== '--file') : subArgs); // put --file: cli/commands/append.ts
+  if (op) return findUnknownOpFlag(op, op.name === 'put_page' ? subArgs.filter((a, i) => !PUT_INPUT_FLAG.test(a) && !/^--(file|expect-bytes|expect-sha256)$/.test(subArgs[i - 1] ?? '')) : subArgs);
   return null; // unknown command — the dispatcher's own error handles it
 }
 

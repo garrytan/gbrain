@@ -289,6 +289,7 @@ describe('#7619 split rules', () => {
       // owners
       'src/cli/commands/bundled-skill.ts': ['bundled-skill'],
       'src/cli/commands/doctor.ts': ['doctor'],
+      'src/cli/input-check.ts': ['capture', 'report'], // --expect-bytes / --expect-sha256; also append (own parser) and the put op
       'src/commands/beliefs-replay-purges.ts': ['beliefs replay-purges'],
       'src/commands/beliefs.ts': ['beliefs', 'beliefs changes'],
       'src/commands/capture.ts': ['capture'],

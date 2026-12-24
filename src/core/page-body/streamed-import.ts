@@ -104,10 +104,11 @@ type StreamedImportOptions = {
   /**
    * A page write of the file's content (`gbrain put|capture --file` on the trusted local CLI), not a file import: the
    * file records no origin (no source_path or file source_uri), no other file's slug claim applies, the staging is a
-   * `put`, and `head` replaces the file's first `skip` bytes after its BOM (capture's merged frontmatter). The
-   * caller passes `<slug>.md` as the relative path.
+   * `put`, and `head` replaces the file's first `skip` bytes after its BOM (capture's merged frontmatter, made from
+   * `raw`: the BOM and those bytes as the caller read them). The caller passes `<slug>.md` as the relative path.
+   * `verify` gets the size and SHA-256 of the bytes this import uses, before anything is written, and throws to refuse them.
    */
-  content?: { head?: { skip: number; bytes: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null };
+  content?: { verify?: (read: { bytes: number; sha256: string }) => void; head?: { skip: number; bytes: Uint8Array; raw: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null };
     /**
      * A remote writer's page (commit_page_upload, upload-streamed.ts): `gate` names the tier the write gate assesses
      * from the page's frontmatter (put_page's, not the source owner's), gate-owned markers are stripped as put_page
@@ -335,10 +336,14 @@ export async function importStreamedMarkdownFile(engine: BrainEngine, filePath: 
     const bom = (bomBytes[0] === 0xef && bomBytes[1] === 0xbb && bomBytes[2] === 0xbf ? 3 : 0) + (opts.content?.head?.skip ?? 0);
     const prefix = opts.content?.head ? opts.content.head.bytes : opts.inferFrontmatter !== false ? await inferredPrefix(file, bom, size, relativePath) : new Uint8Array(0);
     if (!prefix) return hold(expectedSlug, size, 'frontmatter inference reads the first 20 lines, and they are not within the file head');
-    const hash = opts.coordinated ? createHash('sha256').update(bomBytes.subarray(0, bom)) : null;
+    const verify = opts.content?.verify;
+    const lead = opts.content?.head?.raw ?? bomBytes.subarray(0, bom);
+    const hash = opts.coordinated || verify ? createHash('sha256').update(lead) : null;
     const blocks = new BlockDigests();
     const scan = await scanFile(file, bom, prefix, size, relativePath, opts, hash, blocks);
-    if (hash && hash.digest('hex') !== opts.coordinated!.sha256) throw opError('source_changed', 'The input file changed after import admission.',
+    const sha256 = hash?.digest('hex');
+    if (sha256 !== undefined) verify?.({ bytes: lead.length + size - bom, sha256 });
+    if (opts.coordinated && sha256 !== opts.coordinated.sha256) throw opError('source_changed', 'The input file changed after import admission.',
       `${relativePath} no longer has the bytes its import request admitted, so the request published nothing. Import it again to publish the current bytes.`);
     if (scan.kind === 'frontmatter_head_unbounded') {
       return { slug: expectedSlug, status: 'skipped', chunks: 0, error: scan.message, refusal: { code: 'invalid_frontmatter', message: scan.message }, skip_reason: 'invalid_frontmatter' };

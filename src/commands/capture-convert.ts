@@ -51,6 +51,7 @@ export type CaptureLimitResolver =
 export async function prepareLocalCaptureFile(
   filePath: string,
   limitOverrides?: CaptureLimitResolver,
+  onDocumentBytes?: (bytes: Buffer) => void,
 ): Promise<CaptureFileOutcome> {
   const handle = await open(filePath, 'r');
   try {
@@ -106,6 +107,7 @@ export async function prepareLocalCaptureFile(
     }
 
     const fullBytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalRead);
+    onDocumentBytes?.(fullBytes);
     const { result, serialized } = await defaultDocumentConverterRegistry.convertAndSerialize(
       fullBytes,
       {
