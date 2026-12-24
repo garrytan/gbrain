@@ -5037,6 +5037,10 @@ var init_effective_date = __esm(() => {
 // src/core/data-frontmatter.ts
 function loadBoundedYaml(text, opts = {}) {
   const value = load(text, opts);
+  refuseAliasExpansion(text, value);
+  return value;
+}
+function refuseAliasExpansion(text, value) {
   const limit = text.length + MAX_YAML_ALIAS_EXPANSION;
   const sizes = new Map;
   const size = (node) => {
@@ -5067,7 +5071,7 @@ function loadBoundedYaml(text, opts = {}) {
     return total;
   };
   if (size(value) <= limit)
-    return value;
+    return;
   const lines = text.split(`
 `);
   const line = Math.max(0, lines.findIndex((row) => ALIAS_TOKEN.test(row.replace(QUOTED_SCALAR, ""))));
