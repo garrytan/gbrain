@@ -27,7 +27,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, CORPUS_PROGRESS_SUFFIX, gcCorpusArtifacts, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { replaceFile } from '../src/core/context/corpus-marks.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, CORPUS_PROGRESS_SUFFIX, gcCorpusArtifacts, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -561,8 +561,8 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     const at: Parameters<typeof run>[0] = {
       file, found: said, calls: 0, protocol,
       page: join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`),
-      say: (text, to = file) => writeFileSync(to, toCorpusText([{ role: 'user', text: `${text}. ${'Planning notes for the example roadmap. '.repeat(40)}` }, { role: 'assistant', text: 'Noted. '.repeat(40) }])),
-      goesOn: text => appendFileSync(file, `\n[user]\n${text}\n`),
+      say: (text, to = file) => replaceFile(to, toCorpusText([{ role: 'user', text: `${text}. ${'Planning notes for the example roadmap. '.repeat(40)}` }, { role: 'assistant', text: 'Noted. '.repeat(40) }])),
+      goesOn: text => replaceFile(file, `${readFileSync(file, 'utf8')}\n[user]\n${text}\n`), // as the session hook does it
       async read() {
         for (const { full, record } of listCorpusFailures(dirname(file))) writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...record, last_at: 0 }));
         const { corpusIngested } = await runMaintenanceSweep(b.engine, { sourceId: 'default', budgetMs: 60_000, log() {},
@@ -695,14 +695,15 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(at.kept()).toBe(true);
   }));
 
-  /** While `run` runs, no copy of a transcript can be made; small files beside it can. */
+  /** While `run` runs, no copy of a transcript can be made; small files beside it can. Links fail too, because on a full disk alone one would still do. */
   const diskFull = async (run: () => Promise<void>) => {
     const open = fs.openSync;
     const full = spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof open>) => {
       if (String(args[0]).includes('.kept-')) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
       return open(...args);
     });
-    try { await run(); } finally { full.mockRestore(); }
+    const linkless = spyOn(fs, 'linkSync').mockImplementation(() => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); });
+    try { await run(); } finally { full.mockRestore(); linkless.mockRestore(); }
   };
 
   part('when the copy cannot be made, the other facts wait in the stored request and nothing is read or paid for again', b => session(b, async at => {

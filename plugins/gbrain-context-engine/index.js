@@ -24229,7 +24229,7 @@ __export(exports_corpus_marks, {
   replaceFile: () => replaceFile
 });
 import { createHash as createHash15, randomInt } from "node:crypto";
-import { closeSync as closeSync2, existsSync as existsSync16, lstatSync as lstatSync6, openSync as openSync2, readdirSync as readdirSync4, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync16, linkSync, lstatSync as lstatSync6, openSync as openSync2, readdirSync as readdirSync4, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
 import { basename as basename5, dirname as dirname9 } from "node:path";
 function isOwnMark(path) {
   try {
@@ -24263,11 +24263,19 @@ function breakStaleLock(path) {
 function corpusTextKeeper(file) {
   const keep = () => {
     if (existsSync16(file))
-      keepCopy(file, "kept");
+      keepCopy(file, "kept", lstatSync6(file).isFile());
   };
   if (hasKeptText(file))
     keep();
   return keep;
+}
+function linkToFreeName(file, copy) {
+  try {
+    linkSync(file, copy);
+    return true;
+  } catch (e) {
+    return e.code === "EEXIST" ? false : null;
+  }
 }
 function writeToFreeName(bytes, copy) {
   let fd;
@@ -24288,12 +24296,12 @@ function writeToFreeName(bytes, copy) {
   }
   return true;
 }
-function keepCopy(file, label) {
+function keepCopy(file, label, link = false) {
   const bytes = readFileSync16(file);
   const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    if (writeToFreeName(bytes, copy))
+    if ((link ? linkToFreeName(file, copy) : null) ?? writeToFreeName(bytes, copy))
       return;
     if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
       return;

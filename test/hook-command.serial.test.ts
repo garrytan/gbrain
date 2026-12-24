@@ -1022,6 +1022,12 @@ describe('session-end', () => {
     writeFileSync(`${file}.kept-0123456789ab`, readFileSync(file)); // a read left a purged claim out of it
     await end(userLine('first pass content'), assistantLine('appended resumed content'));
     expect(copies().filter((text) => text.includes('appended resumed content'))).toHaveLength(1);
+    // A full disk doesn't stop it: the copy is a second name of the transcript, not a second file.
+    expect(readdirSync(dirname(file)).filter((f) => f.includes('.kept-') && statSync(join(dirname(file), f)).ino === statSync(file).ino)).toHaveLength(1);
+    // The next version replaces the transcript, and the copy keeps what it had.
+    await end(userLine('first pass content'), assistantLine('another answer'));
+    expect(copies().filter((text) => text.includes('appended resumed content'))).toHaveLength(1);
+    expect(copies().filter((text) => text.includes('another answer'))).toHaveLength(1);
   });
 
   test('retention prune: extracted corpus files past the default 30d window are removed [G15]', async () => {

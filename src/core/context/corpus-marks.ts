@@ -4,7 +4,7 @@
  * holds what gbrain writes under that name. Engine-free: the session hooks load it.
  */
 import { createHash, randomInt } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import {
   CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
@@ -97,13 +97,18 @@ export function keepReplacedText(file: string, next: string): void {
  * grown since, so it is copied again before the read, and when a resumed session rewrites it.
  */
 export function corpusTextKeeper(file: string): () => void {
-  const keep = () => { if (existsSync(file)) keepCopy(file, 'kept'); };
+  const keep = () => { if (existsSync(file)) keepCopy(file, 'kept', lstatSync(file).isFile()); };
   if (hasKeptText(file)) keep();
   return keep;
 }
 
 /** #13259: whether a read left a purged claim out of the transcript `file` before (corpusTextKeeper). Retention then keeps the transcript itself too: a later part may not be copied yet. `names`: what its folder holds. */
 export const hasKeptText = (file: string, names: readonly string[] = readdirSync(dirname(file))): boolean => names.some(name => name.startsWith(`${basename(file)}.kept-`));
+
+/** Gives `file` the second name `copy`, which works on a full disk too; false when something has that name already, null where there are no such links. */
+function linkToFreeName(file: string, copy: string): boolean | null {
+  try { linkSync(file, copy); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EEXIST' ? false : null; }
+}
 
 /** Writes `bytes` to `copy` for its owner alone; false when something has that name already. A copy that fails halfway is removed. */
 function writeToFreeName(bytes: Buffer, copy: string): boolean {
@@ -119,13 +124,16 @@ function writeToFreeName(bytes: Buffer, copy: string): boolean {
   return true;
 }
 
-/** Copies `file` to a free name beside it, unless a copy with exactly these bytes is there already. No file is overwritten. */
-export function keepCopy(file: string, label: string): void {
+/**
+ * Copies `file` to a free name beside it, unless a copy with exactly these bytes is there already. No file is overwritten.
+ * `link`: a second name for the same file will do, because gbrain only ever replaces `file` (replaceFile), never writes into it.
+ */
+export function keepCopy(file: string, label: string, link = false): void {
   const bytes = readFileSync(file);
   const stem = `${file}.${label}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
   for (let n = 1; ; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    if (writeToFreeName(bytes, copy)) return;
+    if ((link ? linkToFreeName(file, copy) : null) ?? writeToFreeName(bytes, copy)) return;
     if (lstatSync(copy).isFile() && readFileSync(copy).equals(bytes)) return; // a copy may have been edited or replaced since
   }
 }
