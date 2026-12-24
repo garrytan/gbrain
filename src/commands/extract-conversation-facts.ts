@@ -873,6 +873,7 @@ async function processPage(
       );
     }
   }
+  let fallbackTooLong = false;
   // The fallback runs only for a true built-in miss. It never replaces or
   // polishes a deterministic parse, and it remains unreachable unless the
   // operator explicitly enables conversation_parser.llm_fallback_enabled.
@@ -884,6 +885,7 @@ async function processPage(
   ) {
     if (savedByOthers) return skipSavedSections(state, page.slug); // before the paid parse: which run saved them can't be told without it
     const fallbackMessages = await runLlmFallback({
+      onTooLong: () => { fallbackTooLong = true; },
       modelStr: state.llmFallbackModel,
       body,
       engine: state.engine,
@@ -919,9 +921,9 @@ async function processPage(
     state.result.pages_skipped++;
     if (!declinedUnrecognizedSpeaker && !skip) {
       if (messages.length === 0) {
-        const { reason, cause } = unparsedCause(parseResult, Boolean(state.llmFallbackModel));
+        const { reason, cause } = unparsedCause(parseResult, Boolean(state.llmFallbackModel), fallbackTooLong);
         state.result.pages_skipped_unparsed++; listRunPage(state.result.unparsed_pages, { slug: page.slug, reason, cause });
-        process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: no speaker turns parsed (${cause}); retried next run\n`);
+        process.stderr.write(`[extract-conversation-facts] SKIP ${page.slug}: no speaker turns parsed (${cause}); ${reason === 'answer_too_long' ? 'not sent to the model again until the page changes' : 'retried next run'}\n`);
       }
       else if (allSegments.length === 0) state.result.pages_skipped_insufficient_turns++;
       else state.result.pages_skipped_since++;

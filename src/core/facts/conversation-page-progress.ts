@@ -48,6 +48,8 @@ import { renderSegmentForExtraction } from './conversation-windows.ts';
 import { listRunPage } from './conversation-run-status.ts';
 import type { DeclinedWindow } from './conversation-window-extract.ts';
 import { resolveFactsExtractionModel } from './extract.ts';
+import { contextsOfEarlierModels } from './model-change.ts';
+import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { FactVisibility } from './visibility.ts';
 
 /** Sentinel occurrence_id for whole-page progress; manifest occurrences start at 1. */
@@ -465,14 +467,14 @@ export async function buildWholePageProgressContext(
   const dates = deriveDateContext({ page, ...(opts.fallbackDate ? { fallbackDate: opts.fallbackDate } : {}) });
   const model = (await resolveFactsExtractionModel(engine)).model;
   const segmentSha256 = sha256Bytes(versionToken);
-  const contextHash = segmentDerivationContextHash(WHOLE_PAGE_PROGRESS_KIND, {
+  const contextOf = (extractionModel: string) => segmentDerivationContextHash(WHOLE_PAGE_PROGRESS_KIND, {
     entryState: { mode: 'whole_page' },
     page: {
       since_iso: opts.sinceIso ?? null,
       visibility: opts.visibility,
       scrubber_mode: opts.scrubberMode,
       scrubber_version: AGENT_NOISE_SCRUBBER_RULES_VERSION,
-      model,
+      model: extractionModel,
       gap_minutes: opts.gapMinutes ?? null,
       date: dates.fallbackDate,
       timezone: dates.timezone ?? null,
@@ -480,6 +482,11 @@ export async function buildWholePageProgressContext(
       segment_count: segments.length,
     },
   });
+  // A half-read page keeps the context it was started under, so a new facts model reads only the rest (model-change.ts).
+  const started = (await engine.readSegmentDerivations(page.id, { kind: WHOLE_PAGE_PROGRESS_KIND, occurrenceIds: [WHOLE_PAGE_OCCURRENCE_ID] }))
+    .filter(row => sameBytes(row.segmentSha256, segmentSha256));
+  const earlier = started.length ? contextsOfEarlierModels(model, started, await loadPricingOverrides(engine), m => [contextOf(m)]) : null;
+  const contextHash = started.find(row => earlier?.has(bytesToHex(row.contextHash)))?.contextHash ?? contextOf(model);
   const title = page.title || page.slug;
   const windows = segments.map((seg, ordinal) =>
     sourceWindowFor(WHOLE_PAGE_OCCURRENCE_ID, ordinal, renderSegmentForExtraction(title, seg)),

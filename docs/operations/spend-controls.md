@@ -269,8 +269,10 @@ Behavior above the floor:
 Output format splits on the explicit `--json` flag: `--json` emits a structured
 envelope; otherwise human text. Every gate message carries paste-ready knobs.
 
-`--full` re-embeds the stale backlog inline (full sync sweeps it), so a `--full`
-estimate is `delta + stale backlog`, labeled as such.
+`--full` re-embeds the source's stale backlog inline (full sync sweeps it), so a `--full`
+estimate is `delta + stale backlog`, labeled as such. A sync never embeds what other
+sources wait for; `gbrain embed --stale` does. `--no-embed` embeds nothing and queues no
+backfill job, with `--all` too: the result names the command that embeds each source later.
 
 ### Estimate labels
 
@@ -327,12 +329,12 @@ once up to the cap: its head atoms are kept, the phase reports it under
 `input_truncated` with a stderr line, and the page is not marked complete; it
 is skipped (not re-spent) until you raise the cap or the page changes.
 
-To keep a whole source out of atom extraction (a retrieval-only mirror, or a
-source whose owner has not agreed to send its text to a model), turn it off
-per source. Its pages stay synced, indexed and searchable; nothing from it, page
-or transcript, is sent to the model for atoms; the routine cycle, `gbrain dream
---drain` and the auto-drain skip it; and `gbrain doctor`'s
-`extract_atoms_backlog` counts its pages apart (`policy_excluded`) instead of
+To keep a whole source out of atom extraction (a retrieval-only mirror, for
+example), turn it off per source. Its pages stay synced, indexed and
+searchable; nothing from it, page or transcript, is sent to the model for
+atoms; the routine cycle, `gbrain dream --drain` and the auto-drain skip it;
+and `gbrain doctor`'s `extract_atoms_backlog` counts its pages apart
+(`policy_excluded`) instead of
 asking you to drain them:
 
 ```bash
