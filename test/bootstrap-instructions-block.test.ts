@@ -6,6 +6,7 @@
  * [OV-A3]). Pure unit — no engine, no env, no filesystem beyond temp helpers.
  */
 
+import { savingRules } from '../src/core/saving-facts.ts';
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -213,12 +214,9 @@ describe('renderAmbientInstructionBlock', () => {
     expect(header).toContain('mode: salient');
     expect(header).toContain(`serve: ${URL}`);
     expect(header).toContain('do not hand-edit inside markers');
-    // Shared-builder body. The block cannot probe the registered serve's
-    // surface (a --surface verbs serve has no extract_facts), so it carries
-    // the HEDGED multi-fact line — honest on every surface (codex re-review).
-    expect(block).toContain('Ambient memory writeback (enabled by this brain\'s operator — mode: salient)');
-    expect(block).toContain('extract_facts when that tool is in your tool list');
-    expect(block).toContain('otherwise distill them yourself');
+    // Shared-builder body: the same rules every other surface carries, naming no tool the agent might not have.
+    for (const rule of savingRules()) expect(block).toContain(rule);
+    expect(block).not.toContain('extract_facts');
     expect(block).toContain('ttl: "3d"');
     expect(block).toContain('visibility: "world"');
   });

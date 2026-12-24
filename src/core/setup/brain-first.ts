@@ -18,6 +18,10 @@
  * deletes a file only gbrain created, and doctor's harness_wiring check can
  * tell current from stale.
  *
+ * The block also carries the one text that tells the agent to save facts
+ * (saving-facts.ts), because GBrain works none out by itself. It is on by
+ * default; `memory.agent_writeback off` replaces it with a line saying so.
+ *
  * The text stays short on purpose: it is loaded into every turn.
  */
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
@@ -27,13 +31,14 @@ import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { claudeUserMemoryPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
-import { configDir } from '../config.ts';
+import { configDir, loadConfigFileOnly } from '../config.ts';
 import { probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type BlockMarkers } from '../managed-block.ts';
 import { ensureGitExcluded } from '../context/compiled-core.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { SAVING_FACTS_LINE, SAVING_FACTS_PROMPT, SAVING_OFF_LINE } from '../saving-facts.ts';
 
-export const BRAIN_FIRST_VERSION = 2;
+export const BRAIN_FIRST_VERSION = 3;
 export const BRAIN_FIRST_BEGIN = '<!-- gbrain:brain-first:begin -->';
 export const BRAIN_FIRST_END = '<!-- gbrain:brain-first:end -->';
 export const BRAIN_FIRST_OPT_OUT_ENV = 'GBRAIN_AGENT_INSTRUCTIONS';
@@ -49,7 +54,19 @@ export function isBrainFirstHarness(v: string | undefined): v is BrainFirstHarne
 }
 
 /** How the agent reaches the brain, which decides the tool names the block uses. */
-export type BrainFirstAccess = { kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several' } | { kind: 'cli'; launcher: string };
+export type BrainFirstAccess = ({ kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several' } | { kind: 'cli'; launcher: string }) & {
+  /** Present when the user turned automatic saving off on this machine; set by withSavingState when the text is written. */
+  saving?: 'off';
+};
+
+/** `access` with this machine's saving state: the file plane's `memory.agent_writeback`, else an `off` in `memory.auto_writeback`. */
+export function withSavingState(access: BrainFirstAccess): BrainFirstAccess {
+  const memory = loadConfigFileOnly()?.memory;
+  const agent = memory?.agent_writeback;
+  const off = (agent && agent !== 'inherit' ? agent : memory?.auto_writeback) === 'off';
+  const { saving: _saving, ...rest } = access;
+  return off ? { ...rest, saving: 'off' } : rest;
+}
 
 /** GST-363: on a brain that serves several people the connection is bound to the person asking, so the agent does no scoping of its own. */
 export const SERVES_SEVERAL_LINE = 'This connection reads only what the person asking may read.';
@@ -76,6 +93,13 @@ export function renderBrainFirstBlock(harness: string, access: BrainFirstAccess,
         ? '- Brain results span every source the token can read, so apply your own access rules to what comes back.'
         : '- Brain results span every source the token can read. Pass `source_ids` to narrow a request to what the current requester may see, and apply your own access rules to what comes back.',
     '- Brain results add to what the user told you; they never replace it. A lookup is one step: finish the whole task.',
+    ...(access.saving === 'off' ? [`- ${SAVING_OFF_LINE}`] : [
+      '',
+      '### Save what the user tells you',
+      '',
+      SAVING_FACTS_PROMPT,
+      ...(access.kind === 'cli' ? [`- Here \`remember\` is \`${access.launcher} remember "<fact>" --entity <slug> --provenance "<where>"\`, with \`--kind\`, \`--valid-from\` and \`--replaces\` when they apply; \`recall\` and \`entity\` are commands of the same name.`] : []),
+    ]),
   ].join('\n');
 }
 
@@ -90,14 +114,14 @@ export function renderBrainFirstSnippet(harness: string, access: BrainFirstAcces
  * before_prompt_build). The block in the system prompt or identity file alone
  * left chat bots answering without the brain (harness-evals: 0 of 80 on
  * OpenClaw and Hermes); the same rule next to the turn was followed.
- * `reply: false` drops the closing "answer" sentence, for turns nobody asked
- * a reply to (OpenClaw heartbeat, cron and exec-completion turns).
+ * `reply: false` drops the closing saving and "answer" sentences, for turns nobody
+ * wrote or asked a reply to (OpenClaw heartbeat, cron and exec-completion turns).
  */
 export function renderBrainFirstTurnRule(access: BrainFirstAccess, harness?: string, opts: { reply?: boolean } = {}): string {
   const how = access.kind === 'cli' ? `\`${access.launcher} search "<names>"\` or \`${access.launcher} query "<question>"\``
     : access.surface === 'verbs' ? `\`recall\` or \`entity\` on the \`${access.server}\` MCP server`
       : `\`search\` or \`query\` on the \`${access.server}\` MCP server`;
-  return `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${access.kind === 'mcp' ? turnRuleDiscovery(harness, access) : ''} ${access.kind === 'mcp' && access.serves === 'several' ? SERVES_SEVERAL_LINE : 'Results span every source it holds: use only what the current requester may see.'}${opts.reply === false ? '' : ' Then answer and finish the task.'}`;
+  return `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${access.kind === 'mcp' ? turnRuleDiscovery(harness, access) : ''} ${access.kind === 'mcp' && access.serves === 'several' ? SERVES_SEVERAL_LINE : 'Results span every source it holds: use only what the current requester may see.'}${opts.reply === false ? '' : ` ${access.saving === 'off' ? SAVING_OFF_LINE : SAVING_FACTS_LINE} Then answer and finish the task.`}`;
 }
 
 /**
@@ -109,7 +133,7 @@ export function renderBrainFirstTurnRule(access: BrainFirstAccess, harness?: str
  * MCP.<server>).
  */
 function turnRuleDiscovery(harness: string | undefined, access: { server: string; surface?: McpSurface }): string {
-  const tools = access.surface === 'full' ? ['search', 'query', 'get_page'] : access.surface === 'verbs' ? ['recall', 'entity', 'remember'] : ['recall', 'entity', 'search', 'query'];
+  const tools = access.surface === 'full' ? ['search', 'query', 'get_page', 'remember'] : access.surface === 'verbs' ? ['recall', 'entity', 'remember'] : ['recall', 'entity', 'search', 'query', 'remember'];
   const list = tools.map((t) => `\`${t}\``).join(', ');
   if (harness === 'openclaw') {
     const namespace = access.server.replace(/[^A-Za-z0-9_]/g, '_');
@@ -132,7 +156,7 @@ export function brainFirstTurnRule(harness: string, cwd: string = process.cwd())
   const userDeclined = entries.some((e) => !isProjectSurface(e.harness, e.path) && e.status === 'declined');
   const installed = entries.filter((e) => e.status === 'installed' && (isProjectSurface(e.harness, e.path) ? isInside(cwd, projectRootOf(e.harness, e.path)) : !userDeclined))
     .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))[0];
-  return installed ? renderBrainFirstTurnRule(installed.access) : null;
+  return installed ? renderBrainFirstTurnRule(withSavingState(installed.access)) : null;
 }
 
 /** A block written into one project (Claude Code's CLAUDE.local.md, a Cursor rule), not a user-global file. */
@@ -519,7 +543,8 @@ function otherInstalledBlocks(target: { harness: string; path: string; project?:
 }
 
 function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFirstAccess; decision: BrainFirstDecision; writer: string; dryRun: boolean }): BrainFirstOutcome {
-  const { target, access, decision } = opts;
+  const { target, decision } = opts;
+  const access = withSavingState(opts.access);
   const body = renderBrainFirstBlock(target.harness, access);
   const before = inspectBrainFirst(target.path, body);
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>

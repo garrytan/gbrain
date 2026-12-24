@@ -342,7 +342,6 @@ const READ_ONLY_SERVE_NOTE = '[gbrain-serve] read-only: no persistence consumer,
 export async function stdioAmbientOpts(engine: BrainEngine, writeback: WritebackConfig, allowedOps: ReadonlySet<string> | undefined, stdioMember?: string) {
   return ambientOptsFrom(writeback, {
     remember: allowedOps ? allowedOps.has('remember') : true,
-    extractFacts: allowedOps ? allowedOps.has('extract_facts') : true,
     member: await stdioMemberIdentity(engine, stdioMember).then(identity => identity.some(p => p.startsWith('member:')), (error: unknown) => {
       if ((error instanceof OperationError && error.code === 'access_identity_unavailable') || transientDatabaseFailure(error)) return true;
       throw error;
@@ -454,7 +453,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // so the full catalog comes back without a harness restart.
     {
       capabilities: { tools: { listChanged: true }, resources: {} },
-      // #4748: canonical contract (+ opt-in ambient-writeback section) plus the
+      // #4748: canonical contract (+ the saving-facts section) plus the
       // optional operator-set deployment identity, appended last.
       instructions: resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
     },

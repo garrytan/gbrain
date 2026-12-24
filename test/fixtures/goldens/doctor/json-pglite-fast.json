@@ -813,7 +813,7 @@
             "ttl_valid": true
           },
           "elapsed_ms": "<volatile>",
-          "message": "ambient writeback off (default; file-plane mirror — database unreachable)",
+          "message": "Stop-hook turn capture off (default; file-plane mirror — database unreachable)",
           "name": "memory_writeback",
           "priority": "hygiene",
           "status": "ok"

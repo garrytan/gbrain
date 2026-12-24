@@ -5006,7 +5006,7 @@
           "litellm_api_key?: string | undefined",
           "mcp?: { instructions?: string; default_surface_claude_code?: \"core\" | \"full\" | \"starter\"; default_surface_codex?: \"core\" | \"full\" | \"starter\"; default_surface_hermes?: \"core\" | \"full\" | \"starter\"; publish_skills?: boolean; publish_advisor?: boolean; publish_episodes?: boolean; skills_dir?: string; strict_params?: \"reject\" | \"warn\"; default_surface_dcr?: \"core\" | \"full\" | \"starter\" | \"verbs\"; advertised_surface?: \"core\" | \"full\" | \"starter\" | \"verbs\"; result_rows?: \"full\" | \"lean\"; allow_session_widen?: boolean | string; } | undefined",
           "mcp_surface?: \"core\" | \"verbs\" | \"starter\" | \"full\" | undefined",
-          "memory?: { auto_writeback?: string; auto_writeback_transient_ttl?: string; visibility_posture?: string; } | undefined",
+          "memory?: { agent_writeback?: string; auto_writeback?: string; auto_writeback_transient_ttl?: string; visibility_posture?: string; } | undefined",
           "migrate?: { graduation?: boolean; } | undefined",
           "minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number; }; } | undefined",
           "mounted?: boolean | undefined",

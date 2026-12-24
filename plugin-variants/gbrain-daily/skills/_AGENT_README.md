@@ -93,11 +93,12 @@ and the `when_to_use` the plugin lanes add from the triggers).
 ## The memory loop
 
 Preserve the existing agent's identity, native memory, and unrelated instructions.
-Start with keyless recall and explicit remembering:
+Start with keyless recall and saving:
 
 1. Read relevant entity/project context before answering.
-2. Save facts the user explicitly asks to remember, with provenance and the
-   intended brain/source. Automatic capture is off until the user opts in.
+2. Save what the user states, decides, promises or corrects, with provenance and
+   the intended brain/source, following `skills/conventions/saving-facts.md`. GBrain
+   works out no facts itself. When saving is off, save only what the user asks for.
 3. Read the stored record before correcting it, retire the old fact, and save
    the correction. `forget` withdraws active memory; history and backups may remain.
 4. Verify with `recall`, `entity`, or `get_page` before claiming the change landed.

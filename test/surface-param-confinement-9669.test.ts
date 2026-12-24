@@ -186,7 +186,7 @@ for (const kind of testBackends()) {
       const [a, b] = [await stored('acme-example signed the lease'), await stored('acme-example opened an office')];
       expect(new Date(a!.valid_from).toISOString()).toBe('2025-03-01T00:00:00.000Z');
       expect(new Date(b!.valid_from).toISOString()).toBe(new Date(a!.valid_from).toISOString());
-      expect(filterOpsForSurface(operations.filter(op => op.name === 'remember'), 'starter')[0]!.params).not.toHaveProperty('valid_from');
+      expect(filterOpsForSurface(operations.filter(op => op.name === 'remember'), 'starter')[0]!.params).toHaveProperty('valid_from');
     });
 
     test('GST-3170: a starter client cannot pass a typed-claim key its schema hides inside remember items either', async () => {

@@ -292,7 +292,7 @@ codex mcp remove gbrain
   your host supports one.
 - Local stdio also works on the same machine:
   `gbrain setup codex` registers `serve --surface core` behind gbrain's launcher so the session directory's
-  `bunfig.toml` and `.env` never load. `core` lists 25 pure memory tools (<5K
+  `bunfig.toml` and `.env` never load. `core` lists 26 pure memory tools (<5K
   tokens, ~90% fewer prompt tokens than `full`) directly because Codex does not
   reload its tool list after `request_tools`. Pin another surface with
   `gbrain setup codex --surface full` or `--surface starter --advertise verbs`,

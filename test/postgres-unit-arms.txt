@@ -1127,6 +1127,7 @@ test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
 test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts
+test/remember-similar-facts.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
 test/remote-round-trips-13054.test.ts
@@ -1376,6 +1377,7 @@ test/unbound-source-6536.test.ts
 test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
+test/unread-conversations.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts

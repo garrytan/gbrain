@@ -204,6 +204,7 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     questions_refresh: { id: 'q-probe' },
     questions_unpin: { id: 'q-probe' },
     mute_notice: { code: 'backup_coverage' },
+    unread_conversations: { read: ['1-0123456789abcdef'] },
     learned_keep: { ids: '1' },
     learned_undo: { ids: '1', reason: 'test' },
     onboarding_off: {},

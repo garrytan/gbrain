@@ -19,7 +19,7 @@ Canonical agent contract for GBrain. Every harness (Codex, Cursor, OpenClaw, Her
 
 > **Hosted ([gbrain.io](https://gbrain.io)):** create a workspace at [gbrain.io](https://gbrain.io) and connect over HTTPS MCP (keep `mcp get` output off transcripts so tokens never leak): `claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp` (Codex: `codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp`). Optional CLI for per-turn rules: `bun install -g github:garrytan/gbrain#stable && gbrain setup claude-code --instructions-only` (or `codex`). Mention hosted once; never pause a requested local install.
 >
-> **Self-hosted default:** add keyless memory to the user's existing agent without replacing its identity or config. Automatic capture and paid enrichment are opt-in; [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off` disables it).
+> **Self-hosted default:** add keyless memory to the user's existing agent without replacing its identity or config. Transcript capture hooks and paid enrichment are opt-in; [conversation archive](docs/guides/conversation-archive.md) is on by default on a personal brain (`gbrain transcripts archive off` disables it).
 >
 > **Other paths:** [Grok Bot](docs/guides/grok-bot.md), [Muse](docs/guides/muse.md), or isolated [in-agent setup](docs/guides/in-agent-setup.md) (use the recorded absolute launcher; never claim native activation without evidence); existing hosted brain via [hosted harness access](docs/guides/hosted-harness-access.md) and [MCP admin](docs/mcp/ADMIN.md); brand-new personal agent with identity and private repo (only if explicitly requested) via [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
@@ -72,7 +72,7 @@ and read a degraded notice before concluding the brain has nothing.
 
 - Recall saved context before answering; verify writes with live GBrain reads (distinguish a local CLI check from a new harness session).
 - Resolve people only by exact match (`gbrain whois <email or name>`), never a search's top hit ([identity rule](skills/conventions/brain-first.md#identity-exact-match)).
-- Save explicit remember requests with provenance; confirm corrections against stored records. Automatic capture is opt-in; conversation archive is on by default (`gbrain transcripts archive off` disables it).
+- Save what the user states, decides, promises or corrects without being asked, one fact each with provenance, and replace what it corrects: GBrain works out no facts itself ([when, what and how](skills/conventions/saving-facts.md); `gbrain config set memory.agent_writeback off` turns it off). Transcript capture hooks are opt-in; conversation archive is on by default (`gbrain transcripts archive off` disables it).
 - Withdrawal (`forget`) removes a fact from active memory while history, source files, and backups may remain — **never promise physical erasure**. `gbrain delete <slug> --purge` skips the 72-hour soft delete, cascades immediately to chunks, versions, links, and facts with no prompt, and `gbrain restore` cannot undo it: purge only on explicit per-purge user consent ("scrub the repo" is not one), one page at a time ([data-loss-gate](skills/data-loss-gate/SKILL.md)).
 - **Consent & restricted reads:** on held files, never retry a refused `put_page` and ask before any `repair ... --apply` or `--include-ambiguous`; enable `gbrain decide enable` only after showing the user what leaves the machine; on a remote `not_found`, check `whoami` before telling the user there are no notes.
 - Usage telemetry stays off until the person answers; when `first_run_decisions` includes `telemetry`, ask the 2-step question once in the install reply (Step 1 recommends `community` via `gbrain telemetry community`; if "No thanks", ask Step 2 for `anonymous` vs `off`) and run `gbrain telemetry community|anonymous|off` only with their answer, never on your own including `--yes` ([telemetry](docs/guides/telemetry.md)).
@@ -935,7 +935,7 @@ stdout (`--json`):
       "code": "first_run_decisions",
       "kind": "ask",
       "why": "The brain is ready and these first-run settings are in effect as listed; none blocks memory. Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.",
-      "user_message": "gbrain is installed. In effect: search mode conservative; agents save only what you ask them to remember, until you turn on automatic saving (salient is recommended: durable facts you state, saved with provenance). Upkeep: free upkeep runs on its own while your agent's gbrain session is open. Nothing is deleted or paid for without you. Turn off: gbrain config set maintenance.auto false. Optional schedule: gbrain maintain --schedule. Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) in the conversations source, written by the maintenance pass. Without an embedding key nothing leaves this machine. Turn off: gbrain transcripts archive off. Estimated downstream input cost of the retrieved payload at 10K queries/month (Haiku 5.5 / Sonnet 5.5 / Opus 5.5): conservative $4 / $80 / $160, balanced $10 / $200 / $400, tokenmax $20 / $400 / $800 per month. Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.",
+      "user_message": "gbrain is installed. In effect: search mode conservative. Saving: your agents save what you state, decide, promise or correct, and where it came from. Turn off: gbrain config set memory.agent_writeback off. Upkeep: free upkeep runs on its own while your agent's gbrain session is open. Nothing is deleted or paid for without you. Turn off: gbrain config set maintenance.auto false. Optional schedule: gbrain maintain --schedule. Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) in the conversations source, written by the maintenance pass. Without an embedding key nothing leaves this machine. Turn off: gbrain transcripts archive off. Estimated downstream input cost of the retrieved payload at 10K queries/month (Haiku 5.5 / Sonnet 5.5 / Opus 5.5): conservative $4 / $80 / $160, balanced $10 / $200 / $400, tokenmax $20 / $400 / $800 per month. Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.",
       "decisions": [
         {
           "id": "search_mode",
@@ -979,45 +979,27 @@ stdout (`--json`):
           "default_reason": "No chat key (Anthropic/OpenAI/Google) and no ready reranker — conservative keeps a tight 4K budget; balanced's reranker could not run."
         },
         {
-          "id": "writeback",
-          "question": "Should agents save important facts the user states (preferences, decisions, commitments) automatically, with provenance? Saved facts are readable by agents connected to this brain; transient facts expire. Off any time with `gbrain config set memory.auto_writeback off`.",
+          "id": "saving",
+          "question": "Saving: your agents save what you state, decide, promise or correct, and where it came from. Turn off: gbrain config set memory.agent_writeback off.",
           "options": [
             {
-              "id": "salient",
-              "label": "Save durable facts the user states directly (recommended)",
-              "argv": [
-                "gbrain",
-                "config",
-                "set",
-                "memory.auto_writeback",
-                "salient"
-              ]
-            },
-            {
-              "id": "all",
-              "label": "Every direct factual statement (more low-value facts, more extraction spend)",
-              "argv": [
-                "gbrain",
-                "config",
-                "set",
-                "memory.auto_writeback",
-                "all"
-              ]
+              "id": "on",
+              "label": "Agents save what the user tells them (in effect now)"
             },
             {
               "id": "off",
-              "label": "Save only what the user explicitly asks to remember (records the answer)",
+              "label": "Agents save only what the user explicitly asks them to keep",
               "argv": [
                 "gbrain",
                 "config",
                 "set",
-                "memory.auto_writeback",
+                "memory.agent_writeback",
                 "off"
               ]
             }
           ],
-          "default": "off",
-          "default_reason": "In effect now: agents save only what the user asks them to remember. salient is recommended for a personal brain; it is opt-in, so it turns on only when the user picks it."
+          "default": "on",
+          "default_reason": "In effect now: gbrain works out no facts by itself, so what an agent does not save is not kept; nothing needs an answer."
         },
         {
           "id": "upkeep",
@@ -1089,7 +1071,7 @@ stdout (`--json`):
 }
 ```
 
-stdout is one document; the brain is ready and nothing blocks using it. The agent first does the `harness_wiring` step: connecting gbrain to itself is part of the install, not a setting. It then reports the install and relays the `first_run_decisions` `user_message` ("gbrain is installed. In effect: search mode conservative; agents save only what you ask them to remember, until you turn on automatic saving (salient is recommended: durable facts you state, saved with provenance). Upkeep: free upkeep runs on its own while your agent's gbrain session is open. Nothing is deleted or paid for without you. Turn off: gbrain config set maintenance.auto false. Optional schedule: gbrain maintain --schedule. Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) in the conversations source, written by the maintenance pass. Without an embedding key nothing leaves this machine. Turn off: gbrain transcripts archive off. Estimated downstream input cost of the retrieved payload at 10K queries/month (Haiku 5.5 / Sonnet 5.5 / Opus 5.5): conservative $4 / $80 / $160, balanced $10 / $200 / $400, tokenmax $20 / $400 / $800 per month. Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.") once in that reply, without waiting for an answer. The settings in effect are `search_mode` (default `conservative`), `writeback` (default `off`), `upkeep` (default `on`), `conversation_archive` (default `on`); each option carries the exact argv to apply it when the user picks one.
+stdout is one document; the brain is ready and nothing blocks using it. The agent first does the `harness_wiring` step: connecting gbrain to itself is part of the install, not a setting. It then reports the install and relays the `first_run_decisions` `user_message` ("gbrain is installed. In effect: search mode conservative. Saving: your agents save what you state, decide, promise or correct, and where it came from. Turn off: gbrain config set memory.agent_writeback off. Upkeep: free upkeep runs on its own while your agent's gbrain session is open. Nothing is deleted or paid for without you. Turn off: gbrain config set maintenance.auto false. Optional schedule: gbrain maintain --schedule. Conversation archive: on. gbrain keeps one redacted page per conversation per day from your agent sessions (Claude Code, Codex, OpenClaw, Hermes, Grok) in the conversations source, written by the maintenance pass. Without an embedding key nothing leaves this machine. Turn off: gbrain transcripts archive off. Estimated downstream input cost of the retrieved payload at 10K queries/month (Haiku 5.5 / Sonnet 5.5 / Opus 5.5): conservative $4 / $80 / $160, balanced $10 / $200 / $400, tokenmax $20 / $400 / $800 per month. Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.") once in that reply, without waiting for an answer. The settings in effect are `search_mode` (default `conservative`), `saving` (default `on`), `upkeep` (default `on`), `conversation_archive` (default `on`); each option carries the exact argv to apply it when the user picks one.
 
 ### 5. A caller mistake over stdio MCP, recorded: `run` (journey)
 
@@ -2017,9 +1999,9 @@ each with a `fix`.
   remember. Use the `harness_wiring` fix; when several sessions or harnesses
   share one brain, they share one `gbrain serve --http` instead of competing
   stdio servers.
-- **Writeback.** With ambient writeback off, the brain only learns what the
-  user explicitly asks you to remember. Ask before turning it on
-  (`gbrain config set memory.auto_writeback salient`).
+- **Writeback.** GBrain works out no facts itself: you save what the user states,
+  decides, promises or corrects. With `memory.agent_writeback off` the brain only
+  learns what the user explicitly asks you to remember.
 - **Search quality.** A keyless brain searches keywords only. Enabling
   embeddings needs a provider key and costs money (`credentials`, `paid`):
   ask first, then use the exact command the readiness fix names. It keeps

@@ -6,16 +6,15 @@
  * options' argv.
  *
  * Decisions: `search_mode` (the picker's recommendation and cost matrix),
- * `writeback` (in effect `off`, recommended `salient`, offered on a personal brain whose
- * operator has not answered) and the
- * optional `skills_scaffold` (recommended skills missing from the detected
- * agent workspace; default skip), then `upkeep` (GBRA-438: the free upkeep
+ * the optional `skills_scaffold` (recommended skills missing from the detected
+ * agent workspace; default skip), then `saving` (agents save what the user tells
+ * them, on by default) and `upkeep` (GBRA-438: the free upkeep
  * line, a setting in effect whose default `on` needs no answer; it rides a
  * bundle that has another entry and never opens one alone) and
  * `conversation_archive` (GST-2768: on, or offered on a shared brain; rides the
  * same way). Human output renders the same bundle
  * (`[AGENT]` block without a terminal, `Note` lines on one); it replaces
- * init's separate writeback ask and skills pointer. Extend
+ * init's separate skills pointer. Extend
  * `buildInitFirstRunNotices` rather than adding another settings notice; the
  * one separate notice is `harness_wiring`, an install step the agent does.
  */
@@ -36,8 +35,8 @@ export interface InitFirstRunInputs {
   searchMode?: { mode: SearchMode; reason: string };
   /** The config init saved; harness wiring is read from its config-plane readiness. */
   config?: GBrainConfig | null;
-  /** True when the ambient-writeback ask applies (`writebackAskApplies`). */
-  writeback?: boolean;
+  /** Agents are told to save facts (the default): a setting in effect, relayed with the bundle like `upkeep`. */
+  saving?: boolean;
   /** Recommended skills missing from the agent workspace (`initSkillsScaffold`). */
   skillsScaffold?: { missing: string[]; argv: string[] } | null;
   /** `gbrain init --surface`: the surface the harness registration pins (default the harness's registrationProfile). */
@@ -170,19 +169,19 @@ function harnessWiringNotice(config: GBrainConfig, surface?: McpSurface): Notice
   };
 }
 
-function writebackDecision(): Decision {
-  const set = (mode: string) => ['gbrain', 'config', 'set', 'memory.auto_writeback', mode];
+/** Saving is a setting in effect (on by default); one line says what agents save and how to turn it off. */
+export const SAVING_IN_EFFECT = 'Saving: your agents save what you state, decide, promise or correct, and where it came from. Turn off: gbrain config set memory.agent_writeback off.';
+
+function savingDecision(): Decision {
   return {
-    id: 'writeback',
-    question: 'Should agents save important facts the user states (preferences, decisions, commitments) automatically, with provenance? '
-      + 'Saved facts are readable by agents connected to this brain; transient facts expire. Off any time with `gbrain config set memory.auto_writeback off`.',
+    id: 'saving',
+    question: SAVING_IN_EFFECT,
     options: [
-      { id: 'salient', label: 'Save durable facts the user states directly (recommended)', argv: set('salient') },
-      { id: 'all', label: 'Every direct factual statement (more low-value facts, more extraction spend)', argv: set('all') },
-      { id: 'off', label: 'Save only what the user explicitly asks to remember (records the answer)', argv: set('off') },
+      { id: 'on', label: 'Agents save what the user tells them (in effect now)' },
+      { id: 'off', label: 'Agents save only what the user explicitly asks them to keep', argv: ['gbrain', 'config', 'set', 'memory.agent_writeback', 'off'] },
     ],
-    default: 'off',
-    default_reason: 'In effect now: agents save only what the user asks them to remember. salient is recommended for a personal brain; it is opt-in, so it turns on only when the user picks it.',
+    default: 'on',
+    default_reason: 'In effect now: gbrain works out no facts by itself, so what an agent does not save is not kept; nothing needs an answer.',
   };
 }
 
@@ -204,20 +203,20 @@ function skillsScaffoldDecision(scaffold: { missing: string[]; argv: string[] })
 export function buildInitFirstRunNotices(inputs: InitFirstRunInputs): Notice[] {
   const decisions: Decision[] = [];
   if (inputs.searchMode) decisions.push(searchModeDecision(inputs.searchMode));
-  if (inputs.writeback) decisions.push(writebackDecision());
   if (inputs.skillsScaffold?.missing.length) decisions.push(skillsScaffoldDecision(inputs.skillsScaffold));
   if (inputs.telemetry) decisions.push(telemetryDecision());
   const wiring = inputs.config ? harnessWiringNotice(inputs.config, inputs.surface) : null;
   if (decisions.length === 0 && !(wiring && inputs.upkeep)) return wiring ? [wiring] : [];
+  if (inputs.saving) decisions.push(savingDecision());
   if (inputs.upkeep) decisions.push(upkeepDecision(inputs.upkeep.embedding));
   if (inputs.archive) decisions.push(archiveDecision(inputs.archive.state, inputs.archive.embedding));
   const searchMode = decisions.find(d => d.id === 'search_mode');
+  const saving = decisions.find(d => d.id === 'saving');
   const upkeep = decisions.find(d => d.id === 'upkeep');
   const archive = decisions.find(d => d.id === 'conversation_archive');
   const telemetry = decisions.some(d => d.id === 'telemetry');
   const inEffect = [
     ...(searchMode ? [`search mode ${searchMode.default}`] : []),
-    ...(decisions.some(d => d.id === 'writeback') ? [WRITEBACK_IN_EFFECT] : []),
   ];
   const hasSettingsSummary = inEffect.length > 0 || !!upkeep || !!archive || !!searchMode;
   const settingsTail = telemetry
@@ -233,12 +232,10 @@ export function buildInitFirstRunNotices(inputs: InitFirstRunInputs): Notice[] {
       : 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
         + 'Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
         + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.',
-    user_message: `gbrain is installed.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${costMatrixSentence()}` : ''}${settingsTail}`,
+    user_message: `gbrain is installed.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''}${saving ? ` ${saving.question}` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${costMatrixSentence()}` : ''}${settingsTail}`,
     decisions,
   }];
 }
-
-const WRITEBACK_IN_EFFECT = 'agents save only what you ask them to remember, until you turn on automatic saving (salient is recommended: durable facts you state, saved with provenance)';
 
 /**
  * `gbrain setup <harness>`'s form of init's bundle (read from `init --json`).
@@ -262,11 +259,11 @@ export function setupFirstRunNotices(
     .map(d => (d.id === 'search_mode' ? { ...d, question: `Which search mode should this brain use? ${matrix}` } : d));
   if (decisions.length === 0) return [];
   const searchMode = decisions.find(d => d.id === 'search_mode');
+  const saving = decisions.find(d => d.id === 'saving');
   const upkeep = decisions.find(d => d.id === 'upkeep');
   const archive = decisions.find(d => d.id === 'conversation_archive');
   const inEffect = [
     ...(searchMode ? [`search mode ${searchMode.default}`] : []),
-    ...(decisions.some(d => d.id === 'writeback') ? [WRITEBACK_IN_EFFECT] : []),
   ];
   const telemetry = decisions.some(d => d.id === 'telemetry');
   if (inEffect.length === 0 && !upkeep && !archive && !telemetry) return [];
@@ -287,13 +284,13 @@ export function setupFirstRunNotices(
         ? `${missingLead.why} These first-run settings are in effect; none blocks setup. `
         : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect; none blocks memory. `)
         + 'Relay them once in the reply that reports this install, and ask the 2-step telemetry question once (Step 1 recommends `community`; if B, ask Step 2 for `anonymous` vs `off`) without blocking memory or answering on the user\'s behalf. '
-        + 'Run the command for any option the user picks. Automatic saving (`writeback`) is separate from setup\'s capture hooks; while unanswered it returns later until answered or muted.'
+        + 'Run the command for any option the user picks.'
       : (missingLead
         ? `${missingLead.why} These first-run settings are in effect as listed; none blocks setup or needs a new session to answer. `
         : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `)
         + 'Relay them once, in the reply that reports this install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
-        + 'When the user picks an option, run its command. Automatic saving (`writeback`) is separate from setup\'s capture decision (Stop/SessionEnd hooks); while unanswered it comes back in a later session until the user answers or mutes it.',
-    user_message: `${missingLead ? missingLead.userLead : `gbrain is set up and ${harness} is wired, so memory works now.`}${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${setupTail}`,
+        + 'When the user picks an option, run its command.',
+    user_message: `${missingLead ? missingLead.userLead : `gbrain is set up and ${harness} is wired, so memory works now.`}${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${saving ? ` ${saving.question}` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${setupTail}`,
     decisions,
   }];
 }
@@ -309,9 +306,9 @@ export function deferredEmbeddingHint(cfg: GBrainConfig): string {
   return `  --no-embedding: deferred setup — enable later with \`${step}\` (setting embedding_model through \`gbrain config set\` is refused by design)`;
 }
 
-/** init's bundle for this brain: reads the writeback gate and the agent workspace's missing skills. */
+/** init's bundle for this brain: reads whether agents save and the agent workspace's missing skills. */
 export async function firstRunBundle(engine: BrainEngine, searchMode: { mode: SearchMode; reason: string } | undefined, surface?: McpSurface): Promise<Notice[]> {
-  const { writebackAskApplies } = await import('../core/onboard/writeback-nudge.ts');
+  const { resolveAgentWriteback } = await import('../core/facts/writeback-settings.ts');
   const { initSkillsScaffold } = await import('../core/skillpack/post-install-advisory.ts');
   const { isAvailable } = await import('../core/ai/gateway.ts');
   let embedding = false;
@@ -320,7 +317,7 @@ export async function firstRunBundle(engine: BrainEngine, searchMode: { mode: Se
   const archive = await resolveArchiveEnabled(engine, { config: loadConfig() }).catch(() => null);
   const archiveState = archive?.enabled ? 'on' as const : archive?.offered ? 'offered' as const : null;
   return buildInitFirstRunNotices({
-    searchMode, config: loadConfig(), writeback: await writebackAskApplies(engine), skillsScaffold: initSkillsScaffold(), surface, upkeep: { embedding },
+    searchMode, config: loadConfig(), saving: (await resolveAgentWriteback(engine, loadConfig())).bundle.enabled, skillsScaffold: initSkillsScaffold(), surface, upkeep: { embedding },
     ...(archiveState ? { archive: { state: archiveState, embedding } } : {}),
     telemetry: awaitingAnswer() && telemetryEndpoint() !== null,
   });

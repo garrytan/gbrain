@@ -229,10 +229,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // bundle so a transient config blip serves the previous bundle instead
     // of silently dropping the section mid-session. OV-A5: a token without
     // write scope never receives the section (`remember` would be
-    // uncallable — instructions must not order impossible calls); OV2-14:
-    // extract_facts is advertised only when this token's ACTUAL visible set
-    // can call it (surface + scope + bound-client fence — the same
-    // predicates tools/list applies).
+    // uncallable — instructions must not order impossible calls).
     const scopedGrant = (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext;
     const canWrite = !scopedGrant && hasScope(authInfo.scopes, 'write');
     const [{ ceiling: surfaceCeiling, effective: surface }, writeback, hostResultRows] = await Promise.all([
@@ -273,15 +270,13 @@ function createMcpRequestServer(
   // Create a fresh MCP server per request (stateless).
   let writebackOpts: ReturnType<typeof ambientOptsFrom> = null;
   if (writeback) {
-    // Both availability probes apply the SAME predicates tools/list does
+    // The availability probe applies the SAME predicates tools/list does
     // (surface filter + bound-client fence): a slug-bound client whose
     // fence denies `remember` receives NO ambient section at all —
     // instructions must never order calls dispatch will deny.
     const rememberOp = mcpOperations.find(o => o.name === 'remember');
-    const extractFactsOp = mcpOperations.find(o => o.name === 'extract_facts');
     writebackOpts = ambientOptsFrom(writeback, {
       remember: rememberOp !== undefined && opAllowedForBoundClient(authInfo, rememberOp),
-      extractFacts: extractFactsOp !== undefined && opAllowedForBoundClient(authInfo, extractFactsOp),
       ...writebackCaller(authInfo, ownerMember),
     });
   }

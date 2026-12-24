@@ -492,6 +492,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   learned_undo: 'error',
   // agent contract v1 A6: the generic invocation omits the required `code` → validation error.
   mute_notice: 'error',
+  unread_conversations: 'ok',
   // C4 pinned questions are owner-private: a sweep caller cannot read private
   // pages, so every questions_* op refuses with question_owner_only (leakage
   // matrix: test/helpers/pinned-questions-scenarios.ts).

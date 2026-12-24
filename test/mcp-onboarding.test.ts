@@ -6,7 +6,7 @@
  * stdio, `gbrain notices unmute`, a fresh process).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -58,6 +58,18 @@ async function inHome<T>(fn: () => Promise<T>, env: Record<string, string | unde
     rmSync(home, { recursive: true, force: true });
   }
 }
+
+/** An agent workspace without gbrain's recommended skills: the one thing the MCP first-run bundle asks about. */
+let workspaceDir: string | undefined;
+function workspace(): Record<string, string> {
+  if (!workspaceDir) {
+    workspaceDir = mkdtempSync(join(tmpdir(), 'gb-onboard-ws-'));
+    mkdirSync(join(workspaceDir, 'skills'));
+    writeFileSync(join(workspaceDir, 'skills', 'RESOLVER.md'), '# Skills\n');
+  }
+  return { OPENCLAW_WORKSPACE: workspaceDir };
+}
+afterAll(() => { if (workspaceDir) rmSync(workspaceDir, { recursive: true, force: true }); });
 
 const PEOPLE = ['alice-example', 'bob-example', 'charlie-example', 'dana-example', 'erin-example', 'frank-example'];
 
@@ -318,25 +330,24 @@ describe('first-run decisions over stdio', () => {
       const second = firstRun(await call('list_pages', {}));
       expect(second?.kind).toBe('ask');
       expect(second?.why).toContain("Finish the user's current request, then ask.");
-      expect(second?.decisions?.map(d => d.id)).toContain('writeback');
+      expect(second?.decisions?.map(d => d.id)).toEqual(['skills_scaffold']);
       expect(second?.decisions?.map(d => d.id)).not.toContain('search_mode');
       expect(second?.decisions?.map(d => d.id)).not.toContain('harness_wiring');
       expect(firstRun(await call('list_pages', {}))).toBeUndefined();
       newProcess();
       await __warmOnboardingCacheForTests(engine as never);
       await call('list_pages', {});
-      expect(firstRun(await call('list_pages', {}))?.decisions?.map(d => d.id)).toContain('writeback');
-    });
+      expect(firstRun(await call('list_pages', {}))?.decisions?.map(d => d.id)).toEqual(['skills_scaffold']);
+    }, workspace());
   });
 
-  test('the writeback decision is gone once memory.auto_writeback is set', async () => {
+  test('saving is on by default, so without missing skills there is nothing to ask', async () => {
     await inHome(async () => {
       await seedGaps();
-      await engine.setConfig('memory.auto_writeback', 'salient');
       await __warmOnboardingCacheForTests(engine as never);
       await call('list_pages', {});
-      expect(firstRun(await call('list_pages', {}))?.decisions?.map(d => d.id) ?? []).not.toContain('writeback');
-    });
+      expect(firstRun(await call('list_pages', {}))).toBeUndefined();
+    }, { OPENCLAW_WORKSPACE: undefined, HOME: tmpdir() });
   });
 
   test('the bundle is gone after mute_notice first_run_decisions', async () => {
@@ -347,7 +358,7 @@ describe('first-run decisions over stdio', () => {
       await __warmOnboardingCacheForTests(engine as never);
       await call('list_pages', {});
       expect(firstRun(await call('list_pages', {}))).toBeUndefined();
-    });
+    }, workspace());
   });
 });
 
@@ -380,6 +391,6 @@ describe('first-session quiet window (roadmap PR 2)', () => {
       } finally {
         __resetFirstSessionQuietForTests();
       }
-    });
+    }, workspace());
   });
 });

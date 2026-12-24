@@ -175,7 +175,7 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('a QM service acting for a member is told both cases, and its plain remember with visibility "world" is refused with the exact retry', async () => {
-      const opts = ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never, { remember: true, extractFacts: true, ...writebackCaller(await verify(tokens.qm!)) });
+      const opts = ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never, { remember: true, ...writebackCaller(await verify(tokens.qm!)) });
       const section = buildAmbientWritebackSection(opts!);
       expect(section).toContain('share: true');
       expect(section).toContain('visibility: "world"');

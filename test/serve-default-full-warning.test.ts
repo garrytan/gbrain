@@ -1,7 +1,7 @@
 /**
  * Bare `gbrain serve` (no --surface, no GBRAIN_SURFACE, no config mcp_surface) still defaults to
  * the full surface for backward compatibility, but emits a clear stderr warning pointing callers
- * at `--surface core` (25 memory tools, <5K tokens) and `gbrain config set mcp_surface core`.
+ * at `--surface core` (26 memory tools, <5K tokens) and `gbrain config set mcp_surface core`.
  * Explicit --surface full / --surface core / GBRAIN_SURFACE / config mcp_surface stay silent.
  * Stdout stays pure JSON-RPC in every mode.
  */
@@ -78,7 +78,7 @@ describe('gbrain serve bare-default warning and --surface core stdio round-trip'
     expect(res.stderr).not.toContain('[gbrain serve] WARNING:');
   }, 90_000);
 
-  test('--surface core lists the exact 25 core memory tools with no warning and refuses non-core ops', async () => {
+  test('--surface core lists the exact 26 core memory tools with no warning and refuses non-core ops', async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ['--no-env-file', CLI, 'serve', '--surface', 'core'],

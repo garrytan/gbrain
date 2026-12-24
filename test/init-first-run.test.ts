@@ -1,12 +1,11 @@
 /**
  * init's first-run decision bundle (agent operator wave G5): ONE `kind: ask`
- * notice whose decisions carry search mode, writeback (in effect off,
- * recommended salient) and the optional skills scaffold as settings in
- * effect, plus a separate `harness_wiring` install step. Pure: no engine, no
+ * notice whose decisions carry search mode, the optional skills scaffold and
+ * saving (on by default) as settings in effect, plus a separate `harness_wiring` install step. Pure: no engine, no
  * filesystem.
  */
 import { describe, expect, test } from 'bun:test';
-import { archiveLine, buildInitFirstRunNotices, setupFirstRunNotices, TELEMETRY_FOLLOWUP_LINE, TELEMETRY_LINE, upkeepLine } from '../src/commands/init-first-run.ts';
+import { archiveLine, buildInitFirstRunNotices, SAVING_IN_EFFECT, setupFirstRunNotices, TELEMETRY_FOLLOWUP_LINE, TELEMETRY_LINE, upkeepLine } from '../src/commands/init-first-run.ts';
 import { costMatrixSentence } from '../src/core/search/mode-advice.ts';
 import { renderCliNotices } from '../src/core/agent-markers.ts';
 import { cliRenderContext, inertText, renderNotice } from '../src/core/agent-output.ts';
@@ -16,15 +15,14 @@ const searchMode = { mode: 'balanced' as const, reason: 'Balanced default for a 
 const scaffold = { missing: ['cold-start', 'book-mirror'], argv: ['gbrain', 'skillpack', 'scaffold', 'cold-start', 'book-mirror'] };
 
 describe('buildInitFirstRunNotices', () => {
-  test('one notice of settings in effect: search_mode, writeback, skills_scaffold in order, relayed without waiting for an answer', () => {
-    const notices = buildInitFirstRunNotices({ searchMode, writeback: true, skillsScaffold: scaffold });
+  test('one notice of settings in effect: search_mode, skills_scaffold, saving in order, relayed without waiting for an answer', () => {
+    const notices = buildInitFirstRunNotices({ searchMode, saving: true, skillsScaffold: scaffold });
     expect(notices).toHaveLength(1);
     const [bundle] = notices;
     expect(bundle).toMatchObject({ code: 'first_run_decisions', kind: 'ask' });
-    expect(bundle.decisions!.map(d => d.id)).toEqual(['search_mode', 'writeback', 'skills_scaffold']);
+    expect(bundle.decisions!.map(d => d.id)).toEqual(['search_mode', 'skills_scaffold', 'saving']);
     expect(bundle.user_message).toBe(
-      'gbrain is installed. In effect: search mode balanced; agents save only what you ask them to remember, until you turn on automatic saving '
-      + '(salient is recommended: durable facts you state, saved with provenance). '
+      `gbrain is installed. In effect: search mode balanced. ${SAVING_IN_EFFECT} `
       + `${costMatrixSentence()} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
     );
     expect(bundle.user_message).not.toContain("Reply 'defaults'");
@@ -33,7 +31,7 @@ describe('buildInitFirstRunNotices', () => {
 
   test('connecting the agent is its own install step, never a setting in the ask (Garry G, GST-2719)', () => {
     const config = { engine: 'pglite', database_path: '/tmp/gbrain-example.pglite' } as never;
-    const notices = buildInitFirstRunNotices({ searchMode, writeback: true, config });
+    const notices = buildInitFirstRunNotices({ searchMode, saving: true, config });
     expect(notices.map(n => n.code)).toEqual(['harness_wiring', 'first_run_decisions']);
     expect(notices[1].decisions!.map(d => d.id)).not.toContain('harness_wiring');
     const [wiring] = notices;
@@ -44,7 +42,7 @@ describe('buildInitFirstRunNotices', () => {
     const markers = { CLAUDECODE: undefined, CLAUDE_CODE_ENTRYPOINT: undefined, CODEX_SANDBOX: undefined, CODEX_CI: undefined, OPENCODE: undefined, OPENCODE_PID: undefined };
     await withEnv(markers, async () => {
       const config = { engine: 'pglite', database_path: '/tmp/gbrain-example.pglite' } as never;
-      const [wiring] = buildInitFirstRunNotices({ searchMode, writeback: true, config });
+      const [wiring] = buildInitFirstRunNotices({ searchMode, saving: true, config });
       expect(wiring.code).toBe('harness_wiring');
       expect(wiring.fix!.argv).toBeUndefined();
       expect(wiring.fix!.actor).toBe('user');
@@ -55,20 +53,19 @@ describe('buildInitFirstRunNotices', () => {
     });
   });
 
-  test('nothing paid turns on from the first-run settings: writeback in effect off, keyless upkeep pays for nothing', () => {
-    const [bundle] = buildInitFirstRunNotices({ searchMode: { mode: 'conservative', reason: 'No chat key.' }, writeback: true, upkeep: { embedding: false } });
-    expect(bundle.decisions!.find(d => d.id === 'writeback')!.default).toBe('off');
+  test('nothing paid turns on from the first-run settings: keyless upkeep pays for nothing', () => {
+    const [bundle] = buildInitFirstRunNotices({ searchMode: { mode: 'conservative', reason: 'No chat key.' }, saving: true, upkeep: { embedding: false } });
     expect(bundle.decisions!.find(d => d.id === 'search_mode')!.default).toBe('conservative');
     expect(bundle.user_message).toContain('Nothing is deleted or paid for without you');
     expect(bundle.why).toContain('Nothing paid turns on from these settings without a key the user supplied');
   });
 
-  test('writeback is in effect off and recommends salient; every option applies through config set', () => {
-    const writeback = buildInitFirstRunNotices({ writeback: true })[0].decisions!.find(d => d.id === 'writeback')!;
-    expect(writeback.default).toBe('off');
-    expect(writeback.default_reason).toContain('salient is recommended');
-    expect(writeback.options.map(o => o.id)).toEqual(['salient', 'all', 'off']);
-    for (const o of writeback.options) expect(o.argv).toEqual(['gbrain', 'config', 'set', 'memory.auto_writeback', o.id]);
+  test('saving is on without an answer, says how to turn it off, and never opens a bundle alone', () => {
+    const saving = buildInitFirstRunNotices({ searchMode, saving: true })[0].decisions!.find(d => d.id === 'saving')!;
+    expect(saving.default).toBe('on');
+    expect(saving.question).not.toContain('?');
+    expect(saving.options.map(o => o.argv)).toEqual([undefined, ['gbrain', 'config', 'set', 'memory.agent_writeback', 'off']]);
+    expect(buildInitFirstRunNotices({ saving: true })).toEqual([]);
   });
 
   test('skills_scaffold is optional: default skip, the scaffold option carries the argv', () => {
@@ -79,14 +76,14 @@ describe('buildInitFirstRunNotices', () => {
     expect(decision.question).toContain('cold-start, book-mirror');
   });
 
-  test('no writeback ask and no missing skills → those decisions are omitted', () => {
-    const ids = buildInitFirstRunNotices({ searchMode, writeback: false, skillsScaffold: null })[0].decisions!.map(d => d.id);
+  test('saving off and no missing skills → those decisions are omitted', () => {
+    const ids = buildInitFirstRunNotices({ searchMode, saving: false, skillsScaffold: null })[0].decisions!.map(d => d.id);
     expect(ids).toEqual(['search_mode']);
-    expect(buildInitFirstRunNotices({ writeback: false, skillsScaffold: { missing: [], argv: [] } })).toEqual([]);
+    expect(buildInitFirstRunNotices({ saving: false, skillsScaffold: { missing: [], argv: [] } })).toEqual([]);
   });
 
   test('no decision saves a fact: nothing in the bundle runs remember', () => {
-    const [bundle] = buildInitFirstRunNotices({ searchMode, writeback: true, skillsScaffold: scaffold });
+    const [bundle] = buildInitFirstRunNotices({ searchMode, saving: true, skillsScaffold: scaffold });
     const argvs = bundle.decisions!.flatMap(d => d.options.map(o => o.argv ?? []));
     expect(argvs.some(a => a.includes('remember'))).toBe(false);
   });
@@ -114,7 +111,7 @@ describe('the upkeep line (GBRA-438)', () => {
   });
 
   test('upkeep alone never opens a bundle', () => {
-    expect(buildInitFirstRunNotices({ writeback: false, skillsScaffold: null, upkeep: { embedding: false } })).toEqual([]);
+    expect(buildInitFirstRunNotices({ saving: false, skillsScaffold: null, upkeep: { embedding: false } })).toEqual([]);
   });
 
   test('setup states it once in the settings it relays, never as a question', () => {
@@ -135,17 +132,16 @@ describe('setupFirstRunNotices (gbrain setup <harness>)', () => {
   };
 
   test('drops harness_wiring (setup just wired it) and keeps the rest of the bundle', () => {
-    const [n] = setupFirstRunNotices(fromInit({ searchMode, writeback: true, skillsScaffold: scaffold }), 'Claude Code');
+    const [n] = setupFirstRunNotices(fromInit({ searchMode, saving: true, skillsScaffold: scaffold }), 'Claude Code');
     expect(n).toMatchObject({ code: 'first_run_decisions', kind: 'ask' });
-    expect(n.decisions!.map(d => d.id)).toEqual(['search_mode', 'writeback', 'skills_scaffold']);
+    expect(n.decisions!.map(d => d.id)).toEqual(['search_mode', 'skills_scaffold', 'saving']);
   });
 
   test('frames the bundle as settings in effect, relayed in the install reply, never a reply-to-continue question', () => {
-    const [n] = setupFirstRunNotices(fromInit({ searchMode, writeback: true }), 'Claude Code');
+    const [n] = setupFirstRunNotices(fromInit({ searchMode, saving: true }), 'Claude Code');
     expect(n.user_message).toBe(
-      'gbrain is set up and Claude Code is wired, so memory works now. In effect: search mode balanced; agents save only what you ask them to remember, '
-      + 'until you turn on automatic saving (salient is recommended: durable facts you state, saved with provenance). '
-      + 'Report back (Wakeshift): off. gbrain wakeshift enable turns it on. '
+      'gbrain is set up and Claude Code is wired, so memory works now. In effect: search mode balanced. '
+      + `Report back (Wakeshift): off. gbrain wakeshift enable turns it on. ${SAVING_IN_EFFECT} `
       + `${costMatrixSentence()} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
     );
     expect(n.user_message).not.toContain("Reply 'defaults'");
@@ -167,7 +163,7 @@ describe('setupFirstRunNotices (gbrain setup <harness>)', () => {
     expect(n.user_message).toContain(costMatrixSentence());
     const mode = n.decisions!.find(d => d.id === 'search_mode')!;
     expect(mode.options.map(o => o.argv)).toEqual(['conservative', 'balanced', 'tokenmax'].map(m => ['gbrain', 'config', 'set', 'search.mode', m]));
-    expect(n.user_message).not.toContain('automatic saving');
+    expect(n.user_message).not.toContain('Saving:');
   });
 
   test('every harness gets the Report back (Wakeshift) row: off by default, on once reporting back is published', () => {
@@ -181,7 +177,7 @@ describe('setupFirstRunNotices (gbrain setup <harness>)', () => {
   });
 
   test('when the harness CLI binary is missing (harnessInstalled: false), never claims the harness is wired now', () => {
-    const [claude] = setupFirstRunNotices(fromInit({ searchMode, writeback: true }), 'Claude Code', { harnessInstalled: false, harnessBinary: 'claude' });
+    const [claude] = setupFirstRunNotices(fromInit({ searchMode, saving: true }), 'Claude Code', { harnessInstalled: false, harnessBinary: 'claude' });
     expect(claude.why).not.toContain('Claude Code is wired, so memory works now');
     expect(claude.user_message).not.toContain('Claude Code is wired, so memory works now');
     expect(claude.why).toContain('no `claude` binary was found');
@@ -297,7 +293,7 @@ describe('opt-in usage telemetry in the first-run bundle', () => {
     // Full keyed bundle + missing harness binary + telemetry stays untruncated across [AGENT] and [SHOW USER].
     const fullInputs = {
       searchMode: { mode: 'conservative' as const, reason: 'No chat key.' },
-      writeback: true,
+      saving: true,
       upkeep: { embedding: true },
       archive: { state: 'on' as const, embedding: true },
       telemetry: true,
@@ -327,7 +323,7 @@ describe('the [SHOW USER] relay of the first-run summary', () => {
   const showUser = (block: string) => block.split('[SHOW USER]\n')[1]!.split('\n[/SHOW USER]')[0]!;
 
   test('setup and init relay the whole summary, through to "Nothing needs an answer now", never cut mid-text', () => {
-    const inputs = { searchMode: { mode: 'conservative' as const, reason: 'No chat key.' }, writeback: true, upkeep: { embedding: false }, archive: { state: 'on' as const, embedding: false } };
+    const inputs = { searchMode: { mode: 'conservative' as const, reason: 'No chat key.' }, saving: true, upkeep: { embedding: false }, archive: { state: 'on' as const, embedding: false } };
     const [initBundle] = buildInitFirstRunNotices(inputs);
     for (const harness of ['Claude Code', 'Codex']) {
       const [n] = setupFirstRunNotices([{ ...initBundle, contract_version: 1 }], harness, { reportBack: false });

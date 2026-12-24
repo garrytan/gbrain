@@ -954,6 +954,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // Pitch printing is cosmetic — don't gate migrations on it.
   }
 
+  (await import('../core/setup/instruction-refresh.ts')).refreshInstalledInstructions(); // before the notice, which names only what this could not write
   (await import('../core/setup/brain-first-upgrade-notice.ts')).printBrainFirstUpgradeNotice(); // GBRA-188: the command that writes a missing brain-first block
   await (await import('../core/setup/hook-launcher-refresh.ts')).refreshHookLaunchers(); // #8424: hooks that start gbrain in the session's directory move onto the launcher
   (await import('../core/post-upgrade-notice.ts')).writePostUpgradeCliNotice(); // F7: safety notice ([AGENT] block for agents)
@@ -1002,6 +1003,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
+        await (await import('./config-agent-writeback.ts')).carrySavingChoiceToInstructions(engine);
         await (await import('../core/postgres-engine/vector-halfvec-upgrade.ts')).advancePendingHalfvecOnUpgrade(engine, json, cfgSchema);
 
         // v0.32.3 search-lite mode banner (one-shot, `search.mode_upgrade_notice_shown`).
@@ -1023,15 +1025,6 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         await (await import('../core/trust/claim-notice.ts')).printTrustClaimUpgradeNotice(engine);
         await (await import('../core/access/requester-scope.ts')).printUnscopedReadsUpgradeNotice(engine); // GST-363: credentials bound to nobody on a several-people brain
         await (await import('../core/access/open-pages.ts')).printOpenPagesUpgradeNotice(engine); // GST-2670: open DM, chat and mail pages on a several-people brain
-
-        // Ambient-writeback consent ask (WP8): one-shot for EXISTING installs
-        // upgrading into the feature. Personal brains only; double-gated on
-        // its own sentinel + the setting being unset; [AGENT]-relayed;
-        // never auto-enables; its own try/catch lives inside.
-        {
-          const { runWritebackNudge } = await import('../core/onboard/writeback-nudge.ts');
-          await runWritebackNudge(engine, { context: 'post-upgrade' });
-        }
 
         // Waiting-TTL pre-notice (one-shot, warn-before-act). The worker
         // gates its first sweep behind the SAME flag via runWaitingTtlTick

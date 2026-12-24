@@ -16,7 +16,7 @@ Page writes return durable receipts. Replacements require the revision you read 
 
 **Say to your agent:** *"Remember this: ..."* — *"Save this thought to my brain"* — *"Capture this."* And to fill an empty brain from your existing life: *"Fill my brain"* (the cold-start skill walks your email, calendar, contacts, and archives one consented step at a time).
 
-**Ambient memory writeback (opt-in, personal brains).** Stop having to say "remember this": once enabled, your agents save durable facts you state in passing — preferences, decisions, commitments — with provenance, and transient facts (a cold, a trip) expire when saved with an explicit TTL. Off by default; on a personal brain gbrain asks you once at init/upgrade; company brains are never nudged. **Say to your agent:** *"Turn on ambient memory writeback"* — your agent runs `gbrain config set memory.auto_writeback salient` and `gbrain bootstrap harness --yes`. Full mechanics, privacy posture, and per-harness limitations: [`docs/guides/ambient-writeback.md`](ambient-writeback.md).
+**What you tell your agent.** Your agent saves the durable facts you state in passing (decisions, promises, preferences, corrections) with where they came from, and replaces an old fact when you correct it. On by default; GBrain works out no facts itself, so without an agent running no new ones get picked out. **Say to your agent:** *"Stop saving things on your own"* and it runs `gbrain config set memory.agent_writeback off`. Details: [`docs/guides/ambient-writeback.md`](ambient-writeback.md).
 
 **Credentials you save stay in the brain, but retrieval withholds them.** What
 you capture or `remember` is stored as written. When a search, query or memory

@@ -70,12 +70,11 @@ page when one exists, and cite it.
 flat layer), so a shallow `ls dir/*.md` undercounts. Use `gbrain sources list`,
 `gbrain list --type <t>`, or `find <dir> -name '*.md' | wc -l`.
 
-## Write (only when authorized)
+## Write
 
-Write for an explicit save request, or a message inside the user's opted-in
-capture scope with no chat-only restriction. Otherwise use the information in
-this conversation without persisting it; explicit remembering does not enable
-ongoing capture.
+Save facts as `skills/conventions/saving-facts.md` says, without being asked. When
+the user turned saving off, or a message is chat-only, write only on an explicit
+save request.
 
 1. Detect entities; read their pages first. Before creating a page, check for
    it (`gbrain entity`, then `query` with name variants) — never duplicate.

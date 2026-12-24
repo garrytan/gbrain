@@ -141,6 +141,7 @@ export const NON_MEMORY_MUTATING_OPS: ReadonlySet<string> = new Set([
   'schema_apply_mutations',
   'run_onboard',
   'run_skillopt',
+  'unread_conversations',
 ]);
 
 /** Bash CLI write subcommands mapped to their canonical GBrain operation name. */

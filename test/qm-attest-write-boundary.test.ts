@@ -46,6 +46,7 @@ const NOT_PAGE_WRITES: Record<string, string> = {
   memory_propose: 'holds the write for the brain owner; nothing is written until the owner approves',
   cancel_write_request: "cancels the caller's own queued request",
   memory_conversation_mode: 'returns a rule for the conversation and stores nothing',
+  unread_conversations: 'read marks for pages the caller may read, no page content',
   mute_notice: 'a local notice mute list, outside the brain database',
   onboarding_off: "the first-session suggestion's own config row; only the install owner may call it, and no page is written",
   propose_decide: "the first-session record's answer for one proposed job; only the install owner may call it, and no page is written",
@@ -153,7 +154,7 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('the writeback instructions for a service acting for a person never offer share: true', async () => {
-      const opts = ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never, { remember: true, extractFacts: true, ...writebackCaller(await verify(qmToken)) });
+      const opts = ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never, { remember: true, ...writebackCaller(await verify(qmToken)) });
       const section = buildAmbientWritebackSection(opts!);
       expect(section).toContain('never pass share: true');
       expect(section).toContain('memory_propose');

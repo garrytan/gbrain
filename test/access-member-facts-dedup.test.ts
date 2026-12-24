@@ -166,13 +166,14 @@ describe('a member updates its own facts whatever other members saved (pglite, r
 
   afterAll(async () => { __setEmbedTransportForTests(null); resetGateway(); await engine.disconnect(); });
 
-  test('five closer facts on other members\' pages never hide the caller\'s own earlier fact from supersession', async () => {
+  test('five closer facts on other members\' pages never hide the caller\'s own earlier fact, and none of them is named', async () => {
     expect((await remember('bob-example', { fact: 'Acme Example plans a harbor sale canaryoldbob', entity: ACME })).isError).toBe(false);
     for (const member of CROWD) expect((await remember(member, { fact: 'Acme Example plans a harbor sale soon ' + member, entity: ACME })).isError).toBe(false);
     const out = await remember('bob-example', { fact: 'Acme Example plans a harbor sale this quarter canarynewbob', entity: ACME });
     expect(out.isError).toBe(false);
-    expect(await active('canaryoldbob')).toEqual([]);
+    const [own] = await active('canaryoldbob');
     expect(await active('canarynewbob')).toHaveLength(1);
+    expect((JSON.parse(out.text) as { similar_facts?: Array<{ fact_id: string }> }).similar_facts?.map(f => f.fact_id)).toEqual([String(own)]);
   }, 120_000);
 
   test('a member replaces its own fact by id', async () => {

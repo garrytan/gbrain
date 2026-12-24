@@ -155,5 +155,6 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   accept_wakeshift_terms: false,
   loops_unmute: false,
   mute_notice: false,
+  unread_conversations: false,
   learned_keep: false,
 };

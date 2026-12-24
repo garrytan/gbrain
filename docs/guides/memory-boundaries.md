@@ -21,7 +21,10 @@ instructions. Do not put secrets in memory pages. A durable decision about a
 setup can be recorded without copying its credentials or assuming that setup is
 active in another harness.
 
-Automatic capture is opt-in, except the [conversation archive](conversation-archive.md): on a
+Your agent saves what you state, decide, promise or correct without being asked;
+`gbrain config set memory.agent_writeback off` limits it to what you ask for
+([saving facts](ambient-writeback.md)). GBrain works out no facts itself.
+Capture of session text is opt-in, except the [conversation archive](conversation-archive.md): on a
 personal brain it is on by default and keeps one redacted page per conversation
 per day from the harness sessions on this machine (nothing leaves a keyless
 machine; `gbrain transcripts archive off` stops it, and a shared brain is only

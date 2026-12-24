@@ -73,7 +73,7 @@ export function surfaceWiderThan(a: McpSurface, b: McpSurface): boolean {
  * advisor drift check once the histogram pull lands.
  */
 /**
- * The 'core' surface membership set: 25 pure memory tools for hosts that do
+ * The 'core' surface membership set: 26 pure memory tools for hosts that do
  * not reload tool lists after `request_tools` (such as Codex), keeping the
  * serialized tools/list schema well under 5K tokens while listing every
  * everyday memory, search, page, graph, timeline, conflict and correction op
@@ -85,7 +85,7 @@ export const CORE_OPS: ReadonlySet<string> = new Set([
   'search', 'query',
   'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
   'get_backlinks', 'traverse_graph', 'add_timeline_entry', 'entity_timeline', 'find_conflicts', 'correct',
-  'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
+  'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request', 'unread_conversations',
 ]);
 
 const FALLBACK_DAILY_OPS: readonly string[] = [
@@ -125,6 +125,8 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   'mute_notice',
   // GBRA-219: the per-conversation memory switch rides next to remember.
   'memory_conversation_mode',
+  // Conversations whose facts the agent has still to save (a direct literal, so subagents gain nothing).
+  'unread_conversations',
   // Agent platform C2: the user's correction saves a standing rule and fixes the fact (a direct literal, so subagents gain nothing).
   'correct',
   // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
@@ -166,8 +168,8 @@ export function parseSurfaceFlag(args: string[]): McpSurface | null {
       throw opError('invalid_params', `--surface requires a value: verbs | core | starter | full`, 'Pass --surface verbs, --surface core, --surface starter or --surface full (default full).');
     }
     if (!isMcpSurface(raw)) {
-      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the 25 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
-        'Pass --surface verbs (the 7 memory verbs), --surface core (the 25 core memory ops), --surface starter or --surface full (all operations, default).');
+      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the 26 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
+        'Pass --surface verbs (the 7 memory verbs), --surface core (the 26 core memory ops), --surface starter or --surface full (all operations, default).');
     }
   }
   return (values as McpSurface[]).reduce(minSurface);
@@ -398,9 +400,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   remember: {
     visibility: 'Already accepted per item in items, which starter lists; the segmented-entity refusal and the connection check pass it.',
     infer_entity: 'false only turns entity inference off; the segmented-entity refusal\'s retry names it.',
-    valid_from: 'Already accepted per item in items; it only dates the fact being written, to the same source under the same grant, and reads nothing.',
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
-    replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
     content_origin: 'The verbs listing gbrain setup gives Claude Code and Codex shows it with "Set it"; user_said changes only a fact\'s label, never its trust tier, and inferred and tool_output only lower a write.',
     promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
   },
@@ -709,10 +709,11 @@ export async function clientAdvertisedSurface(
  * Tools a narrowed list always keeps when they are callable. request_tools is
  * how an agent reaches the unlisted tools; correct (GST-4058) is the only tool
  * for a user's standing rule, and agents that never saw it fell back to
- * remember plus forget. The verbs surface itself lists neither: it stays the
+ * remember plus forget; unread_conversations is the only way an agent learns
+ * that saved conversations wait for it. The verbs surface itself lists neither: it stays the
  * seven frozen verbs.
  */
-const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
+const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct', 'unread_conversations']);
 
 /** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
 const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };

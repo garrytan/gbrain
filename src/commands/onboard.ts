@@ -136,7 +136,7 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     const plan = await computeRemediationPlan(engine, { targetScore, extraRemediations });
     const report = buildOnboardReport(plan);
     const { mutedFirstRunDecisionsNotice } = await import('../core/onboard/mcp-onboarding.ts');
-    const muted = await mutedFirstRunDecisionsNotice(engine).catch(() => null);
+    const muted = await mutedFirstRunDecisionsNotice().catch(() => null);
     if (jsonOutput) {
       const { cliRenderContext, renderNotice } = await import('../core/agent-output.ts');
       process.stdout.write(JSON.stringify(muted ? { ...report, notices: [renderNotice(muted, cliRenderContext())] } : report, null, 2) + '\n');

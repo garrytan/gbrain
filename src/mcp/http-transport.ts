@@ -462,13 +462,11 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       // initialize
       if (method === 'initialize') {
         logRequest(auth.tokenName!, 'initialize', 'success', Date.now() - startedMs);
-        // Ambient writeback (opt-in, default off): resolved per initialize —
+        // Saving facts (on by default): resolved per initialize —
         // fail-closed with a per-engine last-known-good bundle, so a config
         // read failure serves the previous bundle (or the base string), never
-        // a wrong posture. The advertised writeback also respects token scopes —
-        // extract_facts is advertised only when the resolved surface can
-        // actually call it (OV2-14; a verbs/starter-pinned serve must not
-        // order agents to call a tool dispatch will deny).
+        // a wrong posture. The section also respects token scopes: a caller
+        // that cannot call `remember` gets none.
         const writeback = (await resolveAgentWriteback(engine, fileConfig)).bundle;
         const canWriteOp = (name: string) => hasScope(auth.auth!.scopes, 'write') && (!surfaceAllowedOps || surfaceAllowedOps.has(name));
         return Response.json(
@@ -477,9 +475,9 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
               protocolVersion: '2025-03-26',
               serverInfo: { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
               capabilities: { tools: {}, resources: {} },
-              // #4748: contract (+ opt-in writeback section) + deployment identity.
+              // #4748: contract (+ the saving-facts section) + deployment identity.
               instructions: resolveMcpInstructions(fileConfig, process.env, {
-                writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), extractFacts: canWriteOp('extract_facts'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
+                writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
                 tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, surfaceCeiling: surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
                 ...await readInstructionContent(engine),
               }),

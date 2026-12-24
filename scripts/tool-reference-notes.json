@@ -215,6 +215,16 @@
       "mode": "Requested conversation mode: `all`, `salient`, `off` (explicit requests only), or `brain` (revert to the brain's default)."
     }
   },
+  "unread_conversations": {
+    "description": "Saved conversations and meetings whose facts nobody has picked out yet, newest first, with how many are left. GBrain keeps the list and never reads the text for facts itself: read each page with `get_page`, save its facts with `remember`, then pass its `id` in `read`. An id also names the text it was listed with, so a conversation that grew since is not marked, and one that grows later comes back. Pages touched in the last 3 hours wait (`still_active`). Marks live in the database, so a rebuild from files forgets them. See [saving facts](../guides/ambient-writeback.md#conversations-nobody-went-through).",
+    "params": {
+      "read": "Ids from this list whose facts are saved (at most 50).",
+      "reopen": "Slugs of conversations to put back on the list (at most 50).",
+      "limit": "How many to list. Default 5, at most 20.",
+      "mail": "`true` also lists email. Unread mail is always counted in `unread_mail`.",
+      "source_id": "Only this source. Default: every source a search reads."
+    }
+  },
   "mute_notice": {
     "description": "Mute or unmute a coaching or informational `[gbrain notice <code>]` block (including `first_run_decisions`) for this client so repeated turns stay uncluttered. Safety, refusal, and degraded notices cannot be muted.",
     "params": {

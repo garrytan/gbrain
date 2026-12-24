@@ -225,7 +225,6 @@ src/commands/doctor/checks/managed-sync-convergence.ts#runManagedSyncConvergence
 src/commands/doctor/checks/memory-writeback.ts#ambientBlockCandidatePaths	catch_empty	1
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	capability_refusal_swallowed	2
 src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	catch_empty	7
-src/commands/doctor/checks/memory-writeback.ts#buildMemoryWritebackCheck	promise_catch_empty	1
 src/commands/doctor/checks/memory-writeback.ts#remoteFactReaders	catch_empty	2
 src/commands/doctor/checks/memory-writeback.ts#sessionCorpusDir	promise_catch_empty	1
 src/commands/doctor/checks/missing-recorded-files.ts#runMissingRecordedFiles	capability_refusal_swallowed	1
@@ -599,7 +598,6 @@ src/core/advisor/collect-schema-pack.ts#collectSchemaPack.collect	catch_empty	1
 src/core/advisor/collect-setup-smells.ts#dbBool	catch_empty	1
 src/core/advisor/collect-stalled-jobs.ts#collectStalledJobs.collect	capability_refusal_swallowed	1
 src/core/advisor/collect-uninstalled-brain-pack.ts#collectUninstalledBrainPack.collect	catch_empty	1
-src/core/advisor/collect-writeback-consent.ts#collectWritebackConsent.collect	catch_empty	1
 src/core/agent-contract-log.ts#appendBoundedJsonl	catch_empty	1
 src/core/agent-contract-log.ts#readAgentContractEvents	catch_empty	1
 src/core/agent-install/setup.ts#artifactUsable	catch_empty	1
@@ -1266,7 +1264,6 @@ src/core/onboard/checks.ts#sampleVisibleEntityCoverage	capability_refusal_swallo
 src/core/onboard/impact-capture.ts#captureMetric	capability_refusal_swallowed	1
 src/core/onboard/mcp-onboarding.ts#cachePath	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#readPersisted	catch_empty	1
-src/core/onboard/writeback-nudge.ts#writebackAskApplies	catch_empty	2
 src/core/op-checkpoint.ts#appendCompletedOnce	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/op-checkpoint.ts#loadOpCheckpoint	capability_refusal_swallowed	1
 src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1

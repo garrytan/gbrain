@@ -112,7 +112,7 @@ describe('gbrain setup claude-code: install lifecycle', () => {
     const r = await setup(b, ['claude-code'], { PATH: `${fakeBin}:${process.env.PATH ?? ''}` });
     expect(r.exitCode).toBe(0);
     const next = r.stdout.indexOf('Next: open a new Claude Code session');
-    const memory = r.stdout.indexOf('Memory: save what the user asks you to remember as a fact with gbrain remember "<fact>", naming its entity and provenance');
+    const memory = r.stdout.indexOf('Memory: facts are saved with remember (MCP tool, or gbrain remember "<fact>"), naming the entity and provenance; the instruction block says when.');
     expect(next).toBeGreaterThan(-1);
     expect(memory).toBeGreaterThan(next);
     expect(r.stdout.indexOf('[AGENT]')).toBeGreaterThan(memory);

@@ -55,14 +55,9 @@ Ambient routing is a harness convention that a well-behaved agent
 follows, not a mechanical guarantee; nothing in the gbrain runtime blocks
 a reply if the skill never loads. On harnesses without per-message ambient
 routing (Claude Code, Codex), apply this skill as an agent convention or
-wire it via a prompt-submit hook. When the operator has enabled
-`memory.auto_writeback` (off by default; `gbrain config set
-memory.auto_writeback salient`), the MCP server's initialize instructions
-and the managed bootstrap instruction blocks carry the ambient-writeback
-contract to the agent, and on Claude Code a Stop-hook extraction backstop
-catches turns the convention missed. That is still a convention on the
-agent side — server-delivered instructions plus a backstop, not a
-mechanical guarantee.
+wire it via a prompt-submit hook. The instruction block a harness install
+writes and the MCP server's initialize instructions already tell the agent to
+save facts (`skills/conventions/saving-facts.md`).
 
 > **Convention:** See `skills/conventions/quality.md` for Iron Law back-linking.
 
@@ -74,15 +69,13 @@ Every time this skill creates or updates a brain page that mentions a person or 
 
 ## Enablement before capture
 
-Automatic capture is off by default. Before writing, establish an explicit
-user choice for this brain and capture scope. A stored opt-in or an explicitly
-enabled `memory.auto_writeback` mode can supply that choice; `off`, a missing or
-unreadable choice cannot. Reading this skill, installing GBrain, an available
-API key, silence, or an announcement that capture is on does not authorize it.
+Saving facts is on by default and follows `skills/conventions/saving-facts.md`.
+What this skill adds, pages for ideas and entities on every message, needs the
+user's choice for this brain and scope. Reading this skill, installing GBrain, an
+available API key or silence is no such choice, and `off` stops both.
 
-If the user asks to enable capture, explain what will be retained and record
-the accepted choice. Honor an existing choice without asking again. A request
-to remember one fact authorizes that fact, not future ambient capture.
+If the user asks to enable it, explain what will be retained and record the
+accepted choice. Honor an existing choice without asking again.
 Delegation and paid enrichment are separate capabilities: capture opt-in alone
 does not authorize spawning workers or making paid provider calls.
 

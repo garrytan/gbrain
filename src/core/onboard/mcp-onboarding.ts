@@ -192,22 +192,21 @@ async function persist(snapshot: OnboardSnapshot): Promise<void> {
 
 const yieldTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 
-/** The first-run decisions an MCP-only agent can relay: writeback and the skills scaffold (no search mode, no harness wiring). */
-export async function mcpFirstRunNotices(engine: BrainEngine): Promise<Notice[]> {
-  const { writebackAskApplies } = await import('./writeback-nudge.ts');
+/** The first-run decisions an MCP-only agent can relay: the skills scaffold (no search mode, no harness wiring). */
+export async function mcpFirstRunNotices(): Promise<Notice[]> {
   const { initSkillsScaffold } = await import('../skillpack/post-install-advisory.ts');
   const { buildInitFirstRunNotices } = await import('../../commands/init-first-run.ts');
-  return buildInitFirstRunNotices({ writeback: await writebackAskApplies(engine), skillsScaffold: initSkillsScaffold() });
+  return buildInitFirstRunNotices({ skillsScaffold: initSkillsScaffold() });
 }
 
 /**
  * Doctor and `gbrain onboard --check`: first-run decisions that are still
  * open while the user muted `first_run_decisions`, with the unmute command.
  */
-export async function mutedFirstRunDecisionsNotice(engine: BrainEngine): Promise<Notice | null> {
+export async function mutedFirstRunDecisionsNotice(): Promise<Notice | null> {
   const { mutedNoticeCodes } = await import('../notice-ledger.ts');
   if (!mutedNoticeCodes('stdio').has('first_run_decisions')) return null;
-  const open = (await mcpFirstRunNotices(engine)).flatMap(n => n.decisions ?? []).map(d => d.id);
+  const open = (await mcpFirstRunNotices()).flatMap(n => n.decisions ?? []).map(d => d.id);
   if (open.length === 0) return null;
   return {
     code: 'first_run_decisions_muted', kind: 'info',
@@ -222,7 +221,7 @@ export async function mutedFirstRunDecisionsNotice(engine: BrainEngine): Promise
 
 async function refresh(engine: BrainEngine, counts: boolean): Promise<void> {
   try {
-    if (!st.firstRun) st.firstRun = await mcpFirstRunNotices(engine).catch(() => []);
+    if (!st.firstRun) st.firstRun = await mcpFirstRunNotices().catch(() => []);
     if (!counts) return;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REFRESH_BUDGET_MS);

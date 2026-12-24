@@ -68,7 +68,7 @@ export const OP_WRITE_INFERENCE: Readonly<Record<string, WriteInference>> = {
   send_job_message: 'non_content', sources_add: 'non_content', sources_remove: 'non_content',
   request_tools: 'non_content', code_traversal_cache_clear: 'non_content',
   migrate_embeddings: 'non_content', schema_apply_mutations: 'non_content',
-  mute_notice: 'non_content',
+  mute_notice: 'non_content', unread_conversations: 'non_content',
 };
 
 /** CLI writers that are not operations, with the class they keep. */

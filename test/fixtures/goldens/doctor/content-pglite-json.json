@@ -249,6 +249,8 @@
         {
           "category": "brain",
           "details": {
+            "agents_told": "salient",
+            "agents_told_source": "default",
             "audience": "personal",
             "audience_reasons": [
               "declared: brain.audience=personal"
@@ -270,13 +272,12 @@
             "mode": "off",
             "mode_valid": true,
             "near_duplicates_shadow_7d": 0,
-            "nudge_shown": false,
             "transient_ttl": "3d",
             "ttl_valid": true,
             "visibility_note": "world = readable by agents authorized on THIS brain, not the public internet"
           },
           "elapsed_ms": "<volatile>",
-          "message": "ambient writeback off (default): Stop-hook turn capture is off, but the compaction harvest and SessionEnd transcripts still extract (installing the harness hooks opted into them; stop them: gbrain config set memory.auto_writeback off). Enable: gbrain config set memory.auto_writeback salient",
+          "message": "agents are told to save facts (salient); change it with gbrain config set memory.agent_writeback off|salient. Stop-hook turn capture is off (default), but the compaction harvest and SessionEnd transcripts still extract (installing the harness hooks opted into them; stop them: gbrain config set memory.auto_writeback off)",
           "name": "memory_writeback",
           "priority": "hygiene",
           "status": "ok"

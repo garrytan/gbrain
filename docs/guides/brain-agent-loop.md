@@ -2,10 +2,10 @@
 
 ## Goal
 
-Recall relevant saved context, then save explicit requests with provenance.
-Automatic conversation capture is off until the user opts in. The write steps
-below apply only to an explicit save request or authorized capture; chat-only
-requests suppress persistence. Paid enrichment and delegation are separate choices.
+Recall relevant saved context, then save what the user states, decides, promises
+or corrects, with provenance ([saving facts](ambient-writeback.md)). GBrain works
+out no facts itself. Chat-only requests, and saving turned off, suppress
+persistence except on an explicit save request. Paid enrichment and delegation are separate choices.
 
 ## What the User Gets
 

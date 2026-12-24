@@ -198,8 +198,6 @@ describe('write attribution on a managed brain', () => {
     await withFixedEmbeddings(async () => {
       for (const engine of engines) {
         const brain = await managedBrain(engine, { embedding: true });
-        // Calibrate the fixed test embedder: an uncalibrated model never supersedes by cosine (supersession-threshold.ts).
-        await brain.engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
         await run(brain.local, 'put_page', { slug: 'people/alice-example', content: page('Alice', 'Profile') });
         await run(brain.local, 'put_page', { slug: 'people/charlie-example', content: page('Charlie', 'Profile') });
         const byOauth = await submitRememberMutation(brain.oauth, { fact: 'Prefers written updates', provenance: 'test', entity: 'people/alice-example', request_id: randomUUID() }, 30_000);
@@ -216,7 +214,7 @@ describe('write attribution on a managed brain', () => {
         expect(duplicate).toMatchObject({ status: 'duplicate', id: byOauth.id });
         expect(await fact(brain, byOauth.id)).toEqual(oauthFact);
 
-        const superseding = await submitRememberMutation(brain.token, { fact: 'Prefers written updates over calls', provenance: 'test', entity: 'people/alice-example', request_id: randomUUID() }, 30_000);
+        const superseding = await submitRememberMutation(brain.token, { fact: 'Prefers written updates over calls', provenance: 'test', entity: 'people/alice-example', replaces: byOauth.id, request_id: randomUUID() }, 30_000);
         expect(superseding.status).toBe('superseded');
         const supersedingRequest = actor(await requestRow(brain, brain.token, superseding), brain.principals.token);
         const old = await fact(brain, byOauth.id);

@@ -345,7 +345,7 @@ export function degradedDedupNotice(cfg?: GBrainConfig | null): Notice {
   return {
     code: 'degraded_dedup',
     kind: 'info',
-    why: 'No embedding provider is configured, so remember detects only exact duplicates; a near-duplicate phrasing of an existing fact inserts a second fact. Recall first when unsure whether a fact is already saved.',
+    why: 'No embedding provider is configured, so the similar_facts in a remember reply are found by shared words and can miss a reworded fact. Recall first when unsure whether a fact is already saved.',
     ...(fix?.consent.length ? { fix } : {}),
   };
 }
