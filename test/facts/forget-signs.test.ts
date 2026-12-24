@@ -242,8 +242,9 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
   }), 60_000);
 
   test('an older gbrain is refused whatever else stands in the cell of the kept claim', inHome(async () => {
-    const claims = ['Free space changed by 14% on C:\\', 'Free space changed by 14% on a|b', 'Free space changed by 14%\non Monday', 'Free space changed by 14% \\| on b\\', 'Free space changed by 14% after gbrain:facts:begin'];
-    await importFromContent(engine, ENTITY, page([...claims.map((claim, i) => row(i + 1, escapeFenceCell(claim))), row(9, 'Alice Example keeps bees')]), { noEmbed: true, sourceId: 'default' });
+    const claims = ['Free space changed by 14% on C:\\', 'Free space changed by 14% on a|b', 'Free space changed by 14%\non Monday', 'Free space changed by 14% \\| on b\\', 'Free space changed by 14% after gbrain:facts:begin',
+      'Free space changed by 14% for gbrain&#58;query', 'Free space changed by 14% for gbrain&#58;takes:end', 'Free space changed by 14% for gbrain&amp;#58;facts:begin'];
+    await importFromContent(engine, ENTITY, page([...claims.map((claim, i) => row(i + 1, escapeFenceCell(claim))), row(claims.length + 1, 'Alice Example keeps bees')]), { noEmbed: true, sourceId: 'default' });
     await runExtractFacts(engine, { slugs: [ENTITY] });
     expect(await active()).toEqual([...claims, 'Alice Example keeps bees']);
     const [stored] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [ENTITY]);

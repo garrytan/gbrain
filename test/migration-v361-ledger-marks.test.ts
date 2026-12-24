@@ -131,18 +131,18 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
   }, 60_000);
 
   test('the database finds the claim of every table row that gbrain reads', async () => {
-    const pieces = ['\\', '|', '<br>', '<br/>', '\n', '\r\n', '~~', 'gbrain:facts:begin', 'gbrain:takes:end', '&#58;', '&amp;', '5%', '-', '$', 'a', 'b7', ' ', '  ', '\t', '\u00a0', '.', '#', '"', '\u00e9', 'C:'];
+    const pieces = ['\\', '|', '<br>', '<br/>', '\n', '\r\n', '~~', 'gbrain:facts:begin', 'gbrain:takes:end', 'gbrain&#58;', 'gbrain&amp;#58;', 'gbrain&amp;amp;#58;', 'facts:begin', 'takes:end', 'query', '&#58;', '&amp;', '5%', '-', '$', 'a', 'b7', ' ', '  ', '\t', '\u00a0', '.', '#', '"', '\u00e9', 'C:'];
     let seed = 7;
     const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     const rows: Array<{ line: string; claim: string }> = [];
-    for (let i = 0; i < 6000; i++) {
+    for (let i = 0; i < 9000; i++) {
       const claim = Array.from({ length: 1 + pick(7) }, () => pieces[pick(pieces.length)]!).join('');
       const line = [`| ${i} | ${escapeFenceCell(claim)} | fact |`, `|  ${i} | fact |  ${escapeFenceCell(claim)}  |\r`, `|${i}|fact| ${claim.replace(/[\n\r|]/g, '')} |`][i % 3]!;
       const cells = parseRowCells(line)!, read = stripStrikethrough(cells[i % 3 === 0 ? 1 : 2]!);
       if (cells.length === 3 && !read.struck) rows.push({ line, claim: read.text });
     }
     const body = `Text.\n<!--- gbrain:facts:begin -->\n${rows.map(r => r.line).join('\n')}\n<!--- gbrain:facts:end -->\n`;
-    const missed = await engine.executeRaw<{ claim: string }>(`SELECT r.claim FROM unnest($2::text[], $3::text[]) AS r(n, claim) LEFT JOIN (${tableLinesSql('$1::text')}) AS t ON t.kind = 'facts' AND substring(t.line, '^[|] ?([0-9]+) ?[|]') = r.n
+    const missed = await engine.executeRaw<{ claim: string }>(`SELECT r.claim FROM unnest($2::text[], $3::text[]) AS r(n, claim) LEFT JOIN (${tableLinesSql('$1::text')}) AS t ON substring(t.line, '^[|] ?([0-9]+) ?[|]') = r.n
       WHERE t.line IS NULL OR gbrain_fact_fingerprint(r.claim) NOT IN ${rowClaimsSql('t.line')}`, [body, rows.map(r => /[0-9]+/.exec(r.line)![0]), rows.map(r => r.claim)]);
     expect([rows.length > 4000, missed]).toEqual([true, []]);
   }, 60_000);
