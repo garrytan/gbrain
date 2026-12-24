@@ -193,7 +193,7 @@ export interface FactsStatementMembers {
   /** The next 1000 live facts of the source after id `after` that have a context, in id order. Reads facts. */
   listFactContextsForPurgeProbe(sourceId: string, after: number): Promise<Array<{ id: number; context: string }>>;
   /** The distinct relative file paths (64 at most) of the pages and their versions, none absolute or climbing out. Reads pages and page_versions. */
-  listPageSourcePathsForPurge(pageIds: number[]): Promise<Array<{ source_path: string }>>;
+  listPageSourcePathsForPurge(pageIds: number[]): Promise<Array<{ source_path: string; slug: string }>>;
   /** The five same-model facts of the source nearest to the embedding, each with whether it contains the claim. Reads facts. */
   listNearestFactsForPurge(embedding: string, sourceId: string, model: string, fact: string): Promise<Array<{ id: number; similarity: number; contains_claim: boolean }>>;
   /** The source's live atom and dream pages that no derivation edge explains. Reads pages and derivation_inputs. */
@@ -211,7 +211,7 @@ export interface FactsStatementMembers {
   /** The request's effects in kind order, each with whether any target is parked. Reads persistence_effects. */
   listPurgeEffects(requestId: string): Promise<Array<{ kind: string; state: string; error_code: string | null; parked: boolean }>>;
   /** The facts and takes that still carry the purged claim's fingerprint under the subject (`*` for any), outcome markers apart. Reads facts and takes. */
-  countPurgeFingerprintResidue(sourceId: string, factHash: string, subject: string): Promise<{ facts: number; takes: number }>;
+  countPurgeFingerprintResidue(sourceId: string, factHash: string, subject: string, visibility?: string): Promise<{ facts: number; takes: number }>;
   /** How many saved versions of the source's pages carry the claim in their text, title, metadata or segments, or quote it in their change reason (`needle` lowered, `escaped` its JSON form, `reason` the folded reason form). Reads page_versions, pages, page_body_manifest and page_segment_texts. */
   countPurgeVersionsCarryingClaim(sourceId: string, needle: string, escaped: string, reason: string): Promise<number>;
   /** How many review queue, review proposal and decide proposal rows of the source name the facts (`refs` are the ids as text). Reads decide_review_queue, decide_review_proposals and decide_proposals. */

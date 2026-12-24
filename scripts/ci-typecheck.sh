@@ -7,12 +7,14 @@
 # The job restores node_modules/.cache/gbrain-typecheck.tsbuildinfo from this
 # head's cache entry or, failing that, from the newest entry of any head with
 # the same bun.lock and tsconfig.json. Seeded from a distant head, an
-# incremental tsc holds the old and the new program at once and dies at the
-# heap cap (V8 "Ineffective mark-compacts near heap limit", exit 134) while a
-# cold run of the same tree fits. Rerunning the job restores the same stale
+# incremental tsc holds the old and the new program at once and can run out of
+# memory (TypeScript 5 died at its V8 heap cap, exit 134) while a cold run of
+# the same tree fits. Rerunning the job restores the same stale
 # file, so it fails the same way every time.
 #
-# So: an attempt that ends by abort or signal (exit status above 128), OR hits
+# So: an attempt that ends by abort or signal (exit status above 128, or 2 with
+# a Go "panic:" or "fatal error:" line: TypeScript 7 is a Go program and exits
+# 2 when it crashes, the same status as a type error), OR hits
 # its time limit (exit 124) while a cached tsbuildinfo was present before the
 # run (stale incremental state hanging tsc), deletes the buildinfo and runs
 # once more, cold. A type error (tsc exits 1 or 2) or a cold timeout (exit 124
@@ -89,10 +91,22 @@ attempt() {
   return "$status"
 }
 
+# An attempt with its output kept, so a crash of the Go compiler (exit 2) counts as an abort (134) and not as a type error.
+run() {
+  local status
+  attempt "$@" > "$LOG" 2>&1
+  status=$?
+  cat "$LOG"
+  [ "$status" -eq 2 ] && grep -Eq '^(panic|fatal error): ' "$LOG" && status=134
+  return "$status"
+}
+
+LOG=$(mktemp "${TMPDIR:-/tmp}/gbrain-typecheck-output.XXXXXX") || exit 1
+trap 'rm -f "$LOG"' EXIT
 had_buildinfo=0
 [ -f "$BUILDINFO" ] && had_buildinfo=1
 
-attempt "$@"
+run "$@"
 status=$?
 if [ "$status" -le 128 ] && { [ "$status" -ne 124 ] || [ "$had_buildinfo" -eq 0 ]; }; then
   record "$status"
@@ -105,7 +119,7 @@ else
   echo "::warning title=typecheck aborted::tsc ended by abort or signal (exit $status) without a type error; deleting $BUILDINFO and running it once more from cold"
 fi
 rm -f "$BUILDINFO"
-attempt "$@"
+run "$@"
 status=$?
 record "$status"
 if [ "$status" -gt 128 ]; then

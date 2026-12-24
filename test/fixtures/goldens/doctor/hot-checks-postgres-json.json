@@ -5421,6 +5421,11 @@
                 "total": 0
               },
               "uncommitted_repairs": 0,
+              "unfiled_facts": {
+                "complete": true,
+                "sources": [],
+                "total": 0
+              },
               "unrenderable_legacy_facts": {
                 "complete": true,
                 "pages": [],
@@ -11621,6 +11626,11 @@
                 "total": 0
               },
               "uncommitted_repairs": 0,
+              "unfiled_facts": {
+                "complete": true,
+                "sources": [],
+                "total": 0
+              },
               "unrenderable_legacy_facts": {
                 "complete": true,
                 "pages": [],
