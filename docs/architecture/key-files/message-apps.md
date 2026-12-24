@@ -12,7 +12,7 @@ How chat apps become pages (`src/core/messages/`). User guide: [WhatsApp and Sig
 - `whatsapp/sending.ts`: sends one waiting message or creates one group at a time, and keeps WhatsApp's answers and receipts.
 - `whatsapp/move.ts`: takes over another Baileys program's login, record of sent messages and messages (`scripts/move-whatsapp.ts`).
 - `signal/program.ts`: signal-cli, one pinned file, downloaded at the first link and checked before it is unpacked.
-- `signal/collector.ts`: links it and runs it. signal-cli writes each message as a line straight into `arrived-<n>.jsonl` next to the queue, so nothing is lost when gbrain ends first; lines go into the queue in one transaction with the place reached in the file. Two programs never run on one login: the process ID is on disk, and a leftover one is ended before a new start. Its log says whether it is connected.
+- `signal/collector.ts`: links it and runs it. signal-cli writes each message as a line straight into `arrived-<queue's ID>-<n>.jsonl` next to the queue, so nothing is lost when gbrain ends first; lines go into the queue in one transaction with the place reached in the file. The queue's ID is also in the login's path (`login/<ID>`), so a folder that was put back never mixes two queues. Two programs never run on one login: a process whose arguments name that path is ended before a new start and before its file is read to the end. Its log says whether it is connected.
 - `signal/read.ts`: one line of signal-cli as a message.
 - `src/commands/serve-http-message-connections.ts`: the admin endpoints.
 

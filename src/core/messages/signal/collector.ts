@@ -5,7 +5,8 @@
  * signal-cli writes each message as one line straight into a file next to the queue, so nothing gets lost when this
  * process ends first. A line leaves its file for the queue in one transaction with the place reached in the file.
  */
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statfsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { bunSpawn } from '../../spawn.ts';
 import { JsonLines, splitJsonLines } from '../json-lines.ts';
@@ -15,27 +16,49 @@ import { finishRun, startRun, turnOn, UNTIL_LINKED } from '../status.ts';
 import type { CollectorEvent } from '../whatsapp/collector.ts';
 import { isUnreadable, lineKey, readLine, signalDirectory, type SignalLine } from './read.ts';
 
-const loginFolder = (queue: MessageQueue): string => join(dirname(queue.path), 'login');
+/** Part of the name of the login and of every file here, so that after a folder was put back no queue takes another one's. */
+function idOf(queue: MessageQueue): string {
+  return queue.get('id') ?? queue.tx(() => {
+    if (!queue.get('id')) queue.set('id', randomUUID().slice(0, 8));
+    return queue.get('id')!;
+  });
+}
+const loginFolder = (queue: MessageQueue): string => join(dirname(queue.path), 'login', idOf(queue));
 
-/** Whether the process `pid` is a signal-cli on this login; the number alone may belong to any program by now. */
-function ours(pid: number, login: string): boolean {
+/** The signal-cli processes on this login. One may be left from a collector that ended before it could write anything down. */
+function programsOn(login: string): number[] {
+  return readdirSync('/proc').map(Number).filter(pid => pid > 0 && isOn(pid, login));
+}
+function isOn(pid: number, login: string): boolean {
   // silent-read-ok: a process that is gone has no such file
   try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(login); } catch { return false; }
 }
 function tell(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
   try { process.kill(pid, signal); } catch { /* it has ended */ }
 }
+/** Waits for a program's end after asking for it; one that is killed may lose the message it is working on. */
+async function end(pid: number, exited: () => boolean, ms: number): Promise<void> {
+  tell(pid, 'SIGTERM');
+  for (const until = Date.now() + ms; Date.now() < until; await Bun.sleep(50)) if (exited()) return;
+  tell(pid, 'SIGKILL');
+  while (!exited()) await Bun.sleep(20);
+}
+/** Two programs must never receive on one login, and a file is only done with once nobody writes to it. */
+async function endLeftOver(queue: MessageQueue, ms: number): Promise<void> {
+  const login = loginFolder(queue);
+  await Promise.all(programsOn(login).map(pid => end(pid, () => !isOn(pid, login), ms)));
+}
 
 /** The login signal-cli keeps in a folder of its own. It isn't encrypted, so backups have to leave that folder out. */
 export const SignalLogin = {
   exists: (queue: MessageQueue): boolean => existsSync(loginFolder(queue)),
   /** Whether something that arrived is still to be read. */
-  left: (queue: MessageQueue): boolean => queue.arrivalCount() > 0 || written(queue).length > 0,
+  left: (queue: MessageQueue): boolean => queue.arrivalCount() > 0 || written(queue).length > 0 || unread(queue).length > 0,
   /** Deletes the login. What has arrived stays, so its messages still reach their pages. */
   forget(queue: MessageQueue): void {
-    const pid = Number(queue.get('program'));
-    if (pid && ours(pid, loginFolder(queue))) tell(pid, 'SIGKILL');
-    rmSync(loginFolder(queue), { recursive: true, force: true });
+    const login = loginFolder(queue);
+    if (existsSync(login)) for (const pid of programsOn(login)) tell(pid, 'SIGKILL');
+    rmSync(login, { recursive: true, force: true });
   },
 };
 
@@ -92,9 +115,18 @@ function cutLine(raw: string): SignalLine {
   return { exception: { type: 'CutOff' }, envelope: { sourceNumber: field('sourceNumber'), sourceUuid: field('sourceUuid'), sourceDevice: Number(field('sourceDevice')) || null, timestamp: Number(field('timestamp')) || Date.now() } };
 }
 
+/** signal-cli writes a line's end on its own, so the last line can lack it and still be whole. */
+function isComplete(raw: string): boolean {
+  // silent-read-ok: a line that was cut off is no JSON; its chat says that one is missing
+  try { JSON.parse(raw); return true; } catch { return false; }
+}
+
 /** The files signal-cli wrote or writes, oldest first, by their number. */
-const written = (queue: MessageQueue): number[] => readdirSync(dirname(queue.path)).map(name => Number(/^arrived-(\d+)\.jsonl$/.exec(name)?.[1] ?? 0)).filter(Boolean).sort((a, b) => a - b);
-const file = (queue: MessageQueue, kind: 'arrived' | 'said', n: number): string => join(dirname(queue.path), kind === 'arrived' ? `arrived-${n}.jsonl` : `said-${n}.log`);
+function written(queue: MessageQueue): number[] {
+  const id = idOf(queue);
+  return readdirSync(dirname(queue.path)).map(name => /^arrived-(\w+)-(\d+)\.jsonl$/.exec(name)).filter(found => found?.[1] === id).map(found => Number(found![2])).sort((a, b) => a - b);
+}
+const file = (queue: MessageQueue, kind: 'arrived' | 'said', n: number): string => join(dirname(queue.path), `${kind}-${idOf(queue)}-${n}.${kind === 'arrived' ? 'jsonl' : 'log'}`);
 
 /** Reads a file from `offset` on, in parts, until its end as it is now. */
 function* partsFrom(path: string, offset: number): Generator<Buffer> {
@@ -114,7 +146,9 @@ function* partsFrom(path: string, offset: number): Generator<Buffer> {
 /** Takes new complete lines into the queue. `writing`: the file a running program still writes to; the others end here. */
 function takeLines(queue: MessageQueue, writing: number | null): void {
   for (const n of written(queue)) {
-    const from = Number(queue.get(`arrived-${n}`) ?? 0);
+    const reached = Number(queue.get(`arrived-${n}`) ?? 0);
+    // A shorter file was put back from a copy: all of it again, since a message that is here already counts once.
+    const from = reached > statSync(file(queue, 'arrived', n)).size ? 0 : reached;
     const lines = new JsonLines();
     let at = from;
     for (const part of partsFrom(file(queue, 'arrived', n), from)) {
@@ -128,7 +162,7 @@ function takeLines(queue: MessageQueue, writing: number | null): void {
     if (n === writing) continue;
     const cut = [...lines.push(Buffer.from('\n'))][0];
     queue.tx(() => {
-      if (cut) queue.arrive(JSON.stringify(cutLine(cut)), null);
+      if (cut) queue.arrive(isComplete(cut) ? cut : JSON.stringify(cutLine(cut)), null);
       queue.set(`arrived-${n}`, String(at));
     });
     for (const kind of ['arrived', 'said'] as const) rmSync(file(queue, kind, n), { force: true });
@@ -138,9 +172,15 @@ function takeLines(queue: MessageQueue, writing: number | null): void {
 
 interface Unreadable { since: number; n: number }
 
+/** Lines about messages that could not be decrypted and may come again. */
+function unread(queue: MessageQueue, before = Number.MAX_SAFE_INTEGER): Array<{ id: string; wire: string }> {
+  queue.db.exec('CREATE TABLE IF NOT EXISTS unread (id TEXT PRIMARY KEY, wire TEXT NOT NULL, since INTEGER NOT NULL)');
+  return queue.db.query<{ id: string; wire: string }, [number]>('SELECT id,wire FROM unread WHERE since<?').all(before);
+}
+
 /** Turns taken lines into messages. One that could not be decrypted waits: Signal asks its sender for it again. */
 async function readTaken(queue: MessageQueue, retry: boolean): Promise<number> {
-  queue.db.exec('CREATE TABLE IF NOT EXISTS unread (id TEXT PRIMARY KEY, wire TEXT NOT NULL, since INTEGER NOT NULL)');
+  unread(queue);
   const directory = signalDirectory(queue);
   const { added } = await queue.readArrivals(({ raw, receivedAt }) => {
     const line = JSON.parse(raw) as SignalLine;
@@ -159,9 +199,9 @@ async function readTaken(queue: MessageQueue, retry: boolean): Promise<number> {
   return added;
 }
 
-function giveUpUnread(queue: MessageQueue, before: number): void {
+function giveUpUnread(queue: MessageQueue, before?: number): void {
   const directory = signalDirectory(queue);
-  for (const { id, wire } of queue.db.query<{ id: string; wire: string }, [number]>('SELECT id,wire FROM unread WHERE since<?').all(before)) {
+  for (const { id, wire } of unread(queue, before)) {
     queue.tx(() => {
       queue.receive(readLine(JSON.parse(wire) as SignalLine, directory, true));
       queue.db.query('DELETE FROM unread WHERE id=?').run(id);
@@ -169,10 +209,12 @@ function giveUpUnread(queue: MessageQueue, before: number): void {
   }
 }
 
-/** Reads what was left when the link ended. */
+/** Reads what was left when the link ended; nobody sends a message again to a device that is gone. */
 export async function readLeftSignal(queue: MessageQueue): Promise<void> {
+  await endLeftOver(queue, WAITS.end);
   takeLines(queue, null);
   await readTaken(queue, true);
+  giveUpUnread(queue);
 }
 
 export function collectSignal(options: SignalOptions): SignalCollector {
@@ -186,24 +228,9 @@ export function collectSignal(options: SignalOptions): SignalCollector {
   /** No settings of another signal-cli on this machine count. */
   const env = () => ({ ...process.env, HOME: login, XDG_DATA_HOME: login, XDG_CONFIG_HOME: login }) as Record<string, string>;
 
-  /** Waits for the program's end after asking for it; a program that is killed may lose the message it is working on. */
-  async function end(pid: number, exited: () => boolean): Promise<void> {
-    tell(pid, 'SIGTERM');
-    for (const until = Date.now() + waits.end; Date.now() < until; await Bun.sleep(50)) if (exited()) return;
-    tell(pid, 'SIGKILL');
-    while (!exited()) await Bun.sleep(20);
-  }
-  /** Two programs must never receive on one login. */
-  async function endLeftOver(): Promise<void> {
-    const pid = Number(queue.get('program'));
-    if (pid && ours(pid, login)) await end(pid, () => !ours(pid, login));
-    queue.set('program', null);
-  }
-
   async function link(): Promise<PairingProblem | null | 'linked'> {
     mkdirSync(login, { recursive: true, mode: 0o700 });
     const child = bunSpawn([program, '-d', login, '-o', 'json', 'jsonRpc', '--receive-mode=manual'], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
-    queue.set('program', String(child.pid));
     const stop = () => child.kill('SIGTERM');
     stopping.signal.addEventListener('abort', stop, { once: true });
     const answers = splitJsonLines(child.stdout);
@@ -243,8 +270,7 @@ export function collectSignal(options: SignalOptions): SignalCollector {
       return null;
     } finally {
       stopping.signal.removeEventListener('abort', stop);
-      await end(child.pid, () => child.exitCode !== null || child.signalCode !== null);
-      queue.set('program', null);
+      await end(child.pid, () => child.exitCode !== null || child.signalCode !== null, waits.end);
     }
   }
 
@@ -278,7 +304,6 @@ export function collectSignal(options: SignalOptions): SignalCollector {
     const [out, said] = (['arrived', 'said'] as const).map(kind => openSync(file(queue, kind, n), 'ax', 0o600)) as [number, number];
     const child = bunSpawn([program, '-v', '-d', login, '-a', account, '--trust-new-identities', 'always', '-o', 'json', 'receive', '--timeout', '-1', '--ignore-attachments', '--ignore-stories', '--ignore-avatars', '--ignore-stickers'],
       { env: env(), stdin: 'ignore', stdout: out, stderr: said });
-    queue.set('program', String(child.pid));
     closeSync(out);
     closeSync(said);
     const ended = () => child.exitCode !== null || child.signalCode !== null;
@@ -328,15 +353,14 @@ export function collectSignal(options: SignalOptions): SignalCollector {
         planned = Date.now() - startedAt > waits.fresh || Date.now() > retryAt || (!connected && Date.now() - changedAt > waits.stuck) || full;
         if (stopping.signal.aborted || planned) break;
       }
-    } finally { if (!ended()) await end(child.pid, ended); }
-    queue.set('program', null);
+    } finally { if (!ended()) await end(child.pid, ended, waits.end); }
     listen();
     await take(null);
     return { ended: over ? 'over' : planned || stopping.signal.aborted ? 'planned' : 'failed', wasConnected, code: child.exitCode };
   }
 
   async function collect(): Promise<void> {
-    await endLeftOver();
+    await endLeftOver(queue, waits.end);
     if (options.pair) {
       const problem = await link();
       if (problem !== 'linked') {

@@ -1,13 +1,13 @@
 /** Signal (GST-7281): the real collector process with a made-up signal-cli, from linking to the messages in the queue. */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { MessageCollectors } from '../src/core/messages/collectors.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
-import { collectSignal } from '../src/core/messages/signal/collector.ts';
+import { collectSignal, SignalLogin } from '../src/core/messages/signal/collector.ts';
 import { ensureProgram, SIGNAL_CLI, signalRunsHere } from '../src/core/messages/signal/program.ts';
 import { readLine, signalDirectory, type SignalLine } from '../src/core/messages/signal/read.ts';
 import { turnOn } from '../src/core/messages/status.ts';
@@ -45,9 +45,15 @@ async function setUp(over: { waits?: Record<string, number>; codeMs?: number } =
   });
   let collectors = make();
   const queue = openQueue('signal', root);
+  SignalLogin.exists(queue);
+  const id = queue.get('id')!;
   let n = 0;
   const t = {
     root, box, log, queue, program,
+    login: join(root, 'signal/login', id),
+    /** What signal-cli wrote, as it lies there after everything stopped. */
+    wrote: (n: number, ...lines: SignalLine[]) => writeFileSync(join(root, `signal/arrived-${id}-${n}.jsonl`), lines.map(line => `${JSON.stringify(line)}\n`).join('')),
+    path: (n: number) => join(root, `signal/arrived-${id}-${n}.jsonl`),
     get collectors() { return collectors; },
     async restart() { await collectors.stop(); collectors = make(); collectors.start(); },
     put: (name: string, value: unknown = '') => writeFileSync(join(box, name), typeof value === 'string' ? value : JSON.stringify(value)),
@@ -64,6 +70,13 @@ async function setUp(over: { waits?: Record<string, number>; codeMs?: number } =
       await until('the link', () => collectors.pairing('signal')!.status === 'connected');
     },
     state: () => collectors.connection('signal'),
+    linkedBefore() {
+      mkdirSync(join(t.login, 'data'), { recursive: true });
+      writeFileSync(join(t.login, 'data/accounts.json'), JSON.stringify(OWNER));
+      turnOn(queue, '…9999');
+      queue.set('brain', 'brain-a');
+      queue.set('account', OWNER.aci);
+    },
   };
   cleanups.push(async () => { await collectors.stop(); queue.close(); rmSync(root, { recursive: true, force: true }); });
   return t;
@@ -94,7 +107,7 @@ run('Signal collector', () => {
       { chat: '+15550007777', chatName: 'Finn', direction: 'out', text: 'first to him' },
       { chat: 'group:R3JvdXA=', chatName: 'Bike trip', group: true, direction: 'in', sender: EVE.sourceUuid, senderName: 'Eve', text: 'in the group' },
     ]);
-    const login = join(t.root, 'signal/login');
+    const { login } = t;
     expect(readFileSync(join(t.box, 'names'), 'utf8')).toBe('GBrain\n');
     expect(t.calls()).toEqual([
       { args: ['-d', login, '-o', 'json', 'jsonRpc', '--receive-mode=manual'], home: login, keys: [] },
@@ -172,7 +185,7 @@ run('Signal collector', () => {
     const over = await t.state();
     expect(over.problem?.code).toBe('logged_out');
     expect(Date.parse(over.report_good_until!)).toBeGreaterThan(Date.now() + 30 * 86_400_000);
-    await until('no login', () => !existsSync(join(t.root, 'signal/login')));
+    await until('no login', () => !existsSync(t.login));
     await t.linked();
     await until('working', async () => (await t.state()).state === 'working');
   }, 30_000);
@@ -184,7 +197,7 @@ run('Signal collector', () => {
     await until('the message', () => t.messages().length === 1);
     expect(await t.collectors.off('signal')).toBe(false);
     expect(existsSync(join(t.box, 'receiving'))).toBe(false);
-    expect(existsSync(join(t.root, 'signal/login'))).toBe(false);
+    expect(existsSync(t.login)).toBe(false);
     expect(await t.state()).toMatchObject({ state: 'off', unsaved_messages: 1, problem: null });
     const calls = t.calls().length;
     await t.restart();
@@ -194,11 +207,82 @@ run('Signal collector', () => {
 
   test('what signal-cli had written when everything stopped is still read once the link is gone', async () => {
     const t = await setUp();
-    writeFileSync(join(t.root, 'signal/arrived-7.jsonl'), `${JSON.stringify(from(DANA, { message: 'left' }))}\n`);
+    t.wrote(7, from(DANA, { message: 'left' }));
     await t.restart();
     await until('the message', () => t.messages().length === 1);
     await until('no file', () => t.files().length === 0);
     expect(t.calls()).toEqual([]);
+  }, 30_000);
+
+  test('a last line without its line end is read when it is whole; a file put back from a copy is read again; both count once', async () => {
+    const t = await setUp();
+    writeFileSync(t.path(3), JSON.stringify(from(DANA, { message: 'whole' })));
+    t.wrote(5, from(DANA, { message: 'whole' }), from(DANA, { message: 'from the copy' }, T0 + 1));
+    t.queue.set('arrived-5', '100000');
+    await t.restart();
+    await until('no file', () => t.files().length === 0);
+    await until('both', () => t.queue.arrivalCount() === 0);
+    expect(t.messages().map(m => m.text)).toEqual(['whole', 'from the copy']);
+  }, 30_000);
+
+  test('a message that does not say whose it is stays until it can be read', async () => {
+    const t = await setUp();
+    t.wrote(1, sent({ message: 'to nobody' }), from({}, { message: 'by nobody' }), from(DANA, { message: 'fine' }, T0 + 1));
+    await t.restart();
+    await until('the good one', () => t.messages().length === 1);
+    await until('no file', () => t.files().length === 0);
+    expect(t.queue.arrivalCount()).toBe(2);
+    expect(t.queue.saveProblem()?.code).toBe('unread_arrival');
+  }, 30_000);
+
+  test('once it is turned off, a message that could not be decrypted leaves its line at once', async () => {
+    const t = await setUp();
+    await t.linked();
+    t.deliver({ account: OWNER.number, exception: { message: 'no session', type: 'ProtocolInvalidMessageException' }, envelope: { ...DANA, timestamp: T0 } as never });
+    await until('its delivery', () => t.queue.get('unreadable'));
+    expect(t.messages()).toEqual([]);
+    await t.collectors.off('signal');
+    await t.restart();
+    await until('the line', () => t.messages().length === 1);
+    expect(t.messages()[0]).toMatchObject({ chat: DANA.sourceNumber, attachments: ['a message Signal could not decrypt'] });
+  }, 30_000);
+
+  test('a signal-cli left behind before anybody wrote its number down is ended before its file is read to the end', async () => {
+    const t = await setUp();
+    t.linkedBefore();
+    t.wrote(1);
+    const left = Bun.spawn([t.program, '-v', '-d', t.login, '-a', OWNER.aci, '-o', 'json', 'receive'], { stdin: 'ignore', stdout: openSync(t.path(1), 'a'), stderr: 'ignore' });
+    await until('its start', () => existsSync(join(t.box, 'receiving')));
+    t.deliver(from(DANA, { message: 'before' }));
+    await until('its line', () => statSync(t.path(1)).size > 0);
+    t.collectors.start();
+    expect(await left.exited).toBe(0);
+    t.deliver(from(DANA, { message: 'after' }, T0 + 1));
+    await until('both', () => t.messages().length === 2);
+    expect(t.messages().map(m => m.text)).toEqual(['before', 'after']);
+    expect(t.violations()).toBe(false);
+  }, 30_000);
+
+  test('takes nothing from a folder put back while it runs, and deletes nothing there', async () => {
+    const t = await setUp();
+    await t.linked();
+    await until('working', async () => (await t.state()).last_ok_at);
+    const copy = openQueue('signal', join(t.root, 'copy'));
+    copy.set('brain', 'brain-b');
+    SignalLogin.exists(copy);
+    const id = copy.get('id')!;
+    copy.close();
+    const folder = join(t.root, 'copy/signal');
+    mkdirSync(join(folder, 'login', id), { recursive: true });
+    for (const n of [1, 2]) writeFileSync(join(folder, `arrived-${id}-${n}.jsonl`), `${JSON.stringify(from(DANA, { message: 'the other brain’s' }))}\n`);
+    renameSync(join(t.root, 'signal'), join(t.root, 'before'));
+    renameSync(folder, join(t.root, 'signal'));
+    await until('its end', () => !existsSync(join(t.box, 'receiving')));
+    expect((await t.state()).problem?.code).toBe('other_brain');
+    await t.collectors.stop();
+    expect(t.messages()).toEqual([]);
+    expect(t.files().sort()).toEqual([`arrived-${id}-1.jsonl`, `arrived-${id}-2.jsonl`]);
+    expect(existsSync(join(t.root, 'signal/login', id))).toBe(true);
   }, 30_000);
 
   test('refuses another person’s account and stores nothing of it', async () => {
@@ -211,7 +295,7 @@ run('Signal collector', () => {
     t.put('scan', { number: '+15550003333', aci: '44444444-4444-4444-8444-444444444444' });
     await until('the refusal', () => t.collectors.pairing('signal')!.status === 'failed');
     expect(t.collectors.pairing('signal')!.problem?.code).toBe('other_account');
-    await until('no login', () => !existsSync(join(t.root, 'signal/login')));
+    await until('no login', () => !existsSync(t.login));
     expect((await t.state()).state).toBe('off');
     expect(t.calls().filter(call => call.args.includes('receive'))).toHaveLength(1);
   }, 30_000);
@@ -226,7 +310,7 @@ run('Signal collector', () => {
     await until('a code', () => t.collectors.pairing('signal')!.code);
     await t.collectors.cancelPairing('signal', id);
     expect(t.collectors.pairing('signal')).toBeNull();
-    expect(existsSync(join(t.root, 'signal/login'))).toBe(false);
+    expect(existsSync(t.login)).toBe(false);
     t.put('offline');
     await t.collectors.startPairing('signal', { method: 'qr' });
     await until('the problem', () => t.collectors.pairing('signal')!.problem?.code === 'service_unreachable');
@@ -271,11 +355,7 @@ run('Signal collector', () => {
 
   test('stops signal-cli before the disk is full, so that Signal keeps the messages', async () => {
     const t = await setUp();
-    const login = join(t.root, 'signal/login/data');
-    mkdirSync(login, { recursive: true });
-    writeFileSync(join(login, 'accounts.json'), JSON.stringify(OWNER));
-    turnOn(t.queue, '…9999');
-    t.queue.set('account', OWNER.aci);
+    t.linkedBefore();
     let free = 1e9;
     const collector = collectSignal({ queue: t.queue, program: t.program, freeBytes: () => free, waits: { look: 20, report: 50, first: 50, most: 100 }, abort: error => { throw error; } });
     try {
@@ -337,6 +417,8 @@ describe('what a Signal message says', () => {
   test('the same text sent to two chats in one moment is two messages, and a chat known by a hidden ID joins its number’s', () => {
     const keys = read(sent({ destinationNumber: DANA.sourceNumber, message: 'both' }), sent({ destinationUuid: EVE.sourceUuid, message: 'both' })).map(m => m.key);
     expect(new Set(keys).size).toBe(2);
+    const incoming = [from(DANA, { message: 'both' }), from(DANA, { message: 'both', groupInfo: DAY })];
+    expect(new Set(read(...incoming, ...incoming).map(m => m.key)).size).toBe(2);
     const chats = read(from({ ...DANA, sourceNumber: null }, { message: 'a' }), from(DANA, { message: 'b' }, T0 + 1), from({ ...DANA, sourceNumber: null }, { message: 'c' }, T0 + 2)).map(m => m.chat);
     expect(chats).toEqual([DANA.sourceUuid, DANA.sourceNumber, DANA.sourceNumber]);
     expect(read(sent({ destinationNumber: OWNER.number, message: 'milk' }))[0]).toMatchObject({ chatName: 'Note to Self', direction: 'out' });

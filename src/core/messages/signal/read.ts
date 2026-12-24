@@ -111,12 +111,15 @@ export function readLine(line: SignalLine, directory: Directory, gaveUp = false)
   const group = data?.groupInfo ?? sent?.groupInfo;
   const to = sent && !group ? { number: sent.destinationNumber, uuid: sent.destinationUuid } : null;
   const chat = group ? `group:${group.groupId}` : to ? personOf(to, directory) : sender;
-  if (!chat) return [];
+  if (!chat) {
+    if (!gaveUp && data && contentOf(data, directory)) throw new Error('a Signal message that does not say whose it is');
+    return [];
+  }
   if (group?.groupName) directory.rename(chat, group.groupName, true);
   const at = data?.timestamp || envelope.timestamp;
   const message: ChatMessage = {
-    // Signal tells messages apart by who wrote them and when; the owner can send one to several chats at once.
-    key: JSON.stringify(own ? [null, group?.groupId ?? to?.uuid ?? to?.number ?? null, at] : [envelope.sourceUuid || envelope.sourceNumber, at]),
+    // Signal tells messages apart by who wrote them and when; one can go to several chats at once.
+    key: JSON.stringify([own ? null : envelope.sourceUuid || envelope.sourceNumber, envelope.sourceDevice ?? null, group?.groupId ?? to?.uuid ?? to?.number ?? null, at]),
     chat, group: !!group, sentAt: iso(at), direction: own ? 'out' : 'in', sender: own ? null : sender,
     chatName: chat === account ? 'Note to Self' : directory.name(chat), senderName: own ? null : directory.name(sender!), text: null, attachments: [],
   };
