@@ -90,6 +90,26 @@ for (const backend of testBackends()) {
       void first;
     });
 
+    test('with nothing waiting, session start skips the count query, whose plan alone takes about 100 ms', async () => {
+      const statements: string[] = [];
+      const recording = new Proxy(engine, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== 'function') return value;
+          if (key !== 'executeRaw') return value.bind(target);
+          return (sql: string, ...rest: unknown[]) => { statements.push(sql); return value.call(target, sql, ...rest); };
+        },
+      }) as BrainEngine;
+      expect(await learnedPushLine(recording, SRC)).toBeNull();
+      expect(statements.some(sql => sql.includes('learning_items'))).toBe(true);
+      expect(statements.filter(sql => sql.includes('open_loops'))).toEqual([]);
+
+      await insertFact('Bob owns a red canoe');
+      await derive();
+      expect((await learnedPushLine(recording, SRC))?.count).toBe(1);
+      expect(statements.filter(sql => sql.includes('open_loops'))).toHaveLength(1);
+    });
+
     test('the count query runs with JIT off, so a large ledger stays fast', async () => {
       await insertFact('Bob owns a red canoe');
       await derive();

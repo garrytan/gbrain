@@ -24608,6 +24608,10 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     return null;
   if (!await learningTablePresent(engine))
     return null;
+  const params = [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()];
+  const [waiting] = await engine.executeRaw(`SELECT 1 FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz LIMIT 1`, params);
+  if (!waiting)
+    return null;
   const [row] = await engine.executeRaw(`WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.source_id = $1 AND li.state = 'pending'
         AND li.shown_at IS NULL AND li.created_at >= $2::timestamptz)
      SELECT count(*)::int AS n, count(*) FILTER (WHERE li.kind IN (${list2(QUESTION_KINDS)}))::int AS q,
@@ -24624,7 +24628,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
           AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug AND lp.deleted_at IS NOT NULL)))
         WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
         WHEN 'duplicate_to_confirm' THEN TRUE
-        ELSE FALSE END`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()], { jitOff: true });
+        ELSE FALSE END`, params, { jitOff: true });
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id)
     return null;
