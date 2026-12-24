@@ -18,7 +18,9 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import type { RemoteToolDefs } from '../src/core/mcp-client.ts';
 import { setNoticeMuted } from '../src/core/notice-ledger.ts';
 import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
-import { createUnlistedToolNotice, toolsNamedInGuidance } from '../src/mcp/unlisted-tools.ts';
+import { BRIDGE_UNLISTED_LINE, createUnlistedToolNotice, toolsNamedInGuidance } from '../src/mcp/unlisted-tools.ts';
+import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
+import { stdioToolListing } from '../src/mcp/surface.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 type Result = { content: Array<{ type: string; text: string }>; isError?: boolean; _meta?: Record<string, unknown> };
@@ -53,6 +55,7 @@ describe('what counts as gbrain guidance', () => {
     const named = (r: Result) => [...toolsNamedInGuidance(r, KNOWN)].sort();
     expect(named(ok({ fix: { ...step('edit_page'), verify: step('get_write_request') } }))).toEqual(['edit_page', 'get_write_request']);
     expect(named(ok({ results: [{ slug: 'a', next: step('put_page') }] }))).toEqual(['put_page']);
+    expect(named(ok({ card: { slug: 'a', referenced_by: [{ type: 'note', next: step('put_page') }] } }))).toEqual(['put_page']);
     expect(named(ok({ auto_links: { hint: 'poll get_write_request' } }))).toEqual(['get_write_request']);
     expect(named(ok({}, { _meta: { gbrain_notices: [{ code: 'x', why: 'mute_notice turns it off', fix: step('edit_page') }] } }))).toEqual(['edit_page', 'mute_notice']);
     expect(named({ content: [...ok({}).content, { type: 'text', text: 'Rate after use: rate_answer { answer_id: "a", rating: 1-5 }' }] })).toEqual(['rate_answer']);
@@ -120,7 +123,7 @@ describe('the notice', () => {
 
 async function bridge(tools: string[], body: unknown, run: (client: Client) => Promise<void>, start: { surface: 'full'; advertise: 'verbs' | null } = { surface: 'full', advertise: 'verbs' }) {
   const cfg = { engine: 'postgres', remote_mcp: { issuer_url: 'https://host.example', mcp_url: 'https://host.example/mcp', oauth_client_id: 'cl-u', oauth_client_secret: 'sec-u' } } as unknown as GBrainConfig;
-  const defs: RemoteToolDefs = { server: { name: 'gbrain', version: '9.0.0.0' }, tools: tools.map(name => ({ name, inputSchema: { type: 'object' as const } })) };
+  const defs: RemoteToolDefs = { server: { name: 'gbrain', version: '9.0.0.0' }, instructions: 'HOST: use search and query first.', tools: tools.map(name => ({ name, inputSchema: { type: 'object' as const } })) };
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await withEnv({ GBRAIN_HOME: tempHome(), GBRAIN_SURFACE: undefined, GBRAIN_MCP_FORCE_SURFACE: undefined }, () => startRemoteStdioBridge(cfg, {
     installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, ...start,
@@ -155,6 +158,17 @@ describe('the thin-client bridge', () => {
     });
   });
 
+  test('the host\'s initialize instructions are led by how to load a tool, only when the bridge lists fewer than it can call', async () => {
+    const seen: string[] = [];
+    const read = async (client: Client) => { seen.push(client.getInstructions() ?? ''); };
+    await bridge(['recall', 'request_tools', 'search'], {}, read);
+    await bridge(['recall', 'request_tools', 'search'], {}, read, { surface: 'full', advertise: null });
+    await bridge(['recall', 'search'], {}, read);
+    await bridge(['recall', 'request_tools'], {}, read);
+    expect(seen[0]).toStartWith(`${BRIDGE_UNLISTED_LINE}\n\nHOST: use search`);
+    for (const text of seen.slice(1)) expect(text).toStartWith('HOST: use search');
+  });
+
   test('says nothing when the host gives no request_tools, or the whole surface is listed', async () => {
     const body = { suggestion: 'call edit_page' };
     await bridge(['recall', 'edit_page'], body, async client => {
@@ -166,4 +180,14 @@ describe('the thin-client bridge', () => {
       expect(text(await client.callTool({ name: 'recall', arguments: {} }), 1)).toBe('');
     }, { surface: 'full', advertise: null });
   });
+});
+
+test('request_tools asks about every tool with one read of the advertised surface', async () => {
+  let reads = 0;
+  const listing = stdioToolListing(async () => { reads++; return 'verbs'; }, { surface: 'full' }, { sendToolListChanged: async () => {} });
+  const shown = await Promise.all(OPERATION_MANIFEST.map(op => listing.isListed(op)));
+  expect(shown.filter(Boolean).length).toBeLessThan(15);
+  expect(reads).toBe(1);
+  await listing.isListed(OPERATION_MANIFEST[0]!);
+  expect(reads).toBe(2);
 });

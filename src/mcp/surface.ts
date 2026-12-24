@@ -739,17 +739,20 @@ export function stdioToolListing(advertised: () => Promise<McpSurface | null>, s
   const revealed = new Set<string>(), served = new Set<string>();
   const startSurface = session.surface;
   const notify = () => { Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ }); };
+  // `advertised` can read the database: concurrent questions about many tools share one read.
+  let reading: Promise<McpSurface | null> | null = null;
+  const advertisedNow = () => reading ??= advertised().finally(() => { reading = null; });
   return {
     async listed<T extends OperationMeta>(visible: T[]): Promise<T[]> {
       // A session the agent widened with request_tools {surface} lists everything it asked for.
       if (session.surface !== startSurface) return visible;
-      const listed = advertisedOps(visible, session.surface, await advertised());
+      const listed = advertisedOps(visible, session.surface, await advertisedNow());
       return listed.length === visible.length ? visible : visible.filter(op => revealed.has(op.name) || listed.includes(op));
     },
     /** D2: whether tools/list shows this (callable) tool now. */
     async isListed(op: OperationMeta): Promise<boolean> {
       if (session.surface !== startSurface || revealed.has(op.name)) return true;
-      return advertisedOps([op], session.surface, await advertised()).length > 0;
+      return advertisedOps([op], session.surface, await advertisedNow()).length > 0;
     },
     /** Records the names the latest tools/list answer served (the list the client last read). */
     noteServed(names: string[]): void {

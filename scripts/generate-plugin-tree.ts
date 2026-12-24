@@ -196,9 +196,13 @@ const LOAD_SENTENCE = 'If a gbrain tool this skill names is not in your tool lis
 /** Whether a skill's `tools:` list or any of its Markdown files names a tool the Claude Code plugin leaves off its list. */
 function namesUnlistedTool(slug: string): boolean {
   if (frontmatterTools(slug).some(t => UNLISTED_OPS.includes(t.replace(/^mcp:/, '')))) return true;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
   const dir = join(ROOT, 'skills', slug);
-  const text = (readdirSync(dir, { recursive: true }) as string[]).filter(f => f.endsWith('.md')).map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
-  return UNLISTED_OPS.some(name => new RegExp(name.includes('_') ? `(?<![\\w/-])${name}(?![\\w/-])` : `\`${name}(?:\`|\\(| ?\\{)`).test(text));
+  const files = (readdirSync(dir, { recursive: true }) as string[]).filter(f => f.endsWith('.md'));
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+  const text = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
+  const words = [...text.matchAll(/(?<![\w/-])([a-z][a-z0-9]*_[a-z0-9_]+)(?![\w/-])/g), ...text.matchAll(/`([a-z][a-z0-9]*)(?:`|\(| ?\{)/g)].map(m => m[1]!);
+  return words.some(w => UNLISTED_OPS.includes(w));
 }
 
 /** The skill text with the load sentence on its own line under the frontmatter. */

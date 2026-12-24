@@ -11,12 +11,15 @@
 import { noticeBlock, orderNotices, renderNotice, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { mutedNoticeCodes, processNoticeLedger } from '../core/notice-ledger.ts';
 
+/** Leads the host's initialize instructions on a bridge that lists fewer tools than the host does: they are written for the host's own list. */
+export const BRIDGE_UNLISTED_LINE = 'Your tool list shows only the everyday tools. When these instructions name a tool that is not in it (search, query or extract_facts, for example), load it first with request_tools {"tools":["<name>"]}.';
+
 interface ResultShape { content: Array<{ type: string; text?: string }>; isError?: boolean; _meta?: Record<string, unknown> }
 
 /** Keys that hold gbrain's next step. */
 const STEP_KEYS = ['fix', 'next', 'verify', 'then', 'mcp', 'call', 'actions', 'searchable_fix'] as const;
 /** Keys that hold rows gbrain shaped, whose own STEP_KEYS may name a call. */
-const ROW_KEYS = ['referenced_by', 'records', 'entities', 'cards', 'rows', 'results', 'items', 'pages', 'near_duplicates'] as const;
+const ROW_KEYS = ['referenced_by', 'records', 'entities', 'card', 'cards', 'rows', 'results', 'items', 'pages', 'near_duplicates'] as const;
 const RATE_LINE = /^Rate (?:after use|this answer after you use it): rate_answer \{/;
 const MAX_DEPTH = 8;
 

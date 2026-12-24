@@ -35,7 +35,7 @@ import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeList
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, LOAD_BY_NAME_NOTE, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
-import { createUnlistedToolNotice } from './unlisted-tools.ts';
+import { BRIDGE_UNLISTED_LINE, createUnlistedToolNotice } from './unlisted-tools.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
 /** The client name the host sees. Not the thin client's, so the host serves the lean rows and windowed pages any remote agent gets. */
@@ -592,7 +592,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     const relay = `This MCP server is a gbrain stdio bridge: it relays every call to the remote brain at ${endpointLabel(mcpUrl)}, which decides what each call may read or write.`;
     try {
       const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs: Math.min(timeoutMs, 15_000) });
-      return `${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
+      const callable = callableTools(defs).map(t => t.name);
+      const unlisted = advertise && listingNarrowed() && callable.includes('request_tools') && (await listing.listed(callable.map(n => byName.get(n)!))).length < callable.length;
+      return `${unlisted ? `${BRIDGE_UNLISTED_LINE}\n\n` : ''}${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
     } catch {
       return `${resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
     }
