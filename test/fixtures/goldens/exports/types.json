@@ -246,7 +246,7 @@
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: (line: string) => void) => Promise<\"present\" | \"swapped\">",
           "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; }) => Promise<T[]>",
-          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; jitOff?: boolean; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",
           "expireCapturedFacts: (args: { sourceId: string; ids: readonly number[]; context: string; }) => Promise<Array<{ id: number; }>>",
@@ -523,7 +523,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter) => Promise<HeldGenerationListRow[]>",
           "listHeldRows: (q: HeldRowsQuery) => Promise<Array<{ id: number; trust_tier: string; }>>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<IdentityMemberRef>) => Promise<IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
@@ -1632,6 +1632,7 @@
           "database_url?: string | undefined",
           "engine?: \"postgres\" | \"pglite\" | \"rust\" | undefined",
           "keyword_statement_timeout_ms?: number | undefined",
+          "mounted?: boolean | undefined",
           "pglite_shared_buffers?: string | undefined",
           "pool_max?: number | undefined"
         ],
@@ -2185,7 +2186,7 @@
           "completeSyncedRefresh: (refreshId: string) => Promise<boolean>",
           "completeWriteRow: (completion: WriteCompletion) => Promise<CompletedWriteRow | null>",
           "computeFactFingerprints: (texts: string[]) => Promise<string[]>",
-          "connect: (config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; }) => Promise<void>",
+          "connect: (given: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine; }) => Promise<void>",
           "connectedDatabaseUrl: string | undefined",
           "connectionManager: ConnectionManager | null",
           "consolidateFact: (id: number, takeId: number) => Promise<void>",
@@ -2314,7 +2315,7 @@
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: (line: string) => void) => Promise<\"present\" | \"swapped\">",
           "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; }) => Promise<T[]>",
-          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; jitOff?: boolean; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",
           "expireCapturedFacts: (args: { sourceId: string; ids: readonly number[]; context: string; }) => Promise<Array<{ id: number; }>>",
@@ -2593,7 +2594,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter) => Promise<HeldGenerationListRow[]>",
           "listHeldRows: (q: HeldRowsQuery) => Promise<{ id: number; trust_tier: string; }[]>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<IdentityMemberRef>) => Promise<IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
@@ -2852,12 +2853,14 @@
           "private engineSqlOn",
           "private engineSqlRead",
           "private getBulkRetryOpts",
+          "private home",
           "private jitOffRead",
           "private keywordStatementTimeout",
           "private keywordStatementTimeoutSetting",
           "private keywordTimeouts",
           "private linkRead",
           "private onPoisoned",
+          "private open",
           "private ownRawRead",
           "private poisonedDiscards",
           "private poolHealth",
@@ -4634,6 +4637,13 @@
       },
       {
         "kind": "function",
+        "name": "settleSavedKeyModels",
+        "signature": [
+          "(engine: BrainEngine) => Promise<void>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "splitByTokenBudget",
         "signature": [
           "(texts: string[], budgetTokens: number, charsPerToken?: number) => string[][]"
@@ -5001,6 +5011,7 @@
           "memory?: { auto_writeback?: string; auto_writeback_transient_ttl?: string; visibility_posture?: string; } | undefined",
           "migrate?: { graduation?: boolean; } | undefined",
           "minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number; }; } | undefined",
+          "mounted?: boolean | undefined",
           "openai_api_key?: string | undefined",
           "openrouter_api_key?: string | undefined",
           "persistence?: { write_wait_ms?: number | string; } | undefined",
@@ -5080,7 +5091,7 @@
         "kind": "function",
         "name": "ensureGitignore",
         "signature": [
-          "() => void"
+          "(dir?: string) => void"
         ]
       },
       {
@@ -6034,7 +6045,7 @@
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: (line: string) => void) => Promise<\"present\" | \"swapped\">",
           "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; }) => Promise<T[]>",
-          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; jitOff?: boolean; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",
           "expireCapturedFacts: (args: { sourceId: string; ids: readonly number[]; context: string; }) => Promise<Array<{ id: number; }>>",
@@ -6311,7 +6322,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter) => Promise<HeldGenerationListRow[]>",
           "listHeldRows: (q: HeldRowsQuery) => Promise<Array<{ id: number; trust_tier: string; }>>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<IdentityMemberRef>) => Promise<IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
@@ -8672,7 +8683,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -10003,7 +10014,8 @@
           "spend?: JobSpendContext | undefined",
           "submission_authority?: SubmissionAuthority | null | undefined",
           "updateProgress: (progress: unknown) => Promise<void>",
-          "updateTokens: (tokens: TokenUpdate) => Promise<void>"
+          "updateTokens: (tokens: TokenUpdate) => Promise<void>",
+          "workerStopping?: (() => boolean) | undefined"
         ],
         "name": "MinionJobContext"
       },
@@ -10054,7 +10066,7 @@
           "addAttachment: (jobId: number, input: AttachmentInput) => Promise<Attachment>",
           "cancelJob: (id: number, opts?: { owner?: JobOwner; ownerClientId?: string; ownerActor?: JobActor; }) => Promise<MinionJob | null>",
           "cancelJobs: (ids: number[], opts?: { reason?: string; rootStatuses?: MinionJobStatus[]; owner?: JobOwner; ownerClientId?: string; ownerActor?: JobActor; }) => Promise<MinionJob[]>",
-          "claim: (lockToken: string, lockDurationMs: number, queue: string, registeredNames: string[], opts?: { excludeWatchdogSuspects?: boolean; suspectWaitMs?: number; excludeNames?: string[]; }) => Promise<MinionJob | null>",
+          "claim: (lockToken: string, lockDurationMs: number, queue: string, registeredNames: string[], opts?: { excludeWatchdogSuspects?: boolean; suspectWaitMs?: number; excludeNames?: string[]; onlyTree?: number; }) => Promise<MinionJob | null>",
           "classifyPrivateQueueForRecovery: (queueName: string) => Promise<\"orphan\" | \"live\" | \"unowned\" | \"not_orphan\">",
           "completeJob: (id: number, lockToken: string, result?: Record<string, unknown>) => Promise<MinionJob | null>",
           "deferJob: (id: number, lockToken: string, note: string, delayMs: number) => Promise<MinionJob | null>",
@@ -10218,6 +10230,7 @@
           "maxRssMb?: number | undefined",
           "maxStalledCount?: number | undefined",
           "onJobSettled?: ((job: MinionJob) => void) | undefined",
+          "onlyJobTree?: number | undefined",
           "pollInterval?: number | undefined",
           "queue?: string | undefined",
           "rssCheckInterval?: number | undefined",
@@ -10392,6 +10405,7 @@
           "params: Record<string, ParamDef>",
           "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_advisor\" | \"mcp.publish_episodes\" | \"mcp.publish_memory_settings\" | \"mcp.publish_skills\" | \"mcp.publish_wakeshift\" | undefined",
+          "refuse?: ((ctx: OperationContext, params: Record<string, unknown>) => void) | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"agent\" | \"read\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
           "verb?: boolean | undefined",
@@ -11142,7 +11156,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: generationRepairImpl.GenerationRepairFilter) => Promise<generationRepairImpl.HeldGenerationListRow[]>",
           "listHeldRows: (q: trustFenceImpl.HeldRowsQuery) => Promise<{ id: number; trust_tier: string; }[]>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<persistenceClaimsImpl.ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<identityDecisionsImpl.IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>) => Promise<identityDecisionsImpl.IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<sourcesImpl.ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: knownNamesImpl.KnownNamesStatementOpts) => Promise<knownNamesImpl.KnownNamesRow[]>",
@@ -13921,6 +13935,7 @@
           "persist_base?: { sourceId: string; slug: string; revision: string | null; } | undefined",
           "question: string",
           "quote_check?: { grounded: number; repaired: number; unverified: number; } | undefined",
+          "quotes_hidden?: boolean | undefined",
           "requested_model?: string | undefined",
           "room_extra?: ({ table: \"pages\"; sourceId: string; slug: string; } | { table: \"calibration\"; id: number; })[] | undefined",
           "rounds: number",
@@ -13990,7 +14005,7 @@
         "kind": "function",
         "name": "persistSynthesis",
         "signature": [
-          "(engine: BrainEngine, result: ThinkResult, scope?: { sourceId?: string; allowedSources?: string[]; }) => Promise<{ slug: string; evidenceInserted: number; warnings: string[]; }>"
+          "(engine: BrainEngine, result: ThinkResult, scope?: { sourceId?: string; allowedSources?: string[]; private?: boolean; }) => Promise<{ slug: string; evidenceInserted: number; warnings: string[]; }>"
         ]
       },
       {
@@ -14476,6 +14491,7 @@
           "database_url?: string | undefined",
           "engine?: \"postgres\" | \"pglite\" | \"rust\" | undefined",
           "keyword_statement_timeout_ms?: number | undefined",
+          "mounted?: boolean | undefined",
           "pglite_shared_buffers?: string | undefined",
           "pool_max?: number | undefined"
         ],

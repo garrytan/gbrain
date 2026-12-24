@@ -27,6 +27,7 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { selectClaimableCheckoutEffect } from '../engine-sql/persistence-effect-scans.ts';
 
 const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
   'add_tag', 'remove_tag',
@@ -107,7 +108,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         for (const f of pinnedFiles) headPins[relative(ownerPath, f.path).split(sep).join('/')] = f.expectedHeadPin!;
       }
     }
-    queue('git', { version: 2, targets: opts.pageTargets, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
+    // facts_in_place (#13031): this version changes a facts table line by line. An effect without it may have left a rendered table (unimported-file.ts).
+    queue('git', { version: 2, targets: opts.pageTargets, facts_in_place: true, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
@@ -309,10 +311,10 @@ export const effectClaimStamp = (token: string) => JSON.stringify({ token, owner
  * Claims release their database connection before waiting for a filesystem lock/provider. Nothing on a refresh-fenced worktree is claimed.
  * `deadOwners` (GBRA-133): owner keys the consumer proved dead, whose running effects are claimable before their lease lapses.
  */
-export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = []): Promise<PersistenceEffect | null> {
+export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = [], checkoutOnly = false): Promise<PersistenceEffect | null> {
   return engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
-    const candidate = await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
+    const candidate = checkoutOnly ? await selectClaimableCheckoutEffect<PersistenceEffect>(tx, hostId, deadOwners) : await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
     if (!candidate) return null;
     const token = randomUUID();
     const claimed = await tx.stampEffectClaim<PersistenceEffect>({ id: candidate.id, token, ownerJson: effectClaimStamp(token) });

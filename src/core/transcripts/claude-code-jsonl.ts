@@ -16,6 +16,15 @@
  *     text blocks are extracted verbatim, non-text blocks become placeholders
  *     ([tool: name] / [tool result] / [thinking] / [image]) so the corpus
  *     records THAT a tool ran, never its payload.
+ *   - user tool_result blocks that carry human input keep their [tool result]
+ *     placeholder turn (preserving archive message IDs) and emit a follow-up
+ *     user turn for: (a) is_error === true rejections matching Claude Code's
+ *     anchored rejection-with-reason prefix, and (b) is_error !== true results
+ *     joined by tool_use_id to a preceding non-skipped assistant AskUserQuestion
+ *     tool_use block.
+ *   - type 'attachment' entries with attachment.type === 'queued_command' and
+ *     commandMode === 'prompt' (human or absent origin, non-wrapper, non-meta)
+ *     become user turns in file order; other attachments stay out.
  *   - root isSidechain/isMeta/isCompactSummary exactly true entries are skipped.
  *   - user text with a non-empty structured origin.kind other than 'human'
  *     is excluded; absent/unstructured origins stay compatible. Non-text
@@ -32,10 +41,23 @@ import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, sta
 import { dirname } from 'node:path';
 import { isPathContained } from '../path-confine.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
-import { stripPastedContent } from './pasted-content.ts';
+import {
+  classifyQueuedCommandEntry,
+  extractAskUserQuestionItems,
+  extractToolRejectionReason,
+  hasTrustedToolRejectionProvenance,
+  isGenuineUserText,
+  isSkippedTurnEntry,
+  recordAskUserQuestionToolUses,
+  renderQueuedPromptContent,
+  type AskUserQuestionCallSpec,
+  type ExtractedToolItem,
+} from './claude-code-user-inputs.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
+import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
+import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -50,13 +72,15 @@ export const SPEC_TARGET: HostSpecTarget = {
   note:
     'One JSON object per line under ~/.claude/projects/<slug>/<session>.jsonl. ' +
     'Turn lines: {type: "user"|"assistant", message: {role, content}, ' +
-    'isSidechain?, uuid, sessionId, timestamp, …}. content is a string or a ' +
-    'block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' +
-    'Non-turn lines: {type: "summary"} and {type: "system", subtype: ' +
-    '"compact_boundary"} among others — anything that is not a non-sidechain ' +
-    'user/assistant message is skipped, as are root isMeta/isCompactSummary: true. ' +
-    'User text with a non-empty string origin.kind other than "human" is excluded; ' +
-    'missing/unstructured origins stay compatible. Unknown fields tolerated elsewhere.',
+    'isSidechain?, uuid, sessionId, timestamp, …}, plus mid-turn human ' +
+    '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", prompt}} ' +
+    'records. content is a string or a block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' +
+    'Host-provenanced user tool-rejection reasons (is_error:true + host denial metadata + anchored prefix) ' +
+    'and tool_use_id-joined AskUserQuestion answers (structured toolUseResult.answers/annotations.notes ' +
+    'or tool_use.input.questions-anchored prose fallback, emitted as assistant question + user answer pairs ' +
+    'and numbered when multi-pair, omitting option previews) are extracted alongside [tool result]. ' +
+    'Root isSidechain/isMeta/isCompactSummary: true and non-human origin.kind are excluded; missing/unstructured ' +
+    'origins stay compatible. Unknown fields tolerated elsewhere.',
 };
 
 // ── Byte caps ───────────────────────────────────────────────────────────────
@@ -288,6 +312,8 @@ export interface ParsedTranscript {
    * Session-end reads it as an empty session instead of parser drift.
    */
   recognizedOnly?: boolean;
+  /** Set when library text reached the assistant in this session; its later replies are withheld from `turns`. */
+  libraryMarked?: true;
   /**
    * Opt-in (#12828 write-promise diagnostic): session metadata, per-turn line
    * numbers & timestamps, sidechain/truncation markers, and bounded (<=64 KB)
@@ -344,6 +370,8 @@ export function parseTranscript(
     collectToolCalls?: boolean;
     collectWriteResultMeta?: boolean;
     writeResultMetaMaxBytes?: number;
+    /** Memory-writing lanes only: also look for library excerpts in the beginning a bounded read skips, and blank tool arguments after one. */
+    checkSkippedForLibraries?: boolean;
   } = {},
 ): ParsedTranscript {
   // Tool calls exist only for the memorable receipt, so collection is OPT-IN:
@@ -377,6 +405,8 @@ export function parseTranscript(
     }
   }
 
+  const library = new LibraryMarkTracker(sessionSideFileReader(path));
+  if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
   const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
@@ -385,6 +415,7 @@ export function parseTranscript(
   const toolCalls: ToolCallWithId[] = [];
   const toolCallTurnIndexes: number[] = [];
   const toolResults = new Map<string, boolean>();
+  const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
   let parsedLines = 0;
   let skippedLines = 0;
   let compactBoundaries = 0;
@@ -419,6 +450,7 @@ export function parseTranscript(
       continue;
     }
     parsedLines++;
+    library.observe(entry);
     if (collectWriteResultMeta && typeof entry === 'object' && entry !== null) {
       const e = entry as Record<string, unknown>;
       if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
@@ -439,12 +471,13 @@ export function parseTranscript(
       injectedContextBlocks.push(injected);
       continue;
     }
-    // turns.length is this entry's own index in turn space (entryToTurn runs
+    recordAskUserQuestionToolUses(entry, askUserQuestionInputs, library.marked);
+    // turns.length is this entry's own index in turn space (entryToTurns runs
     // just below), so a call is stamped with the turn it belongs to.
     if (collectToolCalls) {
       for (const c of entryToToolCalls(entry)) {
         const callIndex = toolCalls.length;
-        toolCalls.push(c);
+        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput({ ...c, input: capToolCallInput(c.input) }) : c);
         toolCallTurnIndexes.push(turns.length);
         if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
           candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });
@@ -458,10 +491,10 @@ export function parseTranscript(
         }
       }
     }
-    const parsedTurn = entryToTurn(entry);
-    if (parsedTurn) {
+    const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
+    for (const parsedTurn of parsedTurns) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
-      turns.push(parsedTurn.turn);
+      turns.push(keepParsedTurn(library, parsedTurn.turn, parsedTurn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
         turnLineNumbers.push(lineIdx + 1);
@@ -474,7 +507,7 @@ export function parseTranscript(
   // stays free of transcript-internal identifiers.
   const joinedToolCalls: ToolCallRecord[] = toolCalls.map((c) => {
     const ok = c.id !== undefined ? toolResults.get(c.id) : undefined;
-    return { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) };
+    return carryWithheld(c, { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) });
   });
   const recognizedOnly = size <= maxBytes && parsedLines > 0 && skippedLines === 0 && turns.length === 0 && messageRecords === 0 && scaffoldRecords > 0;
   const writeMeta: TranscriptWriteMeta | undefined = collectWriteResultMeta
@@ -514,6 +547,7 @@ export function parseTranscript(
     boundaryTurnIndexes,
     toolCalls: joinedToolCalls,
     toolCallTurnIndexes,
+    ...(library.marked ? { libraryMarked: true as const } : {}),
     ...(recognizedOnly ? { recognizedOnly } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
@@ -543,6 +577,7 @@ function isSessionScaffold(entry: unknown): boolean {
 function carriesConversationMessage(entry: unknown): boolean {
   if (typeof entry !== 'object' || entry === null) return false;
   const e = entry as Record<string, unknown>;
+  if (classifyQueuedCommandEntry(e) === 'accepted') return true;
   if (typeof e.message !== 'object' || e.message === null) return false;
   return !(e.type === 'user' && e.isMeta === true);
 }
@@ -599,22 +634,6 @@ function entryToInjectedBlock(entry: unknown): string | null {
   return GBRAIN_BLOCK_MARKERS.some((m) => text.includes(m)) ? text : null;
 }
 
-/**
- * Claude Code writes slash-command bookkeeping (`/clear`, its stdout) as
- * `user` records whose content is ONLY harness tags. They stay in the window
- * (archival) but are not something the human said, so they never count as a
- * genuine user prompt for the writeback lane. A turn that is only pasted
- * content (#5812) is classified the same way; its text is never rewritten.
- */
-const HARNESS_TAG_RE = /<(local-command-stdout|local-command-stderr|command-name|command-message|command-args)>[\s\S]*?<\/\1>/g;
-function isGenuineUserText(text: string): boolean {
-  return stripPastedContent(text.replace(HARNESS_TAG_RE, '')).text.trim().length > 0;
-}
-
-function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
-  return e.isSidechain === true || e.isMeta === true || e.isCompactSummary === true;
-}
-
 /** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
 const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]/;
 
@@ -633,28 +652,70 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
   return typeof kind === 'string' && kind.length > 0 && kind !== 'human';
 }
 
-/** One transcript line → a turn plus its structural human-prompt origin. */
-function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean } | null {
-  if (typeof entry !== 'object' || entry === null) return null;
+interface ParsedEntryTurn {
+  turn: WindowTurn;
+  genuineUser: boolean;
+  withhold?: boolean;
+  withheldTexts?: string[];
+}
+
+function keepParsedTurn<T extends { role: string; text: string }>(
+  library: LibraryMarkTracker,
+  turn: T,
+  parsedTurn: { withhold?: boolean; withheldTexts?: string[] },
+): T {
+  const kept = parsedTurn.withhold ? withholdReply(turn) : library.keep(turn);
+  if (parsedTurn.withheldTexts?.length) {
+    for (const text of parsedTurn.withheldTexts) {
+      carryWithheld(withholdReply({ text }), kept);
+    }
+  }
+  return kept;
+}
+
+/** One transcript line → zero, one, or more turns plus structural human-prompt origin. */
+function entryToTurns(
+  entry: unknown,
+  askUserQuestionInputs: Map<string, AskUserQuestionCallSpec>,
+): ParsedEntryTurn[] {
+  if (typeof entry !== 'object' || entry === null) return [];
   const e = entry as Record<string, unknown>;
-  if (isSkippedTurnEntry(e)) return null;
+  if (isSkippedTurnEntry(e)) return [];
+
+  if (classifyQueuedCommandEntry(e) === 'accepted') {
+    const rendered = renderQueuedPromptContent((e.attachment as Record<string, unknown>).prompt);
+    if (!rendered) return [];
+    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser }];
+  }
+
   const type = e.type;
-  if (type !== 'user' && type !== 'assistant') return null; // summary / system / compact boundary
+  if (type !== 'user' && type !== 'assistant') return []; // summary / system / compact boundary
   const msg = e.message;
-  if (typeof msg !== 'object' || msg === null) return null;
+  if (typeof msg !== 'object' || msg === null) return [];
   const m = msg as Record<string, unknown>;
   const role: WindowTurn['role'] =
     m.role === 'assistant' || m.role === 'user' ? m.role : (type as WindowTurn['role']);
   const acceptText = role !== 'user' || !hasNonHumanOrigin(e);
+  const canExtractToolUserInput = type === 'user' && role === 'user' && acceptText;
+  const hasMcpMeta = e.mcpMeta !== undefined && e.mcpMeta !== null;
 
   const content = m.content;
   let text = '';
   let hasGenuineText = false;
+  let sawAcceptedText = false;
+  const beforeMainItems: ExtractedToolItem[] = [];
+  const afterMainItems: ExtractedToolItem[] = [];
   if (typeof content === 'string') {
-    if (!acceptText) return null;
+    if (!acceptText) return [];
     text = content;
     hasGenuineText = isGenuineUserText(content);
   } else if (Array.isArray(content)) {
+    let toolResultBlockCount = 0;
+    for (const block of content) {
+      if (typeof block === 'object' && block !== null && (block as Record<string, unknown>).type === 'tool_result') {
+        toolResultBlockCount++;
+      }
+    }
     const parts: string[] = [];
     for (const block of content) {
       if (typeof block !== 'object' || block === null) continue;
@@ -663,15 +724,37 @@ function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean }
         case 'text':
           if (acceptText && typeof b.text === 'string' && b.text.trim()) {
             parts.push(b.text);
+            sawAcceptedText = true;
             if (isGenuineUserText(b.text)) hasGenuineText = true;
           }
           break;
         case 'tool_use':
           parts.push(`[tool: ${typeof b.name === 'string' && b.name ? b.name : 'unknown'}]`);
           break;
-        case 'tool_result':
+        case 'tool_result': {
           parts.push('[tool result]');
+          let askSpec: AskUserQuestionCallSpec | undefined;
+          if (type === 'user' && role === 'user' && typeof b.tool_use_id === 'string' && askUserQuestionInputs.has(b.tool_use_id)) {
+            askSpec = askUserQuestionInputs.get(b.tool_use_id);
+            askUserQuestionInputs.delete(b.tool_use_id);
+          }
+          if (canExtractToolUserInput) {
+            let extracted: ExtractedToolItem[] = [];
+            if (b.is_error === true) {
+              if (hasTrustedToolRejectionProvenance(e, b, toolResultBlockCount)) {
+                const reason = extractToolRejectionReason(b);
+                if (reason) extracted = [{ kind: 'turn', turn: { role: 'user', text: reason.text }, genuineUser: reason.genuineUser }];
+              }
+            } else if (askSpec !== undefined && !hasMcpMeta) {
+              extracted = extractAskUserQuestionItems(b, askSpec, toolResultBlockCount === 1 ? e : undefined);
+            }
+            if (extracted.length > 0) {
+              if (!sawAcceptedText) beforeMainItems.push(...extracted);
+              else afterMainItems.push(...extracted);
+            }
+          }
           break;
+        }
         case 'thinking':
           parts.push('[thinking]');
           break;
@@ -685,8 +768,42 @@ function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean }
     text = parts.join('\n');
   }
   text = text.trim();
-  if (!text) return null;
-  return { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText };
+  if (!text) return [];
+
+  let totalAskPairs = 0;
+  for (const item of beforeMainItems) if (item.kind === 'ask_pair') totalAskPairs++;
+  for (const item of afterMainItems) if (item.kind === 'ask_pair') totalAskPairs++;
+  const numberPairs = totalAskPairs > 1;
+  let pairOrdinal = 0;
+  const materialize = (items: ExtractedToolItem[]): ParsedEntryTurn[] => {
+    const out: ParsedEntryTurn[] = [];
+    for (const item of items) {
+      if (item.kind === 'turn') {
+        out.push({ turn: item.turn, genuineUser: item.genuineUser });
+      } else {
+        pairOrdinal++;
+        const prefix = numberPairs ? `${pairOrdinal}. ` : '';
+        if (item.question) {
+          out.push({ turn: { role: 'assistant', text: `${prefix}${item.question}` }, genuineUser: false });
+        }
+        out.push({
+          turn: { role: 'user', text: `${prefix}${item.answer}` },
+          genuineUser: item.answerWithheld ? false : isGenuineUserText(item.answer),
+          ...(item.answerWithheld ? { withhold: true } : {}),
+          ...(item.withheldAnswerTexts?.length ? { withheldTexts: item.withheldAnswerTexts } : {}),
+        });
+      }
+    }
+    return out;
+  };
+  const beforeMainTurns = materialize(beforeMainItems);
+  const afterMainTurns = materialize(afterMainItems);
+
+  const mainTurn = { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText };
+  if (sawAcceptedText) {
+    return [...beforeMainTurns, mainTurn, ...afterMainTurns];
+  }
+  return [mainTurn, ...beforeMainTurns, ...afterMainTurns];
 }
 
 /**
@@ -883,6 +1000,7 @@ export function parseClaudeSessionFile(
     throw new Error(`transcript too large for import: ${size} bytes (cap ${cap})`);
   }
   const raw = readFileSync(path, 'utf8');
+  const library = new LibraryMarkTracker(sessionSideFileReader(path));
   const turns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
@@ -890,6 +1008,7 @@ export function parseClaudeSessionFile(
   let turnShapedLines = 0;
   let excludedUserLines = 0;
   const userEntrypoints = new Set<unknown>();
+  const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
   for (const line of raw.split('\n')) {
     const t = line.trim();
     if (!t) continue;
@@ -900,21 +1019,37 @@ export function parseClaudeSessionFile(
       skippedLines++;
       continue;
     }
+    library.observe(entry);
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
-    const turn = entryToTurn(entry);
+    recordAskUserQuestionToolUses(entry, askUserQuestionInputs, library.marked);
+    const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
+    const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
+    const queuedKind = classifyQueuedCommandEntry(e);
     if (
-      !isSkippedTurnEntry(e) && (e.type === 'user' || e.type === 'assistant') &&
-      (turn || e.type === 'assistant' || !hasNonHumanOrigin(e))
+      queuedKind === 'accepted' ||
+      (
+        !isSkippedTurnEntry(e) && (e.type === 'user' || e.type === 'assistant') &&
+        (parsedTurns.length > 0 || e.type === 'assistant' || !hasNonHumanOrigin(e))
+      )
     ) {
       turnShapedLines++;
     }
-    if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
-    if (!turn) continue;
-    if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
-    const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
-    turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
+    if (
+      queuedKind === 'excluded' ||
+      (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e)))
+    ) {
+      excludedUserLines++;
+    }
+    if (parsedTurns.length === 0) continue;
+    for (const parsedTurn of parsedTurns) {
+      if (parsedTurn.turn.role === 'user' && (e.type !== 'attachment' || e.entrypoint !== undefined)) {
+        userEntrypoints.add(e.entrypoint);
+      }
+      turns.push(keepParsedTurn(library, { role: parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp }, parsedTurn));
+    }
   }
   return {
     sessionId,

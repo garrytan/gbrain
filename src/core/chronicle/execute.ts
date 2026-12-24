@@ -20,6 +20,7 @@
  * and its last message time comes from a block-by-block parse
  * (segmentedJudgePage).
  */
+import { eventHeldElsewhereSql } from '../engine-sql/rename-derived-bindings.ts';
 import type { BrainEngine } from '../engine.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
@@ -203,15 +204,33 @@ async function failedAttemptsOnSameInput(engine: BrainEngine, row: ChronicleLedg
 
 /**
  * #8972: whether a judge that read `window` (a body longer than the window) re-read every text the page's live events
- * came from. Fails closed: every live chronicle event naming the depth page must be one a ledger row of the page
+ * came from. Fails closed: every live chronicle event of the page (named by its slug or recorded for it, and not another page's) must be one a ledger row of the page
  * recorded, and every such row must have recorded a judged window that `window` starts with. An event no row accounts
  * for, or a row recorded before the window was stored (or by an earlier extractor), keeps the generation additive (#7013).
  */
 async function windowCoversLiveEvents(engine: BrainEngine, row: ChronicleLedgerRow, depthSlug: string, window: string): Promise<boolean> {
   const live = (await engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND type='event'
-        AND frontmatter->'event'->>'depth' = $2 AND frontmatter->>'captured_via' LIKE 'life-chronicle:%'`,
-    [row.source_id, depthSlug])).map((r) => r.slug);
+    `SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type='event'
+        AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%'
+        AND (
+          (p.frontmatter->'event'->>'depth' = $2
+            AND NOT ${eventHeldElsewhereSql('$1', "('depth:' || $2)", 'p.slug')}
+            AND NOT EXISTS (
+              SELECT 1 FROM chronicle_page_state oc
+              WHERE oc.source_id = $1 AND oc.page_id <> $3 AND p.slug = ANY(oc.event_slugs)
+            ))
+          OR p.slug IN (
+            SELECT i.item_key FROM derived_generations g
+            JOIN derived_generation_items i ON i.generation_id = g.id
+            WHERE g.source_id = $1 AND g.kind = 'chronicle_event' AND g.owner_key = 'depth:' || $2
+              AND g.state = 'live' AND i.action <> 'retired'
+          )
+          OR p.slug IN (
+            SELECT unnest(c.event_slugs) FROM chronicle_page_state c
+            WHERE c.source_id = $1 AND c.page_id = $3
+          )
+        )`,
+    [row.source_id, depthSlug, Number(row.page_id)])).map((r) => r.slug);
   if (!live.length) return true;
   const producers = await engine.executeRaw<{ event_slugs: string[]; judge_window_chars: number | null; judge_window_hash: string | null }>(
     `SELECT event_slugs, judge_window_chars, judge_window_hash FROM chronicle_page_state
@@ -284,8 +303,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'no_extract', nextAttemptAt: null });
     return done('skipped', 'no_extract');
   }
-  const { page, lastMessage, bodyTruncated } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
-    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: (snapshot.page.compiled_truth ?? '').length > JUDGE_BODY_CHARS };
+  const { page, lastMessage, bodyTruncated: leadCut } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
+    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: false };
   const auto = row.trigger === 'auto';
   const eligible = isChronicleEligible({
     type: page.type, slug: page.slug, body: page.compiled_truth ?? '',
@@ -306,6 +325,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
 
   const judgeCtx = chronicleJudgeContext(page, lastMessage);
   const invite = endedInviteProposal(page, judgeCtx.attendees, now);
+  // An ended invite's event is built from the page's header, so a cut body hides nothing from it.
+  const bodyTruncated = leadCut || (judgeCtx.bodyTruncated && !invite);
   const judgedInput = chronicleJudgedInput(judgeCtx.input,
     { visibility: pin.visibility, incarnation: pin.incarnation, tz: ctx.tz, maxEvents: settings.maxEventsPerPage });
   const cutoff = chronicleEventCutoff(judgeCtx, ctx.tz, now);
@@ -335,6 +356,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const stampedCap = row.pricing_policy === CAMPAIGN_PRICING_POLICY && row.attempt_cap_usd != null ? Number(row.attempt_cap_usd) : undefined;
 
   const tracker = new BudgetTracker({
+    // No retries inside one daily slot: a failed page is retried by its row, which takes a slot of its own (#13159).
+    ...(auto && gate.enforceCap ? { providerRetries: 0 } : {}),
     maxCostUsd: stampedCap ?? (gate.enforceCap ? settings.jobBudgetUsd : undefined),
     label: ctx.label ?? `chronicle:${row.trigger}`,
     pricingOverrides: ctx.pricingOverrides,

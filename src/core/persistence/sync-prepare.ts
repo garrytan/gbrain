@@ -35,6 +35,8 @@ import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
+import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings } from './kept-import-file.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -734,7 +736,7 @@ export type SyncPreparedMutation = PreparedMutation & { importProvenance?: SyncI
  * it into its own publication (`foldPassCheckpoint`).
  */
 export async function prepareManagedSyncMutation(unbounded: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock,
-  screening?: { unsaved: true }): Promise<SyncPreparedMutation> {
+  screening?: { unsaved?: true }): Promise<SyncPreparedMutation> {
   const p = row.intent as SyncIntent | null;
   const at: { root?: string; trend?: FenceTrendPrefix } = {};
   // #9646: a stamp's trend range is tallied here, outside its publication (readFenceTrendPrefix).
@@ -791,9 +793,9 @@ async function validateCompanyApproval(tx: BrainEngine, row: WriteRequest, p: Sy
   await checkApprovedSchemaForEngine(tx, { name: schema.name, identity: schema.identity, resolvedManifestHash: schema.resolved_digest }, { remote: false, sourceId: row.source_id });
 }
 
-/** #8729: a screen (`screening`) publishes nothing, so the segmented staging its import opened is aborted (unbounded: past the screen's deadline too) as soon as the import hands it over, never left live beside the admitted write's. */
+/** A screen (`screening`) publishes nothing, so its import stages no segmented body: only the admitted write stores the page's texts, chunks and vectors. */
 async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig, clock: ClaimPhaseClock | undefined,
-  screening: { unsaved: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
+  screening: { unsaved?: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
   const engine = boundedReads(unbounded, clock, { engineReads: true });
   const p = row.intent as SyncIntent | null;
   if (!p || !['managed_sync_import', 'managed_sync_delete', 'managed_sync_checkpoint'].includes(p.kind)) throw syncPublicationRefusal('invalid_params', 'Unsupported internal sync intent.', row, p,
@@ -982,8 +984,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
     filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
-  const result = await importFromContent(engine, renamed?.slug ?? row.slug, importContent, { ...importOptions,
-    prepare: async value => { prepared = value; if (screening) await abortSegmentedStaging(unbounded, value.segmented?.prepared); return value.result; } }).catch(error => {
+  const result = await importFromContent(engine, renamed?.slug ?? row.slug, importContent, { ...importOptions, screening: !!screening,
+    prepare: async value => { prepared = value; return value.result; } }).catch(error => {
     if (!(error instanceof ContentSanityBlockError)) throw error;
     throw syncContentRefusal({ code: 'content_rejected', message: error.message }, row, p);
   });
@@ -1016,7 +1018,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
   const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  const canonicalFile = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
+  // #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit.
+  const kept = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? keptImportFile(Buffer.from(p.content), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }) : null;
+  const canonicalFile = typeof kept !== 'string' || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(renderedPage, tags))) ? null
+    : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content, p.rawHash, { sourcePath: p.sourcePath, slug: row.slug }) : kept;
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
@@ -1078,6 +1083,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         () => releaseHold(tx),
         async () => { if (final) await recordSyncImportProvenance(tx, { ...importProvenance, page_id: Number(final.page.id), revision: final.revision,
           ...syncDiskProvenance(writeback ? Buffer.from(canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
+        async () => { if (final && p.working && kept !== null && !writeback && lacksTag(Buffer.from(p.content!), tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(p.content!)); },
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);

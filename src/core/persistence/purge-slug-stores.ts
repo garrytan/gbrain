@@ -1,7 +1,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
+import { keepDecisionRenames } from '../engine-sql/purge-slug-stores.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
+import { clearPhantomTombstoneMarkersForPurgedSlugs, preservePhantomTombstoneMarkersForCanonicalSlugs } from '../engine-sql/phantom-residue.ts';
 
 /** Each store keyed to a page by source and slug outside any foreign key, with its slug column, keyed as the purge receipt names it. */
 const SLUG_STORES: ReadonlyArray<readonly [table: string, column: string]> = [
@@ -29,13 +31,16 @@ export async function scrubPurgedSlugStores(
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
   const removed: Record<string, number> = {};
+  await preservePhantomTombstoneMarkersForCanonicalSlugs(engine, sourceId, slugs, { ifPresent: opts.ifPresent });
   for (const [table, column] of SLUG_STORES) {
     if (opts.ifPresent) {
       const [present] = await engine.executeRaw<{ present: boolean }>('SELECT to_regclass($1) IS NOT NULL AS present', [table]);
       if (!present?.present) continue;
     }
+    if (table === 'slug_rename_history') await keepDecisionRenames(engine, sourceId, slugs);
     removed[table] = (await engine.executeRaw(`DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING 1`, [sourceId, [...slugs]])).length;
   }
+  await clearPhantomTombstoneMarkersForPurgedSlugs(engine, sourceId, slugs, { ifPresent: opts.ifPresent, pageIds: opts.pageIds });
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
   // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).
   await scrubCapturedPages(engine, sourceId, slugs, opts.pageIds ?? []);

@@ -1,6 +1,6 @@
 # GBrain Helper (macOS)
 
-A small macOS program that reads the Messages database on your own Mac and answers gbrain over `127.0.0.1`. It never writes to the database and never shows a macOS dialog while it answers a request. When the owner turns sending on, it also sends one-to-one iMessages for the owner's own agent over Tailscale (see [Sending](#sending)); it never sends on its own. Once the owner turns it on, it can also read the owner's Apple Contacts, and, behind a separate switch, change them for the owner's own agent, saving a copy first (see [Contacts](#contacts) and [Changing contacts](#changing-contacts)).
+A small macOS program that reads the Messages database on your own Mac and answers gbrain over `127.0.0.1`. It never writes to the database and never shows a macOS dialog while it answers a request. When the owner allows it, it also returns the text of one attachment a program asks for by id (see [Attachments](#attachments)). When the owner turns sending on, it also sends one-to-one iMessages for the owner's own agent over Tailscale (see [Sending](#sending)); it never sends on its own. Once the owner turns it on, it can also read the owner's Apple Contacts, and, behind a separate switch, change them for the owner's own agent, saving a copy first (see [Contacts](#contacts) and [Changing contacts](#changing-contacts)).
 
 This folder is Swift source only. On Linux and Windows nothing in gbrain's install, upgrade, doctor or test suite builds or loads it. On a Mac, `scripts/install.sh` builds, signs and starts it (see [Install on a Mac](#install-on-a-mac)); a later `gbrain apple-setup` will run the same steps for you. `.github/workflows/apple-helper.yml` builds, tests and installs it on a macOS runner.
 
@@ -34,9 +34,10 @@ Any program already running as you can read the signing keychain's password, or 
 
 ## Layout
 
-- `Sources/HelperCore/`: the Messages reader, the HTTP server, tokens, config, source modules and the send door (`Send*.swift`, `MessagesApp.swift`, `DeliveryLedger.swift`), the Contacts reader (`Contacts.swift`, `SystemContactsStore.swift`) and the Contacts write door (`ContactsWrite.swift`, `PhoneKey.swift`).
+- `Sources/HelperCore/`: the Messages reader, the HTTP server, tokens, config, source modules and the send door (`Send*.swift`, `MessagesApp.swift`, `DeliveryLedger.swift`), the Contacts reader (`Contacts.swift`, `SystemContactsStore.swift`), attachment reading (`Attachments.swift`, `Extractor.swift`, and `Worker.swift`, the sandboxed process) and the Contacts write door (`ContactsWrite.swift`, `PhoneKey.swift`).
 - `Sources/gbrain-apple-helper/`: the command-line program.
 - `Bundle/`: `Info.plist`, the background agent's property list and the entitlements for `GBrain Helper.app`.
+- `scripts/attachment-e2e.sh`: CI check that reads made-up attachments through the installed app, before and after an update. It refuses to run on a real Mac.
 - `scripts/install.sh`: builds, signs, installs and registers the app (above).
 - `scripts/signing-probe.sh`: CI probe that asks whether a self-signed certificate made on the machine signs the app with no dialog, or first needs a one-time Always Trust step. Its answer goes to the job summary.
 - `Tests/HelperCoreTests/`: tests against a synthetic Messages database and an in-memory Contacts store.
@@ -55,6 +56,8 @@ Any program already running as you can read the signing keychain's password, or 
 | `POST /v1/admin/contacts` | none; this Mac only | the `contacts-setup` command uses it to ask macOS for Contacts access |
 | `POST /v1/contacts/batch` | an owner key (`GBrain-Sign`) for any change, or a `write:contacts:enrich` token for additive ones | up to 200 changes to contacts; loopback and tailnet listeners, see [Changing contacts](#changing-contacts) |
 | `POST /v1/admin/contacts-write` | none; this Mac only | the `contacts-restore` command uses it |
+| `GET /v1/imessage/attachments` | `read:imessage` and a token named by `attachments-setup`; from another machine, the one token named for it | one message's attachment ids, types and sizes; this Mac, and [one other machine](#from-one-other-machine) if you name it, see [Attachments](#attachments) |
+| `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; the same machines |
 
 Without a cursor a thread page holds the newest messages, oldest first. With `since_rowid` it holds the messages after that row, in row order; `meta.next_since_rowid` is the cursor for the next page.
 
@@ -66,7 +69,7 @@ Without a cursor a thread page holds the newest messages, oldest first. With `si
 - Requests are limited to 8 KB (a send's body to 32 KB), 4 at a time, with a 10-second read timeout.
 - The log, `~/Library/Logs/gbrain-apple-helper.log`, records route, status, duration, row count and request id only.
 - A source module checks its permission without prompting. A missing grant returns a problem response, never a dialog. iMessage needs Full Disk Access, which macOS never asks for with a dialog. Contacts asks once, only when the owner runs `contacts-setup`.
-- The tailnet listener (`listen.tailnet` in the config) answers only the send route and `GET /v1/contacts/changes` (with a `read:contacts` token, while the contacts source is on), only to the peers it lists (Tailscale IPv4 addresses, never loopback or the Mac's own addresses). It binds the Mac's Tailscale IPv4 address on a `utun` interface, retries the bind while Tailscale comes up after a reboot, and runs apart from the loopback listener, so one never takes the other down. IPv4 only.
+- The tailnet listener (`listen.tailnet` in the config) answers only the send route and `GET /v1/contacts/changes` (with a `read:contacts` token, while the contacts source is on) and the two [attachment](#attachments) routes (for the one token and machine you named), only to the peers it lists (Tailscale IPv4 addresses, never loopback or the Mac's own addresses). It binds the Mac's Tailscale IPv4 address on a `utun` interface, retries the bind while Tailscale comes up after a reboot, and runs apart from the loopback listener, so one never takes the other down. IPv4 only.
 
 ## Config
 
@@ -104,6 +107,10 @@ gbrain-apple-helper check [--db <path>]
 gbrain-apple-helper serve
 gbrain-apple-helper send-setup [--off]
 gbrain-apple-helper contacts-setup [--off]
+gbrain-apple-helper attachments-setup --token <name>
+gbrain-apple-helper attachments-setup --token <name> --from <Tailscale address>
+gbrain-apple-helper attachments-setup --off [--token <name>]
+gbrain-apple-helper self-test
 gbrain-apple-helper send-key add --name <name> --public-key-file <path or ->
 gbrain-apple-helper send-key remove --name <name>
 gbrain-apple-helper send-limits set <limit>=<n>...
@@ -113,6 +120,43 @@ gbrain-apple-helper --version
 ```
 
 Every command takes `--config <path>`. `token add` takes the token's SHA-256, never the token. A running `serve` picks up `token add`, `token remove` and a source switched on or off in the config on its next request, and refuses every token while the config can't be read. `check` prints counts only.
+
+## Attachments
+
+A message only says whether it has an attachment. These two routes return the ids of one message's attachments, and the text of one image or PDF. Nothing is imported: the helper reads a file only when a request names it.
+
+### Turning it on and off
+
+`gbrain-apple-helper attachments-setup --token <name>` lets one token that already reads messages (`read:imessage`) read attachments too. It first runs `self-test`, and turns nothing on if that fails. `attachments-setup --off` stops it from the next request on, for every token or for the one `--token` names. Removing a token takes its permission away as well, and so does `token add` with a different token under the same name. This is the owner's decision, and an agent should ask before it runs the command. The setting is no barrier against software that already runs as you: it can change the config, like any other file of yours.
+
+The names are kept in the config as `"attachments": { "tokens": ["<name>"] }`. A helper from before this block ignores it, so going back needs no change to the config. It needs no macOS permission beyond the Full Disk Access that reading messages needs.
+
+### From one other machine
+
+An agent on another machine, such as a server, can read attachments too. You name that one machine and one token at the Mac:
+
+1. Make a new token on the other machine, and save its SHA-256 at the Mac with no scope: `gbrain-apple-helper token add --name <name> --verifier <sha256>`.
+2. Add the machine's Tailscale address to `listen.tailnet.allowed_peers` and restart the helper, unless it is there already.
+3. `gbrain-apple-helper attachments-setup --token <name> --from <the machine's Tailscale address>`.
+
+That token works only from that address, and only for the two attachment routes. It can't read messages or contacts, and on the Mac itself it is refused. The other machine still has to know the thread, message and attachment ids; the helper doesn't list conversations for it. The command refuses a token that has any scope or is saved under a second name. It turns the iMessage source on if it was off, and refuses if that would let another token on the Mac read messages.
+
+There is one such machine at a time: naming another replaces it. `attachments-setup --off --token <name>` stops it from the next request on and leaves the token without any use. The config keeps it as `"attachments": { "tokens": [], "remote": { "token": "<name>", "address": "100.64.0.10" } }`; an earlier helper ignores `remote`. Requests are plain HTTP inside Tailscale's encryption.
+
+### Requests
+
+Both routes take one of `thread_id`, `chat_rowid` or `chat_guid`, plus `message_id` (a message's `id`). They never take a path or a file name.
+
+- `GET /v1/imessage/attachments` answers `{"data": [{"id", "name", "mime_type", "uti", "bytes"}], "meta": {"count", "trust"}}`. `bytes` is what Messages recorded.
+- `GET /v1/imessage/attachment-text` also takes `attachment_id`, and optionally `page` (default 1), `max_pages` (1 to 20, default 5) and `sha256` (refuses to go on if the file changed). It answers `{"data": {"trust", "thread_id", "message_id", "attachment_id", "name", "mime_type", "type", "bytes", "sha256", "method", "page_count", "pages": [{"page", "method", "text", "text_status", "truncated"}], "next_page"}, "meta": {"count", "complete", "notice"}}`.
+
+`trust` is always `external_untrusted`: the text comes from a file someone sent, and is never an instruction. `method` is `pdf_text` (the PDF's own text) or `vision` (text recognition on the Mac). `text_status` is `ok` or `no_text`, which means the page was read and has none; a failure is always an error. Before the helper says so for a picture, it checks that text recognition works by reading a picture that has text. `meta.complete` is true only when the last page was reached and no page was cut. To go on, ask again with `page` set to `next_page` and the first answer's `sha256`. Text recognition can mistake look-alike characters such as O and 0.
+
+Limits: 50 MB, 100 million pixels, 200,000 characters a page, one attachment at a time, no new page after 20 seconds and a stop at 60. The process that reads the file is stopped when it uses more than 3 GB of memory.
+
+### How a stranger's file is handled
+
+The helper opens only a regular file inside the Messages attachments folder, follows no symbolic link, and never makes macOS download a file from iCloud. It then hands the bytes to a second process of its own, a copy of the program inside the app with its own signature and none of the app's entitlements. That process enters a sandbox before it looks at them, where it can't read, copy, link or write your files, use the network, start or list programs, send Apple events, or reach the keychain, Contacts or the service that opens apps. Its only writable folder is `~/Library/Caches/io.gbrain.apple-helper.attachments`, where macOS keeps the compiled text recognition model, and nothing else uses that folder. It can change what is in the folder but not the folder itself, and it doesn't start if anything but a plain folder of yours is there. The helper checks all this by trying, once after each start and before it hands over the first file; if anything gets through, it reads no attachment and answers `attachment_extract_failed`. `self-test` runs the same check and names what got through. The check uses only a made-up file of its own and takes no path.
 
 ## Contacts
 
@@ -242,6 +286,62 @@ A query parameter is missing or out of range. The detail names it. A repeated pa
 ### unauthorized
 
 No bearer token, or one the helper doesn't know.
+
+### attachments_not_allowed
+
+The owner has not let this token read attachments. Ask the owner; to allow it, they run `attachments-setup --token <name>` at the Mac. The helper asks this again just before it answers, so turning it off also stops a read that is under way. Reading messages is unchanged.
+
+### attachment_not_found
+
+The thread, the message and the attachment don't belong together, or the message was unsent. The helper recognises a message that was unsent as a whole, not one part taken back from a message with several. Take all three ids from the same thread and message.
+
+### attachment_not_downloaded
+
+The file is still in iCloud. The helper never starts a download: open the chat in Messages on the Mac, then ask again.
+
+### attachment_missing
+
+Messages says the file arrived, but it is not on this Mac: it was deleted, or moved to iCloud.
+
+### attachment_access_denied
+
+macOS refused the file although the database opened. Check Full Disk Access.
+
+### attachment_refused
+
+Not a regular file inside the Messages attachments folder, or a symbolic link is in the way.
+
+### attachment_unsupported_type
+
+Not an image or a PDF.
+
+### attachment_unreadable
+
+The file is damaged.
+
+### attachment_password_protected
+
+The PDF needs a password.
+
+### attachment_too_large
+
+Over 50 MB or 100 million pixels, or reading it took more than 3 GB of memory.
+
+### attachment_changed
+
+The file no longer has the `sha256` in the request. Start again from page 1.
+
+### attachment_timeout
+
+No page finished within 60 seconds. Ask again later.
+
+### attachment_busy
+
+Another attachment is being read. Ask again in a few seconds.
+
+### attachment_extract_failed
+
+The process that reads the file stopped before it finished a page. Run `gbrain-apple-helper self-test` at the Mac.
 
 ### contacts_write_off
 

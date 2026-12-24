@@ -136,7 +136,7 @@ src/commands/doctor/checks/schema-health.ts	execute_raw	1
 src/commands/doctor/checks/schema-health.ts	sql_template	3
 src/commands/doctor/checks/search-eval.ts	execute_raw	2
 src/commands/doctor/checks/shared-agent-access.ts	execute_raw	2
-src/commands/doctor/checks/shared-skills.ts	execute_raw	1
+src/commands/doctor/checks/shared-skills.ts	execute_raw	2	+1 #13602 counts the pages in a skills source that are not skills, read-only and only on an engine with raw_sql; converts with this check
 src/commands/doctor/checks/slug-collisions.ts	execute_raw	2
 src/commands/doctor/checks/slug-path-mismatch.ts	execute_raw	2
 src/commands/doctor/checks/stale-embedding-effects.ts	execute_raw	2
@@ -206,9 +206,10 @@ src/commands/jobs/work.ts	execute_raw	1
 src/commands/loops.ts	execute_raw	1
 src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
-src/commands/migrate-engine.ts	execute_raw	25	#13091: tableColumns and readMigrationConfigRows moved to migrate-files.ts (-2); #10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
-src/commands/migrate-files.ts	execute_raw	10	#13091: copyMigrationFiles (6: read source files with scoped page-guards CTE, deleteAllTargetFiles, resolve live target page_id fail-closed, verify target read-guard parity fail-closed, insert row with COALESCE jsonb metadata and UTC microsecond created_at, advance files_id_seq) + tableColumns (1, moved from migrate-engine.ts) + readMigrationConfigRows (1, moved from migrate-engine.ts) + targetHasFileRows (1) + countMigrationFiles (1); sibling module keeps migrate-engine.ts under the 1500-line cap
-src/commands/migrate-needs-rederive.ts	execute_raw	6	#10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
+src/commands/migrate-engine.ts	execute_raw	25	#13003: the target facts check moved to migrate-takes.ts (-1), +1 clears the tags and raw data of a page copied again; #13091: tableColumns and readMigrationConfigRows moved to migrate-files.ts (-2); #10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
+src/commands/migrate-files.ts	execute_raw	11	#13003: +1 migrationReadPolicy, shared with migrate-takes.ts; #13091: copyMigrationFiles (6: read source files with scoped page-guards CTE, deleteAllTargetFiles, resolve live target page_id fail-closed, verify target read-guard parity fail-closed, insert row with COALESCE jsonb metadata and UTC microsecond created_at, advance files_id_seq) + tableColumns (1, moved from migrate-engine.ts) + readMigrationConfigRows (1, moved from migrate-engine.ts) + tableHasRows (1) + countMigrationFiles (1); sibling module keeps migrate-engine.ts under the 1500-line cap
+src/commands/migrate-needs-rederive.ts	execute_raw	7	#13003: +1 read which marked takes the copy already brought; #10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
+src/commands/migrate-takes.ts	execute_raw	34	#13003: readCommitted (1), purgeCount (1), holdAccess (2) and emptyRefilledTables (4) compare the two brains, and lock what decides who may read a take or is copied again, before anything is replaced or switched; assertCopyUnchanged and pageDigest (3) lock a page's earlier copy and compare it before the copier replaces it; copyMigrationTakes reads takes and every table tied to one from the source brain and writes them in one target transaction, across two engines that no engine method spans; assertTakesCanMove, changedSinceCopied, resumeConflict, occupiedTakeTable and clearForcedTarget are the checks and the clean-up around it, and markCopyRun records on the target which move filled it
 src/commands/migrations/v0_14_0.ts	execute_raw	2
 src/commands/migrations/v0_16_0.ts	execute_raw	1
 src/commands/migrations/v0_18_0-storage-backfill.ts	execute_raw	6
@@ -229,6 +230,7 @@ src/commands/reindex-search-vector.ts	execute_raw	3
 src/commands/reindex-synopsis.ts	execute_raw	2
 src/commands/reindex-vectors.ts	execute_raw	2
 src/commands/reindex.ts	execute_raw	4
+src/commands/reinit-sources.ts	execute_raw	7	#13323: only reads a private copy of a possibly damaged brain, table by table, each through the table and through its primary key with the planner's scan settings switched, then its folder list; every table of a store whose schema may be broken has no typed method
 src/commands/repair-jsonb.ts	driver_call	4
 src/commands/repair-propose.ts	execute_raw	1
 src/commands/serve-health.ts	execute_raw	1
@@ -355,7 +357,7 @@ src/core/budget/daily-ledger.ts	execute_raw	6
 src/core/by-mention.ts	execute_raw	6
 src/core/calibration/domain-aggregators.ts	execute_raw	4
 src/core/calibration/think-ab.ts	execute_raw	2
-src/core/calibration/undo-wave.ts	execute_raw	9
+src/core/calibration/undo-wave.ts	execute_raw	10	+1 #13326: finds the page of each grade a managed brain undoes through the page writer
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
 src/core/chronicle/execute.ts	execute_raw	10	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet
@@ -402,6 +404,7 @@ src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
+src/core/cycle/dream-visibility.ts	execute_raw	7	which of a dream run's inputs are pages not every reader gets, asked in one statement each, and the mark itself on an unmanaged brain; the predicate is the trust module's hiddenPageSql, which has no typed engine method yet
 src/core/cycle/dream-write-deferral.ts	execute_raw	4
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
@@ -418,8 +421,8 @@ src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
 src/core/cycle/patterns-plan.ts	execute_raw	1
 src/core/cycle/patterns.ts	execute_raw	11
-src/core/cycle/phantom-redirect-managed.ts	execute_raw	7
-src/core/cycle/phantom-redirect.ts	execute_raw	9
+src/core/cycle/phantom-redirect-managed.ts	execute_raw	6
+src/core/cycle/phantom-redirect.ts	execute_raw	8
 src/core/cycle/phases/consolidate.ts	execute_raw	10
 src/core/cycle/propose-takes-failures.ts	execute_raw	5
 src/core/cycle/propose-takes.ts	execute_raw	5
@@ -434,7 +437,7 @@ src/core/cycle/synthesize.ts	execute_raw	5
 src/core/cycle/transcript-discovery.ts	execute_raw	2
 src/core/cycle/unindexed-files.ts	execute_raw	1
 src/core/db-lock.ts	execute_raw	2
-src/core/db.ts	driver_call	2
+src/core/db.ts	driver_call	3	#13352: the module-level initSchema checks for another application's tables on the connection that holds the schema lock, before any engine method can run
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
 src/core/destructive-guard.ts	execute_raw	16
@@ -498,7 +501,7 @@ src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale -
 src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1
-src/core/facts/file-body-guard.ts	execute_raw	1
+src/core/facts/file-body-guard.ts	execute_raw	2	#13395: firstTextWrite reads the write journal for the page beside the states replaceableFile compares; both move behind typed methods together
 src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	9
@@ -509,7 +512,7 @@ src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
-src/core/facts/purge-verify.ts	execute_raw	2
+src/core/facts/purge-verify.ts	execute_raw	4	+2 #13031: filesLeftHolding reads which files a purge's mirror left alone and matches their lines against the purged claim's fingerprint; converts with the other two
 src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
@@ -522,7 +525,7 @@ src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory 
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	4
-src/core/facts/withdrawal.ts	execute_raw	15
+src/core/facts/withdrawal.ts	execute_raw	16	+1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
 src/core/facts/writeback-settings.ts	execute_raw	1
@@ -575,7 +578,7 @@ src/core/grants/migration.ts	sql_template	5
 src/core/grants/model.ts	execute_raw	1
 src/core/grants/read-shared.ts	sql_template	2	reads sources (the federated, non-guest set a switched key reads) (GST-2898 read-shared switch, #9590, open before this ratchet landed); +1: reads the archived source ids a token's grant drops (GST-3163); no typed engine method exists yet
 src/core/grants/rescope.ts	sql_template	7
-src/core/grants/service.ts	sql_template	12	+1: stampReadShared writes oauth_clients.read_shared_revision beside a client grant write (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
+src/core/grants/service.ts	sql_template	13	+1: insertClientGrant writes source_grant and takes_holders of a new client beside its insert, only when the grant sets them, so registration still works while their migration is pending; +1: stampReadShared writes oauth_clients.read_shared_revision beside a client grant write (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
 src/core/grants/shared-exposure.ts	execute_raw	3	+2: reads every live access_tokens and oauth_clients row to list the credentials that read a source through the switch (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
 src/core/guard-ledger-checks.ts	execute_raw	3
 src/core/guests/admission.ts	execute_raw	3
@@ -614,7 +617,7 @@ src/core/link-single-value.ts	execute_raw	2
 src/core/link-source-check-repair.ts	execute_raw	3
 src/core/link-temporal-apply.ts	execute_raw	8
 src/core/links-fence-projection.ts	execute_raw	8
-src/core/loops/loops-store.ts	execute_raw	11
+src/core/loops/loops-store.ts	execute_raw	12	setLoopOwnerOnly: one guarded UPDATE of a loop row beside the other raw statements of this store; it converts with the store
 src/core/maintenance/run.ts	execute_raw	1
 src/core/maintenance/status.ts	execute_raw	1
 src/core/mcp-request-log-retention.ts	execute_raw	4
@@ -792,7 +795,7 @@ src/core/persistence/connector-sync.ts	execute_raw	27	#9990: callReads forwards 
 src/core/persistence/consumer-diagnostics.ts	execute_raw	3
 src/core/persistence/consumer-heartbeat.ts	execute_raw	4
 src/core/persistence/consumer-lane.ts	execute_raw	2
-src/core/persistence/consumer.ts	execute_raw	7	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
+src/core/persistence/consumer.ts	execute_raw	5	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
 src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedContentAuthor, one read of a page's verified content author at a revision (oversized backfill); moves behind a typed engine method with the pages readers
 src/core/persistence/context.ts	execute_raw	2
 src/core/persistence/control.ts	execute_raw	2
@@ -823,7 +826,8 @@ src/core/persistence/facts-prepare.ts	execute_raw	4
 src/core/persistence/fast-import-head.ts	execute_raw	9	GST-5715: structurally fenced single-page inline fast-import caller lock, claim, O(1) op_checkpoints crash-recovery pointer, and outcome queries (guarded by !lacksRawSql; zero Rust edits)
 src/core/persistence/file-repair.ts	execute_raw	4
 src/core/persistence/filesystem-guard.ts	execute_raw	1
-src/core/persistence/forget-prepare.ts	execute_raw	7	GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
+src/core/persistence/folder-import-merge.ts	execute_raw	1	#13720: what the last import of a page read and wrote (journal receipt join, beside plain-directory-drift.ts); persistence protocol state, no typed receipt method yet.
+src/core/persistence/forget-prepare.ts	execute_raw	9	GST-7184: +2 the other copies of a claim, read in the same transaction as the forget with the fact-withdrawal SQL fragments; GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
 src/core/persistence/git-conversion.ts	execute_raw	16
 src/core/persistence/git-declared.ts	execute_raw	7
 src/core/persistence/git-door.ts	execute_raw	1
@@ -891,8 +895,8 @@ src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1
 src/core/persistence/pending-import.ts	execute_raw	1
 src/core/persistence/physical-root.ts	execute_raw	13
-src/core/persistence/plain-directory-drift.ts	execute_raw	2	#8079: reads and records whether a page revision was written with its file in step (journal receipt join plus agreement checkpoint); persistence protocol state, no typed checkpoint methods yet.
-src/core/persistence/pre-activation-release.ts	execute_raw	7
+src/core/persistence/plain-directory-drift.ts	execute_raw	4	#8079: reads and records whether a page revision was written with its file in step (journal receipt join plus agreement checkpoint); #13398: records and reads the bytes of a file an import left as it was; persistence protocol state, no typed checkpoint methods yet.
+src/core/persistence/pre-activation-release.ts	execute_raw	8	#13375: which claims a save made, PGLite only; sync-policy.ts loses its one
 src/core/persistence/preadmit-cache.ts	execute_raw	4
 src/core/persistence/preparation-budget.ts	execute_raw	1
 src/core/persistence/prepared-maintenance.ts	execute_raw	15	GST-4049: the managed consolidation preparer reads its members' save times (created_at) to place undated facts in the valid_until chain. GST-3612: the think take preparer reads back the take row id its takes_add wrote (page_id, row_num) inside the publication transaction, as the consolidation preparer does, so the derivation lowers that take; no typed engine method reads one take by row yet
@@ -980,7 +984,7 @@ src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
 src/core/persistence/sync-waivers.ts	execute_raw	8
 src/core/persistence/sync-window.ts	execute_raw	2
-src/core/persistence/takes-prepare.ts	execute_raw	9
+src/core/persistence/takes-prepare.ts	execute_raw	13	#13326: calibration --undo-wave clears a grade and marks its verdict as not applied in the transaction that takes it off the page; #12355: the checks and row locks that refuse to change or drop a take graded only in the database
 src/core/persistence/terminal-failures.ts	execute_raw	5
 src/core/persistence/topology-clone.ts	execute_raw	19
 src/core/persistence/topology-locks.ts	execute_raw	20
@@ -992,7 +996,7 @@ src/core/persistence/transient-retry.ts	execute_raw	1
 src/core/persistence/twin-merge.ts	execute_raw	16
 src/core/persistence/unbound-source.ts	execute_raw	3
 src/core/persistence/uncommitted-precheck.ts	execute_raw	1	GST-5715: consumer fallback probe marks uncommitted_probe_attempted inside release transaction (guarded by !lacksRawSql)
-src/core/persistence/unimported-file.ts	execute_raw	2	GST-5715: gbrainWroteHeldBytes checks committed receipt outcomes for prior gbrain-written file hashes (guarded by !lacksRawSql)
+src/core/persistence/unimported-file.ts	execute_raw	3	GST-5715: gbrainWroteHeldBytes checks committed receipt outcomes for prior gbrain-written file hashes (guarded by !lacksRawSql); +1 #13031: fileIsLastWrite reads the page's newest Git effect and whether only purges changed the page since, beside the receipt reads it extends
 src/core/persistence/unindexed-files.ts	execute_raw	8
 src/core/persistence/upload-streamed.ts	execute_raw	1
 src/core/persistence/valid-time-advisory.ts	execute_raw	1
@@ -1001,6 +1005,7 @@ src/core/persistence/write-applied.ts	execute_raw	1
 src/core/persistence/writer-versions.ts	execute_raw	2
 src/core/pglite-statements.ts	driver_call	1
 src/core/planner-stats.ts	execute_raw	14
+src/core/policy/saved-rules.ts	execute_raw	2	GST-7184: the sources that hold a saved rule, and the facts with the same words by gbrain_fact_fingerprint, which no engine read returns
 src/core/policy/store.ts	execute_raw	1	GST-3824 L1: the policy page revision author (pages.revision_principal_kind/id), which no engine read returns
 src/core/post-upgrade-reembed.ts	execute_raw	1
 src/core/published-works/import-archive.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
@@ -1116,7 +1121,8 @@ src/core/schema-pack/detect.ts	execute_raw	3
 src/core/schema-pack/engine-resolution.ts	execute_raw	1
 src/core/schema-pack/entity-types.ts	execute_raw	1
 src/core/schema-pack/lint-rules.ts	execute_raw	3
-src/core/schema-pack/page-to-alias.ts	execute_raw	3
+src/core/schema-pack/page-conversion.ts	execute_raw	4	moved from page-to-alias.ts, which falls from 3 to 2: the page read and the live-target lookup both conversions share; +2 #13393 the page read again under its row lock, and the links and names that would be lost with it, before the page is deleted
+src/core/schema-pack/page-to-alias.ts	execute_raw	2	+1 #13393 the stored aliases with their notes, so a page whose note its alias does not hold is kept; replaces the read of every alias of the source
 src/core/schema-pack/page-to-link.ts	execute_raw	1
 src/core/schema-pack/query-cache-invalidator.ts	execute_raw	1
 src/core/schema-pack/retype.ts	execute_raw	3
@@ -1190,15 +1196,15 @@ src/core/storage-manifest/door.ts	execute_raw	1
 src/core/storage-manifest/find.ts	execute_raw	4
 src/core/storage-manifest/source.ts	execute_raw	4
 src/core/surface-audit.ts	execute_raw	1
-src/core/sweep.ts	execute_raw	3
+src/core/sweep.ts	execute_raw	4	#13277: the source a refused transcript waits in, by its recorded incarnation; moves with the other three
 src/core/sync-anchor.ts	execute_raw	11
 src/core/sync-applicability.ts	execute_raw	1
 src/core/sync-attempt.ts	execute_raw	1
 src/core/sync-cost-gate.ts	execute_raw	1
+src/core/sync-delete-baseline.ts	execute_raw	6	#13107: the delete-limit checkpoint row of a brain without managed writes, in the op_checkpoints statements persistence/sync-markers.ts uses; converts with them
 src/core/sync-git.ts	execute_raw	3
 src/core/sync-identity-downgrades.ts	execute_raw	8
 src/core/sync-pending.ts	execute_raw	3
-src/core/sync-policy.ts	execute_raw	1
 src/core/sync-rename-identity.ts	execute_raw	4
 src/core/sync-status-report.ts	execute_raw	3
 src/core/sync-upstream-rewrite.ts	execute_raw	2
@@ -1206,6 +1212,7 @@ src/core/sync-upstream.ts	execute_raw	2
 src/core/sync.ts	execute_raw	1
 src/core/synopsis-sweep.ts	execute_raw	4
 src/core/take-proposals.ts	execute_raw	9	#11181 (GST-6286): supersedeStalePendingProposals marks older-body pending proposals superseded on re-extract
+src/core/taken-table-names.ts	execute_raw	1	#13352: one catalog read (pg_class, pg_attribute) before the schema exists, so no engine method can be relied on yet
 src/core/takes-horizon.ts	execute_raw	5
 src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
@@ -1219,7 +1226,8 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-pending.ts	execute_raw	2	#13028: moved 2 existing executeRaw calls (readArchiveLedger config scan and persistence_requests state lookup) from src/core/transcripts/archive.ts (15 -> 13, net 0) to keep archive.ts under the 1500-line module cap; converts with the transcripts domain
+src/core/transcripts/archive.ts	execute_raw	13
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3
@@ -1233,8 +1241,9 @@ src/core/trust/claim-state.ts	execute_raw	1
 src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
-src/core/trust/fence-guard.ts	execute_raw	8
+src/core/trust/fence-guard.ts	execute_raw	10	the timeline rule of a page save reads beside the other fence guards of this file, at preparation and again in the save's transaction
 src/core/trust/held-removals.ts	execute_raw	4
+src/core/trust/hidden-inputs.ts	execute_raw	3	whether an input of a written page, or every page that states a link its prompt names, is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
@@ -1309,3 +1318,9 @@ src/shadow/write-capture.ts	execute_raw	7	the write-comparison preimage copies t
 src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks on a Postgres primary while a Rust shadow runs: catalog reads of the brain's tables and triggers, CREATE/DROP TRIGGER, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, the gap rows (a repair's, and the one a removal records), and the one-transaction replace of every hook with its server-version and effectiveness checks; trigger DDL has no typed engine method and Rust never holds these hooks
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
+src/libraries/cache.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite catalog sidecar LRU cache bookkeeping (not brain DB)
+src/libraries/catalog.ts	driver_call	8	GBLIB-289767: local disposable bun:sqlite catalog sidecar for snapshot pointer & pin records (not brain DB)
+src/libraries/indexer.ts	driver_call	6	GBLIB-289767: local disposable bun:sqlite staging index fragment checkpointing (not brain DB); +3 #13873: exact copies and files without records are looked up in the same local staging index
+src/libraries/search-child.ts	driver_call	5	GBLIB-289767: isolated readonly bun:sqlite FTS5 query subprocess over local derived library snapshot (not brain DB)
+src/libraries/staging-index.ts	driver_call	5	GBLIB-289767: local disposable bun:sqlite staging FTS5 builder & atomic snapshot publisher (not brain DB)
+src/libraries/unsplit-script.ts	driver_call	1	#13906: reads the word list of a readonly local library snapshot in the search subprocess (not brain DB)

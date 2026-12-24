@@ -7,5 +7,338 @@
     "headMode": null,
     "masterCommit": "72efafbb62550039ae0c3ed3317c838767e2cb9a",
     "reason": "Retire duplicate advisory pull_request workflow covered by required Rust master preserved (base)."
+  },
+  {
+    "path": ".github/workflows/rust-master-preserved-base.yml",
+    "masterBlob": "3f164ae9db1b7346fbae1950fdcfb699857dd3af",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "d12bb0d390833b59262e71c9969145e5b8b878bc",
+    "reason": "contributor-gate (fix-wave-gate.yml) runs this check."
+  },
+  {
+    "path": ".github/workflows/doc-deletion-guard.yml",
+    "masterBlob": "26e26513c6fed8eb1f9080f926b7002e3194af6d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "d12bb0d390833b59262e71c9969145e5b8b878bc",
+    "reason": "contributor-gate (fix-wave-gate.yml) runs this check."
+  },
+  {
+    "path": "docs/architecture/key-files/core-utilities-2-continued.md",
+    "masterBlob": "9dac454c11b5367aa3f0156d1536cedcb615ff86",
+    "masterMode": "100644",
+    "headBlob": "bfb4e2bb6411efb6fcf0bc4242d86d3ed0f9d604",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "docs/architecture/key-files/memory-purge.md",
+    "masterBlob": "2d461fdb5479065004ad70aa61a943015e9a9772",
+    "masterMode": "100644",
+    "headBlob": "2a9ed024484e7e881a309cbed3d72e0d5601a1ff",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/commands/doctor/checks/atom-fence-rows.ts",
+    "masterBlob": "2e4b2640464b34156db251161e29d9e699e212cd",
+    "masterMode": "100644",
+    "headBlob": "c61a2e42ae1d3ebdce10c4538ee5e98315343320",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/commands/doctor/wave-checks.ts",
+    "masterBlob": "2e0c0922fe6e41e7f5626b8d6f62c980682ac60a",
+    "masterMode": "100644",
+    "headBlob": "4a84b05bc5afc8d780552964f5aabaad0b8b21ca",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/brainstorm/orchestrator.ts",
+    "masterBlob": "89c2d03994085aae96a0d496f3ccbc6f656a43e0",
+    "masterMode": "100644",
+    "headBlob": "7553e3cdfdd1c9d8f7750bb66e6922c59924e745",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/repair/atom-fence-rows.ts",
+    "masterBlob": "4b11fc48c9dd7029b96cb2a4b0b1cd0e786cbbbe",
+    "masterMode": "100644",
+    "headBlob": "860ed1e350b4ec830e68312e9a07052a29051026",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/repair/registry.ts",
+    "masterBlob": "639d2ae39c32c3a1edbf3e0cc4d92e0464c160e3",
+    "masterMode": "100644",
+    "headBlob": "5408569df6cc43d0ee1d95005087f3a76a29041b",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/trust/hidden-inputs.ts",
+    "masterBlob": "cffe2c09730ef212a5e947a3e47d3095b4c5b7de",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "test/repair-atom-fence-rows.test.ts",
+    "masterBlob": "399c4c49f4e9ae8906a5f3e5829bc4ed8e03e9f0",
+    "masterMode": "100644",
+    "headBlob": "d738adc12c1d353af0d710450afa66fde0174292",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "0dd1ac2958d24265c7ee1e0db853ebd552799015",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "6314f79ecd52bc6d358d66c32f95a18c6bef9e3e",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "7a846c5eedcc20172b963fe3055825394a435d84",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "6f778caebb3a319b024c7439953c9daa42f425cb",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "a61cd3bdbc1ecbdc44eb1dc2e3c39432c08e57c2",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "843774a91c6d41b7b665379e2faebddd7e49994b",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "2a2a4a1dfd07d4cbafebc3bc91bff319e33a7c13",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "226e409e9aa0d97c65320b1545b43e28a895bd71",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "babe1a9358cd28a147d95b1e5e492fa81182798f",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "04b1d9642c621e051ea3931cb9f6738dee2fe842",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "5dac616b5428f13dcb4bd8b7f156dc2ed9c9f98c",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "7a8de1c7c58deebaa7ebe1b9d18cde0e20fc7386",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "b76b2b4dbe1a0ab5f180a74ebc9a5f0ec6abf14e",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "src/cli/commands/import.ts",
+    "masterBlob": "e2a921c432eb565709b2f17dc82c96b424a01c3f",
+    "masterMode": "100644",
+    "headBlob": "bd65eabd75d070e2a22160434993a619c4176c5c",
+    "headMode": "100644",
+    "masterCommit": "444e309fb73e0627845ff665cf8a5e584f176862",
+    "reason": "#14281 changes this on purpose: importing no longer warns about labels that change nothing."
+  },
+  {
+    "path": "test/fixtures/goldens/doctor/content-pglite-human.json",
+    "masterBlob": "36c69a5cf14cd6f90abbd14c60e3687a59482b5f",
+    "masterMode": "100644",
+    "headBlob": "91156a402f93ab6e501be5a3a691e83f2928ee3f",
+    "headMode": "100644",
+    "masterCommit": "f7672d0a29dd252e469a96381a0dc821b79c7b21",
+    "reason": "#14281 changes this on purpose: doctor no longer has the check for labels that change nothing."
+  },
+  {
+    "path": "test/fixtures/goldens/doctor/content-pglite-human.json",
+    "masterBlob": "36c69a5cf14cd6f90abbd14c60e3687a59482b5f",
+    "masterMode": "100644",
+    "headBlob": "91156a402f93ab6e501be5a3a691e83f2928ee3f",
+    "headMode": "100644",
+    "masterCommit": "a604c81610415f9e1a57dad686cb2beed1d9020e",
+    "reason": "#14281 changes this on purpose: doctor no longer has the check for labels that change nothing."
+  },
+  {
+    "path": "src/commands/doctor/checks/privacy-label-ignored.ts",
+    "masterBlob": "d7ad9c9c42fdedd4111c2ba560a7fde3ce2ddb5a",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "src/core/advisor/collect-writeback-consent.ts",
+    "masterBlob": "526a21d5f866158d5bffc23c2c5e92a6716dc23e",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the advisor no longer repeats its offer to save facts automatically."
+  },
+  {
+    "path": "src/core/search/ignored-privacy-labels.ts",
+    "masterBlob": "d1a9d326489f67461d9b122b6cfc20684768aebf",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "test/e2e/ignored-privacy-label-notice-lock-postgres.test.ts",
+    "masterBlob": "c11de3bff6a3a66b11c8e5c0ffde1480261927fd",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "test/e2e/source-has-repo-bound.test.ts",
+    "masterBlob": "8e240c160a4f8d248a32a38437d71d617c57d6d0",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "test/engine-parity/ignored-privacy-label-reads.test.ts",
+    "masterBlob": "3519b8edc4e4ea6ec1a9fc0ee39dd8cd3c07db3d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "test/fixtures/skill-evals/meeting-ingestion/transcripts/secret.txt",
+    "masterBlob": "c0b6e7141dbdfd9b044e37ee14a9a71dfe93afc5",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the bundled skills no longer mask keys, so this case tests nothing."
+  },
+  {
+    "path": "test/ignored-privacy-labels.test.ts",
+    "masterBlob": "c0f78f60d4cfbcd27480907fd6fe9773726820c1",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "test/privacy-label-ignored-audit.test.ts",
+    "masterBlob": "011c1bcf7470d305689a76ce109a0d54ce84a2ab",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": "test/privacy-label-ignored.test.ts",
+    "masterBlob": "e47b0d9510692754de6830d4dc77171cd47b4493",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
+    "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
   }
 ]

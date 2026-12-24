@@ -730,6 +730,9 @@
         "  --anchor <slug>          Pull the entity subgraph around this slug",
         "  --rounds N               Multi-pass synthesis (default 1; gap-driven loop ships in v0.29)",
         "  --save                   Persist a synthesis page under synthesis/<slug>-<date>.md",
+        "  --visibility private     With --save: only the brain's owner can read the saved",
+        "                           page through gbrain. A --take row stays as readable",
+        "                           as its anchor page",
         "  --take                   Append a take row to the anchor page (requires --anchor)",
         "  --model <name>           Override the model: provider:model (preferred) or",
         "                           provider/model or a bare alias. An explicit --model that",
@@ -810,6 +813,8 @@
         "        stop new loops and close its open reply-owed loops",
         "  unmute sender <email> | thread <thread-id>  [--source <id>] [--dry-run]",
         "        undo a mute; loops it closed are re-checked on the next sync",
+        "  hide  <id>   keep a loop from other readers of this brain; you still see it here",
+        "  share <id>   undo hide",
         "",
         "The ranked digest lives at: gbrain waiting"
       ]
@@ -916,12 +921,33 @@
       "stdout": []
     },
     {
+      "argv": "imessage-attachment",
+      "exitCode": 1,
+      "stderr": [
+        "Error [requires_local_engine]: `gbrain imessage-attachment` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
+        "Fix: gbrain imessage-attachment",
+        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
+      ],
+      "stdout": []
+    },
+    {
       "argv": "works",
       "exitCode": 1,
       "stderr": [
         "Error [requires_local_engine]: `gbrain works` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain works",
         "Why: Published-works registration and sync run on the brain host; remote agents read published works via search and get_page.",
+        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
+      ],
+      "stdout": []
+    },
+    {
+      "argv": "library",
+      "exitCode": 1,
+      "stderr": [
+        "Error [requires_local_engine]: `gbrain library` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
+        "Fix: gbrain library",
+        "Why: Reference library attach/index/grant/revoke/disconnect run on the brain host; remote agents read authorized libraries via query, search, recall, library_list, and library_cite.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []

@@ -69,9 +69,11 @@ describe('eval retrieval-quality --decide', () => {
     expect(noProvider.code).toBe(1);
     expect(noProvider.err).toContain('no_provider');
     await engine.setConfig('decide.provider', 'typesafe:jev-1.13.0');
+    await engine.setConfig('decide.egress.typesafe.candidates', 'deny');
     const noConsent = await run(['--decide', 'evidence=on']);
     expect(noConsent.code).toBe(1);
     expect(noConsent.err).toContain('egress_class_denied');
+    await engine.unsetConfig('decide.egress.typesafe.candidates');
     const write = await run(['--decide', 'evidence=on', '--decide-force-on', 'evidence']);
     expect(write.code).toBe(2);
     expect(write.err).toContain('never writes its config');

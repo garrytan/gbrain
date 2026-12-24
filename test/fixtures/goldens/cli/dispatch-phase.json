@@ -1136,6 +1136,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "imessage-attachment": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "import": {
         "hasSwitchCase": true,
         "phase": "post-connect",
@@ -1228,6 +1235,13 @@
         ]
       },
       "ledger": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
+      "library": {
         "hasSwitchCase": true,
         "phase": "post-connect",
         "preConnectRules": [],
@@ -2612,6 +2626,16 @@
         "refusesThinClient": false,
         "routesThinClient": false,
         "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [],
+        "condition": "!['serve', 'jobs', 'autopilot', 'mcp', 'hook'].includes(command)",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
         "thinClientCheck": false,
         "unconditionalFor": []
       }

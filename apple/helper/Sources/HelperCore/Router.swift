@@ -13,6 +13,7 @@ public struct RouterSettings {
     public let version: String
     public let send: SendService?
     public let writer: ContactsWriter?
+    public let attachments: AttachmentReader?
 
     public init(listener: Listener, grants: [TokenGrant], sources: [SourceModule], enabled: Set<String>, version: String, send: SendService? = nil,
                 writer: ContactsWriter? = nil) {
@@ -25,7 +26,7 @@ public struct RouterSettings {
     }
 
     public init(listener: Listener, liveGrants: @escaping () -> [TokenGrant], liveEnabled: @escaping () -> Set<String>, sources: [SourceModule],
-                version: String, send: SendService? = nil, writer: ContactsWriter? = nil) {
+                version: String, send: SendService? = nil, writer: ContactsWriter? = nil, attachments: AttachmentReader? = nil) {
         self.listener = listener
         self.grants = liveGrants
         self.sources = sources
@@ -33,6 +34,7 @@ public struct RouterSettings {
         self.version = version
         self.send = send
         self.writer = writer
+        self.attachments = attachments
     }
 }
 
@@ -83,7 +85,7 @@ public final class Router {
     public func handle(_ request: HTTPRequest, peer: UInt32, port: UInt16, requestId: String) -> Routed {
         let source = settings.sources.first { $0.routes.contains(request.path) }
         let posts = [SendSignature.route, SendService.adminRoute, ContactsSource.adminRoute, ContactsWriter.route, ContactsWriter.adminRoute]
-        let known = request.path == "/health" || request.path == "/v1/sources" || source != nil || posts.contains(request.path)
+        let known = request.path == "/health" || request.path == "/v1/sources" || source != nil || posts.contains(request.path) || AttachmentReader.routes.contains(request.path)
         let route = known ? request.path : "unknown"
         func fail(_ problem: Problem) -> Routed {
             Routed(response: .problem(problem, requestId: requestId), route: route, rows: 0)
@@ -105,10 +107,16 @@ public final class Router {
                 guard request.method == "POST" else { return fail(.methodNotAllowed) }
                 return reply(writer.handle(request, grants: settings.grants()))
             }
-            guard let source, Self.tailnetReads.contains(request.path) else { return fail(.notFound) }
+            let attachments = AttachmentReader.routes.contains(request.path) ? settings.attachments : nil
+            guard attachments != nil || Self.tailnetReads.contains(request.path) else { return fail(.notFound) }
             guard request.headers["origin"] == nil else { return fail(.forbiddenOrigin) }
             guard request.method == "GET" else { return fail(.methodNotAllowed) }
             guard let grant = Token.grant(authorization: request.headers["authorization"], grants: settings.grants()) else { return fail(.unauthorized) }
+            if let attachments {
+                guard grant.onlyFrom == peer else { return fail(.attachmentsNotAllowedFromHere) }
+                return read(request, attachments: attachments, grant: grant, route: route, requestId: requestId)
+            }
+            guard let source else { return fail(.notFound) }
             return read(request, from: source, grant: grant, route: route, requestId: requestId)
         }
         guard request.headers["origin"] == nil else { return fail(.forbiddenOrigin) }
@@ -133,27 +141,50 @@ public final class Router {
         if request.path == "/health" {
             return Routed(response: .json(200, Health(ok: true, version: settings.version)), route: route, rows: 0)
         }
-        guard let grant = Token.grant(authorization: request.headers["authorization"], grants: settings.grants()) else { return fail(.unauthorized) }
+        guard let grant = Token.grant(authorization: request.headers["authorization"], grants: settings.grants()), grant.onlyFrom == nil else { return fail(.unauthorized) }
         if request.path == "/v1/sources" {
             let statuses = settings.sources.map { status($0) }
             return Routed(response: .json(200, Envelope(data: statuses, meta: SourcesMeta(count: statuses.count))), route: route, rows: 0)
+        }
+        if AttachmentReader.routes.contains(request.path), let attachments = settings.attachments {
+            return read(request, attachments: attachments, grant: grant, route: route, requestId: requestId)
         }
         guard let source else { return fail(.notFound) }
         return read(request, from: source, grant: grant, route: route, requestId: requestId)
     }
 
+    func read(_ request: HTTPRequest, attachments: AttachmentReader, grant: TokenGrant, route: String, requestId: String) -> Routed {
+        let named = (scope: AttachmentReader.scope, refusal: Problem.attachmentsNotAllowed)
+        return answer(source: "imessage", grant: grant, route: route, requestId: requestId, needing: grant.onlyFrom == nil ? [Self.readNeed("imessage"), named] : [named],
+                      problem: { Problem.from($0, dbPath: attachments.dbPath) }) {
+            let result = try attachments.handle(path: request.path, query: request.query)
+            // Reading a file can take a minute, and the owner may have turned it off meanwhile.
+            guard settings.grants().contains(grant), settings.enabled().contains("imessage") else { throw Problem.attachmentsNotAllowed }
+            return result
+        }
+    }
+
     func read(_ request: HTTPRequest, from source: SourceModule, grant: TokenGrant, route: String, requestId: String) -> Routed {
+        answer(source: source.id, grant: grant, route: route, requestId: requestId, needing: [Self.readNeed(source.id)], problem: source.problem) { try source.handle(path: request.path, query: request.query) }
+    }
+
+    static func readNeed(_ source: String) -> (scope: String, refusal: Problem) {
+        let scope = SourceCatalog.readScope(source)
+        return (scope, .insufficientScope(scope))
+    }
+
+    func answer(source id: String, grant: TokenGrant, route: String, requestId: String, needing: [(scope: String, refusal: Problem)],
+                problem describe: (Error) -> Problem, _ work: () throws -> (response: HTTPResponse, rows: Int)) -> Routed {
         func fail(_ problem: Problem) -> Routed {
             Routed(response: .problem(problem, requestId: requestId), route: route, rows: 0)
         }
-        guard settings.enabled().contains(source.id) else { return fail(.sourceDisabled(source.id)) }
-        let scope = SourceCatalog.readScope(source.id)
-        guard grant.scopes.contains(scope) else { return fail(.insufficientScope(scope)) }
+        guard settings.enabled().contains(id) else { return fail(.sourceDisabled(id)) }
+        for need in needing where !grant.scopes.contains(need.scope) { return fail(need.refusal) }
         do {
-            let result = try source.handle(path: request.path, query: request.query)
+            let result = try work()
             return Routed(response: result.response, route: route, rows: result.rows)
         } catch {
-            let problem = (error as? Problem) ?? source.problem(for: error)
+            let problem = (error as? Problem) ?? describe(error)
             if problem.code == Problem.internalError.code { Log.line("route=\(route) error=\(Self.kind(error)) rid=\(requestId)") }
             return fail(problem)
         }

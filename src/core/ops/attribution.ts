@@ -21,7 +21,7 @@ import { isPageHiddenByRederive, projectionEligibleSql } from '../eligibility/sq
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { storedTrustTier, type TrustTier, type WriteOrigin } from '../trust/tier.ts';
-import { appliesRemoteReadPolicy, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForReader, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, ownerOnlyTakeAllowedSql, privateFactFilterForReader, privateTimelineEventFilterForCaller, worldOnlyFacts } from '../search/private-visibility.ts';
 
 const DOCS = 'docs/mcp/ADMIN.md#write-attribution';
 
@@ -247,7 +247,7 @@ function rowTarget(ctx: OperationContext, pageId: number, slug: string, sourceId
   }
   if (ids.timeline !== undefined) {
     return { kind: 'timeline_entry', label: `timeline entry #${ids.timeline}`, list: { tool: 'get_timeline', arguments: { slug } },
-      sql: `SELECT id, ${cols} FROM timeline_entries WHERE id = $1 AND page_id = $2${remote ? ` AND ${projectionEligibleSql('timeline_entries', 'timeline_entries', undefined)}` : ''}${excludePrivate ? ownerOnlyTimelineAllowedSql('timeline_entries') : ''}`, params: [ids.timeline, pageId] };
+      sql: `SELECT id, ${cols} FROM timeline_entries WHERE id = $1 AND page_id = $2${remote ? ` AND ${projectionEligibleSql('timeline_entries', 'timeline_entries', undefined)}` : ''}${excludePrivate ? ` AND ${privateTimelineEventFilterForCaller('timeline_entries')}` : ''}`, params: [ids.timeline, pageId] };
   }
   return undefined;
 }

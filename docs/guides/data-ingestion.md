@@ -38,6 +38,12 @@ curl -X POST https://your-brain/ingest \
   -d "# a thought from a Shortcut"
 ```
 
+The 202 answer means queued, not stored: it carries a `job_id`. If gbrain
+cannot store the note, for example because its frontmatter cannot be read, the
+job ends `dead` with the reason and the line to fix. List such jobs on the
+brain host with `gbrain jobs list --status dead`, read one with
+`gbrain jobs get <job_id>`, then send the corrected note.
+
 For mobile capture, the inbox folder source watches `~/.gbrain/inbox/` for
 text files (`.md`, `.txt`, `.html`, `.json`) and convertible documents
 (`.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.svg`) dropped from iOS
@@ -93,6 +99,15 @@ gbrain transcripts status                    # found vs imported, per harness
 ```
 
 Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
+
+A ChatGPT export keeps what was said in voice mode and the documents ChatGPT
+wrote in canvas; both are on the page (a canvas document as `Canvas: <name>`,
+a rewrite of all of it as `Canvas: <name> (edited)`; edits to a part and
+comments are left out). Releases before this one left them out without saying
+so: import the same export file again, without `--since`, to complete those
+pages in place. **Copy out notes and dated entries you added to a chat page
+first:** an import writes the page anew from the chat and removes them (#13821).
+They stay in the page's history: `gbrain history <slug> --include-body --json`.
 
 If you converted another platform's history to a supported format, set its
 origin separately from the parser:

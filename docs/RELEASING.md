@@ -66,8 +66,8 @@ catalog, skills manifest, metric glossary, CLI flag registry, plugin tree and
 persona variants, structural-suites manifest, then `llms.txt`/`llms-full.txt`
 last) and lists the files it changed. Run it before pushing whenever a
 freshness gate could fail; a second run changes nothing. `bun run verify`
-runs the read-only half, `check:regen-all`, whose failure names each stale
-artifact and the same fix. Contract goldens (export surface, CLI goldens, SQL
+runs the read-only half, `check:regen-all`, which names each stale artifact and
+the same fix; stale docs are [shown, not blocking](ci-guards.md#shown-checks). Contract goldens (export surface, CLI goldens, SQL
 text) are behavior pins, so `regen:all` leaves them alone unless you pass
 `--goldens`, and each changed golden needs a reason in the PR body. Goldens
 that need Postgres are named in its output with their own command.
@@ -764,8 +764,18 @@ concurrent updaters from clobbering a newer binary (`concurrent_newer`).
 
 The `ci-gate` job (`scripts/release-gate.ts`) holds build, publication and the
 `latest-stable` move until the push-to-master runs of Test and E2E Tests both
-succeed on the release commit.
+succeed on the release commit, and both jobs of `macos-validation.yml` have
+passed on its code. The macOS jobs run nightly, not on a merge
+([ci-event-parity.md](ci-event-parity.md#macos-runners)), so start them on the
+release branch before it lands:
+`gh workflow run macos-validation.yml --ref release/<version>`. That run counts
+when only `CHANGELOG.md`, `changelog.d/` and Markdown files under `docs/` differ
+between the commit it tested and the release commit.
 
+- **No macOS run, or a red one:** nothing is published, and the job says which.
+  Without a run, start one on `master` while its HEAD is the release commit. A
+  frozen machine gets `gh run rerun <id> --failed`. When it is green, re-run the
+  Release run. While the run waits for a free Mac, the job waits and says so.
 - **Failed run:** nothing is published and the job fails with the run and the
   master-red issue. When the failure is outside the release commit (a flake),
   re-run the failed run, then re-run the Release run (`gh run rerun <release
@@ -938,7 +948,7 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   evidence comes from outside the soak (a regression found on a large brain,
   say). Record it so the daily check never soaks or promotes it: dispatch this
   workflow for the current stable version and its own soak run (the re-record
-  path: no tag moves), with `not_promotable` set to the bad versions,
+  path: stable stays on its release and only its tag message changes), with `not_promotable` set to the bad versions,
   `not_promotable_reason` saying why and `not_promotable_fixed_in` naming the
   newer release that fixes them. The list is carried forward on every later
   record, and `promote()` refuses a release on it. Clients never read it, so
@@ -1001,7 +1011,7 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   itself, then promote that run.
 - **Ordering and rollback.** The version must be newer than the current
   stable (numeric 3- or 4-part comparison). Promoting the current stable
-  again moves no tag: it writes `stable.json` when the published record does
+  again leaves stable where it is: it writes `stable.json` when the published record does
   not already name that release (see the backfill below), and is a no-op
   refusal otherwise. `rollback=true` with a `reason` moves stable to an older
   release, or back to one promoted before (its record tag already exists and
@@ -1033,7 +1043,8 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   The run re-checks the release and the soak run, requires the tag message to
   name the same release, tree and soak run, writes `stable.json` from it
   (`known_bad` carried forward, `withdraw` accepted) and pushes only the
-  record branch, leasing `stable` unchanged. Running it from a branch before
+  record branch, leasing `stable`; with a list edit it also pushes the rewritten tag
+  message. Running it from a branch before
   the client merges is safe: older clients never read the record. A record
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
@@ -1129,18 +1140,41 @@ and keeps stable between one day and one week behind what matters:
   readable `version` and `promoted_at` refuses the promotion.
 - **Missing record branch.** While `stable` exists but `stable-record` is missing or
   cannot be fetched, every forward move is refused, `rollback=true` on a newer release
-  included; a rollback to an older release still works. If the branch was deleted, push
-  its last commit back with `git push origin <commit>:refs/heads/stable-record`. The
-  repository's Activity page and any clone's `origin/stable-record` still name that
-  commit. Do it before the next daily check, which otherwise starts a new record from
-  the stable tag without the withdrawn releases.
+  included; a rollback to an older release still works. If the branch was deleted, restore
+  it before the next daily check, which otherwise starts a new record from the stable tag, or
+  stops when the tag says releases were withdrawn or barred:
+  1. Open the repository's Activity page, filter it on `stable-record` and copy the last
+     commit the branch had before it was deleted. `origin/stable-record` in a clone may be
+     out of date, so do not take the commit from there.
+  2. Run `git fetch origin <commit>`, then `git push origin <commit>:refs/heads/stable-record`.
+  3. Check that the stable tag's message (`git fetch origin
+     +refs/tags/stable:refs/tags/stable && git for-each-ref --format='%(contents)'
+     refs/tags/stable`) has a `lists:` line. The daily check then compares both lists for you.
+     Without that line, compare `known_bad` and `not_promotable` in `git show
+     <commit>:stable.json` with the inputs of the newest `promote-stable.yml` runs yourself.
+  4. Put missing entries back by promoting the current stable again with the soak run its tag
+     names and all missing `withdraw` and `not_promotable` versions in one run.
+- **Outdated record.** Each promotion writes the stable tag and `stable.json` together, so
+  the newest record names the same version and `promoted_at` as the tag's message. The tag's
+  `lists:` line is a checksum of the versions in `known_bad` and `not_promotable`; adding or
+  removing one rewrites the tag's message in the same push, and stable keeps its release commit and
+  promotion time. A tag from before this line existed gets one from the next promotion or list
+  edit. When the record and the tag differ, the daily check stops with an error and writes
+  nothing, and every forward move is refused; a rollback to an older release still works. The
+  usual cause is a `stable-record` restored from an outdated copy: restore its last commit
+  with the steps above. If that commit is lost, promote the current stable again with the soak
+  run its tag names and every `withdraw` and `not_promotable` version the outdated copy lacks.
+  The run writes nothing until the lists match the tag's checksum again; the log of the last
+  run that wrote the record prints both lists and the record's commit.
+  That, like a rollback, writes a new record on top of the outdated one with `history_gap:
+  true`, and the run warns. A rollback written that way starts the once-a-day limit from its
+  own time, because the promotion before it is unknown.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an
   admin or maintainer before it dispatches a soak or promotes. It shares the `promote-stable` concurrency group, so it
   never races a manual promotion.
-- **Record first.** Before the reason check, when `stable.json` is missing or
-  names another commit than `stable`, it writes the record for the current
+- **Record first.** Before the reason check, when `stable.json` is missing, it writes the record for the current
   stable from the stable tag's message through the same re-promotion path as
   the manual backfill (no tag moves; release, exact tree, soak run and leases
   checked; `known_bad` carried forward) and stops; a dry run reports
@@ -1319,28 +1353,36 @@ now triaged promptly when it arrives, under the stewardship model in
 [CONTRIBUTING.md](../CONTRIBUTING.md#how-an-outside-pull-request-is-handled):
 responsiveness is open and the code supply chain is closed. External PRs are
 read as text only and welcomed as high-signal repros, reference implementations,
-and design proposals—never checked out, run, cherry-picked, or directly merged
-into `master`. Every accepted outside contribution (code, tests, documentation, and typo
-corrections alike) is independently implemented and reviewed from scratch on
-current `master` through the full test, evaluation, and security checks with
-full contributor attribution (`Contributed by @handle`, `Co-Authored-By:`,
-`CHANGELOG.md`), and the internal PR lists the outside PR on a `Supersedes #N`
-line so the [closeout](#fix-wave-closeout) closes it cleanly with a link to the
-verified commit (reporting `master` merge separately from prerelease, verified
-release attestation, and `stable` promotion). No outside branch is merged
-directly, including docs, typos, or familiar authors. The steps below document
-the older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
+and design proposals—never checked out, run, or directly merged into `master`.
+After our checks, a small fix (at most 50 changed lines of ordinary GBrain
+source, plus the test) may be used as written: we copy the reviewed lines onto
+our own branch, name the author (`Contributed by @handle`, `Co-Authored-By:`,
+`CHANGELOG.md`), and run our own tests. Larger changes—and any change touching
+sign-in and access, release and CI, dependencies, build and package settings,
+install and update code, scripts, files that instruct agents, generated or
+binary files, or anything that starts a program, contacts a network, reads keys,
+or decodes hidden text—are still rebuilt from scratch on current `master`
+through the full test, evaluation, and security checks with full contributor
+attribution. Either way, the internal PR lists the outside PR on a
+`Supersedes #N` line so the [closeout](#fix-wave-closeout) closes it cleanly
+(closed, not merged) with a link to the verified commit (reporting `master`
+merge separately from prerelease, verified release attestation, and `stable`
+promotion). No outside branch is merged directly. The steps below document the
+older batch procedure; steps 4 to 7 still apply to any internal PR landing
+outside work.
 
 1. **Categorize** — group PRs by theme (bug fixes, features, infra, docs)
 2. **Deduplicate** — if two PRs fix the same thing, pick the cleanest design
-   for the internal rebuild, credit every contributor whose report or reference
-   PR informed the fix (`Contributed by @handle`, `Co-Authored-By:`, and
+   for our branch, credit every contributor whose report or reference PR
+   informed the fix (`Contributed by @handle`, `Co-Authored-By:`, and
    `Supersedes #N`), and close each outside PR cleanly with a link to the
    verified fix.
-3. **Internal rebuild branch** — create a branch from current `master`, read
-   the external diff as text only, understand the root cause, and re-implement
-   the fix from scratch with independent tests. Never check out, cherry-pick,
-   or merge external code branches directly.
+3. **Internal branch** — create a branch from current `master` and read the
+   external diff as text only. For a small non-sensitive fix (at most 50 changed
+   lines of ordinary GBrain source, plus the test), you may copy the reviewed
+   lines onto our own branch and write/run our own tests; rebuild larger or
+   sensitive changes from scratch with independent tests. Never check out, run,
+   or merge external branches directly.
 4. **Test the rebuild** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
    Every fix must have test coverage. Run
    `bun run audit:contributors <base>..<rebuild-head>` over the internal rebuild branch's
@@ -1377,8 +1419,8 @@ the older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 
 ### Fix-wave gate
 
-`.github/workflows/fix-wave-gate.yml` (job `contributor-gate`) fails every PR into
-master unless its head repository is `garrytan/gbrain` with a matching positive
+`.github/workflows/fix-wave-gate.yml` (job `contributor-gate`) fails every PR
+unless its head repository is `garrytan/gbrain` with a matching positive
 integer repository id to the `garrytan/gbrain` base repository and
 `head.repo.fork !== true`. Only maintainers can push to `garrytan/gbrain`, so
 GBRA thread PRs (`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever
@@ -1386,13 +1428,14 @@ their branch, labels, or author. When a contributor PR opens, a second job posts
 one comment with the same text as the failure: how outside contributions are
 handled (responsiveness is open while the code supply chain is closed; outside
 PRs are welcomed as high-signal bug reports, repros, and reference
-implementations; every accepted outside contribution—code, tests, documentation,
-and typo corrections alike—is independently implemented and reviewed from
-scratch on `master` with full attribution via `Contributed by @handle`,
-`Co-Authored-By:`, and `CHANGELOG.md`, then closed cleanly with a link to the
-verified commit, keeping `master` merge, prerelease, verified release
-attestation, and `stable` promotion distinct), what proof speeds up triage, who
-the open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
+implementations; after our checks, a small fix of at most 50 changed lines of
+ordinary GBrain source plus the test may be copied onto our own branch with
+author credit and our own tests, while larger or sensitive changes are rebuilt
+on `master`; either way the PR is closed, not merged, with full attribution
+via `Contributed by @handle`, `Co-Authored-By:`, and `CHANGELOG.md` and a
+link to the verified commit, keeping `master` merge, prerelease, verified
+release attestation, and `stable` promotion distinct), what proof speeds up triage, the
+limit of 20 open pull requests (drafts included), and links to `CONTRIBUTING.md#welcome-prs` and
 `CONTRIBUTING.md#how-an-outside-pull-request-is-handled`.
 
 The workflow uses `pull_request_target`, so the workflow and
@@ -1402,13 +1445,18 @@ comments in the comment job), never PR code, with `permissions: {}` at the top,
 `pull-requests: read` for the gate and `pull-requests: write` only for the
 comment job. Missing, null, empty, or ambiguous head/base repository metadata
 (such as a deleted fork, missing repository id, spoofed name, or `fork: true`)
-fails closed. The check re-runs on `opened`, `edited`, `reopened`,
-`synchronize`, `labeled` and `unlabeled`.
+fails closed. The check runs on `opened`, `reopened` and `synchronize`; a title or
+description edit or a new base branch starts nothing
+([CI event parity](ci-event-parity.md#description-edits)). It runs for every base
+branch, so an outside PR opened against another branch has already failed when it
+moves to `master`.
 
 **No label or override bypass.** No label, human allowlist override, docs/typo
 exception, trusted-outside-author exception, or bot/agent exception can clear
 `contributor-gate` for an outside PR. Accepted outside contributions always land
-through an independent internal implementation on a `garrytan/gbrain` branch.
+on a `garrytan/gbrain` branch—by copying reviewed lines for small non-sensitive
+fixes or rebuilding larger and sensitive changes—never by merging an outside
+fork directly.
 
 **Turning it on (repository settings, maintainer only).** The guard is active only
 after this step; until then the check is advisory. Settings → Rules → Rulesets (or
@@ -1418,9 +1466,9 @@ run once on any PR before GitHub offers it in the picker.
 
 **Residual risk.** A same-repo branch (`capy/*` or `garrytan/*`) passes the
 technical head-repo check by design; branch location or author alone does not
-prove independent origin. Maintainers verify independent implementation from
-trusted `master` during internal review and hold any PR whose origin is
-unclear.
+prove origin. Maintainers verify origin and scope during internal review
+(independent rebuild, or reviewed small-fix reuse on ordinary source) and hold
+any PR whose origin is unclear.
 
 ### Fix-wave closeout
 
@@ -1460,7 +1508,9 @@ This procedure applies **only** to owner-controlled `garrytan-agents` branches
 after full diff audit. **Never** check out, run, or push an outside
 contributor's fork branch to `origin` (doing so would bypass `contributor-gate`
 and expose base-repo CI secrets to untrusted code); read outside diffs as text
-only and re-implement accepted fixes on a fresh branch from `master`.
+only and land accepted fixes on a fresh branch from `master` (copying reviewed
+lines only for small non-sensitive fixes, and rebuilding larger or sensitive
+changes).
 
 When the user says "check out <PR link>" and the PR is from `garrytan-agents`,
 move that owner-controlled branch into the base repo before running CI:

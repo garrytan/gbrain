@@ -1113,7 +1113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
@@ -1151,9 +1151,8 @@ jobs:
         run: |
           seed="${ORDER_SEED:-$(( $(date -u +%s) / 86400 ))}"
           case "$seed" in ''|*[!0-9]*) echo "::error::order_seed must be digits, got '$seed'"; exit 2 ;; esac
-          seed=$(( seed * 4 + HUNT_SHARD ))
-          bun scripts/order-hunt.ts plan --seed "$seed" --shard "$HUNT_SHARD" --of 4 > "$RUNNER_TEMP/order.txt"
-          echo "order hunt: seed $seed, shard $HUNT_SHARD/4, $(wc -l < "$RUNNER_TEMP/order.txt") files" | tee -a "$GITHUB_STEP_SUMMARY"
+          bun scripts/order-hunt.ts plan --seed "$seed" --shard "$HUNT_SHARD" --of 6 > "$RUNNER_TEMP/order.txt"
+          echo "order hunt: seed $seed, shard $HUNT_SHARD/6, $(wc -l < "$RUNNER_TEMP/order.txt") files" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run the files in that order on one database
         id: run
         continue-on-error: true
@@ -1282,7 +1281,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
@@ -1340,14 +1339,14 @@ jobs:
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shard-weights
-      - name: Full e2e shard ${{ matrix.shard }}/4 with coverage
+      - name: Full e2e shard ${{ matrix.shard }}/6 with coverage
         # run-e2e.sh redirects HOME, so COVERAGE_DIR must be absolute; its
         # env scrub keeps non-GBRAIN vars, so COVERAGE_DIR and
         # E2E_FILE_TIMEOUT_SECS survive. 300s/file absorbs instrumentation
         # overhead on the slowest files (the default cap is 180s).
         run: bash scripts/run-e2e.sh
         env:
-          SHARD: ${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}/6
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           COVERAGE_DIR: ${{ runner.temp }}/coverage
@@ -1464,11 +1463,11 @@ jobs:
           COVERAGE_CORPUS: fullCorpus
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
         run: |
-          bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 4 "$GITHUB_SHA"
+          bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 6 "$GITHUB_SHA"
           bun scripts/merge-lcov.ts \
             --out-lcov "$RUNNER_TEMP/coverage-full-merged/lcov.info" \
             --out-json "$RUNNER_TEMP/coverage-full-merged/summary.json" \
-            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,shard-47,shard-48,shard-49,shard-50,shard-51,shard-52,shard-53,shard-54,shard-55,shard-56,shard-57,shard-58,shard-59,shard-60,shard-61,shard-62,shard-63,shard-64,serial,slow,e2e-1,e2e-2,e2e-3,e2e-4 \
+            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,shard-47,shard-48,shard-49,shard-50,shard-51,shard-52,shard-53,shard-54,shard-55,shard-56,shard-57,shard-58,shard-59,shard-60,shard-61,shard-62,shard-63,shard-64,serial,slow,e2e-1,e2e-2,e2e-3,e2e-4,e2e-5,e2e-6 \
             "$RUNNER_TEMP/coverage-artifacts"
       - name: Coverage summary → step summary
         if: steps.shards.outputs.state == 'complete'
@@ -1654,7 +1653,7 @@ jobs:
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
         env:
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
-        run: bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 4 "$GITHUB_SHA"
+        run: bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 6 "$GITHUB_SHA"
 
   # Full CI on pull requests (docs/ci-event-parity.md#full-ci-on-pull-requests): the E2E
   # check merge-train reads. E2E does not run on pull_request events; it runs

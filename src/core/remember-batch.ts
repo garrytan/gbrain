@@ -11,8 +11,8 @@
  *    the item index, so replaying the same request_id replays each child
  *    (committed children return their receipt, nothing is written twice);
  *  - each item's receipt is compact (status, fact id, entity, the fact it
- *    superseded, warnings, and the write state only when it is not
- *    committed); repeated hints appear
+ *    superseded, what was not stored as sent, warnings, and the write state
+ *    only when it is not committed); repeated hints appear
  *    once at the top level;
  *  - publication is per item: the response reports each item's status and
  *    `partial: true` when some failed. Replaying the same request_id returns
@@ -28,7 +28,7 @@ import { withRefreshFenceBudget } from './persistence/admission-retry.ts';
 
 export const REMEMBER_BATCH_MAX = 20;
 const CLAIM_KEYS: readonly string[] = CLAIM_PARAM_KEYS;
-const ITEM_KEYS = new Set(['fact', 'provenance', 'entity', 'infer_entity', 'kind', 'ttl', 'visibility', 'share', 'content_origin', 'valid_from', 'replaces', 'facet', ...CLAIM_KEYS]);
+const ITEM_KEYS = new Set(['fact', 'provenance', 'entity', 'infer_entity', 'kind', 'ttl', 'visibility', 'share', 'content_origin', 'valid_from', 'replaces', 'facet', 'promote_from_library', ...CLAIM_KEYS]);
 /** #7432: every per-item field but the claim, `replaces` and the typed claim keys is also a top-level default (an item's own value wins); `source_id` is top-level only. */
 const SHARED_KEYS = [...ITEM_KEYS].filter(key => key !== 'fact' && key !== 'replaces' && !CLAIM_KEYS.includes(key)).concat('source_id');
 
@@ -113,6 +113,8 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
         // GST-2446: where the item landed (a page file, or the database alone and why), as the single form reports it.
         ...(out?.persistence !== undefined ? { persistence: out.persistence } : {}), ...(out?.write_through !== undefined ? { write_through: out.write_through } : {}),
         ...(out?.superseded_fact_id !== undefined ? { superseded_fact_id: out.superseded_fact_id } : {}), ...claimColumns(out),
+        // The fact was not stored as sent: a replacement or a share that waits for the owner, a flagged text, a secret taken out.
+        ...Object.fromEntries(['contested', 'held', 'gate', 'secrets_redacted'].flatMap(key => (out?.[key] ? [[key, out[key]]] : []))),
         ...(Array.isArray(out?.warnings) && out.warnings.length ? { warnings: out.warnings } : {}),
         ...(out?.valid_until ? { valid_until: out.valid_until } : {}),
         ...(typeof out?.state === 'string' && out.state !== 'committed' ? { state: out.state, retry_after_ms: out.retry_after_ms ?? null } : {}),

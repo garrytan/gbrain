@@ -9,7 +9,7 @@ export const help: CliHelpSpec = {
     { name: '--source-id', type: 'string', desc: 'Same as --source; pass one or the other.' },
     { name: '--no-embed', type: 'boolean', desc: 'Skip embeddings (no provider calls); embed the new pages later with `gbrain embed`.' },
     { name: '--workers', type: 'number', desc: 'Parallel import workers (positive integer, default 1; clamped to the connection budget).' },
-    { name: '--fresh', type: 'boolean', desc: 'Ignore the resume checkpoint and walk every file again.' },
+    { name: '--fresh', type: 'boolean', desc: 'Ignore the resume checkpoint and walk every file again; where a file and its page both changed, take the file.' },
     { name: '--include-gitignored', type: 'boolean', desc: 'Also import files git ignores.' },
     { name: '--allow-noncanonical-root', type: 'boolean', desc: 'Import even when the directory is not the source\'s configured root.' },
     { name: '--convert-documents', type: 'boolean', desc: 'When importing a directory, also convert .docx, .xlsx, .pptx, .csv, .tsv, and .svg files offline into distinct Markdown notes (single-file document imports convert automatically).' },
