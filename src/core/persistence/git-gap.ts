@@ -19,7 +19,7 @@ import { parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
-import { isDeclaredReason, isNeverFiledDerivedPage } from './git-declared.ts';
+import { isDeclaredReason, isNeverFiledDerivedPage, isPrivacyClass } from './git-declared.ts';
 import { classifyDrift } from './reconcile-additive.ts';
 import { contentCanonical } from './reconcile-merge.ts';
 import { reconcileFileReading } from './reconcile-state.ts';
@@ -33,11 +33,12 @@ export type DeclaredClass = typeof DECLARED_CLASSES[number];
 
 /**
  * What decides a declared class beyond the page itself: whether the source is a read-only mirror (sourceMirrorReadOnly),
+ * whether it is someone's private source (access/private-source.ts), where the privacy classes do not apply,
  * whether the whole source is database-only (G7a: no checkout, so every write is unbound and outside strict mode), whether
  * a slug sits under a `storage.db_only` dir (isSourceDbOnlySlug, which refuses an invalid gbrain.yml) and the paths the
  * checkout's Git ignores.
  */
-export interface GitHomePolicy { mirror: boolean; databaseOnlySource?: boolean; dbOnly: (slug: string) => boolean; ignored: ReadonlySet<string> }
+export interface GitHomePolicy { mirror: boolean; databaseOnlySource?: boolean; privateSource?: boolean; dbOnly: (slug: string) => boolean; ignored: ReadonlySet<string> }
 
 /**
  * Why a page may not have a tracked file, or null when it may. gbrain never writes a read-only mirror's checkout (#5409);
@@ -51,13 +52,17 @@ export function declaredDatabaseOnly(page: { slug: string; type?: string | null;
   lineage_private?: boolean; source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null }, relativePath: string | null, policy: GitHomePolicy): DeclaredClass | null {
   if (policy.mirror) return 'mirror_source';
   if (policy.databaseOnlySource) return 'database_only_source';
-  if (isPrivacyPrivatePage(page)) return 'private';
-  if (isPrivacyDerivationPrivate(page)) return 'alias_private';
-  if (page.lineage_private) return 'lineage_private';
+  if (!policy.privateSource) {
+    if (isPrivacyPrivatePage(page)) return 'private';
+    if (isPrivacyDerivationPrivate(page)) return 'alias_private';
+    if (page.lineage_private) return 'lineage_private';
+  }
+  const withheld = policy.privateSource && isPrivacyClass(page.database_only_reason);
   // G7a (git-declared.ts): a strict publication stamps the class it declared; one whose cause is gone (an origin turned
   // public, `visibility.honor_aliases` off, the ignore rule removed) keeps it until the page is written again.
-  if (isDeclaredReason(page.database_only_reason)) return page.database_only_reason;
-  if (page.database_only_reason) return 'database_only';
+  // In a private source a privacy stamp is stale the same way, and the page may have its file now.
+  if (isDeclaredReason(page.database_only_reason) && !withheld) return page.database_only_reason;
+  if (page.database_only_reason && !withheld) return 'database_only';
   if (policy.dbOnly(page.slug)) return 'db_only_prefix';
   if (isNeverFiledDerivedPage(page.slug, page)) return 'derive_folder';
   if (relativePath !== null && policy.ignored.has(relativePath)) return 'git_ignored';

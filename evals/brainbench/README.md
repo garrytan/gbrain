@@ -75,8 +75,9 @@ LLM pass.** A conformance benchmark's difficulty must be controlled, not
 incidental: the templates place exact capitalization patterns, near-miss
 aliases, stopword collisions, ambiguous shared aliases, and budget-exceeding
 entity counts. Several know-to-ask variants intentionally exercise documented
-v1 reflex limits (lowercase mentions, surname-only references — see
-`src/core/context/entity-salience.ts`); gold records what SHOULD happen, the
+v1 reflex limits (lowercase mentions — see
+`src/core/context/entity-salience.ts`), and one names a person by last name
+only, where gold says stay silent; gold records what SHOULD happen, the
 baseline records what the current system does, and the gap is the measured
 roadmap. An optional Opus prose-polish layer (cache-keyed, cost-capped) is a
 documented future extension.

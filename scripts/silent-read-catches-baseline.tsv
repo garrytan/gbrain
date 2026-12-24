@@ -453,7 +453,6 @@ src/commands/reindex-multimodal.ts#runReindexMultimodal	promise_catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis	catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis<anon@7>	capability_refusal_swallowed	1
 src/commands/schema.ts#readDbSchemaPackConfig	catch_empty	1
-src/commands/schema.ts#runLintCmd>lint	catch_empty	1
 src/commands/search-diagnose.ts#runSearchDiagnose	catch_empty	1
 src/commands/self-upgrade.ts#runSelfUpgrade	catch_empty	1
 src/commands/serve-health.ts#readSelfExits	catch_empty	1
@@ -613,6 +612,7 @@ src/core/ai/base-url-probe.ts#maybeAttachVersionSuffixHint	catch_empty	1
 src/core/ai/build-gateway-config.ts#buildGatewayConfig	catch_empty	1
 src/core/ai/chat-fallback-planes.ts#readChatFallbackPlanes	catch_empty	3
 src/core/ai/decide/index.ts#runLlm	catch_empty	1
+src/core/ai/gateway-model-sources.ts#gatewaySettings>file	catch_empty	1	moved from src/core/ai/gateway.ts#resolveGatewayModels
 src/core/ai/gateway.ts#<module><anon@6>	catch_empty	1
 src/core/ai/gateway.ts#<module><anon@7>	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
@@ -620,7 +620,6 @@ src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
 src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
-src/core/ai/gateway.ts#resolveModelsFrom	catch_empty	1	moved unchanged out of resolveGatewayModels (#13461)
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1
@@ -1526,8 +1525,7 @@ src/core/persistence/sync-status.ts#recoveryProbe	capability_refusal_swallowed	1
 src/core/persistence/sync-status.ts#unblockSync	promise_catch_empty	1
 src/core/persistence/sync-status.ts#workingHashOf	catch_empty	1
 src/core/persistence/sync-stop-class.ts#fileUnchangedSinceFreeze	catch_empty	1
-src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	2
-src/core/persistence/sync-tail.ts#runSyncTail	promise_catch_empty	1
+src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	1
 src/core/persistence/sync-waivers.ts#unchangedSyncImport	catch_empty	1
 src/core/persistence/sync-waivers.ts#waiveNoopRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-waivers.ts#waivePrescreenedRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)

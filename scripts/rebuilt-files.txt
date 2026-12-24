@@ -1,0 +1,44 @@
+# Files whose content comes from the program or a generator, one path per line.
+# A path ending in `/` covers the whole directory.
+#
+# When a pull request and master both changed one of these, nobody has to
+# choose a side: `bun run merge:master` settles it, by running
+# `bun run regen:all` or, for a stored result, value by value. The landing
+# check reads this list from master to see which files of such a merge may
+# differ from Git's own. So a file belongs here only if nothing in it is
+# written by hand and a required check compares it with what it comes from
+# (test/scripts/merge-master.test.ts). Docs: docs/RELEASING.md#merge-master
+docs/CLI_REFERENCE.md
+docs/TOOL_CATALOG.md
+docs/contracts/public-surface.json
+docs/guides/error-codes.md
+docs/guides/harness-adapters.md
+docs/mcp/TOOL_REFERENCE.md
+docs/reference/error-codes-catalog.md
+internal/docs/designs/rust-engine/status.md
+internal/docs/eval/METRIC_GLOSSARY.md
+llms-full.txt
+llms.txt
+plugin-variants/
+plugin/
+plugins/gbrain-context-engine/index.js
+scripts/structural-suites.tsv
+skills/skills.lock.history.json
+skills/skills.lock.json
+src/core/behavior-changes.generated.ts
+src/core/cli-flag-registry.generated.ts
+src/core/operation-loaders.generated.ts
+src/core/operation-manifest.generated.ts
+src/core/pglite-fresh-schema.generated.ts
+src/core/pglite-schema.generated.ts
+src/core/schema-embedded.generated.ts
+src/core/schema-migrations/latest.generated.ts
+src/core/schema-migrations/registry.generated.ts
+src/core/skills/bundled-skills.generated.ts
+src/relay-session/relay-session-digests.generated.ts
+src/relay/relay-digests.generated.ts
+src/shadow/adapter-digests.generated.ts
+test/fixtures/goldens/cli/tools-json.json
+test/fixtures/goldens/exports/error-codes.json
+test/fixtures/goldens/exports/runtime.json
+test/fixtures/goldens/exports/types.json
