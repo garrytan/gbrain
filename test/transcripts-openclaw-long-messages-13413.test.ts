@@ -28,6 +28,8 @@ class Gateway implements GatewayTransport {
   /** What it refuses: a parameter of chat.history, or chat.message.get as a whole. */
   refuses = new Set<string>();
   down = false;
+  /** The most characters chat.message.get returns of a text. */
+  messageMax = 8_000_000;
   constructor(public said: Said[]) {}
 
   /** The release before the fix asked for neither, so it saved what this Gateway shows then. */
@@ -40,7 +42,9 @@ class Gateway implements GatewayTransport {
       if (this.down) return refuse('connect ECONNREFUSED 127.0.0.1:18789', 'gateway_transport_error');
       if (this.refuses.has(method)) return refuse('unknown method: chat.message.get');
       const m = this.said[Number(String(params.messageId).slice(1))]!;
-      return { ok: true, message: { role: m.role, content: m.content, timestamp: Date.parse(m.at) } };
+      const cut = JSON.stringify(m.content).length > this.messageMax;
+      const content = cut && typeof m.content !== 'string' ? m.content.map(b => (b.type === 'text' && b.text.length > this.messageMax ? { ...b, text: b.text.slice(0, this.messageMax) + CUT } : b)) : m.content;
+      return { ok: true, message: { role: m.role, content, timestamp: Date.parse(m.at), ...(cut ? { __openclaw: { truncated: true } } : {}) } };
     }
     for (const name of ['maxBytes', 'maxChars']) if (params[name] !== undefined && this.refuses.has(name)) return refuse(`invalid chat.history params: at root: unexpected property '${name}'`);
     const max = Number(params.maxChars ?? 8000);
@@ -122,6 +126,14 @@ for (const backend of testBackends()) describe(`the archive (${backend})`, () =>
     expect(result.errors).toEqual([]);
     expect(result.unread).toBeUndefined();
     await expectWhole();
+  });
+
+  test('saves a message the Gateway never returns whole as far as it comes, and reports it', async () => {
+    const gateway = new Gateway(said('2026-11-10'));
+    gateway.messageMax = 200_000;
+    expect((await run(gateway)).unread).toEqual({ openclaw: { skipped: 0, cut: 1 } });
+    const text = await archived();
+    for (const [part, times] of [['contract word 6000 ', 1], ['contract ends here.', 0], ['(truncated)', 1], ['invoice ends here.', 1]] as const) expect([part, count(text, part)]).toEqual([part, times]);
   });
 
   for (const withFile of [false, true]) test(`puts the whole text in the place of the shortened one, and a second run changes nothing${withFile ? ' (with a session file from before a reset)' : ''}`, async () => {

@@ -345,7 +345,7 @@ a message over 128 KiB on its own with `chat.message.get`. A message the Gateway
 comes, and the run and doctor count its session as read only in part. Releases before this one saved only the first 8,000
 characters of a message. The next maintenance pass after the upgrade goes over the old sessions once and puts the whole
 text in the place of the shortened one, as long as OpenClaw still lists the session; `gbrain transcripts archive backfill
---from <day>` does it at once.
+--from <day>` does it at once. Run that command too when an OpenClaw update brings `chat.message.get` later.
 
 Session files OpenClaw keeps on disk are read too, even when the Gateway is down: `<id>.jsonl.reset.<stamp>`, the
 zstd-compressed `<id>.jsonl.deleted.<stamp>.<hex>.zst` and the legacy compact backup `<id>.jsonl.bak.<stamp>`.

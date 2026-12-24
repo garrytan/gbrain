@@ -330,8 +330,10 @@ async function wholeRow(transport: GatewayTransport, sessionKey: string, row: Re
   if (typeof id !== 'string') return { m: row, left: true };
   try {
     const answer = asRecord(await transport.call('chat.message.get', { sessionKey, messageId: id, maxChars: MESSAGE_MAX_CHARS }));
-    const { content } = asRecord(answer.message);
-    return answer.ok === true && (typeof content === 'string' || Array.isArray(content)) ? { m: { ...row, content } } : { m: row, left: true };
+    const { content, __openclaw } = asRecord(answer.message);
+    if (answer.ok !== true || !(typeof content === 'string' || Array.isArray(content))) return { m: row, left: true };
+    const stillCut = asRecord(__openclaw).truncated === true && messageText(content).includes(CUT_MARK);
+    return { m: { ...row, content }, ...(stillCut ? { left: true } : {}) };
   } catch (err) {
     if ((err as { code?: string }).code !== 'archive_gateway_failed') throw err;
     return { m: row, left: true };
