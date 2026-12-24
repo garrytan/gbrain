@@ -20,6 +20,21 @@
 
 import { orFallbackTokens } from './sql-ranking.ts';
 
+/**
+ * Where an OR retry reads its per-lexeme shares: the chunk tables' `search_vector`, or, for the title arm, the
+ * expression index `idx_pages_title_search` (`ts_filter(search_vector, '{a}')`, the weight-A title lexemes that arm
+ * matches), whose statistics are the exact title shares.
+ */
+export const TITLE_STATS_INDEX = 'idx_pages_title_search';
+export type OrStatsTable = 'content_chunks' | 'chunk_fts' | 'pages' | typeof TITLE_STATS_INDEX;
+
+/**
+ * Estimated page matches the tracked terms of the title arm's OR retry may add. The title statement does ~50 us of
+ * work per matching page (rank, visibility, representative chunk), so 10k pages is about 0.5 s; an unbounded
+ * retry matched 214k titles and took 11 s on the 1.2M-page Smriti brain.
+ */
+export const TITLE_OR_MATCH_CAP = 10_000;
+
 /** Estimated chunk matches the tracked terms of an OR retry may add: about 0.2 s of ts_rank on the 2M-chunk bench. */
 export const OR_FALLBACK_MATCH_CAP = 20_000;
 
@@ -35,10 +50,10 @@ export interface OrTokenShare { token: string; lexemes: number; share: number | 
  * plus the table's row estimate and whether the column has element
  * statistics at all. `$1` is the token array.
  */
-export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chunk_fts' = 'content_chunks'): string {
+export function orTokenSharesSql(ftsLang: string, table: OrStatsTable = 'content_chunks'): string {
   return `WITH s AS (
       SELECT most_common_elems::text::text[] AS elems, most_common_elem_freqs AS freqs
-      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = 'search_vector'
+      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = '${table === TITLE_STATS_INDEX ? 'ts_filter' : 'search_vector'}'
     )
     SELECT u.token,
       (SELECT count(*) FROM unnest(to_tsvector('${ftsLang}', u.token)))::int AS lexemes,
@@ -77,23 +92,24 @@ export async function readOrTokenShares(
   read: (sql: string, params: unknown[]) => Promise<OrTokenShareRow[]>,
   query: string,
   ftsLang: string,
-  opts?: { table?: 'content_chunks' | 'chunk_fts' },
+  opts?: { table?: OrStatsTable },
 ): Promise<OrTokenShareRow[]> {
   const table = opts?.table ?? 'content_chunks';
   const tokens = orFallbackTokens(query);
   const shares = await read(orTokenSharesSql(ftsLang, table), [tokens]).catch(() => [] as OrTokenShareRow[]);
   if (shares[0]?.analyzed) return shares;
-  if (table === 'chunk_fts') {
-    const fallback = await read(orTokenSharesSql(ftsLang, 'content_chunks'), [tokens]).catch(() => [] as OrTokenShareRow[]);
+  const fallbackTable = table === 'chunk_fts' ? 'content_chunks' : table === TITLE_STATS_INDEX ? 'pages' : null;
+  if (fallbackTable) {
+    const fallback = await read(orTokenSharesSql(ftsLang, fallbackTable), [tokens]).catch(() => [] as OrTokenShareRow[]);
     return fallback[0]?.analyzed ? fallback : [];
   }
   return [];
 }
 
 /** The websearch text an OR retry should match, or null to match the full OR query (no statistics: every term). */
-export function narrowedOrFallbackText(shares: OrTokenShareRow[]): string | null {
+export function narrowedOrFallbackText(shares: OrTokenShareRow[], cap = OR_FALLBACK_MATCH_CAP): string | null {
   if (!shares.length) return null;
-  const kept = narrowOrFallbackTokens(shares.map(r => ({ token: r.token, lexemes: Number(r.lexemes), share: r.share === null ? null : Number(r.share) })), Number(shares[0]!.rows));
+  const kept = narrowOrFallbackTokens(shares.map(r => ({ token: r.token, lexemes: Number(r.lexemes), share: r.share === null ? null : Number(r.share) })), Number(shares[0]!.rows), cap);
   return kept ? kept.join(' OR ') : null;
 }
 

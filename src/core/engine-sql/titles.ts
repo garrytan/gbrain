@@ -57,6 +57,8 @@ import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { boundWebsearchQuery, buildOrFallbackWebsearchQuery, orFallbackTokens } from '../search/sql-ranking.ts';
 import { buildSearchTitlesStatement, type SearchTitlesDialect } from '../search/title-statement.ts';
 import { RARITY_MAX_TERMS } from '../search/keyword-or-rarity.ts';
+import { TITLE_OR_MATCH_CAP, TITLE_STATS_INDEX, narrowedOrFallbackText, readOrTokenShares } from '../search/keyword-or-narrow.ts';
+import { getFtsLanguage } from '../fts-language.ts';
 import { holdsIdentifiers, identifierTokens } from '../search/keyword-identifier-probe.ts';
 import { rowToSearchResult } from '../utils.ts';
 import type { ScopedRead } from './brands.ts';
@@ -119,7 +121,10 @@ export async function searchTitles(
   if (!orQuery) return [];
   const terms = orFallbackTokens(strictQuery);
   const rarity = terms.length <= RARITY_MAX_TERMS && !opts?.offset;
-  const anyWord = boundWebsearchQuery(orQuery);
+  // Bound the retry's match set from the title statistics (keyword-or-narrow.ts), as the chunk arm does: a long
+  // question's common words matched 214k of 1.2M titles (11 s). Without statistics the retry is unchanged.
+  const [narrowed] = await scoped(async exec => [narrowedOrFallbackText(await readOrTokenShares(async (sql, params) => (await exec.unsafe(sql, params)).rows as never, strictQuery, getFtsLanguage(), { table: TITLE_STATS_INDEX }), TITLE_OR_MATCH_CAP)]).catch(() => [null]);
+  const anyWord = boundWebsearchQuery(narrowed ?? orQuery);
   const wordAttempts: Attempt[] = rarity ? terms.map(text => ({ text, kind: 'rare' })) : [];
   // A local caller's retry matches timelines too while every matching page fits the cap; otherwise, and for remote callers, titles alone.
   let [orRows, ...wordLists] = await run([{ text: anyWord, kind: statement.safeChunks ? 'title' : 'complete' }, ...wordAttempts], true);

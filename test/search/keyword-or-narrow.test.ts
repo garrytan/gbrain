@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { commonOrTokens, narrowOrFallbackTokens, OR_FALLBACK_MATCH_CAP, type OrTokenShare } from '../../src/core/search/keyword-or-narrow.ts';
+import { commonOrTokens, narrowOrFallbackTokens, narrowedOrFallbackText, readOrTokenShares, OR_FALLBACK_MATCH_CAP, TITLE_OR_MATCH_CAP, TITLE_STATS_INDEX, type OrTokenShare, type OrTokenShareRow } from '../../src/core/search/keyword-or-narrow.ts';
 
 const t = (token: string, share: number | null, lexemes = 1): OrTokenShare => ({ token, lexemes, share });
 
@@ -39,5 +39,29 @@ describe('commonOrTokens (#7491)', () => {
   });
   test('no statistics, no common tokens', () => {
     expect(commonOrTokens([], 400).size).toBe(0);
+  });
+});
+
+describe('title-arm OR retry bound', () => {
+  const share = (token: string, share: number | null): OrTokenShareRow => ({ token, lexemes: 1, share, rows: 1_000_000, analyzed: true });
+
+  test('keeps the rare words and the rarest tracked words within TITLE_OR_MATCH_CAP', () => {
+    const rows = [share('certificate', 0.084), share('f5', 0.018), share('job', 0.0013), share('agent', 0.0017), share('load', 0.0021), share('balancer', null), share('workaround', null)];
+    const text = narrowedOrFallbackText(rows, TITLE_OR_MATCH_CAP)!;
+    expect(text.split(' OR ').sort()).toEqual(['agent', 'balancer', 'job', 'load', 'workaround']);
+  });
+
+  test('the title cap is tighter than the chunk arm cap', () => {
+    const rows = [share('a', 0.012), share('b', 0.012), share('c', 0.0004)];
+    expect(narrowedOrFallbackText(rows)).toBe('c OR a'); // the chunk arm's 20k cap admits a 12k word
+    expect(narrowedOrFallbackText(rows, TITLE_OR_MATCH_CAP)).toBe('c');
+  });
+
+  test('title statistics come from the weight-A expression index, falling back to pages', async () => {
+    const seen: string[] = [];
+    const read = async (sql: string) => { seen.push(sql); return [] as OrTokenShareRow[]; };
+    await readOrTokenShares(read, 'alpha beta', 'english', { table: TITLE_STATS_INDEX });
+    expect(seen[0]).toContain(`tablename = '${TITLE_STATS_INDEX}' AND attname = 'ts_filter'`);
+    expect(seen[1]).toContain(`tablename = 'pages' AND attname = 'search_vector'`);
   });
 });
