@@ -113,6 +113,11 @@ describe('#2185 acceptance — real usage stays legal', () => {
     for (const args of [['--access', 'read-only'], ['--access=read-only']]) expect(validateCommandFlags('serve', args)).toBeNull();
   });
 
+  test('#4135: doctor, sources and repos do not take a flag only extract-conversation-facts reads', () => {
+    expect(validateCommandFlags('extract-conversation-facts', ['--segment-limit', '1'])).toBeNull();
+    for (const command of ['doctor', 'sources', 'repos']) expect(validateCommandFlags(command, ['--segment-limit', '1'])).toBe('--segment-limit');
+  });
+
   test('#12377 a search hint in a shared error never legalises --match on another command', () => {
     for (const command of ['capture', 'doctor', 'embed', 'extract', 'identity', 'quarantine', 'reindex-code', 'sources', 'sync', 'trust']) {
       expect([command, validateCommandFlags(command, ['--match', 'notes/one'])]).toEqual([command, '--match']);
