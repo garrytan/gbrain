@@ -24311,17 +24311,17 @@ function holds(file, bytes) {
     return false;
   }
 }
-function keepCopy(file, label, link = false, staged) {
-  const bytes = readFileSync16(staged ?? file);
+function keepCopy(file, label, link = false, next) {
+  const bytes = next ? Buffer.from(next.text) : readFileSync16(file);
   const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     try {
-      if ((link ? linkToFreeName(staged ?? file, copy) : null) ?? writeToFreeName(bytes, copy))
+      if ((link ? linkToFreeName(next?.path ?? file, copy) : null) ?? writeToFreeName(bytes, copy))
         return;
     } catch (e) {
-      if (staged)
-        renameSync5(staged, copy);
+      if (next)
+        renameSync5(next.path, copy);
       throw e;
     }
     if (holds(copy, bytes))

@@ -109,7 +109,7 @@ export function corpusTextKeeper(file: string): () => void {
 export function replaceTranscript(file: string, text: string, lastLook: () => void): void {
   replaceFile(file, text, staged => {
     lastLook();
-    if (hasKeptText(file)) keepCopy(file, 'kept', true, staged);
+    if (hasKeptText(file)) keepCopy(file, 'kept', true, { path: staged, text });
   });
 }
 
@@ -145,18 +145,18 @@ function holds(file: string, bytes: Buffer): boolean {
 
 /**
  * Copies `file` to a free name beside it, unless a copy with exactly these bytes is there already. No file is overwritten.
- * `staged`: copies the text that is about to replace `file` instead. Where that fails, the staged file itself takes the name.
+ * `next`: copies the text that is about to replace `file` instead, without reading it back: a folder may refuse that. Where the copy fails, the file it waits in takes the name.
  * `link`: a second name for the same file will do, because gbrain only ever replaces `file` (replaceFile), never writes into it.
  */
-export function keepCopy(file: string, label: string, link = false, staged?: string): void {
-  const bytes = readFileSync(staged ?? file);
+export function keepCopy(file: string, label: string, link = false, next?: { path: string; text: string }): void {
+  const bytes = next ? Buffer.from(next.text) : readFileSync(file);
   const stem = `${file}.${label}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
   for (let n = 1; ; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     try {
-      if ((link ? linkToFreeName(staged ?? file, copy) : null) ?? writeToFreeName(bytes, copy)) return;
+      if ((link ? linkToFreeName(next?.path ?? file, copy) : null) ?? writeToFreeName(bytes, copy)) return;
     } catch (e) {
-      if (staged) renameSync(staged, copy);
+      if (next) renameSync(next.path, copy);
       throw e;
     }
     if (holds(copy, bytes)) return; // a copy may have been edited or replaced since
