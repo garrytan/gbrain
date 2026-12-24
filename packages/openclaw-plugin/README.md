@@ -1,1 +1,43 @@
 # GBrain for OpenClaw
+
+Long-term memory for your OpenClaw agent: your notes, people, companies and decisions, kept on your computer. It needs
+no API key and no Bun. It needs OpenClaw 2026.12.18 or newer on macOS or Linux.
+
+After you install it, ask your agent things like:
+
+- "Remember that Alice Example's boat is moored at pier 14."
+- "What do I know about Acme Example?"
+- "Why did we drop the starter tier?"
+
+## What it does on your computer
+
+- **It uses the GBrain you already have**, or downloads the stable release (about 90 MB) to `~/.local/bin/gbrain` and
+  checks that it was built by GBrain's own release workflow before running it.
+- **It creates a brain in `~/.gbrain`** if there is none. An existing brain is never changed or replaced.
+- **It starts GBrain while your agent uses it** and closes it after a minute without calls. There is no server, port or
+  login.
+- **Without an API key of its own, GBrain sends nothing to a model.** What your agent reads goes to the model you chose
+  in OpenClaw.
+
+Removing the plugin leaves GBrain and your brain where they are.
+
+## Other programs on the same brain
+
+A local brain is open in one program at a time. While Claude Code or `gbrain serve --http` has it open, the plugin asks
+that program instead, but only in a chat you have with your agent alone. In a group chat your agent says that the brain
+is in use.
+
+If OpenClaw already has an MCP server named `gbrain`, the plugin leaves the job to it. To use the plugin instead, run
+`openclaw mcp unset gbrain` and restart OpenClaw.
+
+## Private pages
+
+In a group chat, or when someone else is talking to your agent, a page marked `visibility: private` is never returned.
+If you opened private pages to every program on this computer (`search.remote_private_pages`), GBrain answers only in
+your own chat.
+
+## Settings
+
+`binaryPath` is the full path of a gbrain program to use instead of the one the plugin finds or installs.
+
+More: [GBrain and OpenClaw](https://github.com/garrytan/gbrain/blob/master/docs/mcp/OPENCLAW.md)

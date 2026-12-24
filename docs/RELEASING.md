@@ -1532,23 +1532,25 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## ClawHub bundle plugin publish (manual)
+## OpenClaw plugin on ClawHub (manual, not released yet)
 
-`openclaw.plugin.json` makes this repository a ClawHub bundle plugin (see
-[docs/mcp/OPENCLAW.md](mcp/OPENCLAW.md)). Publishing a new version to ClawHub is
-a manual step outside `release.yml`, run from a clean checkout of the release
-tag by an owner with an authenticated `clawhub` CLI:
+[`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
+plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
+does not publish it. The first release and every later one need the owner's
+explicit go. From a clean checkout of the release tag:
 
 ```bash
-bun run prepublish:clawhub   # bun run build:all: bin/gbrain-darwin-arm64 + bin/gbrain-linux-x64
-bun run publish:clawhub      # clawhub package publish . --family bundle-plugin
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
+clawhub package validate /tmp/gbrain-plugin/package
+clawhub package publish /tmp/gbrain-plugin/package       # only with the go
 ```
 
-`build:all` compiles only those two targets; the full binary matrix ships
-through the GitHub release job above. `gbrain upgrade` never runs
-`clawhub update gbrain` (#8464): that command updates a ClawHub *skill* named
-gbrain from any publisher, and we publish none, so it would install someone
-else's package.
+ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as
+`A.B.(1000*C+D)`: 0.60.885.2 becomes 0.60.885002.
+
+`gbrain upgrade` never runs `clawhub update gbrain` (#8464): that command updates
+a ClawHub *skill* named gbrain from any publisher, and we publish none, so it
+would install someone else's package.
 
 ## Plugin dist tree (codex/claude lanes)
 
