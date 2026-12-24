@@ -53,10 +53,11 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   try {
     dup = await engine.findDuplicatePage(input.sourceId, { hash: input.hash, frontmatterId: input.frontmatterId, excludeSlug: input.slug });
   } catch (err) {
-    throw new Error(
+    throw Object.assign(new Error(
       `[import] dedup pre-check failed for ${input.sourcePath ?? input.slug}: ` +
-      `${(err as Error).message}. Re-run import after DB recovery.`
-    );
+      `${(err as Error).message}. Re-run import after DB recovery.`,
+      { cause: err }
+    ), { code: (err as { code?: unknown } | null)?.code });
   }
   if (!dup) return { kind: 'none' };
   const dupPage = await engine.getPage(dup.slug, { sourceId: input.sourceId });

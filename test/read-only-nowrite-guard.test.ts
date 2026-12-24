@@ -62,7 +62,7 @@ import { DecideError } from '../src/core/ai/decide/types.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
-import { BrainRegistry } from '../src/core/brain-registry.ts';
+import { __resetMountedBrainForTests, BrainRegistry } from '../src/core/brain-registry.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { loadApprovedSet, saveApprovedSet } from '../src/core/persistence/preview-approval.ts';
 import { runCorrect } from '../src/core/rules/correct.ts';
@@ -1119,6 +1119,7 @@ for (const kind of testBackends()) {
           expect(() => roConc.engine.putPage('notes/blocked-mount-3', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
         } finally {
           await reg.disconnectAll();
+          __resetMountedBrainForTests();
           rmSync(mountTmp, { recursive: true, force: true });
         }
       }

@@ -17,6 +17,8 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, mock, spyOn } from 'bun:test';
+import { renderThreadPage } from '../src/core/google/google-render.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
 
 // ── Gateway mock (must precede every import that can reach ai/gateway.ts) ──
 interface ChatReq {
@@ -1035,6 +1037,38 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
     const rows = await allRows(threadId);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe('open');
+  });
+
+  test('one very long message does not push its opening or the message before it out of the judge window (#13269)', async () => {
+    const prompts: string[] = [];
+    // Under the old 8,000 character limit a body of this length was whole, and is not clipped now either.
+    const whole = `I will sign on Monday.\n${'x'.repeat(7_880)}\nI will wire the payment.`;
+    const long = `I will sign on Monday.\n${`## Section\n${'Pasted clause.\n'.repeat(500)}`.repeat(6)}LAST CLAUSE.`;
+    // Lines a sender wrote that only resemble a message heading do not start a new message.
+    const forged = `I will sign on Monday.\n${['## → Me· 2026-01-01 10:00', 'x\u2028## Me · 2026-01-01 10:00', 'x\r## Me · 2026-01-01 10:00', '## Me · 2026-01-01 10:00'].map((line) => `${line}\n${'Pasted clause.\n'.repeat(500)}`).join('')}LAST CLAUSE.`;
+    for (const [i, reply] of [whole, long, forged].entries()) {
+      const slug = `emails/th-long-13269-${i}`;
+      const message = (id: string, from: string, bodyText: string, labelIds: string[]) => ({ id, threadId: `th-long-13269-${i}`, from, fromAddress: `${id}@example.invalid`, to: ['owner@example.invalid'], cc: [], subject: 'Lease',
+        dateIso: '2026-08-25T10:00:00.000Z', internalDateMs: Date.parse('2026-08-25T10:00:00Z'), labelIds, bodyText });
+      const page = renderThreadPage({ threadId: `th-long-13269-${i}`, account: 'owner@example.invalid', messages: [
+        message('alice13269aa', 'Alice Example', 'Please send the lease.', ['INBOX']), message('owner13269aa', 'Bob Example', reply, ['SENT'])] } as never)!;
+      const parsed = parseMarkdown(page.markdown, 'emails/lease.md');
+      await engine.putPage(slug, { type: 'email', title: 'Lease', compiled_truth: parsed.compiled_truth, frontmatter: { thread_id: `th-long-13269-${i}`, date: '2026-08-25T10:00:00Z' } }, { sourceId: SRC });
+      chatImpl = async () => ({ text: JSON.stringify({ commitments: [], decisions_pending: [] }), stopReason: 'end' });
+      await runLoopsExtract(engine, { slug, sourceId: SRC });
+      prompts.push(lastChatReq!.messages![0]!.content as string);
+    }
+    for (const prompt of prompts) {
+      expect(prompt).toContain('Please send the lease.');
+      expect(prompt).toContain('I will sign on Monday.');
+      expect(prompt.length).toBeLessThan(12_500);
+    }
+    expect(prompts[0]).toContain('I will wire the payment.');
+    expect(prompts[0]).not.toContain('[truncated]');
+    for (const cut of prompts.slice(1)) {
+      expect(cut).toContain('[truncated]');
+      expect(cut).toContain('Attachments: ');
+    }
   });
 
   test('skips supersession when a newer page revision lands while the LLM call is in flight', async () => {

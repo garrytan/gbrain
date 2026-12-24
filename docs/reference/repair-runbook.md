@@ -4303,7 +4303,7 @@ must not retry a refused write. Hold codes and their fixes are in
 
 **Say to your agent:** *"Sync says some files in my notes source are held.
 Show me what is wrong with each one and what gbrain would change, then fix the
-safe ones."* or *"After the upgrade my notes source was blocked by one broken
+ones I agree to."* or *"After the upgrade my notes source was blocked by one broken
 file. Get it syncing again."*
 
 The session below is real output (volatile ids, hashes and times shown as
@@ -4347,31 +4347,29 @@ gbrain older than v0.60.47.0 blocks the source on the first file it refuses.
    Most holds re-screen on the next sync by themselves (the file changed or was deleted, or a newer gbrain can read it): gbrain sync --source notes --no-pull
    ```
 
-4. Preview, pass 1 (safe changes only). Nothing is written. The safe class
-   only quotes values exactly as gbrain already reads them; the two held files
-   need an interpretation, so they are listed as not selected and the preview
-   names the `--include-ambiguous` pass.
+4. Preview. Nothing is written. Each repair here would change a line somebody
+   wrote, so the preview shows every such line, selects none of the files and
+   names the `--include-ambiguous` preview that selects them for approval.
 
    ```console
    $ gbrain repair frontmatter --source notes
-   safe: notes:notes/roundup.md (Quoted the value of "author" at line 3 (value unchanged))
+   interpretive_pending: notes:notes/roundup.md (Quoted the value of "author" at line 3 (value unchanged))
    interpretive_pending: notes:notes/digest.md (Kept the later "title" (line 4) and dropped the earlier one (line 2))
    interpretive_pending: notes:notes/standup.md (Folded the unquoted lines after "title" (line 2) into its value)
-   classes: safe=1, interpretive=0, interpretive (needs --include-ambiguous)=2, needs_review=0
+   classes: safe=0, interpretive=0, interpretive (left alone; changes your lines, needs --include-ambiguous)=3, needs_review=0
    -author: acme-example (citing fund-a) (original: https://example.com/post/1)
    +author: "acme-example (citing fund-a) (original: https://example.com/post/1)"
-   next: gbrain repair frontmatter --source notes --apply --expect <hash> --yes (asks the user first: destructive)
    next: gbrain repair frontmatter --source notes --include-ambiguous
    ```
 
-5. Preview, pass 2, with the interpretations. Show the user each diff. Here the
-   user approves the folded standup title and wants to look at the digest
+5. Show the user each diff, then select the ones they agree to. Here the user
+   approves the quoted author and the folded standup title and wants to look at the digest
    later, so the preview skips it; `--only` and `--skip` are bound into the
    hash. After the user agrees, apply exactly that preview.
 
    ```console
    $ gbrain repair frontmatter --source notes --include-ambiguous --skip notes/digest.md
-   classes: safe=1, interpretive=1, interpretive (needs --include-ambiguous)=0, needs_review=0
+   classes: safe=0, interpretive=2, interpretive (left alone; changes your lines, needs --include-ambiguous)=0, needs_review=0
    -title: Standup with acme-example
    -the team agreed to ship on Friday
    +title: "Standup with acme-example\nthe team agreed to ship on Friday"
@@ -4573,14 +4571,14 @@ body that begins with its own frontmatter block, or a title derived from the
 slug although the file names one. It is explicit-only and preview-bound.
 
 **Say to your agent:** *"Some files in my notes source are held. Show me what
-gbrain would change in each one, then fix the safe ones."* The agent runs
-`gbrain repair frontmatter --source <id>` and, after you agree, the printed
-apply command.
+gbrain would change in each one, then fix the ones I agree to."* The agent runs
+`gbrain repair frontmatter --source <id>`, shows you every line it would change
+and, after you agree, runs the preview with `--include-ambiguous` and the apply
+command it prints.
 
 ```bash
-gbrain repair frontmatter --source <id>                          # pass 1: safe changes, one sample diff per class
-gbrain repair frontmatter --source <id> --apply --expect <hash> --yes
-gbrain repair frontmatter --source <id> --include-ambiguous --diff   # pass 2: every interpretation, per file
+gbrain repair frontmatter --source <id>                          # shows every line a repair would change; writes nothing
+gbrain repair frontmatter --source <id> --include-ambiguous      # selects those changes for approval
 gbrain repair frontmatter --source <id> --include-ambiguous --only notes/a.md --apply --expect <hash> --yes
 ```
 
@@ -4588,8 +4586,8 @@ Each file gets one minimal line change in one class:
 
 | Class | Changes | Default |
 | --- | --- | --- |
-| `safe` | Quote a value exactly as gbrain already reads it, strip NUL bytes, swap the outer quotes of a nested quoted value. Every parsed value stays the same. | Included. |
-| `interpretive` | Fold unquoted continuation lines into the value above, keep the later of a duplicated key, quote an unclosed `[`/`{` or a `#`-leading title, insert a missing closing `---`, remove a `slug:` line that names another page, re-import a page from its file, re-bind a held rename to the old page's current revision. | Only with `--include-ambiguous`. |
+| `safe` | Changes no line of the file and no header value of its saved page: add a missing `slug:` line, or import a held file as it is now. | Included. |
+| `interpretive` | Changes a line somebody wrote, or a header value of the saved page (named in the preview): quote a value, strip NUL bytes, swap the outer quotes of a nested quoted value, fold unquoted continuation lines into the value above, keep the later of a duplicated key, quote an unclosed `[`/`{` or a `#`-leading title, insert a missing closing `---`, remove a `slug:` line that names another page, re-import a page from its file, re-bind a held rename to the old page's current revision. | Shown and left alone. Selected only with `--include-ambiguous`, once you agree. |
 | `needs_review` | No rule fixes it (mis-indented YAML, a protected key such as `visibility`, an import that would keep page data the file does not carry, a file over the [page size limit](../guides/memory-boundaries.md#large-page-limits)). | Never written. The preview names the exact manual fix. |
 
 A file held for something other than its frontmatter (a `file_drift` hold of a
@@ -4605,9 +4603,9 @@ only by case and name one page (`notes/Standup.md` and `notes/standup.md`), held
 not: importing one would pick a spelling. Frontmatter repair never imports
 any of these.
 
-Two passes: when interpretive candidates exist, the safe preview's
-`next_actions` carry both the safe apply and the `--include-ambiguous` preview.
-Review each interpretation in the full diff, then approve all of them or only
+When interpretive candidates exist, the default preview's `next_actions` carry
+the `--include-ambiguous` preview, plus the apply of any safe change.
+Review each change in its diff, then approve all of them or only
 some with `--only`/`--skip`; a file left out stays held and unchanged.
 
 Every change must leave a file that parses strictly and earns no hold. The
@@ -5709,7 +5707,7 @@ the install check found:
   `shell-hooks-allowlist.json`).
 - `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
-  by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
+  by 0.60.877.0 to 0.60.882.0 looks for `bun` on that PATH, which has no
   `~/.bun/bin`. Upgrading gbrain does not change an installed hook; run `fix.argv`
   once. If you had pasted that hook under your own `hooks:` section, setup prints
   the new entry instead; put it in place of the old one.
@@ -5721,6 +5719,14 @@ the install check found:
 
 For Hermes, `gbrain doctor` can also show `unverified`, without a warning: the
 hook was edited, so gbrain did not run it.
+
+With several Hermes homes, `gbrain doctor` checks each one this brain has set up,
+and also the current one (`HERMES_HOME`, else `~/.hermes`) when it holds a gbrain
+hook this brain did not write. `details.turn_hooks` has one entry per home, with
+the `config.yaml` it read as `source`. A repair for a home other than the current
+one starts with `env HERMES_HOME=<that home>`; run it as printed. Doctor does not
+search the disk: for a home it does not list, run it with `HERMES_HOME` set to that
+home.
 
 Run `fix.argv` (it re-runs the install that writes the hook), then check
 with the harness's own command:

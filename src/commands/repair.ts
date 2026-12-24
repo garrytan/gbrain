@@ -222,7 +222,7 @@ Options:
                  file-drift: keep only pages whose newest drift conflict is at or after the instant (with --all-drifted, or
                  the bare survey). An age (7d, 12h) is resolved once to a concrete instant; the preview, its hash and the
                  printed apply command carry that instant, so the apply selects exactly what the preview did.
-  --diff         frontmatter, fences, slug-conflicts, content: print every per-file diff, not one sample per class or tier.
+  --diff         fences, slug-conflicts, content: print every per-file diff, not one sample per tier (frontmatter always does).
   --no-llm       Kinds that may call a paid model (${llmKinds}) and the content lane: use only the free tiers;
                  model-tier items stay held with llm_disabled.
   --max-usd <n>  Kinds that may call a paid model (${llmKinds}) and the content lane: spend at most n USD on the

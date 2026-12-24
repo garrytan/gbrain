@@ -31,6 +31,7 @@ import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, Google
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { connectorTextSql, isPageOfItem } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -408,40 +409,41 @@ async function resolveContactGroups(
   }
 }
 
-/** Existing calendar page's source_path for an event id, or null. */
-/** Existing person page's source_path for a google contact id, or null. */
+type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean };
+
+/** A page from before gbrain noted who writes one, in the shape the calendar sweep gives an event. */
+const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS NULL AND ingested_via IS NULL AND type = 'meeting'
+  AND frontmatter->>'event_id' IS NOT NULL AND frontmatter->>'start' IS NOT NULL AND frontmatter->>'end' IS NOT NULL)`;
+
+/** The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's. */
+async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
+  const rows = await deps.engine.executeRaw<ItemPage>(
+    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} OR ${OLD_EVENT_PAGE} AS text FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
+        AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
+  return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));
+}
+
+/** Existing person page's path for a google contact id (a managed page kept out of Git has no source_path), or null. */
 async function contactPageRelPathByContactId(
   deps: GoogleSyncDeps,
   resourceName: string,
 ): Promise<string | null> {
   try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL
-         AND frontmatter->>'google_contact_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, resourceName],
-    );
-    return rows[0]?.source_path ?? null;
+    return (await itemPages(deps, 'google_contact_id', resourceName))[0]?.rel_path ?? null;
   } catch (error) {
     if (deps.managed) throw error;
     return null;
   }
 }
 
+/** Existing calendar page's path for an event id (a managed page kept out of Git has no source_path), or null. */
 async function calendarPageRelPathByEventId(
   deps: GoogleSyncDeps,
   eventId: string,
 ): Promise<string | null> {
   try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
-         AND frontmatter->>'event_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, eventId],
-    );
-    return rows[0]?.source_path ?? null;
+    return (await itemPages(deps, 'event_id', eventId)).find(page => page.slug.startsWith('calendar/'))?.rel_path ?? null;
   } catch (error) {
     if (deps.managed) throw error;
     return null;
@@ -595,12 +597,9 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
  */
 async function reconcileCalendarWindow(deps: GoogleSyncDeps, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
   summary: GoogleSyncSummary): Promise<void> {
-  const pages = await deps.engine.executeRaw<{ source_path: string | null; event_id: string | null; start_iso: string | null }>(
-    `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL`,
-    [deps.sourceId],
-  );
-  const gone = staleCalendarPages(pages, listedIds, range).flatMap(page => page.source_path === null ? [] : [page.source_path]);
+  const pages = (await itemPages(deps, 'event_id')).filter(page => page.slug.startsWith('calendar/')).map(page => ({ source_path: page.rel_path,
+    event_id: page.frontmatter.event_id == null ? null : String(page.frontmatter.event_id), start_iso: page.frontmatter.start == null ? null : String(page.frontmatter.start) }));
+  const gone = staleCalendarPages(pages, listedIds, range).map(page => page.source_path);
   if (gone.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
   if (gone.length > 200 && !massReconcileAllowed()) {
