@@ -134,6 +134,14 @@ func loopbackSocket() -> (fd: Int32, port: UInt16) {
         #expect(world.setup.off().err?.hasPrefix("GBrain Helper was busy (overloaded)") == true)
     }
 
+    @Test func setupPassesOnWhyTheHelperRefusedAndLeavesSendingOff() {
+        let world = SetupWorld()
+        world.replies["off"] = .answered(status: 503, body: Data(#"{"code":"send_keys_unreadable"}"#.utf8))
+        #expect(world.setup.on() == SendSetupResult(out: [#"{"code":"send_keys_unreadable"}"#], err: nil, code: 1))
+        #expect(world.events == ["post off"])
+        #expect(world.config.send?.enabled != true)
+    }
+
     @Test func aRefusedConnectionReadsAsNotRunning() {
         let (fd, port) = loopbackSocket()
         Darwin.close(fd)
