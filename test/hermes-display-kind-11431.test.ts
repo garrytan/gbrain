@@ -867,13 +867,13 @@ describe('Hermes #11431 archive reconciliation and expectedEmpty drift separatio
       readers: [reader],
       now: new Date('2026-12-10T13:00:00.000Z'),
     });
-    expect(afterLoss.written).toBe(0);
-    expect(afterLoss.days[0]?.status).toBe('kept');
+    expect(afterLoss.written).toBe(1);
+    expect(afterLoss.days[0]?.status).toBe('written');
 
     const pagesAfterLoss = await archivedPages(engine);
     const keptPage = pagesAfterLoss.find(p => p.slug.startsWith('conversations/hermes/2026-12-10/'))!;
-    expect(keptPage.body).toContain(u1Text);
-    expect(keptPage.body).not.toContain(u3Text);
+    for (const text of [u1Text, a1Text, u2Text, u3Text]) expect(keptPage.body.split(text).length - 1).toBe(1);
+    expect(keptPage.body).not.toContain('proc_701');
   }, 60_000);
 
   test('backfill reconciles a previously archived legacy heartbeat notice once and becomes unchanged on the next run', async () => {

@@ -10517,6 +10517,7 @@ __export(exports_secret_scan, {
   SCAN_ALLOW_FILENAME: () => SCAN_ALLOW_FILENAME,
   SCAN_MAX_FILE_BYTES: () => SCAN_MAX_FILE_BYTES,
   TRANSCRIPT_LANE_SCAN_OPTS: () => TRANSCRIPT_LANE_SCAN_OPTS,
+  VENDOR_ECHO_PATTERNS: () => VENDOR_ECHO_PATTERNS,
   applyRedaction: () => applyRedaction,
   correctedEntropy: () => correctedEntropy,
   createScanWork: () => createScanWork,
@@ -11141,7 +11142,7 @@ function startEchoSweep(text, dict) {
     next[k] = text.indexOf(values[k]);
   return { values, tokens, next };
 }
-function applyRedaction(plan) {
+function applyRedaction(plan, spans) {
   const { text, claimed, echoValues } = plan;
   if (claimed.length === 0 && echoValues.size === 0)
     return text;
@@ -11177,6 +11178,7 @@ function applyRedaction(plan) {
           parts.push(text.slice(at, bestPos));
         parts.push(tokens[best]);
         at = bestPos + values[best].length;
+        spans?.push([bestPos, at, echoValues.get(values[best])]);
       }
     }
     if (at < to)
@@ -11189,6 +11191,7 @@ function applyRedaction(plan) {
     if (c.abs > cur)
       emitGap(cur, c.abs);
     parts.push(`<REDACTED:${c.pattern}>`);
+    spans?.push([Math.max(cur, c.abs), c.end, c.pattern]);
     cur = c.end;
   }
   emitGap(cur, text.length);
@@ -13806,6 +13809,9 @@ var init_session_mark = __esm(() => {
   FILE_PATH_RE = /^(?:\/|~|[A-Za-z]:[\\/])/;
 });
 
+// src/core/transcripts/archive-message-id.ts
+var init_archive_message_id = () => {};
+
 // src/core/transcripts/types.ts
 function utcTimestamp(v) {
   if (typeof v !== "string")
@@ -13819,6 +13825,7 @@ var TRANSCRIPT_JSONL_HARD_CAP, TRANSCRIPT_EXPORT_JSON_HARD_CAP, HARNESS_FORMATS;
 var init_types3 = __esm(() => {
   init_sync();
   init_session_mark();
+  init_archive_message_id();
   TRANSCRIPT_JSONL_HARD_CAP = 50 * 1024 * 1024;
   TRANSCRIPT_EXPORT_JSON_HARD_CAP = 200 * 1024 * 1024;
   HARNESS_FORMATS = new Set([
