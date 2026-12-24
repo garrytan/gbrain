@@ -37,6 +37,8 @@ import { faultPoint } from '../persistence/fault-points.ts';
 import { sealSegmentedPage } from '../persistence/segmented-apply.ts';
 import { PROJECTION_RETRY_READY_SQL, SEGMENTED_JOB_PROBES, SEGMENTED_PROJECTION_CLAIM, SEGMENTED_PROJECTION_CLAIMED_SQL, SEGMENTED_PROJECTION_LEASE_SECONDS,
   type ProjectionRebuildFailure } from '../page-state/projections.ts';
+import { currentTextProjectionFilter, rebuildDue } from '../search/safe-chunks.ts';
+import { refreshFactsOccurrences } from './fence-refresh.ts';
 import { occurrencesWithoutChunks, stageOccurrenceChunks } from './ingest.ts';
 import { PROJECTION_RETIRE_MAX_ROWS } from './limits.ts';
 import type { JsonObject } from './types.ts';
@@ -47,12 +49,12 @@ export interface SegmentedProjectionResult { chunks: number; retired: number; se
 
 interface ProjectionPage {
   id: number; body_generation: number | string; body_bytes: number | string; knowledge_revision: string; text_projection_revision: string | null;
-  title: string; frontmatter: JsonObject | null; body_flags: JsonObject | null; timeline_lead: string | null;
+  title: string; frontmatter: JsonObject | null; body_flags: JsonObject | null; timeline_lead: string | null; chunker_version: number | null;
 }
 
 async function readProjectionPage(engine: Pick<BrainEngine, 'executeRaw'>, ref: { sourceId: string; slug: string }): Promise<ProjectionPage | null> {
   const [page] = await engine.executeRaw<ProjectionPage>(`SELECT id, body_generation, body_bytes, knowledge_revision::text AS knowledge_revision,
-      text_projection_revision::text AS text_projection_revision, title, frontmatter, body_flags, timeline_lead
+      text_projection_revision::text AS text_projection_revision, title, frontmatter, body_flags, timeline_lead, chunker_version
     FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND body_storage='segmented'`, [ref.sourceId, ref.slug]);
   return page ?? null;
 }
@@ -135,10 +137,11 @@ async function claimProjection(engine: Pick<BrainEngine, 'executeRaw'>, ref: { s
 /**
  * Renew this build's claim in `tx` (`clock_timestamp()`: a transaction that waited never renews with its start time),
  * holding the row until `tx` ends so no other process claims it meanwhile; false when the row no longer carries this
- * claim (another process took it over, or a write re-queued the page), changing nothing.
+ * claim (another process took it over, or a write re-queued the page), changing nothing. A page built unclaimed has no
+ * queue row, so one that stands now was queued during the build.
  */
 async function renewClaim(tx: Pick<BrainEngine, 'executeRaw'>, ref: { sourceId: string; slug: string }, claim: ProjectionClaim): Promise<boolean> {
-  if (!claim) return true;
+  if (!claim) return !(await tx.executeRaw(`SELECT 1 FROM page_projection_jobs WHERE ${JOB_OF_PAGE}`, [ref.sourceId, ref.slug])).length;
   return (await tx.executeRaw(`UPDATE page_projection_jobs SET updated_at=clock_timestamp() WHERE ${CLAIMED_BY_BUILD} RETURNING 1`, [ref.sourceId, ref.slug, claim])).length > 0;
 }
 
@@ -200,6 +203,12 @@ async function buildClaimedProjection(engine: BrainEngine, ref: { sourceId: stri
     frontmatter, flags: page.body_flags ?? {}, chunking: { quarantined, corpusGeneration: null, tier: 'none' }, retiredOccurrences: [], guarded: true,
     renew: async tx => { claimLost = !await renewClaim(tx, ref, claim); return !claimLost; } });
   if (claimLost) return { chunks: staged.rows, retired, sealed: false, claimLost: true };
+  // #13556: an occurrence that had its chunks before this build can hold a facts row as it was before its state changed.
+  const fresh = new Set(unchunked.map(row => row.occurrenceId));
+  const refreshed = quarantined ? { chunks: 0 } : await refreshFactsOccurrences(engine, { ...ref, pageId, generation, rows: liveRows.filter(row => !fresh.has(row.occurrenceId)),
+    renew: tx => renewClaim(tx, ref, claim) });
+  const chunks = staged.rows + refreshed.chunks;
+  if (refreshed.stopped) return { chunks, retired, sealed: false, ...(refreshed.stopped === 'lost' ? { claimLost: true as const } : {}) };
   await faultPoint('segmented:projection_staged', { sourceId: ref.sourceId, slug: ref.slug });
   const sealed = await engine.transaction(async tx => {
     await tx.lockPageKeys([{ sourceId: ref.sourceId, slug: ref.slug }]);
@@ -208,9 +217,11 @@ async function buildClaimedProjection(engine: BrainEngine, ref: { sourceId: stri
     if (current.text_projection_revision === current.knowledge_revision) return true;
     if (!await renewClaim(tx, ref, claim)) { claimLost = true; return false; }
     await sealSegmentedPage(tx, pageId, current.timeline_lead ?? '');
+    // A page whose rebuild was due keeps its other occurrences' chunks, and so the chunker version they were made at.
+    if (rebuildDue(page) && page.chunker_version !== null) await tx.setProjectionChunkerVersion(ref.sourceId, ref.slug, page.chunker_version);
     return true;
   });
-  return claimLost ? { chunks: staged.rows, retired, sealed: false, claimLost: true } : { chunks: staged.rows, retired, sealed };
+  return claimLost ? { chunks, retired, sealed: false, claimLost: true } : { chunks, retired, sealed };
 }
 
 /**
@@ -249,7 +260,8 @@ export async function rebuildPendingSegmentedProjections(engine: BrainEngine, li
     try {
       if (!(await buildSegmentedProjection(engine, { sourceId: job.source_id, slug: job.slug }, { expectedRevision: job.revision })).sealed) continue;
       rebuilt++;
-      await engine.executeRaw('DELETE FROM page_projection_jobs WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid', [job.source_incarnation, job.slug, job.revision]);
+      await engine.executeRaw(`DELETE FROM page_projection_jobs j WHERE j.source_incarnation=$1::uuid AND j.slug=$2 AND j.revision=$3::uuid
+        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$4 AND p.slug=j.slug AND ${currentTextProjectionFilter('p')})`, [job.source_incarnation, job.slug, job.revision, job.source_id]);
     } catch (error) {
       failed++;
       await engine.executeRaw(`UPDATE page_projection_jobs j SET reason='rebuild_failed', updated_at=now()

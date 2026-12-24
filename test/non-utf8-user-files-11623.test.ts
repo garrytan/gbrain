@@ -135,11 +135,11 @@ test('removing autopilot keeps a shell start file that is not UTF-8', async () =
   const root = folder({ [start]: text });
   spies.push(spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation(() => {}));
   const strip = () => withEnv({ OPENCLAW_HOME: root, HOME: root }, () => stripBootstrapLines('/opt/example/start.sh'));
-  expect(await strip()).toBe(0);
+  expect(await strip()).toEqual({ removed: 0, failed: 1 });
   expect(bytes(root, start).equals(latin1(text))).toBe(true);
   expect(readdirSync(dirname(join(root, start)))).toEqual(['ensure-services.sh']);
   writeFileSync(join(root, start), text);
-  expect(await strip()).toBe(1);
+  expect(await strip()).toEqual({ removed: 1, failed: 0 });
   expect(bytes(root, start).toString()).toBe(`# ${LINE}\n`);
 });
 

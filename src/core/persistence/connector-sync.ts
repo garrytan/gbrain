@@ -35,7 +35,7 @@ import { persistenceFileHash, type PreparedMutation } from './coordinator.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts'; import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
-import { orKeepUnreadableFile } from './connector-kept-file.ts'; import { sourceCanonicalGit } from './git-door.ts';
+import { orKeepUnreadableFile } from './connector-kept-file.ts'; import { withholdsPrivatePages } from './git-declared.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -319,7 +319,7 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
 async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
   const frontmatter = snapshot?.page.frontmatter.visibility === 'private' ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
-  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
+  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await withholdsPrivatePages(engine, sourceId);
 }
 
 /**

@@ -23,8 +23,9 @@ import { __resetDecideStoreForTests, flushDecideWrites } from '../../src/core/ai
 import { resetDecideSearchCache } from '../../src/core/search/decide-stage.ts';
 
 // A human at the terminal answers "y" to the consent prompt (requireConsent → interaction.readLine).
+let prompts = 0;
 const realInteraction = await import('../../src/core/interaction.ts');
-mock.module('../../src/core/interaction.ts', () => ({ ...realInteraction, isInteractive: () => true, readLine: async () => ({ kind: 'line', text: 'y' }) }));
+mock.module('../../src/core/interaction.ts', () => ({ ...realInteraction, isInteractive: () => true, readLine: async () => { prompts++; return { kind: 'line', text: 'y' }; } }));
 
 const GUIDE = join(import.meta.dir, '..', '..', 'docs', 'guides', 'system-one.md');
 
@@ -169,5 +170,20 @@ describe('System One quickstart (docs/guides/system-one.md)', () => {
     // The guide says the probes change and store nothing: no receipt, and no config write.
     expect(await engine.executeRaw('SELECT 1 FROM decision_receipts')).toHaveLength(0);
     expect(await engine.executeRaw(`SELECT 1 FROM config WHERE key LIKE 'decide.%'`)).toHaveLength(0);
+    expect(prompts).toBe(0);
+  }, 120_000);
+
+  test('probe --query asks only when the owner turned query or candidate text off', async () => {
+    const probe = 'gbrain decide probe --query "When does Acme Example ship the beta?"';
+    for (const key of ['decide.egress.typesafe.query', 'decide.egress.typesafe.candidates']) {
+      prompts = 0;
+      await engine.setConfig(key, 'deny');
+      expect((await run(probe)).code).toBe(0);
+      expect(prompts).toBe(1);
+      await engine.setConfig(key, 'allow');
+      expect((await run(probe)).code).toBe(0);
+      expect(prompts).toBe(1);
+      await engine.unsetConfig(key);
+    }
   }, 120_000);
 });
