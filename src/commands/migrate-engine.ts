@@ -34,7 +34,8 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
-import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+import { copyMigrationEventTimeline, copyMigrationNeedsRederive, makeManifestKey } from './migrate-needs-rederive.ts';
+import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
 import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
   copyMigrationFiles,
@@ -104,6 +105,8 @@ export interface MigrateManifest {
   run?: string;
   /** What each copied page held on the target right after its copy, so a retry can tell which side changed since. */
   page_digests?: Record<string, string>;
+  /** What each of them was on the source just before it was read (`pageDigest`), so the switch can tell whether it changed since. */
+  source_states?: Record<string, string>;
   /** `purgeCount` of the source when this move started. */
   purge_count?: string;
   started_at: string;
@@ -124,10 +127,6 @@ function newManifest(targetEngine: string, targetId: string, purges: string): Mi
 
 export function manifestMatchesTarget(manifest: MigrateManifest, targetId: string): boolean {
   return manifest.schema_version === 3 && manifest.target_id === targetId;
-}
-
-function makeManifestKey(sourceId: string, slug: string): string {
-  return sourceId === 'default' ? slug : `${sourceId}::${slug}`;
 }
 
 function loadManifest(): MigrateManifest | null {
@@ -418,15 +417,16 @@ export async function copyPageLinksToTarget(
   failedKeys: ReadonlySet<string> = new Set(),
 ): Promise<number> {
   let links: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
-    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }>;
+    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null; gone?: boolean }>;
   if (typeof source.executeRaw === 'function') {
     const [rawPage] = await source.executeRaw<{ links: unknown }>(
       `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type,
-                                  'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field) ORDER BY pl.id)
+                                  'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field,
+                                  'gone', p.deleted_at IS NOT NULL OR t.deleted_at IS NOT NULL OR o.deleted_at IS NOT NULL) ORDER BY pl.id)
                           FROM links pl JOIN pages f ON f.id = pl.from_page_id JOIN pages t ON t.id = pl.to_page_id
                           LEFT JOIN pages o ON o.id = pl.origin_page_id
-                         WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL AND (pl.origin_page_id IS NULL OR o.deleted_at IS NULL)), '[]'::json) AS links
-         FROM pages p WHERE p.slug = $1 AND p.source_id = $2 AND p.deleted_at IS NULL`,
+                         WHERE pl.from_page_id = p.id), '[]'::json) AS links
+         FROM pages p WHERE p.slug = $1 AND p.source_id = $2`,
       [page.slug, page.source_id],
     );
     const parsed = rawPage ? (typeof rawPage.links === 'string' ? JSON.parse(rawPage.links) : rawPage.links) : [];
@@ -446,7 +446,7 @@ export async function copyPageLinksToTarget(
     if (failedKeys.has(makeManifestKey(toSourceId, link.to_slug))) continue;
     const originSourceId = link.origin_source_id ?? page.source_id;
     if (link.origin_slug && failedKeys.has(makeManifestKey(originSourceId, link.origin_slug))) continue;
-    if (link.link_source === null && typeof target.executeRaw === 'function') {
+    if ((link.link_source === null || link.gone) && typeof target.executeRaw === 'function') {
       await target.executeRaw(
         `WITH ep AS (
            SELECT (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AS from_id,
@@ -454,11 +454,11 @@ export async function copyPageLinksToTarget(
                   (SELECT id FROM pages WHERE slug = $5 AND source_id = $6) AS origin_id
          )
          INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
-         SELECT ep.from_id, ep.to_id, $7, $8, NULL, ep.origin_id, $9 FROM ep
+         SELECT ep.from_id, ep.to_id, $7, $8, $10, ep.origin_id, $9 FROM ep
           WHERE ep.from_id IS NOT NULL AND ep.to_id IS NOT NULL AND ($5::text IS NULL OR ep.origin_id IS NOT NULL)
          ON CONFLICT (from_page_id, to_page_id, link_type, link_source, origin_page_id) DO UPDATE SET
            context = EXCLUDED.context, origin_field = EXCLUDED.origin_field`,
-        [link.from_slug, page.source_id, link.to_slug, toSourceId, link.origin_slug ?? null, originSourceId, link.link_type || '', link.context ?? null, link.origin_field ?? null],
+        [link.from_slug, page.source_id, link.to_slug, toSourceId, link.origin_slug ?? null, originSourceId, link.link_type || '', link.context ?? null, link.origin_field ?? null, link.link_source ?? null],
       );
     } else {
       await target.addLink(
@@ -696,6 +696,8 @@ export async function filterRemainingMigrationPages(
 }
 
 /** Takes pages that are about to be copied again out of `completed_slugs`, so each counts as done only once all of it has landed. */
+/** Without a prototype, so that a page named `__proto__` is recorded like any other. */
+const byPage = (saved?: Record<string, string>): Record<string, string> => Object.assign(Object.create(null), saved);
 function forgetCopied(manifest: MigrateManifest, refs: readonly MigratePageRef[]): void {
   const again = new Set(refs.map(p => makeManifestKey(p.source_id, p.slug)));
   if (!manifest.completed_slugs.some(key => again.has(key))) return;
@@ -710,27 +712,29 @@ export async function copyMigrationPages(
   manifest: MigrateManifest,
   rowCounts: PageCopyCounts,
   progress: ProgressReporter,
+  deleted = false,
 ): Promise<{ migrated: number; failures: MigratePageFailure[]; vanished: MigratePageRef[] }> {
   let migrated = 0;
   const failures: MigratePageFailure[] = [];
   const vanished: MigratePageRef[] = [];
+  const digests = manifest.page_digests = byPage(manifest.page_digests), states = manifest.source_states = byPage(manifest.source_states);
   for (const ref of refs) {
     try {
-      const page = await sourceEngine.getPage(ref.slug, { sourceId: ref.source_id });
-      if (!page) {
-        vanished.push(ref);
-      } else {
-        const key = makeManifestKey(page.source_id, page.slug), digests = manifest.page_digests ??= {};
+      const state = await pageDigest(sourceEngine, ref);
+      const page = await sourceEngine.getPage(ref.slug, { sourceId: ref.source_id, includeDeleted: deleted });
+      if (!page) vanished.push(ref);
+      else {
+        const key = makeManifestKey(page.source_id, page.slug);
         const { counts, digest } = await targetEngine.transaction(async tx => {
           await assertCopyUnchanged(sourceEngine, tx, page, digests[key]);
-          return { counts: await copyPageToTarget(sourceEngine, tx, page), digest: await pageDigest(tx, page) };
+          const counts = await copyPageToTarget(sourceEngine, tx, page);
+          if (deleted) await copyDeletedAt(sourceEngine, tx, page);
+          return { counts, digest: await pageDigest(tx, page) };
         });
-        rowCounts.chunks += counts.chunks;
-        rowCounts.tags += counts.tags;
-        rowCounts.timeline_entries += counts.timeline_entries;
-        rowCounts.raw_data += counts.raw_data;
-        manifest.completed_slugs.push(key);
+        for (const kind of Object.keys(counts) as Array<keyof PageCopyCounts>) rowCounts[kind] += counts[kind];
+        if (!deleted) manifest.completed_slugs.push(key);
         if (digest) digests[key] = digest;
+        if (state) states[key] = state;
         saveManifest(manifest);
         migrated++;
       }
@@ -740,6 +744,17 @@ export async function copyMigrationPages(
     progress.tick(1, ref.slug);
   }
   return { migrated, failures, vanished };
+}
+
+/** Runs once the live pages have landed, so it also gets a page deleted during their copy, and before anything that names a page. */
+async function copyDeletedPages(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest, rowCounts: PageCopyCounts, progress: ProgressReporter) {
+  const refs = await deletedPageRefs(source);
+  forgetCopied(manifest, refs);
+  progress.start('migrate.copy_deleted_pages', refs.length);
+  const result = await copyMigrationPages(source, target, refs, manifest, rowCounts, progress, true);
+  await copySlugHistory(source, target);
+  progress.finish();
+  return { ...result, refs };
 }
 
 /**
@@ -1059,6 +1074,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });
     await assertLegacyEngineMigration(targetEngine, { side: 'target', ...migration });
     await assertTakesCanMove(sourceEngine, targetEngine);
+    await assertReadRulesCanMove(sourceEngine);
 
     // Load manifest before the non-empty-target guard: a matching manifest means
     // existing target rows belong to our own resumable migration (#3194).
@@ -1067,7 +1083,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
-    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest) : null;
+    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest, makeManifestKey) : null;
     if (conflict === 'other') {
       console.log('Nothing shows that the database at the target is the one the earlier migration was copying into. Starting fresh.');
       manifest = null;
@@ -1091,7 +1107,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
     } else if (!resumingMatchingManifest) {
       const nonEmptyTable = await occupiedTargetTable(targetEngine);
-      if (nonEmptyTable) nonEmptyMessage = `Target brain is not empty (its ${nonEmptyTable} table has rows, though no pages).`;
+      if (nonEmptyTable) nonEmptyMessage = `Target brain is not empty (its ${nonEmptyTable} table has rows, though no live pages).`;
     }
   } catch (error) { // capability-refusal-ok: always rethrows after disconnecting target and resuming autopilot
     try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
@@ -1150,8 +1166,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let pagesToMigrate: MigratePageRef[] = [];
   let migrated = 0;
   let failures: MigratePageFailure[] = [];
-  // Pages soft-deleted on the source after the listing: not copied, not failures.
-  let vanished: MigratePageRef[] = [];
+  let vanished: MigratePageRef[] = [], deletedCopied = 0;
   // Per-table copy counts for the end-of-run summary (#4350): every table
   // the migration touches reports what actually landed, so an omitted table
   // is visible instead of silent.
@@ -1166,6 +1181,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let loopRowsFailed = 0, filesRowsFailed = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
+    await announceLeftBehind(sourceEngine);
     await markCopyRun(targetEngine, run);
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
 
@@ -1173,10 +1189,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // is read in the copy loop, so memory holds refs, not the whole brain.
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
-    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, manifest.page_digests ?? {}, makeManifestKey));
+    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, manifest, makeManifestKey));
 
     forgetCopied(manifest, pagesToMigrate);
-
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
 
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -1185,12 +1200,12 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress));
     progress.finish();
 
-    if (vanished.length > 0) {
-      console.log(`${vanished.length} page(s) were deleted on the source during the copy and were not migrated.`);
-    }
-
+    if (vanished.length > 0) console.log(`${vanished.length} page(s) were deleted on the source during the copy. They move along as deleted pages.`);
+    const trash = await copyDeletedPages(sourceEngine, targetEngine, manifest, rowCounts, progress);
+    deletedCopied = trash.migrated;
+    failures.push(...trash.failures);
     if (failures.length > 0) {
-      console.error(`\n${failures.length} of ${pagesToMigrate.length} page(s) FAILED to copy and were NOT migrated:`);
+      console.error(`\n${failures.length} of ${pagesToMigrate.length + trash.refs.length} page(s) FAILED to copy and were NOT migrated:`);
       for (const f of failures) {
         const key = f.source_id === 'default' ? f.slug : `${f.source_id}::${f.slug}`;
         console.error(`  - ${key}: ${f.reason}`);
@@ -1209,11 +1224,10 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // whole phase (the exact "addLink failed: page ... not found" crash from
     // the original report). Skip links on either end of a known-failed page —
     // a retry that successfully copies the page also re-copies its links.
-    // A page deleted mid-copy is absent on the target the same way.
-    const failedKeys = new Set([...failures, ...vanished].map(f => makeManifestKey(f.source_id, f.slug)));
+    const failedKeys = new Set(failures.map(f => makeManifestKey(f.source_id, f.slug)));
     console.log('Copying links...');
-    progress.start('migrate.copy_links', allPages.length);
-    for (const page of allPages) {
+    progress.start('migrate.copy_links', allPages.length + trash.refs.length);
+    for (const page of [...allPages, ...trash.refs]) {
       if (failedKeys.has(makeManifestKey(page.source_id, page.slug))) {
         progress.tick(1);
         continue;
@@ -1226,7 +1240,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     // Copy facts (#4350): hot memory has no markdown mirror for
     // conversation facts, so skipping this table loses them permanently.
-    await emptyRefilledTables(sourceEngine, targetEngine);
+    const facts = await emptyRefilledTables(sourceEngine, targetEngine);
     console.log('Copying facts...');
     progress.start('migrate.copy_facts');
     factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1), true);
@@ -1303,7 +1317,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
           ? { database_url: targetConfig.database_url, database_path: undefined }
           : { database_path: targetConfig.database_path, database_url: undefined }),
       };
-      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
+      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { ...manifest, run, facts, key: makeManifestKey }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
     }
     if (configSwitched) {
       // An exported connection-string env var overrides the file config for
@@ -1330,6 +1344,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   const summaryRow = (label: string, detail: string) => console.log(`  ${label.padEnd(18)} ${detail}`);
   summaryRow('sources', String(sourcesCopied));
   summaryRow('pages', failures.length > 0 ? `${migrated} (${failures.length} FAILED)` : String(migrated));
+  if (deletedCopied > 0) summaryRow('deleted pages', `${deletedCopied} (still deleted)`);
   summaryRow('chunks', String(rowCounts.chunks));
   summaryRow('tags', String(rowCounts.tags));
   summaryRow('timeline entries', String(rowCounts.timeline_entries));

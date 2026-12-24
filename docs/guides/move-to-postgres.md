@@ -454,6 +454,10 @@ A **fresh, quiesced** `pg_dump` / `pg_restore` cutover is supported when you sto
   copier and refuses brains with history.
 - Postgres to Postgres moves use a quiesced `pg_dump` / `pg_restore` cutover —
   see [Moving between Postgres servers](#moving-between-postgres-servers) above.
+- The legacy copier brings deleted pages along, still deleted, and refuses a
+  brain with folder rules. Move such a brain to Postgres with graduation. It
+  can't move to PGLite yet. Attachments and takes on deleted pages stay in the
+  old database; the command says how many before it copies.
 
 ## Known limits
 
