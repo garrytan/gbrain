@@ -124,14 +124,20 @@ impl Inner {
         s.now.lock().unwrap().trouble = done.as_ref().err().map(ToString::to_string);
         done
     }
+    /// Follows Git, and gives the commit the store is at then. Only in a round or while there is none.
+    pub(crate) fn catch_up(&self, s: &Source) -> Result<Option<String>> {
+        let at = self.followed(&s.place.source)?;
+        let head = s.repo.head()?;
+        if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
+            self.follow(s, at.as_deref(), head)?;
+        }
+        Ok(head.or(at))
+    }
     fn try_round(&self, s: &Source) -> Result<bool> {
         loop {
-            let mut at = self.followed(&s.place.source)?;
-            if let Some(head) = s.repo.head()?
-                && at.as_ref() != Some(&head)
-            {
-                self.follow(s, at.as_deref(), &head)?;
-                at = Some(head);
+            let at = self.catch_up(s)?;
+            for id in self.stays_after_all(s) {
+                self.hold(s, &id, at.as_deref())?;
             }
             let ready = self.ready(s, at.as_deref());
             let fits = |path: &str, text: &[u8]| {
@@ -163,6 +169,20 @@ impl Inner {
         }
     }
 
+    /// Saves that take a page away whose new source has another one of that name in Git. So the page is back where it was, until somebody settles both.
+    fn stays_after_all(&self, s: &Source) -> Vec<String> {
+        self.engine.look(|all| {
+            let is_held = |id: &String| {
+                let mut all = all.values();
+                all.any(|w| w.held.is_some() && w.saving.save.id == *id)
+            };
+            let ours = all.values().filter(|w| {
+                w.saving.source == s.place.source && w.held.is_none() && is_held(&w.saving.after)
+            });
+            ours.map(|w| w.saving.save.id.clone()).collect()
+        })
+    }
+
     /// The saves that go to Git now, in their order.
     fn ready(&self, s: &Source, at: Option<&str>) -> Vec<Save> {
         let go = self.for_private();
@@ -172,7 +192,8 @@ impl Inner {
                 private.clear();
             }
             let ours = all.iter().filter(|(n, w)| {
-                w.saving.source == s.place.source && w.held.is_none() && !private.contains(n)
+                let goes = w.saving.source == s.place.source && w.held.is_none();
+                goes && !private.contains(n) && !beside::goes_later(all, &w.saving, &go)
             });
             ours.map(|(_, w)| {
                 let mut save = w.saving.save.clone();
@@ -263,7 +284,10 @@ impl Inner {
                 opens: Vec::new(),
                 private: Vec::new(),
                 purges: Vec::new(),
+                purged: Vec::new(),
                 undone: true,
+                moved_from: None,
+                after: String::new(),
                 answer: Value::Null,
             };
             self.engine.commit(&Change::Save(it), Some(&id))?;
@@ -275,6 +299,11 @@ impl Inner {
         let mut changed = s.repo.changed(at, to)?;
         let since = at.filter(|_| !changed.anew);
         let mut h = s.head(since, to, std::mem::take(&mut changed.saves));
+        let go = self.for_private();
+        self.engine.look(|all| {
+            h.saves
+                .retain(|i| beside::can_land(all, &h.source, &i.id, &go))
+        });
         if changed.anew {
             s.repo.each_file(to, |some| {
                 h.files = on_disk(some, &mut h.all);

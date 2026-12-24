@@ -12,7 +12,7 @@ use gbrain_records::store::{Error, New, Store, Way, Writer};
 use redb::Durability;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc::channel};
 
 mod common;
 
@@ -473,14 +473,6 @@ fn a_store_that_follows_from_nothing_has_what_git_has() {
     let [stays, goes, hidden] = [0, 1, 2].map(|i: usize| done[i].page);
     b.save(&set("hidden", "visibility", "private".into()));
     let waits = b.go(put("waits", json!({})));
-    let loaded = 900;
-    let page = Page {
-        source: "s".into(),
-        slug: "loaded".into(),
-        ..Page::default()
-    };
-    let load = |w: &mut Writer| w.load_page(loaded, &page);
-    b.e.store.write(Durability::None, load).unwrap();
     let other = b.go(common::in_source("other", put("goes", json!({}))));
     let c = Commit {
         id: "of another history".into(),
@@ -489,11 +481,7 @@ fn a_store_that_follows_from_nothing_has_what_git_has() {
     };
     let new = b.e.follow(&c).unwrap().unwrap()[0].page;
     let there = |p| b.now().read_page(&Caller::local(), p).unwrap().is_some();
-    assert!(
-        [stays, hidden, waits, loaded, other, new]
-            .into_iter()
-            .all(there)
-    );
+    assert!([stays, hidden, waits, other, new].into_iter().all(there));
     assert!(!there(goes));
     assert_eq!(b.go(common::restore(goes)), goes);
 }
@@ -558,9 +546,7 @@ fn a_store_is_rebuilt_from_git() {
         answers,
     };
     store.follow(&c).unwrap();
-    store
-        .write(Durability::Immediate, |w| w.loading(None))
-        .unwrap();
+    store.write(Durability::Immediate, |w| w.whole()).unwrap();
     drop(store);
     assert!(make(&new).is_err(), "it's whole");
     let e = open(&dir);
@@ -583,6 +569,93 @@ fn a_store_is_rebuilt_from_git() {
             .unwrap()
             .is_none()
     );
+}
+
+/// Files don't say whose their source is. A new store that wasn't told either keeps it closed.
+#[test]
+fn a_rebuilt_private_source_stays_closed_until_it_is_said_whose_it_is() {
+    for told in [true, false] {
+        let dir = Dir::new(&format!("closed-{told}"));
+        let new = New {
+            brain: 7,
+            salt: [1; 32],
+            applied: 9,
+        };
+        let store = Store::rebuild(&dir.at("brain"), 1 << 20, Arc::default(), &new).unwrap();
+        let mine = Change::PutSource(Source {
+            id: "mine".into(),
+            private_to: "alice".into(),
+            ..Source::default()
+        });
+        let people = ["alice", "bob", "owner"].map(common::member);
+        let owner = Change::PutSettings(Settings {
+            owner: "owner".into(),
+        });
+        store
+            .write(Durability::Immediate, |w| {
+                for (n, c) in (10..).zip(told.then_some(&mine).into_iter().chain(&people)) {
+                    w.apply(c, n, 1)?;
+                }
+                w.apply(&owner, 20, 1).map(|_| ())
+            })
+            .unwrap();
+        let mut f = file("p", json!({}), "p", 0);
+        f.now.as_mut().unwrap().page.source = "mine".into();
+        store.put_files("mine", &[f], common::AT).unwrap();
+        store.write(Durability::Immediate, |w| w.whole()).unwrap();
+        drop(store);
+        let e = open(&dir.at("brain"));
+        let read = || {
+            let v = e.store.snapshot().unwrap();
+            let p = v.unchecked().page_at("mine", "p").unwrap().unwrap();
+            ["alice", "bob", "owner"].map(|w| {
+                let c = Caller::member(w);
+                v.read_page(&c, p).unwrap().is_some()
+            })
+        };
+        assert_eq!(read(), [told, false, false]);
+        e.commit(&mine, None).unwrap();
+        assert_eq!(read(), [true, false, false]);
+    }
+}
+
+/// The commit has the number before the save's, and dies with the process.
+#[test]
+fn a_save_that_is_confirmed_while_a_commit_goes_to_disk_outlives_a_crash() {
+    let b = Brain::with_people("meanwhile");
+    let c = Commit {
+        source: "s".into(),
+        id: "1".into(),
+        since: Since::Nothing(["by-hand".into()].into()),
+        at: common::AT.into(),
+        files: vec![file("by-hand", json!({}), "by hand", 0)],
+        answers: Vec::new(),
+    };
+    let ((here, paused), (go_on, wait)) = (channel(), channel());
+    *b.e.store.io.pause.lock().unwrap() = Some((here, wait));
+    let cut = b.dir.at("cut");
+    std::thread::scope(|s| {
+        let following = s.spawn(|| b.e.follow(&c));
+        paused.recv().unwrap();
+        b.go(put("save-0", json!({})));
+        copy_files(&b.dir.at("brain"), &cut);
+        go_on.send(()).unwrap();
+        following.join().unwrap().unwrap();
+    });
+    for n in 0..4 {
+        let e = open(&cut);
+        for i in 0..=n {
+            common::page_of(&e, &format!("save-{i}"));
+        }
+        e.checkpoint().unwrap();
+        let next = put(&format!("save-{}", n + 1), json!({}));
+        e.commit(&next, None).unwrap();
+        // It dies again, with nothing written on the way out.
+        let next = b.dir.at(&format!("cut-{n}"));
+        copy_files(&cut, &next);
+        drop(e);
+        copy_files(&next, &cut);
+    }
 }
 
 /// Files that a save is about to put into Git can be read at once, and the commit then changes nothing.
@@ -688,7 +761,8 @@ fn the_store_ends_up_as_git_is() {
         let dir = Dir::new(&format!("as-git-{seed}"));
         let mut at = dir.at("brain0");
         let mut e = open(&at);
-        for c in [common::member("bob"), common::member("owner")] {
+        let people = [common::member("bob"), common::member("owner")];
+        for c in people.into_iter().chain([common::open_source("s")]) {
             e.commit(&c, None).unwrap();
         }
         let owner = Settings {
@@ -886,7 +960,9 @@ fn the_store_ends_up_as_git_is() {
         let end = said(end, &moved_away);
         // From the files alone, in any order and any number of commits.
         let new = open(&dir.at("rebuilt"));
-        new.commit(&common::member("bob"), None).unwrap();
+        for c in [common::member("bob"), common::open_source("s")] {
+            new.commit(&c, None).unwrap();
+        }
         let mut files: Vec<File> = saved.iter().map(|(s, h)| h.file(s, 0)).collect();
         if r.one_in(2) {
             // Files that are gone since, and then all there are as one commit. It's killed before that and begins again.

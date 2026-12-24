@@ -15,4 +15,5 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 gbrain-pages = { workspace = true }
+gbrain-search = { workspace = true }
 serde = { workspace = true }

@@ -4,9 +4,10 @@
 //! The log is used again only once this file has all that is in it. So a crash leaves the old file and a whole log, or the new file.
 
 use crate::disk::{Io, open_private};
-use crate::rows::{Member, Purge, Saving, Settings, Source};
-use crate::store::{Error, Result, Store, hex, refuse};
-use crate::store::{STORE, brain_name};
+use crate::files::{Head, OnDisk};
+use crate::rows::{Member, Saving, Settings, Source};
+use crate::store::{Error, Result, STORE, Store, hex, refuse};
+use gbrain_git::Base;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +55,11 @@ pub fn paths(s: &Saving) -> impl Iterator<Item = &String> {
 }
 /// Those of this source that stay out of Git because of a private page: they have its text, or are about a file that one of those is about as well.
 pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
-    let ours = || all.iter().filter(|(_, w)| w.saving.source == source);
+    private_until(all, source, u64::MAX)
+}
+fn private_until(all: &AllWaiting, source: &str, last: u64) -> BTreeSet<u64> {
+    let until = || all.iter().filter(move |(n, _)| **n <= last);
+    let ours = || until().filter(|(_, w)| w.saving.source == source);
     let mut files: BTreeSet<&String> = ours().flat_map(|(_, w)| &w.saving.private).collect();
     let mut out = BTreeSet::new();
     loop {
@@ -72,12 +77,44 @@ pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
     }
 }
 
+/// Whether a commit that names this save can be the one it's in, if it waits: only in its own source, and not if it was private from the start. Somebody
+/// else's commit can say any name, and one repository can be a copy of another's. `go`: the sources whose private pages go to Git too.
+pub fn can_land(all: &AllWaiting, source: &str, id: &str, go: &BTreeSet<String>) -> bool {
+    let it = all.iter().find(|(_, w)| w.saving.save.id == id);
+    it.is_none_or(|(n, w)| {
+        w.saving.source == source
+            && (go.contains(source) || !private_until(all, source, *n).contains(n))
+    })
+}
+/// Whether the page this one takes away isn't in its new source's Git yet and will be. `go`: the sources whose private pages go to Git too. If it stays
+/// out because it's private, nothing has to be waited for.
+pub fn goes_later(all: &AllWaiting, s: &Saving, go: &BTreeSet<String>) -> bool {
+    let first = all.iter().find(|(_, w)| w.saving.save.id == s.after);
+    first.is_some_and(|(n, w)| {
+        let there = &w.saving.source;
+        go.contains(there) || !private(all, there).contains(n)
+    })
+}
+/// Whether Git has this file only because the save that takes it away still waits.
+pub(crate) fn has_left(all: &AllWaiting, h: &Head, f: &OnDisk) -> bool {
+    let ours = all.values().filter(|w| {
+        let s = &w.saving;
+        let waits = w.held.is_none() && !h.saves.iter().any(|i| i.id == s.save.id);
+        waits && !s.after.is_empty() && s.source == h.source
+    });
+    let mut files = ours.flat_map(|w| &w.saving.save.files);
+    files.any(|g| match (&g.base, &f.bytes) {
+        (Base::Bytes(b), Some(now)) => g.path == f.path && b.0 == *now,
+        _ => false,
+    })
+}
+
 /// What one more save does to those before it.
 pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
     all.retain(|_, w| !s.save.settles.contains(&w.saving.save.id));
     let goes = |p: &String| s.purges.contains(p) || s.opens.contains(p);
     let was_in = all.len();
-    for w in all.values_mut() {
+    for w in all.values_mut().filter(|w| w.saving.source == s.source) {
         if paths(&w.saving).any(goes) {
             let w = Arc::make_mut(&mut w.saving);
             w.save
@@ -108,7 +145,6 @@ pub(crate) struct Beside {
     pub sources: Vec<Source>,
     /// Keyed hashes of what was purged or withdrawn.
     pub refused: Vec<Vec<u8>>,
-    pub purges: Vec<Purge>,
     pub waiting: AllWaiting,
     /// Of a new brain that isn't whole yet, so there is nothing of it to lose.
     #[serde(default)]
@@ -119,14 +155,13 @@ impl Beside {
     pub fn new(brain: u128, salt: [u8; 32]) -> Self {
         Self {
             format: FORMAT,
-            brain: brain_name(brain),
+            brain: format!("{brain:032x}"),
             salt,
             applied: 1,
             settings: Settings::default(),
             members: Vec::new(),
             sources: Vec::new(),
             refused: Vec::new(),
-            purges: Vec::new(),
             waiting: AllWaiting::new(),
             begun: false,
         }
@@ -143,7 +178,6 @@ impl Beside {
             members: r.children(STORE)?.into_iter().map(|m| m.1).collect(),
             sources: r.children(STORE)?.into_iter().map(|s| s.1).collect(),
             refused: r.refused(0)?,
-            purges: store.purges()?,
             waiting,
             ..Self::new(store.id(), *store.salt())
         })

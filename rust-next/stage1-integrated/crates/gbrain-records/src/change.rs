@@ -6,13 +6,13 @@
 use crate::access::is_id;
 use crate::facts::{Made, withdrawn};
 use crate::rows::{
-    Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Take,
+    Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
     TimelineEntry, Version,
 };
 use crate::saved::{self, Saved};
 use crate::store::{
     Called, LINK_TO_NAME, MADE_FROM, Moved, NAME, Name, Names, PURGED, Reader, Result, STORE,
-    Tables, WITHDRAWN, Writer, brain_name, hex, key, link_key, number, refuse,
+    Tables, WITHDRAWN, Writer, key, link_key, number, refuse,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,7 +222,7 @@ impl Writer<'_> {
             Change::PutFact { fact, page, about } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
                 let fact = self.as_saved(fact, page, about.as_deref())?;
-                let id = self.save_fact(0, &fact, page, about.as_deref(), &[], lsn)?;
+                let id = self.save_fact(&fact, page, about.as_deref(), &[], lsn)?;
                 Ok(json!({ "fact": id, "lsn": lsn }))
             }
             Change::ReplaceFact {
@@ -234,7 +234,7 @@ impl Writer<'_> {
             } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
                 let fact = self.as_saved(fact, page, about.as_deref())?;
-                let id = self.save_fact(0, &fact, page, about.as_deref(), replaces, lsn)?;
+                let id = self.save_fact(&fact, page, about.as_deref(), replaces, lsn)?;
                 for old in replaces {
                     self.end_fact(*old, (id, &fact.valid_from), at, lsn)?;
                 }
@@ -249,16 +249,13 @@ impl Writer<'_> {
                 source,
                 subject,
                 text,
-            } => {
-                let n = self.withdraw_facts(source, subject, text, None, lsn)?;
-                Ok(json!({ "facts": n, "lsn": lsn }))
             }
-            Change::PurgeFact {
+            | Change::PurgeFact {
                 source,
                 subject,
                 text,
             } => {
-                let n = self.withdraw_facts(source, subject, text, Some(at), lsn)?;
+                let n = self.withdraw_facts(source, subject, text, lsn)?;
                 Ok(json!({ "facts": n, "lsn": lsn }))
             }
             c => {
@@ -276,12 +273,6 @@ impl Writer<'_> {
             _ => refuse(format!("no_such_page: {slug}")),
         }
     }
-    /// Names a page or fact on lists of purges, in every brain that has it from a backup.
-    pub(crate) fn uid(&self, number: u64) -> String {
-        let parts = ["uid", &brain_name(self.instance), &number.to_string()];
-        hex(&self.r.names.hash(&parts))
-    }
-
     fn put_page(&mut self, change: &Change, imported: bool, lsn: u64) -> Result<Value> {
         let Change::PutPage {
             page: new,
@@ -312,17 +303,21 @@ impl Writer<'_> {
             other_names: old.as_ref().map_or(Vec::new(), |o| o.other_names.clone()),
             ..new.clone()
         };
-        let (page, new) = self.put_text(found.zip(old), &new, body, chunks, at, lsn)?;
+        let there = match found {
+            Some(id) => (id, old),
+            None => (self.next("number")?, None),
+        };
+        let (page, new) = self.put_text(there, &new, body, chunks, at, lsn)?;
         self.put_links(page, &new, links)?;
         self.put_entries(page, &new, entries)?;
         Ok(
             json!({ "page": page, "revision": new.revision, "private": new.is_private(), "lsn": lsn }),
         )
     }
-    /// A page's row, text and chunks. The replaced text becomes a version.
+    /// A page's row, text and chunks. The replaced text becomes a version. `old` is `None` for a new page.
     pub(crate) fn put_text(
         &mut self,
-        old: Option<(u64, Page)>,
+        (page, old): (u64, Option<Page>),
         new: &Page,
         body: &Body,
         chunks: &[Chunk],
@@ -330,16 +325,11 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<(u64, Page)> {
         has_fields(new)?;
-        let (page, old) = match old {
-            Some((id, old)) => (id, Some(old)),
-            None => (self.next("number")?, None),
-        };
         let mut new = Page {
             updated_lsn: lsn,
             deleted_at: None,
             versions: 0,
             words_purged: false,
-            uid: self.uid(page),
             ..new.clone()
         };
         let mut text = old.is_none();
@@ -352,7 +342,6 @@ impl Writer<'_> {
             stay_private(&mut new);
         }
         if let Some(o) = &old {
-            new.uid.clone_from(&o.uid);
             if new.kept.is_null() {
                 new.kept.clone_from(&o.kept);
             }
@@ -369,8 +358,6 @@ impl Writer<'_> {
                     reason: String::new(),
                     truth: was.truth,
                     timeline: was.timeline,
-                    private: o.is_private(),
-                    kept: Value::Null,
                 };
                 let n = self.next("row")?;
                 self.put(page, n, &v)?;
@@ -415,10 +402,10 @@ impl Writer<'_> {
         let mut wanted = Vec::new();
         for (slug, link) in links {
             let to = match self.r.page_meant(&new.source, slug, false)? {
-                // A link to a page that is deleted stays, and is read again once that page is restored.
+                // A link that is there stays, also to a page that is deleted, or else to one that had this name before.
                 None => (self.r.called(&new.source, slug)?.into_iter())
-                    .filter(|c| c.1 == Called::Deleted)
-                    .find(|c| had.iter().any(|(_, h)| h.to == c.0))
+                    .filter(|c| had.iter().any(|(_, h)| h.to == c.0))
+                    .max_by_key(|c| c.1 == Called::Deleted)
                     .map(|c| c.0),
                 to => to,
             };
@@ -431,11 +418,7 @@ impl Writer<'_> {
         }
         let (add, had) = compare(had, wanted, plain, |l| &l.kept);
         for (id, l) in had {
-            // A save can't name a page in another source, so it doesn't drop a link to one.
-            let to = self.r.get::<Page>(l.to, 0)?;
-            if to.is_none_or(|p| p.source == new.source) {
-                self.drop_link(page, id, &l)?;
-            }
+            self.drop_link(page, id, &l)?;
         }
         for link in add {
             self.add_link(page, new, link)?;
@@ -443,7 +426,7 @@ impl Writer<'_> {
         Ok(())
     }
     fn add_link(&mut self, page: u64, row: &Page, mut link: Link) -> Result<()> {
-        if link.origin == 0 && !link.stated_on.is_empty() {
+        if !link.stated_on.is_empty() {
             let origin = (self.r).page_meant(&row.source, &link.stated_on, true)?;
             link.origin = origin.unwrap_or(0);
         }
@@ -501,8 +484,7 @@ impl Writer<'_> {
         for (id, _) in had {
             self.drop_row::<TimelineEntry>(page, id)?;
         }
-        for mut e in add {
-            e.event_page = 0;
+        for e in add {
             self.add_entry(page, &new.source, &e)?;
         }
         Ok(())
@@ -619,6 +601,11 @@ impl Writer<'_> {
             return Ok(Vec::new());
         };
         self.note_purged(id, &old, lsn)?;
+        self.take_out(id, &old, false)?;
+        self.purge_made_from(id, lsn, at)
+    }
+    /// Its names, its text and what is on it. A link to it goes to the page that has its name now. If there is none, it stays as a name, or goes too.
+    pub(crate) fn take_out(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
         for slug in std::iter::once(&old.slug).chain(old.other_names.iter().map(|o| &o.slug)) {
             let name = self.r.names.name(&old.source, slug);
             self.unnote(&key(NAME, &[&name, &id.to_be_bytes()]))?;
@@ -627,17 +614,27 @@ impl Writer<'_> {
             let at = self.link_note(id, link, &l, &old.source);
             self.unnote(&at)?;
         }
+        // They say a name. Another page may have it.
+        let others = self.r.called(&old.source, &old.slug)?;
+        let next = others.iter().find(|c| c.1 != Called::Also).map(|c| c.0);
         for (from, link) in self.r.backlinks(id)? {
-            if let Some(l) = self.r.get::<Link>(from, link)? {
+            if let Some(mut l) = self.r.get::<Link>(from, link)? {
                 self.drop_link(from, link, &l)?;
+                if next.is_some() || links_stay {
+                    l.to = next.unwrap_or(0);
+                    if l.to == 0 {
+                        l.to_slug.clone_from(&old.slug);
+                    }
+                    self.put(from, link, &l)?;
+                    let source = self.r.saved(from)?.unwrap_or_default().source;
+                    let at = self.link_note(from, link, &l, &source);
+                    self.note(&at, 0)?;
+                }
             }
         }
         self.drop_rows(id)?;
         self.put_saved(id, None)?;
-        self.purge_facts_of(id)?;
-        let deleted = self.purge_made_from(id, lsn, at)?;
-        self.list_purge(&old.uid, at)?;
-        Ok(deleted)
+        self.purge_facts_of(id)
     }
     /// A page is purged. Links it stated, and facts, entries and takes that the brain made from its words, go, wherever they are, and so does what it made from those pages it
     /// made from it, however far. The pages may hold what a person wrote as well, so they are only deleted, and can't be restored.
@@ -691,13 +688,6 @@ impl Writer<'_> {
         }
         Ok(deleted)
     }
-    /// Puts a purge on this brain's list, for backups that are restored later.
-    pub(crate) fn list_purge(&mut self, uid: &str, at: u64) -> Result<()> {
-        let n = self.next("purges")?;
-        self.purges.insert(n, (uid, at))?;
-        Ok(())
-    }
-
     fn put_access(&mut self, change: &Change) -> Result<()> {
         match change {
             Change::PutMember(m) => {
@@ -706,62 +696,40 @@ impl Writer<'_> {
                 }
                 self.put(STORE, self.r.id_of(&["member", &m.id]), m)?;
             }
-            Change::PutSource(x) => self.put(STORE, self.r.id_of(&["source", &x.id]), x)?,
+            Change::PutSource(x) => {
+                let id = self.r.id_of(&["source", &x.id]);
+                let mut new = x.clone();
+                if !x.trust.is_empty() && !crate::trust::is_known(&x.trust) {
+                    return refuse("invalid_trust");
+                }
+                if let Some(old) = self.r.get::<Source>(STORE, id)?
+                    && !old.private_to.is_empty()
+                {
+                    if !["", &*old.private_to].contains(&&*x.private_to) {
+                        return refuse("private_to_somebody_else");
+                    }
+                    new.private_to = old.private_to;
+                }
+                self.put(STORE, id, &new)?;
+            }
+            Change::OpenPrivateSource { source } => {
+                let id = self.r.id_of(&["source", source]);
+                let old = self.r.get::<Source>(STORE, id)?;
+                let Some(old) = old.filter(|s| !s.private_to.is_empty()) else {
+                    return refuse("not_a_private_source");
+                };
+                let new = Source {
+                    private_to: String::new(),
+                    ..old
+                };
+                self.put(STORE, id, &new)?;
+            }
             Change::PutSettings(x) => self.put::<Settings>(STORE, 0, x)?,
             _ => return refuse("unknown_change"),
         }
         self.reread_access()
     }
-    /// For an import that chooses the numbers itself: a page's row, without the rest of `PutPage`.
-    pub fn load_page(&mut self, id: u64, page: &Page) -> Result<()> {
-        has_fields(page)?;
-        let new = Page {
-            uid: self.uid(id),
-            // As far as the store knows, Git doesn't have it.
-            waits: page.waits.max(1),
-            ..page.clone()
-        };
-        if id == 0 {
-            return refuse("no_number");
-        }
-        self.number_for(id)?;
-        self.save_page(id, None, &new)
-    }
-    /// For an import: an older text of a page.
-    pub fn load_version(&mut self, page: u64, version: &Version) -> Result<()> {
-        self.loaded(page)?;
-        let id = self.next("row")?;
-        self.put(page, id, version)
-    }
-    /// For an import: puts one more link on a page, without a new version of it.
-    pub fn load_link(&mut self, page: u64, link: &Link) -> Result<()> {
-        let row = self.loaded(page)?;
-        self.add_link(page, &row, link.clone())
-    }
-    pub fn load_entry(&mut self, page: u64, entry: &TimelineEntry) -> Result<()> {
-        let row = self.loaded(page)?;
-        self.add_entry(page, &row.source, entry)
-    }
-    pub fn load_take(&mut self, page: u64, take: &Take) -> Result<()> {
-        self.loaded(page)?;
-        self.add_take(page, take)
-    }
-    /// For an import: a fact as it is, mark included. `fact.page` is the number of the page it is on, also a deleted one. If that's 0, `fact.on` is the
-    /// name it was said on, or empty. If `fact.about` is 0, `about` is looked up by name. `id` is a number nothing has yet, or 0 for the next one.
-    pub fn load_fact(&mut self, id: u64, fact: &Fact, about: Option<&str>) -> Result<u64> {
-        let on = if fact.page != 0 {
-            let row = self.loaded(fact.page)?;
-            if fact.source != row.source {
-                return refuse("another_source");
-            }
-            row.slug
-        } else {
-            fact.on.clone()
-        };
-        let page = (!on.is_empty()).then_some((&*on, fact.page));
-        self.save_fact(id, fact, page, about, &[], fact.updated_lsn)
-    }
-    /// The next number for a page or fact, or this one if nothing has it.
+    /// The next number for a page, or this one if nothing has it.
     pub(crate) fn number_for(&mut self, id: u64) -> Result<u64> {
         if id == 0 {
             return self.next("number");
@@ -785,7 +753,7 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    /// For an import: a page with this text was purged before. No import brings it back.
+    /// A page with this text was purged in the database the brain comes from. No file and no import brings it back.
     pub fn load_purged(&mut self, source: &str, content_hash: &str) -> Result<()> {
         let page = Page {
             source: source.into(),
@@ -797,7 +765,7 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    /// For an import: facts whose words have this fingerprint were withdrawn or purged before, for this subject, or for all if it's `*`.
+    /// Facts whose words have this fingerprint were withdrawn or purged in the database the brain comes from, for this subject, or for all if it's `*`.
     pub fn load_withdrawn(&mut self, source: &str, subject: &str, fingerprint: &str) -> Result<()> {
         let subject = self.r.subject(source, subject)?;
         for k in self.r.withdrawn(source, &subject, fingerprint) {
@@ -805,22 +773,9 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    /// For an import that takes several transactions. What it loads can say it's from save 1. While this says how far it is, only `Store::open_loading` opens the brain.
-    pub fn loading(&mut self, text: Option<String>) -> Result<()> {
-        match text {
-            Some(text) => {
-                // Rows say which save they are from, and the next save may not have the same number.
-                if self.counter("applied")? == 0 {
-                    self.count("applied", 1)?;
-                }
-                self.put(STORE, 0, &Loading { text })
-            }
-            None => self.drop_row::<Loading>(STORE, 0).map(|_| ()),
-        }
-    }
-    /// A page's text or a chunk of it, as it is.
-    pub fn load<R: Row>(&mut self, page: u64, id: u64, row: &R) -> Result<()> {
-        self.put(page, id, row)
+    /// Everything is in the brain that `Store::rebuild` began. From now on it opens.
+    pub fn whole(&mut self) -> Result<()> {
+        self.drop_row::<Loading>(STORE, 0).map(|_| ())
     }
     /// A name to write a fact on, with the number of the page that is meant, or 0.
     fn now_at<'a>(&self, source: &str, slug: Option<&'a str>) -> Result<Option<(&'a str, u64)>> {

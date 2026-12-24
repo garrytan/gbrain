@@ -1,10 +1,10 @@
-//! The process dies, or the power goes, at every single step that reaches the disk: in a save, a checkpoint, a purge, a backup, a restore and a
+//! The process dies, or the power goes, at every single step that reaches the disk: in a save, a checkpoint, a purge and a
 //! start. No confirmed save may be lost, and none may be there twice.
 
 use common::{
-    Dir, Random, by_job, delete, member, page_of, private, put, put_text, quiet, rename, sees, set,
+    Dir, Random, by_job, delete, member, open_source, page_of, private, put, put_text, quiet,
+    rename, sees, set, times_in_rows,
 };
-use gbrain_records::backup::restore;
 use gbrain_records::disk::Io;
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rows::*;
@@ -14,7 +14,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::channel;
-use std::time::Duration;
 
 mod common;
 
@@ -27,10 +26,8 @@ enum Step {
     Checkpoint,
     /// A checkpoint, and a save while the disk takes it in.
     Beside(Change),
-    Finish,
-    Backup,
 }
-use Step::{Backup, Beside, Checkpoint, Finish, Save};
+use Step::{Beside, Checkpoint, Save};
 impl Step {
     fn saves(&self) -> bool {
         matches!(self, Save(_) | Beside(_))
@@ -65,10 +62,10 @@ fn steps() -> Vec<Step> {
     vec![
         Save(member("bob")),
         Save(member("alice")),
+        Save(open_source("s")),
         Save(put("a", json!({}))),
         Save(secret_page()),
         Save(by_job(put("from-gone", json!({})), &["gone"])),
-        Backup,
         Save(put_text("a", json!({}), "a second text of a")),
         Save(Change::PutSource(Source {
             id: "s".into(),
@@ -85,14 +82,13 @@ fn steps() -> Vec<Step> {
         Beside(delete("c")),
         Save(Change::PurgePage { page: 2 }),
         Save(put("b", json!({}))),
-        Finish,
+        Checkpoint,
         Save(set("b", "visibility", "private".into())),
-        Backup,
         Save(rename("hr/a", "a")),
         Save(fact),
         Checkpoint,
         Save(forget),
-        Finish,
+        Checkpoint,
         Save(delete("b")),
         Checkpoint,
     ]
@@ -112,13 +108,6 @@ fn copy(from: &Path, to: &Path) {
     for f in std::fs::read_dir(from).unwrap().flatten() {
         std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
     }
-}
-fn holds(dir: &Path, text: &str) -> bool {
-    let has = |all: Vec<u8>| all.windows(text.len()).any(|w| w == text.as_bytes());
-    std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .any(|f| has(std::fs::read(f.path()).unwrap()))
 }
 /// Two runs don't purge in the same second.
 fn state(e: &Engine) -> String {
@@ -148,7 +137,7 @@ thread_local! {
     static BESIDE: Cell<usize> = const { Cell::new(0) };
 }
 /// One step. `Err` once the disk is gone, and whether a save was confirmed.
-fn go(e: &Engine, step: &Step, n: usize, backup: &Path) -> (bool, Result<(), String>) {
+fn go(e: &Engine, step: &Step, n: usize) -> (bool, Result<(), String>) {
     let request = format!("request {n}");
     let save = |c| e.commit(c, Some(&request)).map(|_| ());
     let mut saved = false;
@@ -172,10 +161,6 @@ fn go(e: &Engine, step: &Step, n: usize, backup: &Path) -> (bool, Result<(), Str
                 checkpoint.join().unwrap().and(this)
             })
         }
-        Finish => e
-            .finish_purges(Duration::from_secs(5))
-            .map(|done| assert!(done)),
-        Backup => e.store.backup(backup),
     };
     (saved, done.map_err(|e| e.to_string()))
 }
@@ -188,19 +173,20 @@ fn undisturbed(base: &Path, dir: &Dir, steps: &[Step]) -> (Vec<String>, i64) {
     let mut states = vec![state(&e)];
     BESIDE.set(0);
     for (n, s) in steps.iter().enumerate() {
-        go(&e, s, n, &dir.at("backup.redb")).1.unwrap();
+        go(&e, s, n).1.unwrap();
         if s.saves() {
             states.push(state(&e));
         }
         lists_are_right(&e);
     }
-    drop(e);
     assert_eq!(
         BESIDE.get(),
         steps.iter().filter(|s| matches!(s, Beside(_))).count()
     );
-    assert!(!holds(&dir.at("brain"), SECRET) && holds(&dir.at("brain"), "a second text of a"));
-    (states, i64::MAX - io.fail_after.load(Relaxed))
+    let steps_to_disk = i64::MAX - io.fail_after.load(Relaxed);
+    let in_rows = |text| times_in_rows(&dir.at("brain"), text);
+    assert!(in_rows(SECRET) == 0 && in_rows("a second text of a") > 0);
+    (states, steps_to_disk)
 }
 
 /// `crash` prepares the disk to fail and `after` does to the files what the failure did.
@@ -209,9 +195,9 @@ fn at_every_step(name: &str, prepare: impl Fn(&Io, i64), after: impl Fn(&Io, &mu
     let base = dir.at("base");
     drop(Engine::with(&base, &options(&Arc::default())).unwrap());
     let (states, all) = undisturbed(&base, &dir, &steps);
-    let (brain, backup) = (dir.at("brain"), dir.at("backup.redb"));
+    let brain = dir.at("brain");
     let every: i64 = std::env::var("EVERY").map_or(1, |v| v.parse().unwrap());
-    let (mut landed, mut lost, mut restores) = (0, 0, 0);
+    let (mut landed, mut lost) = (0, 0);
     let number = |what: fn(&Change) -> bool| {
         let mut saves = steps.iter().filter(|s| s.saves());
         1 + saves.position(|s| matches!(s, Save(c) if what(c))).unwrap()
@@ -221,19 +207,16 @@ fn at_every_step(name: &str, prepare: impl Fn(&Io, i64), after: impl Fn(&Io, &mu
     for stop in (0..=all).step_by(usize::try_from(every).unwrap()) {
         let r = &mut Random::new(u64::try_from(stop).unwrap());
         copy(&base, &brain);
-        let _ = std::fs::remove_file(&backup);
         let io = Arc::new(Io::default());
         io.fail_after.store(stop, Relaxed);
         prepare(&io, stop);
-        // Which step failed, how many saves were confirmed before it, and whether the last purge confirmed then was finished.
-        let (mut at, mut confirmed, mut finished) = (0, 0, false);
+        // Which step failed, and how many saves were confirmed before it.
+        let (mut at, mut confirmed) = (0, 0);
         let mut in_flight = false;
         if let Ok(e) = Engine::with(&brain, &options(&io)) {
             for (n, s) in steps.iter().enumerate() {
                 at = n;
-                // This brings the text in once more.
-                finished &= !matches!(s, Save(Change::PutFact { .. }));
-                let (saved, done) = go(&e, s, n, &backup);
+                let (saved, done) = go(&e, s, n);
                 confirmed += usize::from(saved);
                 in_flight = s.saves() && !saved;
                 if done.is_err() {
@@ -243,17 +226,10 @@ fn at_every_step(name: &str, prepare: impl Fn(&Io, i64), after: impl Fn(&Io, &mu
                     break;
                 }
                 at = n + 1;
-                finished |= matches!(s, Finish);
             }
         }
         after(&io, r);
         let what = format!("stop {stop} of {all}, in step {at}: {:?}", steps.get(at));
-        if finished {
-            assert!(
-                !holds(&brain, SECRET),
-                "the text of a finished purge is back, {what}"
-            );
-        }
 
         let started = Arc::<Io>::default();
         let e = Engine::with(&brain, &options(&started)).unwrap_or_else(|e| panic!("{e}, {what}"));
@@ -277,49 +253,23 @@ fn at_every_step(name: &str, prepare: impl Fn(&Io, i64), after: impl Fn(&Io, &mu
         assert_eq!(state(&e), states[now], "{what}");
         lists_are_right(&e);
 
-        // A backup is whole or not there, and the brain's list knows what was purged meanwhile.
-        assert!(e.finish_purges(Duration::from_secs(5)).unwrap());
-        let purged = now >= purge;
-        if purged && now < told_again {
-            assert!(!holds(&brain, SECRET), "{what}");
+        if now >= purge && now < told_again {
+            assert_eq!(times_in_rows(&brain, SECRET), 0, "{what}");
         }
-        if backup.exists() {
-            restores += 1;
-            let to = dir.at("restored");
-            let _ = std::fs::remove_dir_all(&to);
-            let done = restore(&backup, &to, &e.store.purges().unwrap(), &Arc::default())
-                .unwrap_or_else(|e| panic!("{e}, {what}"));
-            assert!(done.list_was_whole, "{done:?}, {what}");
-            let c = Engine::with(&to, &options(&Arc::default())).unwrap();
-            assert_eq!(
-                c.store
-                    .snapshot()
-                    .unwrap()
-                    .unchecked()
-                    .get::<Page>(2, 0)
-                    .unwrap()
-                    .is_none(),
-                purged,
-                "{what}"
-            );
-            lists_are_right(&c);
-        }
-
         // What was under way is asked for again, and so is what was confirmed just before.
         let before = steps[..at].iter().rposition(Step::saves);
         for (n, s) in steps.iter().enumerate().skip(before.unwrap_or(at)) {
-            let done = go(&e, s, n, &backup).1;
+            let done = go(&e, s, n).1;
             done.unwrap_or_else(|e| panic!("{e}, {s:?} again after {what}"));
         }
         assert_eq!(&state(&e), states.last().unwrap(), "{what}");
         lists_are_right(&e);
-        drop(e);
-        assert!(!holds(&brain, SECRET), "{what}");
+        assert_eq!(times_in_rows(&brain, SECRET), 0, "{what}");
     }
     println!(
-        "{name}: {all} steps reach the disk; of the saves under way {landed} had landed and {lost} hadn't; {restores} restores"
+        "{name}: {all} steps reach the disk; of the saves under way {landed} had landed and {lost} hadn't"
     );
-    assert!(landed > 0 && lost > 0 && restores > 0);
+    assert!(landed > 0 && lost > 0);
 }
 
 #[test]
@@ -372,60 +322,6 @@ fn a_brain_whose_first_start_was_cut_short_starts() {
         e.commit(&put("a", json!({})), None).unwrap();
         assert_eq!(page_of(&e, "a"), 1);
         if whole {
-            break;
-        }
-        stop += 1;
-    }
-    println!("{stop} steps");
-    assert!(stop > 10);
-}
-
-/// Until it is whole there is no brain there, and it can be done again.
-#[test]
-fn a_restore_that_was_cut_short_leaves_no_brain() {
-    let dir = Dir::new("cut-restore");
-    let (brain, backup, to) = (dir.at("brain"), dir.at("backup.redb"), dir.at("to"));
-    let e = Engine::with(&brain, &options(&Arc::default())).unwrap();
-    let steps = steps();
-    let purged = steps.iter().position(|s| matches!(s, Finish)).unwrap();
-    for (n, s) in steps[..=purged].iter().enumerate() {
-        go(&e, s, n, &backup).1.unwrap();
-    }
-    let list = e.store.purges().unwrap();
-    let mut stop = 0;
-    loop {
-        let _ = std::fs::remove_dir_all(&to);
-        let io = Arc::new(Io::default());
-        io.keep_unsynced();
-        io.fail_after.store(stop, Relaxed);
-        let done = restore(&backup, &to, &list, &io);
-        let r = &mut Random::new(u64::try_from(stop).unwrap());
-        io.power_loss(|n| (0..n).map(|_| r.one_in(2)).collect())
-            .unwrap();
-        // The last step is the sync of the folder, after the file has its name.
-        let there = to.join("records.redb").exists();
-        assert!(done.is_err() || there);
-        if !there {
-            let again = restore(&backup, &to, &list, &Arc::default())
-                .unwrap_or_else(|e| panic!("{e}, step {stop}"));
-            assert_eq!(again.purged_again, 1);
-        }
-        let c = Engine::with(&to, &options(&Arc::default())).unwrap();
-        assert!(
-            c.store
-                .snapshot()
-                .unwrap()
-                .unchecked()
-                .get::<Page>(2, 0)
-                .unwrap()
-                .is_none(),
-            "step {stop}"
-        );
-        lists_are_right(&c);
-        assert!(!sees(&c, "bob", 3) && sees(&c, "bob", 1));
-        drop(c);
-        assert!(!holds(&to, SECRET), "step {stop}");
-        if done.is_ok() {
             break;
         }
         stop += 1;

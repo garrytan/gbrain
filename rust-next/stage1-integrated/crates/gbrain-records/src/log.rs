@@ -242,18 +242,15 @@ impl Log {
     }
 
     /// The next saves go to the other file. Called at the start of a checkpoint, with no save under way. While the other one holds a save the store
-    /// doesn't have on disk, because the last checkpoint failed, they go on in this one. `even_if_empty`: also if this one holds no save yet.
-    pub fn turn(&self, even_if_empty: bool) -> Result<()> {
+    /// doesn't have on disk, because the last checkpoint failed, they go on in this one.
+    pub fn turn(&self) -> Result<()> {
         let mut at = self.at.lock().unwrap();
         let to = 1 - at.file;
-        if at.pos == 0 && !even_if_empty || at.newest[to] > at.durable {
+        if at.pos == 0 || at.newest[to] > at.durable {
             return Ok(());
         }
         let len = self.files[to].metadata()?.len();
         if len > self.size {
-            // Overwritten first, because what is cut off may be the text of a page that is purged later.
-            write_zeros(&self.io, &self.files[to], self.size, len)?;
-            self.io.sync(&self.files[to])?;
             self.io.resize(&self.files[to], self.size)?;
             self.io.sync_all(&self.files[to])?;
         }
@@ -264,22 +261,6 @@ impl Log {
             ..*at
         };
         Ok(())
-    }
-
-    /// Overwrites the file that isn't in use, if the store has all of it. Saves go on meanwhile, as long as nothing calls `turn`. `false`: the store lacks some.
-    pub fn wipe_other(&self) -> Result<bool> {
-        let other = {
-            let at = self.at.lock().unwrap();
-            if at.newest[1 - at.file] > at.durable {
-                return Ok(false);
-            }
-            1 - at.file
-        };
-        let f = &self.files[other];
-        write_zeros(&self.io, f, 0, f.metadata()?.len())?;
-        self.io.sync(f)?;
-        self.at.lock().unwrap().newest[other] = 0;
-        Ok(true)
     }
 }
 
@@ -318,7 +299,7 @@ mod tests {
         let d = dir("damage");
         let l = open(&d, 7, 0).unwrap().0;
         add(&l, 1..=3, 5000);
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         add(&l, 4..=6, 5000);
         drop(l);
         assert_eq!(saves(&d, 0).unwrap(), [1, 2, 3, 4, 5, 6]);
@@ -338,7 +319,7 @@ mod tests {
         let d = dir("damage-between");
         let l = open(&d, 7, 0).unwrap().0;
         add(&l, 1..=2, 1);
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         add(&l, 3..=4, 1);
         for (name, at) in [(FILES[0], BLOCK as u64), (FILES[1], 0)] {
             let (f, mut was) = (file(&d, name), [0; BLOCK]);
@@ -356,7 +337,7 @@ mod tests {
         let d = dir("emptied");
         let l = open(&d, 7, 0).unwrap().0;
         add(&l, 1..=4, 1);
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         add(&l, 5..=9, 1);
         for (name, blocks) in [(1, 1), (1, 3), (1, 5), (0, 1), (0, 4)] {
             file(&d, FILES[name])
@@ -366,48 +347,9 @@ mod tests {
         }
         let l = open(&d, 7, 9).unwrap().0;
         add(&l, 10..=10, 1);
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         add(&l, 11..=11, 1);
         assert_eq!(saves(&d, 9).unwrap(), [10, 11]);
-    }
-
-    #[test]
-    fn an_emptied_log_holds_no_text() {
-        let d = dir("text");
-        let l = open(&d, 7, 0).unwrap().0;
-        let holds = || {
-            FILES.iter().any(|f| {
-                std::fs::read(d.join(f))
-                    .unwrap()
-                    .windows(10)
-                    .any(|w| w == b"the secret")
-            })
-        };
-        let long = b"the secret".repeat(200_000);
-        for s in 1..=40 {
-            l.append(s, if s == 9 { &long } else { b"the secret" })
-                .unwrap();
-            if s % 9 == 0 {
-                l.taken(s);
-                l.turn(false).unwrap();
-            }
-        }
-        assert!(holds());
-        assert!(
-            !FILES
-                .iter()
-                .any(|f| std::fs::metadata(d.join(f)).unwrap().len() > 1 << 20)
-        );
-        l.taken(39);
-        assert!(l.wipe_other().unwrap());
-        l.turn(true).unwrap();
-        assert!(!l.wipe_other().unwrap(), "the store doesn't have 40 yet");
-        l.taken(40);
-        assert!(l.wipe_other().unwrap());
-        assert!(!holds());
-        l.append(41, b"later").unwrap();
-        assert_eq!(open(&d, 7, 40).unwrap().1, [(41, b"later".to_vec())]);
-        assert!(open(&d, 7, 0).is_err(), "40 saves are missing");
     }
 
     #[test]
@@ -416,11 +358,11 @@ mod tests {
         let l = open(&d, 7, 0).unwrap().0;
         for s in 1..=6 {
             add(&l, s * 2 - 1..=s * 2, 1);
-            l.turn(false).unwrap();
+            l.turn().unwrap();
         }
         assert_eq!(saves(&d, 0).unwrap(), (1..=12).collect::<Vec<_>>());
         l.taken(12);
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         add(&l, 13..=13, 1);
         assert_eq!(saves(&d, 12).unwrap(), [13]);
     }
@@ -434,11 +376,11 @@ mod tests {
             add(&l, s..=s, 300_000);
         }
         assert!(l.is_full());
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         l.taken(4);
         add(&l, 5..=5, 1);
         assert_eq!(saves(&d, 4).unwrap(), [5]);
-        l.turn(false).unwrap();
+        l.turn().unwrap();
         add(&l, 6..=6, 1);
         assert_eq!(std::fs::metadata(d.join(FILES[0])).unwrap().len(), 1 << 20);
         assert_eq!(saves(&d, 4).unwrap(), [5, 6]);

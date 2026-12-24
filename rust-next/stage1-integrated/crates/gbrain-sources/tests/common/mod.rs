@@ -5,7 +5,7 @@ use gbrain_git::{Base, Bytes, File, Save, Who};
 use gbrain_records::access::Caller;
 use gbrain_records::engine;
 use gbrain_records::files::{Pages, Text};
-use gbrain_records::rows::{Change, Fact, Member, Page, Settings};
+use gbrain_records::rows::{Change, Fact, Member, Page, Settings, Source};
 use gbrain_records::store::{Error, Result};
 use gbrain_sources::{Brain, Known, Options, Place, Push, State};
 use serde_json::{Value, json};
@@ -61,7 +61,10 @@ impl Pages for Lines {
 pub struct Dir(pub PathBuf);
 impl Dir {
     pub fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("gbrain-sources-{name}-{}", std::process::id()));
+        Self::in_folder(&std::env::temp_dir(), name)
+    }
+    pub fn in_folder(folder: &Path, name: &str) -> Self {
+        let d = folder.join(format!("gbrain-sources-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Self(d.canonicalize().unwrap())
@@ -182,7 +185,16 @@ impl Test {
         t.commit(&Change::PutSettings(Settings {
             owner: "owner".into(),
         }));
+        t.source("s", "");
         t
+    }
+    /// Without this row only the command line would read it. `private_to`: whose it is alone, if so.
+    pub fn source(&self, id: &str, private_to: &str) {
+        self.commit(&Change::PutSource(Source {
+            id: id.into(),
+            private_to: private_to.into(),
+            ..Source::default()
+        }));
     }
     pub fn open(&mut self) {
         self.b = None;

@@ -1,6 +1,6 @@
 //! A brain's store and the log in front of it. A save is confirmed once the log has it on disk; the store's file catches up twice a second.
 
-use crate::beside::{self, AllWaiting, Beside, Held, took};
+use crate::beside::{self, AllWaiting, Beside, Held, has_left, took};
 use crate::disk::Io;
 use crate::files::{self, Head, OnDisk, Pages};
 use crate::follow::{Commit, File, Followed};
@@ -17,8 +17,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 const MOST_IN_A_GROUP: usize = 256;
-/// How long the end of a purge waits for open reads each time it tries.
-const READS: Duration = Duration::from_millis(200);
+/// Where a purged text can be after no read gives it any more: in Git's history if it was committed, in copies of the store made before, and in space of the
+/// store's file and its log that isn't used again yet.
+const STILL_IN: [&str; 3] = ["git_history", "older_backups", "free_space"];
 
 #[derive(Clone)]
 pub struct Options {
@@ -26,7 +27,7 @@ pub struct Options {
     pub io: Arc<Io>,
     /// The store takes in what the log holds once it is this big, if not before.
     pub log_bytes: u64,
-    /// How often the store's file catches up and unfinished purges go on. `None` for never by itself, as tests need it.
+    /// How often the store's file catches up. `None` for never by itself, as tests need it.
     pub every: Option<Duration>,
     /// How many of the newest changes keep the answer they gave. That a request was made is kept for good.
     pub answers_kept: u64,
@@ -58,6 +59,8 @@ struct Waiting {
     logged: Logged,
     payload: String,
     check: Mutex<Option<Check>>,
+    /// It's written together with the one before it.
+    goes_along: bool,
     answer: Answer,
 }
 #[derive(Default)]
@@ -116,7 +119,7 @@ impl Engine {
         let len = |f: &str| std::fs::metadata(dir.join(f)).map_or(0, |m| m.len());
         if let Some(f) = log::FILES.iter().find(|f| len(f) < log_bytes) {
             return refuse(format!(
-                "log_missing: {} holds the brain but not all of its {f}, and the last saves may be only there. Put it back, or restore from records.redb into an empty folder to go on without them",
+                "log_missing: {} holds the brain but not all of its {f}, and the last saves may be only there. Put it back, or build the store anew to go on without them",
                 dir.display()
             ));
         }
@@ -228,7 +231,8 @@ fn apply(w: &mut Writer, (request, at, change): &Logged, payload: &str) -> Resul
 /// For each file, the number of the newest save of it that is in these commits. 1, which is older than any, if one waits that isn't.
 fn saves_of(waiting: &AllWaiting, h: &Head) -> HashMap<String, u64> {
     let mut all = HashMap::new();
-    for (lsn, w) in waiting.iter().filter(|w| w.1.held.is_none()) {
+    let ours = (waiting.iter()).filter(|(_, w)| w.held.is_none() && w.saving.source == h.source);
+    for (lsn, w) in ours {
         let is_in = h.saves.iter().any(|s| s.id == w.saving.save.id);
         for f in &w.saving.save.files {
             for path in std::iter::once(&f.path).chain(&f.from) {
@@ -259,8 +263,7 @@ pub(crate) fn now() -> u64 {
 }
 
 impl Inner {
-    /// Returns once the change is on disk in the log and readers can see it. A purge also says whether it is finished. Asked again with the same
-    /// request, it answers as things are then.
+    /// Returns once the change is on disk in the log and readers can see it. A purge also says where the text can still be.
     pub fn commit(&self, change: &Change, request: Option<&str>) -> Result<Value> {
         self.commit_if(change, request, None)
     }
@@ -275,6 +278,7 @@ impl Inner {
             Change::Save(_)
                 | Change::PutMember(_)
                 | Change::PutSource(_)
+                | Change::OpenPrivateSource { .. }
                 | Change::PutSettings(_)
                 | Change::WithdrawFact { .. }
                 | Change::PurgeFact { .. }
@@ -282,39 +286,59 @@ impl Inner {
         if self.beside.is_some() && !goes_along {
             return refuse("not_in_a_file: this brain follows Git, so save the page's file");
         }
-        let mut answer = self.log(change, request, check)?;
+        let mut answer = self.log(&[(change, request)], check)?;
         if change.is_purge() {
-            answer["finished"] = self.store.purges_finished()?.into();
-            self.wake.notify_all();
+            // What it said is known beside the store too from then on, so it stays away also if the store is lost.
+            if let Some(to) = &self.beside {
+                let _one = self.checkpointing.lock().unwrap();
+                self.write_beside(to)
+                    .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+            }
+            answer["still_in"] = STILL_IN.as_slice().into();
         }
         Ok(answer)
     }
 
-    /// Saves that arrive while another is being written go together as one write.
-    fn log(&self, change: &Change, request: Option<&str>, check: Option<Check>) -> Result<Value> {
-        // In the shape the log gives it. Found out later, it would stop the brain, not only this save.
-        let what = json(change)?;
-        let json = [
-            b"[",
-            &json(&request)?[..],
-            b",",
-            now().to_string().as_bytes(),
-            b",",
-            &what,
-            b"]",
-        ]
-        .concat();
-        let logged: Logged = serde_json::from_slice(&json)?;
-        self.warm(change, request)?;
+    /// A page goes to another source: `to` brings it there, and `from` is `after` that. Both are on disk or neither.
+    pub fn commit_move(&self, to: &Saving, from: &Saving, check: Option<Check>) -> Result<Value> {
+        let both = [to, from].map(|s| (Change::Save(s.clone()), &*s.save.id));
+        self.log(&both.each_ref().map(|(c, id)| (c, Some(*id))), check)
+    }
+
+    /// Saves that arrive while another is being written go together as one write. `check` is for the first of `all`, and the answer is its.
+    fn log(&self, all: &[(&Change, Option<&str>)], check: Option<Check>) -> Result<Value> {
         let answer = Answer::default();
+        let (mut new, mut check) = (Vec::new(), check);
+        for (change, request) in all {
+            // In the shape the log gives it. Found out later, it would stop the brain, not only this save.
+            let what = json(change)?;
+            let json = [
+                b"[",
+                &json(request)?[..],
+                b",",
+                now().to_string().as_bytes(),
+                b",",
+                &what,
+                b"]",
+            ]
+            .concat();
+            let logged: Logged = serde_json::from_slice(&json)?;
+            self.warm(change, *request)?;
+            new.push(Waiting {
+                json,
+                logged,
+                payload: String::from_utf8_lossy(&what).into_owned(),
+                check: check.take().into(),
+                goes_along: !new.is_empty(),
+                answer: if new.is_empty() {
+                    answer.clone()
+                } else {
+                    Answer::default()
+                },
+            });
+        }
         let mut queue = self.queue.lock().unwrap();
-        queue.waiting.push_back(Waiting {
-            json,
-            logged,
-            payload: String::from_utf8_lossy(&what).into_owned(),
-            check: check.into(),
-            answer: answer.clone(),
-        });
+        queue.waiting.extend(new);
         loop {
             if let Some(a) = answer.lock().unwrap().take() {
                 return a;
@@ -325,7 +349,10 @@ impl Inner {
             }
             // Nobody is saving, so this caller saves for everyone who waits.
             queue.saving = true;
-            let n = queue.waiting.len().min(MOST_IN_A_GROUP);
+            let mut n = queue.waiting.len().min(MOST_IN_A_GROUP);
+            while queue.waiting.get(n).is_some_and(|w| w.goes_along) {
+                n += 1;
+            }
             let group: Vec<Waiting> = queue.waiting.drain(..n).collect();
             drop(queue);
             let answers = self.save(&group);
@@ -435,18 +462,14 @@ impl Inner {
         if self.applied.load(SeqCst) == self.durable.load(SeqCst) {
             return Ok(self.durable.load(SeqCst));
         }
-        self.catch_up(false)
-    }
-    /// For who holds `checkpointing`.
-    fn catch_up(&self, turn: bool) -> Result<u64> {
         if self.stopped.load(SeqCst) {
             return Err(Error::Storage("stopped after a disk error".into()));
         }
         // What a failed commit left is known only after a restart, so nothing is saved until then.
         let stop = |_: &Error| self.stopped.store(true, SeqCst);
         // Writing `beside` costs all that waits, so it's done when the log is needed again.
-        let turns = turn || self.beside.is_none() || self.log.is_full();
-        let first = || if turns { self.log.turn(turn) } else { Ok(()) };
+        let turns = self.beside.is_none() || self.log.is_full();
+        let first = || if turns { self.log.turn() } else { Ok(()) };
         let applied = self.store.checkpoint(first).inspect_err(stop)?;
         self.durable.store(applied, SeqCst);
         if turns {
@@ -492,7 +515,7 @@ impl Inner {
         for w in waiting.values().filter(|w| h.since.is_some() && landed(w)) {
             has_all_of(&w.saving, &h.files)?;
         }
-        let read = files::read(&*pages, &h.source, &h.files);
+        let read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
             s.with_git(|w, lsn| {
                 let save = saves_of(&self.waiting.lock().unwrap(), h);
@@ -503,12 +526,20 @@ impl Inner {
             })
         })
     }
+    fn read_from_git(&self, pages: &dyn Pages, h: &Head) -> Vec<files::Read> {
+        let mut read = files::read(pages, &h.source, &h.files);
+        let waiting = self.waiting.lock().unwrap();
+        let left = h.files.iter().filter(|f| has_left(&waiting, h, f));
+        let left: HashSet<&String> = left.map(|f| &f.path).collect();
+        read.retain(|r| !left.contains(&r.path));
+        read
+    }
     /// Some of the files of a commit that `follow_head` will be given without `since`.
     pub fn read_files(&self, h: &Head) -> Result<()> {
         let Some(pages) = self.store.pages.clone() else {
             return refuse("no_files_here: this brain doesn't follow Git");
         };
-        let read = files::read(&*pages, &h.source, &h.files);
+        let read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
             s.with_git(|w, lsn| {
                 let save = saves_of(&self.waiting.lock().unwrap(), h);
@@ -533,7 +564,11 @@ impl Inner {
                 it.held = Some(Held::Conflict);
                 w.holds(id, Held::Conflict)?;
                 // Another save of the same file may still go to Git.
-                let newer = saves_of(&waiting, &Head::default());
+                let here = Head {
+                    source: source.into(),
+                    ..Head::default()
+                };
+                let newer = saves_of(&waiting, &here);
                 drop(waiting);
                 let mut now = now.to_vec();
                 now.retain(|f| !newer.contains_key(&f.path));
@@ -567,55 +602,12 @@ impl Inner {
         Ok(done)
     }
 
-    /// The rest of every purge: nothing of the text stays in the log or in free space of the store's file. Any step can be repeated. `false`: a read
-    /// that began before is still open, also that of a backup being made.
-    pub fn finish_purges(&self, wait: Duration) -> Result<bool> {
-        let _one = self.checkpointing.lock().unwrap();
-        let purges = self.store.unfinished_purges()?;
-        if purges.is_none() {
-            return Ok(true);
-        }
-        // Each file in turn, while saves go to the other.
-        for _ in 0..2 {
-            self.catch_up(true)?;
-            if !self.log.wipe_other()? {
-                return Ok(false);
-            }
-        }
-        // Whoever closes the brain doesn't wait for this. It begins again at the next start.
-        let turn = || {
-            if *self.closing.lock().unwrap() {
-                return Err(Error::Refused("the brain is closing".into()));
-            }
-            self.log.turn(false)
-        };
-        let taken = |n| {
-            self.durable.store(n, SeqCst);
-            if self.beside.is_none() {
-                self.log.taken(n);
-            }
-        };
-        let done = self.store.scrub(wait, turn, taken);
-        let done = done.inspect_err(|e| {
-            if !matches!(e, Error::Refused(_)) {
-                self.stopped.store(true, SeqCst);
-            }
-        })?;
-        if let Some(n) = purges.filter(|_| done) {
-            self.store.finished_purges(n)?;
-        }
-        Ok(done)
-    }
-
     fn keep_up(&self, every: Duration) {
         let mut closing = self.closing.lock().unwrap();
         while !*closing {
             drop(closing);
             // An error stops the saves as well, and those say so.
             let _ = self.checkpoint();
-            if self.store.has_unfinished_purges() {
-                let _ = self.finish_purges(READS);
-            }
             closing = self.closing.lock().unwrap();
             if !*closing {
                 closing = self.wake.wait_timeout(closing, every).unwrap().0;

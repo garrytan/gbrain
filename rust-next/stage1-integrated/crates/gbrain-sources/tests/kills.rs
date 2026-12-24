@@ -184,7 +184,11 @@ fn a_brain_that_is_killed_again_and_again_loses_no_save_and_makes_none_twice() {
         &repo,
         &["log", "--format=%(trailers:key=Gbrain-Save,valueonly)"],
     );
-    let ids: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+    let ids: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|l| !l.is_empty())
+        .collect();
     assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     git(&repo, &["fsck", "--full"]);

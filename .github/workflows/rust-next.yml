@@ -30,7 +30,8 @@ concurrency:
 jobs:
   linux-x86_64:
     name: Linux x86_64 pure-safe build, clippy, tests & strace durability
-    runs-on: ubuntu-latest
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       - id: checkout
@@ -104,7 +105,7 @@ jobs:
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

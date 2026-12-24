@@ -121,12 +121,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-search"
+version = "0.1.0"
+dependencies = [
+ "gbrain-contract",
+ "gbrain-wal",
+ "roaring",
+ "rustix",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "gbrain-sources"
 version = "0.1.0"
 dependencies = [
  "gbrain-git",
  "gbrain-pages",
  "gbrain-records",
+ "gbrain-search",
  "serde",
  "serde_json",
 ]

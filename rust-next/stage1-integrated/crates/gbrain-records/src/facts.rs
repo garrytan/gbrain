@@ -1,10 +1,10 @@
 //! How facts are saved and removed, and what is kept for a purge: which rows the brain made from the words of which page.
 
-use crate::rows::{Fact, Link, Origin, Page, Row, Take, TimelineEntry};
+use crate::rows::{Fact, Link, Origin, Page, Row, Take, TimelineEntry, Withdrawal};
 use crate::store::{
     Called, Error, FACT_ABOUT_NAME, FACT_OF_PAGE, FACT_ON_NAME, FACT_TEXT, LINK_TO_NAME, MADE_FROM,
-    MADE_FROM_NAME, Names, Reader, Result, Tables, WITHDRAWN, Writer, hex, key, link_key, number,
-    refuse,
+    MADE_FROM_NAME, Names, Reader, Result, STORE, Tables, WITHDRAWN, Writer, hex, key, link_key,
+    number, refuse,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -34,6 +34,16 @@ pub(crate) fn names_of_subject(subject: &str) -> Vec<String> {
         all.extend(NAME_FOLDERS.iter().map(|d| format!("{d}/{subject}")));
     }
     all
+}
+impl Fact {
+    /// The name that says which page it is about.
+    pub(crate) fn about_whom(&self) -> &str {
+        if self.about_name.is_empty() {
+            &self.subject
+        } else {
+            &self.about_name
+        }
+    }
 }
 
 /// A fact is believed until then at the latest, but never ends before it began.
@@ -68,8 +78,15 @@ pub(crate) fn fingerprint(text: &str) -> String {
     let words = out.split(' ').filter(|w| !w.is_empty());
     sha256(&words.collect::<Vec<_>>().join(" "))
 }
+/// What is destroyed says this and not only something like it: -5% isn't 5%. Capitals, spaces and a full stop at the end don't count. It's never one of
+/// the fingerprints, which an import refuses words by.
+pub(crate) fn exactly(text: &str) -> String {
+    let text = text.trim_end_matches(is_space);
+    let print = first_fingerprint(text.strip_suffix('.').unwrap_or(text));
+    format!("exactly {print}")
+}
 /// Its `gbrain_fact_fingerprint_v1`. Older withdrawals carry that.
-fn first_fingerprint(text: &str) -> String {
+pub(crate) fn first_fingerprint(text: &str) -> String {
     let mut out = String::new();
     for c in text.trim_matches(' ').chars().map(lower) {
         if !is_space(c) {
@@ -92,11 +109,6 @@ fn sha256(text: &str) -> String {
     hex(&Sha256::digest(text))
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    let byte = |b: &[u8]| u8::from_str_radix(std::str::from_utf8(b).ok()?, 16).ok();
-    s.as_bytes().chunks(2).map(byte).collect()
-}
-
 /// Stands for the note that it was for somebody. No page or person is called that.
 const SOMEBODY: &str = "\0";
 /// `subject` is one it was withdrawn for, or `*` if that's all.
@@ -105,13 +117,16 @@ pub(crate) fn withdrawn(names: &Names, source: &str, subject: &str, fingerprint:
     key(WITHDRAWN, &[&hash])
 }
 fn fact_text(names: &Names, source: &str, text: &str) -> Vec<u8> {
-    let hash = names.hash(&["fact", source, &fingerprint(text)]);
+    fact_print(names, source, &fingerprint(text))
+}
+fn fact_print(names: &Names, source: &str, fingerprint: &str) -> Vec<u8> {
+    let hash = names.hash(&["fact", source, fingerprint]);
     key(FACT_TEXT, &[&hash])
 }
-/// What a fact is about: a page, by its `uid`, and all names of it.
+/// What a fact is about: a page, by its number, and all names of it.
 pub(crate) struct Subject {
     /// Also deleted ones of the same name.
-    pages: BTreeSet<String>,
+    pages: BTreeSet<u64>,
     names: BTreeSet<String>,
 }
 impl Subject {
@@ -125,45 +140,79 @@ impl Subject {
     }
 }
 impl<T: Tables> Reader<T> {
+    /// The live page that a subject stands for, and which of its names that has. One that has the name comes before one that had it.
+    fn page_about(&self, source: &str, subject: &str) -> Result<Option<(u64, String)>> {
+        let names = names_of_subject(subject);
+        for name in &names {
+            if let Some(p) = self.page_at(source, name)? {
+                return Ok(Some((p, name.clone())));
+            }
+        }
+        for name in names {
+            if let Some(p) = self.page_meant(source, &name, false)? {
+                return Ok(Some((p, name)));
+            }
+        }
+        Ok(None)
+    }
     /// The page that a subject stands for, and all names of it, so that `carol`, `people/carol` and the name that page has since are one.
     pub(crate) fn subject(&self, source: &str, subject: &str) -> Result<Subject> {
-        let (mut page, mut all) = (None, Vec::new());
+        self.subject_or(source, subject, false)
+    }
+    /// The same with every page that the name can mean or had the name earlier. Whoever uses it may not know that it's another page's now.
+    fn may_be(&self, source: &str, subject: &str) -> Result<Subject> {
+        self.subject_or(source, subject, true)
+    }
+    fn subject_or(&self, source: &str, subject: &str, earlier: bool) -> Result<Subject> {
+        let page = self.page_about(source, subject)?;
+        let mut all = Vec::new();
         for name in names_of_subject(subject) {
-            if page.is_none() {
-                page = self.page_meant(source, &name, false)?;
-            }
-            let called = self.called(source, &name)?;
-            all.extend(
-                called
-                    .iter()
-                    .filter(|c| c.1 == Called::Deleted)
-                    .map(|c| c.0),
-            );
-        }
-        all.extend(page);
-        self.subject_and(subject, &all)
-    }
-    pub(crate) fn subject_of(&self, f: &Fact) -> Result<Subject> {
-        self.subject_and(&f.subject, &[f.about])
-    }
-    fn subject_and(&self, subject: &str, pages: &[u64]) -> Result<Subject> {
-        let mut all = Subject {
-            pages: BTreeSet::new(),
-            names: BTreeSet::from([subject.to_owned()]),
-        };
-        for p in pages {
-            if let Some(p) = self.get::<Page>(*p, 0)? {
-                all.pages.insert(p.uid);
-                all.names.insert(p.slug);
-                all.names.extend(p.other_names.into_iter().map(|n| n.slug));
+            // A deleted page of another name is somebody else.
+            if earlier || page.as_ref().is_none_or(|p| p.1 == name) {
+                let called = self.called(source, &name)?.into_iter();
+                let called = called.filter(|c| c.1 == Called::Deleted || earlier);
+                all.extend(called.map(|c| c.0));
             }
         }
-        if all.pages.is_empty() {
-            all.names.extend(names_of_subject(subject));
+        all.extend(page.map(|p| p.0));
+        self.subject_and(&[subject], &all)
+    }
+    /// Everybody a fact that isn't saved yet may be about: also the page that the row the caller took names.
+    pub(crate) fn subject_said(&self, f: &Fact, about: Option<&str>) -> Result<Subject> {
+        let mut all = self.may_be(&f.source, about.unwrap_or(&f.subject))?;
+        if !f.about_name.is_empty() {
+            let of_row = self.may_be(&f.source, &f.about_name)?;
+            all.names.extend(of_row.names);
+            all.pages.extend(of_row.pages);
+        }
+        if !f.subject.is_empty() {
+            all.names.insert(f.subject.clone());
         }
         Ok(all)
     }
-    /// The notes that say that these words were withdrawn.
+    pub(crate) fn subject_of(&self, f: &Fact) -> Result<Subject> {
+        self.subject_and(&[&f.subject, f.about_whom()], &[f.about])
+    }
+    fn subject_and(&self, subjects: &[&str], pages: &[u64]) -> Result<Subject> {
+        let mut all = Subject {
+            pages: BTreeSet::new(),
+            names: subjects.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        for p in pages {
+            if let Some(row) = self.get::<Page>(*p, 0)? {
+                all.pages.insert(*p);
+                all.names.insert(row.slug);
+                all.names
+                    .extend(row.other_names.into_iter().map(|n| n.slug));
+            }
+        }
+        if all.pages.is_empty() {
+            all.names
+                .extend(subjects.iter().flat_map(|s| names_of_subject(s)));
+        }
+        Ok(all)
+    }
+    /// The notes that say that these words were withdrawn. An import has another print of them.
     pub(crate) fn withdrawn(
         &self,
         source: &str,
@@ -178,7 +227,23 @@ impl<T: Tables> Reader<T> {
     /// Whether these words were withdrawn for what this fact is about. About a bare name without a page nobody can say who that is, so then it's enough
     /// that they were for anybody.
     fn is_withdrawn(&self, f: &Fact) -> Result<bool> {
-        for print in [fingerprint(&f.text), first_fingerprint(&f.text)] {
+        let text = &f.text;
+        let (now, first) = (fingerprint(text), first_fingerprint(text));
+        let is_bare = f.about == 0 && !f.about_whom().contains('/');
+        // A file withdraws a claim only for those who could see it, and has the older of the two prints if it's old.
+        for print in [&now, &first] {
+            for w in self.withdrawn_with(&f.source, &f.visibility, print)? {
+                let is = |s: &Subject| {
+                    names_of_subject(&w.subject)
+                        .iter()
+                        .any(|n| s.names.contains(n))
+                };
+                if is_bare || w.subject == "*" || is(&self.subject_of(f)?) {
+                    return Ok(true);
+                }
+            }
+        }
+        for print in [exactly(text), now, first] {
             let is = |s: &str| {
                 let at = withdrawn(&self.names, &f.source, s, &print);
                 Ok::<_, Error>(self.found(&at)?.is_some())
@@ -186,7 +251,7 @@ impl<T: Tables> Reader<T> {
             if !is(SOMEBODY)? {
                 continue;
             }
-            if f.about == 0 && !f.subject.contains('/') || is("*")? {
+            if is_bare || is("*")? {
                 return Ok(true);
             }
             for s in self.subject_of(f)?.names {
@@ -197,7 +262,7 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
-    /// Facts with these words about this. `*` is everything.
+    /// Facts with these words about this, whatever their punctuation. `*` is everything.
     fn facts_saying(
         &self,
         source: &str,
@@ -213,39 +278,6 @@ impl<T: Tables> Reader<T> {
             }
         }
         Ok(all)
-    }
-    /// A purge of facts that is on a list. What is refused from then on, and the facts there are.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn listed_facts(&self, uid: &str) -> Result<Option<(Vec<Vec<u8>>, Vec<u64>)>> {
-        let mut parts = uid.split('-');
-        let (Some(refused), Some(text), Some(pages)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Ok(None);
-        };
-        let refused: Option<Vec<_>> = refused.split('.').map(unhex).collect();
-        let (Some(refused), Some(text)) = (refused, unhex(text)) else {
-            return Ok(None);
-        };
-        let refused: Vec<_> = refused.iter().map(|k| key(WITHDRAWN, &[k])).collect();
-        let pages: Vec<&str> = pages.split('.').filter(|p| !p.is_empty()).collect();
-        let mut all = Vec::new();
-        for id in self.under(&key(FACT_TEXT, &[&text]))? {
-            let Some(f) = self.get::<Fact>(id, 0)? else {
-                continue;
-            };
-            let print = fingerprint(&f.text);
-            let subject = self.subject_of(&f)?;
-            let is = |s: &str| refused.contains(&withdrawn(&self.names, &f.source, s, &print));
-            let is_it = if pages.is_empty() || subject.pages.is_empty() {
-                subject.names.iter().any(|s| is(s))
-            } else {
-                subject.pages.iter().any(|p| pages.contains(&&**p))
-            };
-            if is_it || is("*") {
-                all.push(id);
-            }
-        }
-        Ok(Some((refused, all)))
     }
 }
 
@@ -312,6 +344,12 @@ impl Writer<'_> {
         for k in self.r.keys_under(&key(MADE_FROM_NAME, &[name]))? {
             let made = Made::at_end_of(&k);
             self.unnote(&k)?;
+            if made.kind == Link::KIND
+                && let Some(mut l) = self.r.get::<Link>(made.owner, made.id)?
+            {
+                l.origin = page;
+                self.put(made.owner, made.id, &l)?;
+            }
             self.made_from_page(made, page)?;
         }
         if !now {
@@ -379,19 +417,20 @@ impl Writer<'_> {
         self.file_waits(f.page, lsn)
     }
 
-    /// The fact as a save gives it: what it is about goes by the name. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on.
+    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on.
     pub(crate) fn as_saved(
         &self,
         fact: &Fact,
         page: Option<(&str, u64)>,
         about: Option<&str>,
     ) -> Result<Fact> {
-        let subject = about.unwrap_or(&fact.subject);
-        let subject = self.r.subject(&fact.source, subject)?;
+        let subject = self.r.subject_said(fact, about)?;
         let same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
         let was = page.map_or(Ok(false), |p| self.r.was_private(&fact.source, p.0))?;
         let mut f = Fact {
             about: 0,
+            about_name: String::new(),
+            on: String::new(),
             ..fact.clone()
         };
         if was || same.iter().any(|s| s.1.is_private()) {
@@ -400,10 +439,8 @@ impl Writer<'_> {
         Ok(f)
     }
     /// `page` is the name it is written on and the page of that name, or 0.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn save_fact(
         &mut self,
-        id: u64,
         fact: &Fact,
         page: Option<(&str, u64)>,
         about: Option<&str>,
@@ -415,11 +452,20 @@ impl Writer<'_> {
             updated_lsn: lsn,
             ..fact.clone()
         };
-        if f.subject.is_empty() {
-            f.subject = about.unwrap_or_default().into();
+        if let Some(about) = about {
+            if f.subject.is_empty() {
+                f.subject = about.into();
+            }
+            f.about_name = if f.subject == about { "" } else { about }.into();
         }
         for (i, id) in replaces.iter().enumerate() {
-            if self.believed(*id)?.is_private() {
+            let old = self.believed(*id)?;
+            // Its page or its source can be what kept it closed.
+            let left = page.is_none_or(|p| p.1 != old.page);
+            let was = left && self.r.saved(old.page)?.is_some_and(|s| s.private);
+            let left = old.source != f.source;
+            let was = was || left && self.access.private_to(&old.source).is_some();
+            if was || old.is_private() {
                 f.visibility = "private".into();
             }
             if replaces[..i].contains(id) {
@@ -430,12 +476,12 @@ impl Writer<'_> {
             f.page = id;
             f.on = slug.into();
         }
-        self.look_for_subject(&mut f, about)?;
+        self.look_for_subject(&mut f)?;
         if self.r.is_withdrawn(&f)? {
             return refuse("fact_withdrawn");
         }
 
-        let id = self.number_for(id)?;
+        let id = self.next("number")?;
         self.put(id, 0, &f)?;
         self.file_waits(f.page, lsn)?;
         for p in [f.page, f.about].into_iter().filter(|p| *p != 0) {
@@ -456,17 +502,16 @@ impl Writer<'_> {
         self.made_from(made, &f.taken_from)?;
         Ok(id)
     }
-    fn look_for_subject(&self, f: &mut Fact, about: Option<&str>) -> Result<()> {
-        for name in names_of_subject(about.unwrap_or(&f.subject)) {
-            if f.about == 0 {
-                f.about = self.r.page_meant(&f.source, &name, false)?.unwrap_or(0);
-            }
+    fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
+        if f.about == 0 {
+            let page = self.r.page_about(&f.source, f.about_whom())?;
+            f.about = page.map_or(0, |p| p.0);
         }
         Ok(())
     }
     fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
         if f.about == 0 {
-            for name in names_of_subject(&f.subject) {
+            for name in names_of_subject(f.about_whom()) {
                 let name = self.r.names.name(&f.source, &name);
                 self.note(&key(FACT_ABOUT_NAME, &[&name, &id.to_be_bytes()]), 0)?;
             }
@@ -505,7 +550,7 @@ impl Writer<'_> {
             } else {
                 self.unnote(&fact_of(page, id))?;
                 f.about = 0;
-                self.look_for_subject(&mut f, None)?;
+                self.look_for_subject(&mut f)?;
                 if f.about != 0 {
                     self.note(&fact_of(f.about, id), 0)?;
                 }
@@ -515,18 +560,19 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    /// Removes every fact with these words, and refuses them from now on. `purged`: when, if they also have to go from backups that are restored.
+    /// Removes every fact with these words, and refuses them from now on.
     pub(crate) fn withdraw_facts(
         &mut self,
         source: &str,
         subject: &str,
         text: &str,
-        purged: Option<u64>,
         lsn: u64,
     ) -> Result<usize> {
         let subject = self.r.subject(source, subject)?;
-        let facts = self.r.facts_saying(source, text, &subject)?;
-        let notes = self.r.withdrawn(source, &subject, &fingerprint(text));
+        let print = exactly(text);
+        let mut facts = self.r.facts_saying(source, text, &subject)?;
+        facts.retain(|(_, f)| exactly(&f.text) == print);
+        let notes = self.r.withdrawn(source, &subject, &print);
         for k in &notes {
             self.note(k, lsn)?;
         }
@@ -534,28 +580,36 @@ impl Writer<'_> {
             self.drop_fact(*id)?;
             self.file_waits(f.page, lsn)?;
         }
-        if let Some(at) = purged {
-            // By its words, because a fact that is gone here may be in a backup.
-            let notes: Vec<_> = notes.iter().map(|k| hex(&k[1..])).collect();
-            let text = hex(&fact_text(&self.r.names, source, text)[1..]);
-            let pages: Vec<_> = subject.pages.into_iter().collect();
-            let uid = format!("{}-{text}-{}", notes.join("."), pages.join("."));
-            self.list_purge(&uid, at)?;
-        }
         Ok(facts.len())
     }
-    /// Whether there were any.
-    pub(crate) fn purge_listed_facts(&mut self, uid: &str, lsn: u64) -> Result<bool> {
-        let Some((refused, all)) = self.r.listed_facts(uid)? else {
-            return Ok(false);
-        };
-        for k in &refused {
-            self.note(k, lsn)?;
+    /// A file says so, from a save or from Git.
+    pub(crate) fn withdrawn_in_file(&mut self, w: &Withdrawal) -> Result<()> {
+        let subject = self.r.subject(&w.source, &w.subject)?;
+        let about =
+            |f: &Fact| Ok::<_, Error>(w.subject == "*" || self.r.subject_of(f)?.is(&subject));
+        let mut gone = Vec::new();
+        for id in (self.r).under(&fact_print(&self.r.names, &w.source, &w.fingerprint))? {
+            if let Some(f) = self.r.get::<Fact>(id, 0)?
+                && f.visibility == w.visibility
+                && about(&f)?
+            {
+                gone.push(id);
+            }
         }
-        for id in &all {
-            self.drop_fact(*id)?;
+        for id in gone {
+            self.drop_fact(id)?;
         }
-        Ok(!all.is_empty())
+        let at = self.r.withdrawal_at(&w.source, &w.path());
+        self.note(&self.r.withdrawn_key(w, at), 0)?;
+        self.put(STORE, at, w)
+    }
+    /// The file is gone, or its save was given up.
+    pub(crate) fn not_withdrawn_in_file(&mut self, source: &str, path: &str) -> Result<()> {
+        let at = self.r.withdrawal_at(source, path);
+        if let Some(w) = self.r.get::<Withdrawal>(STORE, at)? {
+            self.unnote(&self.r.withdrawn_key(&w, at))?;
+        }
+        self.drop_row::<Withdrawal>(STORE, at).map(|_| ())
     }
 
     pub(crate) fn add_entry(
@@ -565,17 +619,17 @@ impl Writer<'_> {
         entry: &TimelineEntry,
     ) -> Result<()> {
         let mut from = entry.taken_from.clone();
-        let mut event_page = entry.event_page;
+        let mut event_page = 0;
         if !entry.event.is_empty() {
+            let page = self.r.page_meant(source, &entry.event, true)?;
+            event_page = page.unwrap_or(0);
             if event_page == 0 {
-                let page = self.r.page_meant(source, &entry.event, true)?;
-                event_page = page.unwrap_or(0);
+                from.push(Origin {
+                    source: source.into(),
+                    slug: entry.event.clone(),
+                    stays: false,
+                });
             }
-            from.push(Origin {
-                source: source.into(),
-                slug: entry.event.clone(),
-                stays: false,
-            });
         }
         let entry = TimelineEntry {
             event_page,

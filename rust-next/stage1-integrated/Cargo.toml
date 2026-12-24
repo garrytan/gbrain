@@ -5,6 +5,7 @@ members = [
     "crates/gbrain-git",
     "crates/gbrain-pages",
     "crates/gbrain-records",
+    "crates/gbrain-search",
     "crates/gbrain-sources",
     "crates/gbrain-wal",
 ]
@@ -23,6 +24,7 @@ gbrain-contract = { path = "crates/gbrain-contract" }
 gbrain-git = { path = "crates/gbrain-git" }
 gbrain-pages = { path = "crates/gbrain-pages" }
 gbrain-records = { path = "crates/gbrain-records" }
+gbrain-search = { path = "crates/gbrain-search" }
 gbrain-wal = { path = "crates/gbrain-wal" }
 redb = "=5.0.1"
 roaring = "0.11"

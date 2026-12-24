@@ -186,7 +186,8 @@ fn is_plain(path: &str) -> bool {
         })
 }
 
-pub(crate) fn hash(b: &[u8]) -> String {
+/// SHA-256, in hex.
+pub fn hash(b: &[u8]) -> String {
     use sha2::Digest;
     use std::fmt::Write;
     sha2::Sha256::digest(b)

@@ -9,9 +9,12 @@ mod passages;
 mod slug;
 pub mod tables;
 pub mod text;
+mod trust;
 
 use gbrain_records::files::{Pages, Text};
-use gbrain_records::rows::{Fact, Page, Take, TimelineEntry};
+use gbrain_records::rows::{Fact, Page, Take, TimelineEntry, Withdrawal};
+use gbrain_records::trust::{USER, lower};
+use gbrain_records::withdrawals;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
@@ -30,6 +33,51 @@ impl Pages for Files {
     fn read(&self, source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> {
         page(source, path, bytes)
     }
+    fn marked_private(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let text = std::str::from_utf8(bytes).map_err(|_| "it isn't UTF-8")?;
+        let bare = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let start = &text[..text.len() - bare.len()];
+        Ok([start, &head::marked_private(bare)?].concat().into())
+    }
+    fn withdrawal(
+        &self,
+        source: &str,
+        path: &str,
+        bytes: &[u8],
+    ) -> Option<Result<Withdrawal, String>> {
+        path.starts_with(withdrawals::FOLDER)
+            .then(|| withdrawal(source, path, bytes))
+    }
+}
+
+/// The name of the file has to fit what is in it, so nobody can hide one behind another.
+fn withdrawal(source: &str, path: &str, bytes: &[u8]) -> Result<Withdrawal, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "it isn't UTF-8")?;
+    let (fields, _) = head::split(text)?;
+    let field = |k: &str| match fields.get(k) {
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let w = Withdrawal {
+        source: source.into(),
+        visibility: field("visibility"),
+        subject: field("subject"),
+        fingerprint: field("fingerprint"),
+        withdrawn_on: field("withdrawn_on"),
+    };
+    let is_print = |c: char| c.is_ascii_digit() || matches!(c, 'a'..='f');
+    if !matches!(&*w.visibility, "world" | "private")
+        || w.subject.is_empty()
+        || w.fingerprint.len() != 64
+        || !w.fingerprint.chars().all(is_print)
+        || !is_day(&w.withdrawn_on)
+    {
+        return Err("a field of this withdrawal is missing or can't be read".into());
+    }
+    if w.path() != path {
+        return Err(format!("this withdrawal belongs into {}", w.path()));
+    }
+    Ok(w)
 }
 
 /// Where facts are that no page is about, and private ones.
@@ -123,9 +171,13 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         rows
     };
     let (fact_rows, take_rows) = (table(&FACTS), table(&TAKES));
+    let mut head = fields.clone();
+    head.insert("type".into(), kind.as_str().into());
+    let trust = trust::of_page(&head).to_string();
     out.content.facts = facts(
         &fact_rows,
         &slug,
+        &trust,
         day.as_deref().unwrap_or_default(),
         &mut out.skipped,
     );
@@ -156,6 +208,7 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         slug,
         kind,
         title: title.unwrap_or_else(|| title_from(path)),
+        trust,
         frontmatter: Value::Object(fields),
         content_hash: hash.clone(),
         revision: hash,
@@ -295,6 +348,7 @@ fn rest(row: &Row, columns: &[(&str, &str)], number: u64) -> Value {
 fn facts(
     rows: &[Row],
     slug: &str,
+    page_trust: &str,
     day: &str,
     skipped: &mut Vec<String>,
 ) -> Vec<(Fact, Option<String>)> {
@@ -347,6 +401,9 @@ fn facts(
                 "says that somebody unknown said it"
             }
             _ if claim.is_empty() => "claims nothing",
+            _ if entity.is_some() && !is_holding(slug) => {
+                "names whom it is about, which only counts on memory/unattributed"
+            }
             _ => "",
         };
         numbers.extend(number);
@@ -386,6 +443,10 @@ fn facts(
         if let Some(n) = tables::amount(value) {
             kept["claim_value"] = n.into();
         }
+        let (note, said) = origin(row.get("context"));
+        if let Some(said) = said {
+            kept["content_origin"] = said.into();
+        }
         let about = entity.or_else(|| (!is_holding(slug)).then(|| slug.to_string()));
         let same = |(f, a): &(Fact, Option<String>)| {
             let said_by = |k: &Value| k["attributed_to"].as_str().unwrap_or_default().to_string();
@@ -406,6 +467,7 @@ fn facts(
             visibility,
             #[allow(clippy::cast_possible_truncation)]
             confidence: confidence as f32,
+            trust: lower(page_trust, note).into(),
             valid_from: from,
             valid_until: date(row.get("valid_until")),
             superseded_by: by,
@@ -444,6 +506,16 @@ fn facts(
         }
     }
     out
+}
+
+/// How far a fact is trusted at most by the note at the end of its `context`, and whether the user said it.
+fn origin(context: &str) -> (&'static str, Option<&'static str>) {
+    match context.rsplit(" | ").next() {
+        Some("origin: outside text") => ("external_untrusted", None),
+        Some("origin: agent") => ("agent_written", None),
+        Some("origin: user, told to an agent") => ("agent_written", Some("user_said")),
+        _ => (USER, None),
+    }
 }
 
 fn takes(rows: &[Row], skipped: &mut Vec<String>) -> Vec<Take> {

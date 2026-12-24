@@ -3,7 +3,7 @@
 //! Its repositories give the pages, `beside` and the log all the rest. Until all of it is there, the store opens in no other way. Cut short, it starts
 //! again from nothing, because `beside` and the log stay as they were until the end.
 
-use crate::beside::{AllWaiting, Beside, NAME, took};
+use crate::beside::{AllWaiting, Beside, NAME, can_land, took};
 use crate::engine::{Logged, Options, apply_again};
 use crate::files::{self, Head, OnDisk, Pages};
 use crate::log::{self, Log};
@@ -19,8 +19,11 @@ pub struct Rebuild {
     pages: Arc<dyn Pages>,
     dir: PathBuf,
     beside: Beside,
-    /// What came after that.
+    /// What came after that, but for the saves that wait.
     later: Vec<Logged>,
+    waiting: AllWaiting,
+    /// The sources that are for one person alone.
+    private: BTreeSet<String>,
     /// Whether there was a brain.
     pub was_there: bool,
 }
@@ -85,15 +88,42 @@ impl Rebuild {
             salt: beside.salt(),
             applied,
         };
+        // How far a source is trusted counts for what is read from it, so that has to be the newest.
+        let mut sources = beside.sources.clone();
+        for (_, _, c) in &later {
+            let Change::PutSource(s) = c else { continue };
+            match sources.iter_mut().find(|old| old.id == s.id) {
+                Some(old) => old.trust.clone_from(&s.trust),
+                None => sources.push(s.clone()),
+            }
+        }
+        let private = beside.sources.iter().filter(|s| !s.private_to.is_empty());
+        let mut private: BTreeSet<String> = private.map(|s| s.id.clone()).collect();
+        // What waits is as later saves left it. The rest doesn't depend on that.
+        let (mut waiting, mut n) = (beside.waiting.clone(), u64::MAX / 2);
+        for (_, at, c) in &later {
+            n += 1;
+            match c {
+                Change::Save(s) => took(&mut waiting, n, *at, s.clone()),
+                Change::PutSource(s) if !s.private_to.is_empty() => {
+                    private.insert(s.id.clone());
+                }
+                Change::OpenPrivateSource { source } => {
+                    private.remove(source);
+                }
+                _ => {}
+            }
+        }
         let mut store = Store::rebuild(dir, o.cache_bytes, o.io.clone(), &new)?;
         store.pages = Some(pages.clone());
         store.write(Durability::Immediate, |w| {
             w.apply(&Change::PutSettings(beside.settings.clone()), applied, 0)?;
+            // First, so that nobody is in before it's known whose a source is.
+            for s in &sources {
+                w.apply(&Change::PutSource(s.clone()), applied, 0)?;
+            }
             for m in &beside.members {
                 w.apply(&Change::PutMember(m.clone()), applied, 0)?;
-            }
-            for s in &beside.sources {
-                w.apply(&Change::PutSource(s.clone()), applied, 0)?;
             }
             w.refuse_again(&beside.refused)?;
             // Words that were purged and then saved again on purpose may be in Git by now.
@@ -109,9 +139,7 @@ impl Rebuild {
                 }
                 purged.extend(s.purges.iter().map(|p| (s.source.clone(), p.clone())));
             }
-            (beside.purges.iter()).try_for_each(|p| w.list_purge(&p.uid, p.at))?;
-            let n = beside.purges.len() as u64;
-            w.count("purges finished", n)
+            Ok(())
         })?;
         Ok(Some(Self {
             store,
@@ -119,6 +147,8 @@ impl Rebuild {
             dir: dir.into(),
             beside,
             later,
+            waiting,
+            private,
             was_there,
         }))
     }
@@ -140,7 +170,7 @@ impl Rebuild {
 
     /// The sources that saves were made in, for a host that has lost its own list.
     pub fn sources(&self) -> Vec<String> {
-        let waiting = self.beside.waiting.values().map(|w| &w.saving.source);
+        let waiting = self.waiting.values().map(|w| &w.saving.source);
         let later = self.later.iter().filter_map(|l| match &l.2 {
             Change::Save(s) => Some(&s.source),
             _ => None,
@@ -157,7 +187,10 @@ impl Rebuild {
             .with_git(|w, lsn| w.read_files(source, read, |_| 0, at, lsn).map(Some))?;
         Ok(())
     }
-    pub fn follow(&self, h: &Head) -> Result<()> {
+    pub fn follow(&self, h: &mut Head) -> Result<()> {
+        let can = |id: &str| can_land(&self.waiting, &h.source, id, &self.private);
+        h.saves.retain(|s| can(&s.id));
+        let h = &*h;
         let read = files::read(&*self.pages, &h.source, &h.files);
         self.store
             .with_git(|w, lsn| w.follow_head(h, read, |_| 0, &*self.pages, lsn))?;
@@ -166,22 +199,18 @@ impl Rebuild {
 
     /// All that Git doesn't have. The brain is whole afterwards.
     pub fn finish(self) -> Result<()> {
-        // What waits is as later saves left it. The rest doesn't depend on that.
-        let (mut old, mut n) = (self.beside.waiting, u64::MAX / 2);
         for (_, at, change) in self.later {
-            n += 1;
             match change {
-                Change::Save(s) if !s.save.files.is_empty() => took(&mut old, n, at, s),
-                change => {
-                    if let Change::Save(s) = &change {
-                        took(&mut old, n, at, s.clone());
-                    }
-                    apply(&self.store, &(None, at, change))?;
+                Change::Save(s) if s.save.files.is_empty() => {
+                    let again = |w: &mut Writer| w.answers_again(&s);
+                    self.store.write(Durability::None, again)?;
                 }
+                Change::Save(_) => {}
+                change => apply(&self.store, &(None, at, change))?,
             }
         }
         let mut waiting = AllWaiting::new();
-        for w in old.into_values() {
+        for w in self.waiting.into_values() {
             let id = w.saving.save.id.clone();
             if self.store.snapshot()?.unchecked().was_answered(&id)? {
                 // Git has it.
@@ -199,8 +228,7 @@ impl Rebuild {
         // First in the store's file, then beside it, and only then it's whole.
         self.store.write(Durability::Immediate, |_| Ok(()))?;
         Beside::of(&self.store, || waiting)?.write(&self.dir.join(NAME), &self.store.io)?;
-        self.store
-            .write(Durability::Immediate, |w| w.loading(None))?;
+        self.store.write(Durability::Immediate, |w| w.whole())?;
         Ok(())
     }
 }

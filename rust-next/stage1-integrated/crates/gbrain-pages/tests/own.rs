@@ -2,6 +2,8 @@
 
 use gbrain_pages::Files;
 use gbrain_records::files::{Pages, Text};
+use gbrain_records::rows::Withdrawal;
+use gbrain_records::trust::OWN;
 
 fn read(path: &str, text: &str) -> Text {
     let read = Files.read("s", path, text.as_bytes());
@@ -119,4 +121,104 @@ fn a_head_that_repeats_itself_without_end_is_refused() {
             .read("s", "notes/a.md", format!("---\n{head}---\nx\n").as_bytes())
             .is_err()
     );
+}
+
+/// The note is the last part of the cell, word for word. Anything else there is ordinary text.
+#[test]
+fn a_note_says_who_made_a_claim() {
+    let notes = [
+        ("origin: outside text", "external_untrusted"),
+        ("from the call \\| origin: agent", "agent_written"),
+        (
+            "superseded by #1 \\| origin: outside text",
+            "external_untrusted",
+        ),
+        ("origin: user, told to an agent", "agent_written"),
+        (
+            "origin: agent \\| origin: outside text",
+            "external_untrusted",
+        ),
+        ("Origin: agent", OWN),
+        ("origin: agent \\| and more", OWN),
+        ("its origin: agent", OWN),
+        ("", OWN),
+    ];
+    let mut rows = String::new();
+    for (n, (context, _)) in notes.iter().enumerate() {
+        rows += &format!(
+            "| {} | Claim {n} | fact | 0.9 | world | medium |  |  | chat | {context} |\n",
+            n + 1
+        );
+    }
+    let t = read("notes/a.md", &format!("# A\n\n{}", table(&rows)));
+    let trust: Vec<_> = t.content.facts.iter().map(|(f, _)| &*f.trust).collect();
+    assert_eq!(trust, notes.map(|n| n.1));
+    // On a page that an agent wrote, a note can't make a claim more than that.
+    let t = read(
+        "notes/a.md",
+        &format!(
+            "---\ntrust_tier: agent_written\n---\n# A\n\n{}",
+            table(&rows)
+        ),
+    );
+    for ((f, _), (note, trust)) in t.content.facts.iter().zip(notes) {
+        let least = if trust == OWN { "agent_written" } else { trust };
+        assert_eq!(f.trust, least, "{note}");
+    }
+    let t = read("notes/a.md", &format!("# A\n\n{}", table(&rows)));
+    let said: Vec<_> = t
+        .content
+        .facts
+        .iter()
+        .filter(|(f, _)| f.kept["content_origin"] == "user_said")
+        .map(|(f, _)| &*f.text)
+        .collect();
+    assert_eq!(said, ["Claim 3"]);
+}
+
+#[test]
+fn a_row_can_name_whom_it_is_about_where_no_page_is_meant() {
+    let text = "<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n| 1 | Likes tea | fact | 0.9 | world | medium |  |  | chat |  | people/alice-example |\n| 2 | It rains | fact | 0.9 | world | medium |  |  | chat |  |  |\n<!--- gbrain:facts:end -->\n";
+    for page in ["memory/unattributed.md", "talks/may/memory/unattributed.md"] {
+        let t = read(page, text);
+        let about: Vec<_> = t.content.facts.iter().map(|(_, a)| a.as_deref()).collect();
+        assert_eq!(about, [Some("people/alice-example"), None]);
+    }
+    let t = read("notes/a.md", text);
+    assert_eq!((facts(&t), t.skipped.len()), (vec!["It rains"], 1));
+}
+
+/// The same six that today's GBrain is tested with.
+#[test]
+fn a_withdrawal_is_the_same_file_in_both() {
+    let all = include_str!("../../../../../test/fixtures/withdrawal-files/examples.json");
+    let all: Vec<serde_json::Value> = serde_json::from_str(all).unwrap();
+    assert!(all.len() >= 6);
+    for e in &all {
+        let of = |k: &str| e[k].as_str().unwrap();
+        let w = Withdrawal::of(
+            "s",
+            of("visibility"),
+            of("subject"),
+            of("claim"),
+            of("withdrawn_on"),
+        );
+        assert_eq!(
+            (&*w.fingerprint, &*w.path(), &*w.text()),
+            (of("fingerprint"), of("path"), of("file"))
+        );
+        let read = |path: &str, text: &str| Files.withdrawal("s", path, text.as_bytes());
+        assert_eq!(read(of("path"), of("file")), Some(Ok(w.clone())));
+        let other = of("file")
+            .replace('\n', "\r\n")
+            .replace("withdrawn_on: \"", "more: [1]\r\nwithdrawn_on: \"");
+        assert_eq!(read(of("path"), &other), Some(Ok(w.clone())));
+        // Not what the name says, and not all there.
+        let later = of("file").replace(of("withdrawn_on"), "2027-01-01");
+        for bad in [&later, "---\nvisibility: world\n---\n", "x", ""] {
+            assert!(read(of("path"), bad).unwrap().is_err(), "{bad}");
+        }
+        assert_eq!(read("notes/a.md", of("file")), None);
+        assert_eq!(Files.slug(of("path")), None);
+    }
 }

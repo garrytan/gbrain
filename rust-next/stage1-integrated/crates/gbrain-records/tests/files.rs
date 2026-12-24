@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
 
 mod common;
 
@@ -192,7 +191,7 @@ fn open(dir: &Path, git: &Git, o: &Options) -> Result<Engine> {
             for some in files.chunks(2) {
                 r.put("s", some, common::AT)?;
             }
-            r.follow(&h)?;
+            r.follow(&mut h)?;
         }
         r.finish()?;
     }
@@ -216,6 +215,7 @@ fn brain(name: &str) -> (Dir, Engine, Git) {
         None,
     )
     .unwrap();
+    e.commit(&common::open_source("s"), None).unwrap();
     (dir, e, git)
 }
 
@@ -241,7 +241,10 @@ fn saving(id: &str, files: &[(&str, Option<&str>)]) -> Saving {
         opens: Vec::new(),
         private: Vec::new(),
         purges: Vec::new(),
+        purged: Vec::new(),
         undone: false,
+        moved_from: None,
+        after: String::new(),
         answer: Value::Null,
     }
 }
@@ -522,12 +525,6 @@ fn a_page_that_was_marked_private_stays_so_when_the_store_is_made_again() {
     assert!(refused(save(&e, &s)).starts_with("still_marked"));
 }
 
-fn holds(dir: &Path, text: &str) -> bool {
-    std::fs::read_dir(dir).unwrap().flatten().any(|f| {
-        let all = std::fs::read(f.path()).unwrap();
-        all.windows(text.len()).any(|w| w == text.as_bytes())
-    })
-}
 #[test]
 fn a_purged_page_is_gone_from_everything_here_and_stays_away() {
     let (dir, e, mut git) = brain("purge");
@@ -546,10 +543,9 @@ fn a_purged_page_is_gone_from_everything_here_and_stays_away() {
     s.purges = vec!["p.md".into()];
     save(&e, &s).unwrap();
     assert_eq!(text(&e, "p"), None);
+    e.checkpoint().unwrap();
+    assert_eq!(common::times_in_rows(&dir.at("brain"), secret), 0);
     same_again(&dir, &e, &git, "purged");
-    assert!(e.finish_purges(Duration::from_secs(5)).unwrap());
-    assert!(!holds(&dir.at("brain"), secret));
-    same_again(&dir, &e, &git, "purge finished");
     git.land(&e);
     git.follow(&e).unwrap();
     assert_eq!(
@@ -691,7 +687,6 @@ enum Step {
     Follow,
     Hold(&'static str, &'static [&'static str]),
     Checkpoint,
-    Finish,
 }
 fn steps() -> Vec<Step> {
     use Step::*;
@@ -725,7 +720,6 @@ fn steps() -> Vec<Step> {
         Follow,
         save(purge),
         Checkpoint,
-        Finish,
         save(settle),
         Land,
         Follow,
@@ -759,7 +753,6 @@ fn go(e: &Engine, git: &mut Git, s: &Step) -> Result<()> {
             e.hold("s", id, &all, common::AT)
         }
         Step::Checkpoint => e.checkpoint().map(|_| ()),
-        Step::Finish => e.finish_purges(Duration::from_secs(5)).map(|d| assert!(d)),
     }
 }
 

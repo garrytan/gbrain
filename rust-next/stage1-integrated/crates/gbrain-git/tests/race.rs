@@ -109,10 +109,13 @@ fn a_person_and_saves_at_the_same_files() {
         return child(&what);
     }
     let seconds: u64 = std::env::var("SECONDS").map_or(10, |n| n.parse().unwrap());
-    let end = Instant::now() + Duration::from_secs(seconds);
+    let begin = Instant::now();
     let (mut kills, mut saves, mut edits, mut kept, mut waited) = (0, 0, 0, 0, 0);
     for seed in 1.. {
-        if Instant::now() >= end {
+        // On a slow machine less happens in that time.
+        let enough = kills > 5 && saves > 50 && edits > 50;
+        let most = if enough { seconds } else { seconds + 120 };
+        if begin.elapsed() >= Duration::from_secs(most) {
             break;
         }
         let d = Dir::new(&format!("race{seed}"));

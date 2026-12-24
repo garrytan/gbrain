@@ -56,7 +56,7 @@ src/commands/engine-status.ts	kind_compare	6
 src/commands/enrich.ts	kind_compare	1
 src/commands/extract-attendance-repair.ts	kind_compare	3
 src/commands/git.ts	kind_compare	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
-src/commands/import.ts	kind_compare	2
+src/commands/import.ts	kind_compare	1
 src/commands/init.ts	kind_compare	1
 src/commands/integrity.ts	kind_compare	1
 src/commands/jobs/run-child.ts	kind_compare	1
@@ -84,7 +84,7 @@ src/commands/storage.ts	kind_compare	1
 src/commands/sync-delegate.ts	kind_compare	1
 src/commands/sync.ts	kind_compare	1
 src/commands/sync/gitignore.ts	kind_compare	1
-src/commands/sync/imports.ts	kind_compare	2
+src/commands/sync/imports.ts	kind_compare	1
 src/commands/trust.ts	kind_compare	1
 src/commands/upgrade-restart.ts	kind_compare	1
 src/commands/wakeshift.ts	kind_compare	2
@@ -148,6 +148,7 @@ src/core/page-state/rebuild-estimate.ts	kind_compare	1
 src/core/page-state/transactions.ts	kind_compare	1
 src/core/persistence/bounded-reads.ts	kind_compare	2
 src/core/persistence/checkpoint-validation.ts	kind_compare	1
+src/core/persistence/claim-origins.ts	kind_compare	1	#13375: moved from unbound-source.ts (savesClaimFolders)
 src/core/persistence/consumer-diagnostics.ts	kind_compare	4
 src/core/persistence/consumer-election.ts	kind_compare	2
 src/core/persistence/consumer-heartbeat.ts	kind_compare	3
@@ -173,7 +174,6 @@ src/core/persistence/sync-group.ts	kind_compare	1
 src/core/persistence/sync-pass-fold.ts	kind_compare	1
 src/core/persistence/sync-pass.ts	kind_compare	8
 src/core/persistence/sync-run.ts	kind_compare	1
-src/core/persistence/unbound-source.ts	kind_compare	1
 src/core/persistence/worktree-refresh.ts	kind_compare	1
 src/core/pglite-leftovers-check.ts	kind_compare	1
 src/core/pglite-repair-consent.ts	kind_compare	1

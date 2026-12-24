@@ -83,6 +83,36 @@ pub fn split(text: &str) -> Result<(Map<String, Value>, &str), String> {
         Err(why) => Err(why),
     }
 }
+/// The same text with `visibility: private` in its head. All else stays as it is written.
+pub fn marked_private(text: &str) -> Result<String, String> {
+    const MARK: &str = "visibility: private";
+    let (mut fields, body) = split(text)?;
+    let end = if text
+        .lines()
+        .next()
+        .is_some_and(|l| text[l.len()..].starts_with("\r\n"))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let new = match block(text)? {
+        Some(b) if body.len() < text.len() => {
+            let from = text.len() - b.body.len();
+            let from = text[..from].rfind(b.fields).unwrap_or(0);
+            let mark = format!("{MARK}{end}");
+            let had = lines(b.fields).find(|(_, l)| l.starts_with("visibility:"));
+            let (at, long) = had.map_or((from, 0), |(at, l)| (from + at, l.len()));
+            [&text[..at], &mark, &text[at + long..]].concat()
+        }
+        _ => format!("---{end}{MARK}{end}---{end}{text}"),
+    };
+    fields.insert("visibility".into(), "private".into());
+    match split(&new) {
+        Ok(now) if now == (fields, body) => Ok(new),
+        _ => Err("nothing can be added to its fields without changing them".into()),
+    }
+}
 fn is_field(line: &str) -> bool {
     let line = trim(line);
     let quoted = line

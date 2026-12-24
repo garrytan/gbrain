@@ -12,6 +12,7 @@ import { duplicateActiveFenceRows, extractFactsFromFenceText, pageFactDate } fro
 import { normalizeWeightForStorage, parseTakesFence } from '../../../../../src/core/takes-fence.ts';
 import { parseLinksFence } from '../../../../../src/core/links-fence.ts';
 import { extractPageLinks, parseTimelineEntries, type SlugResolver } from '../../../../../src/core/link-extraction.ts';
+import { ownerPageTrust } from '../../../../../src/core/trust/channel.ts';
 import { isNestedSkipMetafile, isSyncable, metafileIsPage, slugifyPath } from '../../../../../src/core/sync.ts';
 
 export const FILE = new URL('today.json', import.meta.url);
@@ -51,7 +52,7 @@ export async function record(pages: Recorded[]): Promise<Recorded[]> {
     const twice = duplicateActiveFenceRows(read);
     const facts = extractFactsFromFenceText(read.filter(f => !twice.has(f.rowNum)), slug, 's', { pageEffectiveDate: pageFactDate({ slug, frontmatter: page.frontmatter }) });
     const today = {
-      slug, type: page.type, title: page.title,
+      slug, type: page.type, title: page.title, trust: ownerPageTrust({ frontmatter: { ...page.frontmatter, type: page.type }, channel: 'sync' }).tier,
       frontmatter: { ...page.frontmatter, ...(page.tags.length ? { tags: page.tags } : {}) },
       truth: page.compiled_truth, timeline: page.timeline,
       passages: (await prepareProseChunks(page, 100_000)).map(c => [c.chunk_source, c.chunk_text]),

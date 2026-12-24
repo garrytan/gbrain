@@ -537,3 +537,51 @@ fn whoever_commits_all_the_time_does_not_hold_up_the_saves() {
     assert_eq!((held.len(), held[0].for_now), (1, false), "{held:?}");
     clean(&repo);
 }
+
+#[test]
+fn what_a_dead_pass_left_of_saves_that_are_gone_is_taken_back() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let all = [
+        change("s1", ALICE, A, "one\n"),
+        save("s2", "alice", &[(BOB, Some(B), None)]),
+        new("s3", "notes/new.md", "new\n"),
+    ];
+    let mut left = 0;
+    for stop in 1.. {
+        let (d, repo) = brain(&format!("dead-{stop}"));
+        let at = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(move |_| assert_ne!(at.fetch_add(1, SeqCst) + 1, stop));
+        let r = Repo::open(&repo, "main", step).unwrap();
+        let head = r.head().unwrap();
+        let go = |r: &Repo, some: &[Save]| {
+            let head = r.head().unwrap();
+            r.pass(some, head.as_deref(), |_| false, |_, _| true, KEEP)
+                .unwrap()
+        };
+        let whole = catch_unwind(AssertUnwindSafe(|| go(&r, &all))).is_ok();
+        drop(r);
+        let r = Repo::open(&repo, "main", no_step()).unwrap();
+        let landed = r.head().unwrap() != head;
+        if !whole && !landed {
+            left += usize::from(!git(&repo, &["status", "--porcelain"]).is_empty());
+        }
+        if stop % 2 == 0 && !landed {
+            // One of them has an edit since, and another save of the other goes first.
+            put(&repo.join("notes/new.md"), "a person's\n");
+            go(&r, &[change("s4", ALICE, A, "two\n")]);
+            assert_eq!(text(&repo.join("notes/new.md")), "a person's\n");
+            fs::remove_file(repo.join("notes/new.md")).unwrap();
+        }
+        go(&r, &[]);
+        clean(&repo);
+        assert_eq!(repo.join(BOB).exists(), !landed, "{stop}");
+        drop(d);
+        if whole {
+            assert!(landed && left > 3, "{left}");
+            return;
+        }
+    }
+}
+const KEEP: std::time::Duration = std::time::Duration::ZERO;

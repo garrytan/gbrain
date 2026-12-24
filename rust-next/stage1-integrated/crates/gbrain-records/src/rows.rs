@@ -19,39 +19,49 @@ macro_rules! rows {
 
 pub(crate) trait Kept: Row {
     fn kept(&mut self) -> &mut Value;
+    fn taken_from(&mut self) -> Option<&mut Vec<Origin>> {
+        None
+    }
 }
 macro_rules! kept {
-    ($($name:ty),*) => {$( impl Kept for $name { fn kept(&mut self) -> &mut Value { &mut self.kept } } )*};
+    ($($name:ty)*; $($taken:ty)*) => {
+        $( impl Kept for $name { fn kept(&mut self) -> &mut Value { &mut self.kept } } )*
+        $( impl Kept for $taken {
+            fn kept(&mut self) -> &mut Value { &mut self.kept }
+            fn taken_from(&mut self) -> Option<&mut Vec<Origin>> { Some(&mut self.taken_from) }
+        } )*
+    };
 }
-kept!(Page, Version, Link, TimelineEntry, Take, Fact);
+kept!(Link; Page TimelineEntry Take Fact);
 
 fn blank<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
-// `uid` names the page on lists of purges. `frontmatter` says two things to the store: `visibility: private` that
+// `frontmatter` says two things to the store: `visibility: private` that
 // it's for whoever owns it alone, and `quarantine` that it's junk.
 //
 // `taken_from` is for the brain's own jobs: every page whose words they read to write this page, fact, entry or take, also through another fact, link,
 // entry or take. The purge of one of those takes this away too: a page is deleted and gets `words_purged`, and then nothing brings it back. A person's
-// page leaves it out, whatever it says about where it is from.
+// page leaves it out, whatever it says about where it is from. An answer names only those that its caller may read, so a host that saves a row again takes
+// this from the store and not from an answer.
 //
 // `waits` is the number of the page's newest save, until Git has it. For a private page that's for good, because Git never gets it. A page that is 0 is as Git has
 // it. `to_slug` is the name a link points at while there is no page of that name, and then `to` is 0.
 //
 // `path` is the file the page is from, in a brain that follows Git.
 //
-// `kept` is what an import has no other place for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
+// `kept` is what the store has no field for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
 //
 // Owned by a page: the owner number is the page's number, and purging the page removes all of them.
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
              trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
-             uid: String, taken_from: Vec<Origin>, words_purged: bool, waits: u64, path: String, kept: Value }
+             taken_from: Vec<Origin>, words_purged: bool, waits: u64, path: String, kept: Value }
     2 Body { truth: String, timeline: String }
     3 Chunk { text: String, source: String }
     4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
-                truth: String, timeline: String, private: bool, kept: Value }
+                truth: String, timeline: String }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
              stated_on: String, origin: u64, to_slug: String, kept: Value }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String,
@@ -61,10 +71,10 @@ rows! {
 }
 
 // Each owns itself, so it can be removed alone. `on` is the name of the page a fact is written on, and `page` its number. `subject` is what it is about,
-// and `about` the number of that page. A number is 0 until there is such a page. It's private unless `visibility` is `world`. `in_file`: the page's file has it, or the host is
-// about to write it there, so it goes when the file no longer does.
+// `about_name` the name of that page if `subject` isn't it, and `about` its number. A number is 0 until there is such a page. It's private unless `visibility` is `world`.
+// `in_file`: the page's file has it, or the host is about to write it there, so it goes when the file no longer does.
 rows! {
-    20 Fact { source: String, page: u64, about: u64, subject: String, text: String, kind: String, visibility: String,
+    20 Fact { source: String, page: u64, about: u64, about_name: String, subject: String, text: String, kind: String, visibility: String,
               #[serde(serialize_with = "finite")] confidence: f32, trust: String, written_by: String, valid_from: String, valid_until: String,
               superseded_by: u64, created_at: String, on: String, taken_from: Vec<Origin>, expired_at: String, updated_lsn: u64,
               in_file: bool, kept: Value }
@@ -79,18 +89,21 @@ rows! {
 //
 // `Unread` is a file that isn't a page and should be: it can't be read, or another file has its name. `partly`: it's a page, without some lines.
 //
-// Who is in, and how far an import is, which is there only until it's done. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
+// `Withdrawal` is one of the files that say what nobody should see again.
+//
+// Who is in, and that the brain is still being built. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
 // One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
-// belongs to nobody else. Pages of an `archived` source are in no list for search, whoever asks. `private_in_git`: its private
-// pages are committed like any other, because its repository is for those who may read them. `owners` are the members a source belongs to, in shipped GBrain's `access_member_sources`.
+// belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
+// source counts as marked private and is for that person alone, whatever `owners` and `owner_only` say. What is read from its files is trusted no more than `trust` says, if it says anything. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, in shipped GBrain's `access_member_sources`.
 rows! {
     30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>> }
-    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool, private_in_git: bool }
+    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool, private_to: String, trust: String }
     33 Settings { owner: String }
-    34 Loading { text: String }
+    34 Loading {}
     35 FollowedTo { source: String, commit: String }
     36 Unread { source: String, path: String, slug: String, partly: bool, why: String }
     37 Before { source: String, path: String, texts: Vec<Older> }
+    38 Withdrawal { source: String, visibility: String, subject: String, fingerprint: String, withdrawn_on: String }
 }
 
 /// What a file said in Git before a save went there: the text's id, and when that was.
@@ -137,7 +150,7 @@ pub enum Change {
     /// A change that comes from another copy of the notes. It is refused if it would bring back a text that was purged.
     Import(Box<Change>),
     /// Creates the page, or replaces its text, links and entries. The replaced text becomes a version. A private
-    /// page stays private, and a link to another source stays, because a save can't name one.
+    /// page stays private.
     PutPage {
         page: Page,
         body: Body,
@@ -216,7 +229,12 @@ pub enum Change {
         text: String,
     },
     PutMember(Member),
+    /// `private_to` stays if this leaves it out, and it can't name somebody else.
     PutSource(Source),
+    /// Takes `private_to` off a source. Every page and fact there that isn't marked private itself can then be read by whoever reads the source.
+    OpenPrivateSource {
+        source: String,
+    },
     PutSettings(Settings),
 }
 
@@ -242,13 +260,15 @@ pub struct Saving {
     /// Files whose text goes from here for good. `save` takes them out of Git.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub purges: Vec<String>,
-}
-
-/// One purge on a brain's list: of a page by its `uid`, or of a fact by hashes of its words and of whom it is about. It holds no text.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Purge {
-    pub uid: String,
-    pub at: u64,
+    /// Hashes of what those said before they were deleted, from `Reader::prints`. The store may not know it any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purged: Vec<Vec<u8>>,
+    /// The source and the file its page was in until now. The page keeps its number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<(String, String)>,
+    /// The save that brought the page of `opens` into another source. It goes to Git before this one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub after: String,
 }
 
 impl Change {
@@ -275,7 +295,7 @@ impl Page {
 /// It can be private by itself, also if the page is open today.
 impl Version {
     pub fn is_private(&self) -> bool {
-        self.private || self.frontmatter["visibility"] == "private"
+        self.frontmatter["visibility"] == "private"
     }
 }
 impl Fact {

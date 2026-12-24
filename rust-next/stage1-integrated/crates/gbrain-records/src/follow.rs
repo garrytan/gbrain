@@ -4,10 +4,14 @@
 //! replaces them, because Git's version counts.
 
 use crate::change::purged_text;
-use crate::facts::fingerprint;
-use crate::rows::{Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Take, TimelineEntry};
+use crate::facts::exactly;
+use crate::rows::{
+    Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry,
+};
 use crate::store::{Called, Error, Reader, Result, STORE, Tables, Writer, refuse};
+use crate::trust::lower;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a commit did to one source.
@@ -46,6 +50,8 @@ pub struct File {
     pub save: u64,
     /// `None` if it's gone.
     pub now: Option<Content>,
+    /// For a new page, the number it had in another source. 0 if there is none.
+    pub number: u64,
 }
 /// What its text says, as the host has read it.
 #[derive(Clone, Debug, Default)]
@@ -150,6 +156,18 @@ impl<T: Tables> Reader<T> {
     }
 }
 
+fn at_most<'a>(now: &'a Content, cap: &str) -> Cow<'a, Content> {
+    let mut now = Cow::Borrowed(now);
+    if !cap.is_empty() {
+        let c = now.to_mut();
+        c.page.trust = lower(&c.page.trust, cap).into();
+        for (f, _) in &mut c.facts {
+            f.trust = lower(&f.trust, cap).into();
+        }
+    }
+    now
+}
+
 impl Writer<'_> {
     /// `None` if the store is at this commit already.
     pub(crate) fn follow(&mut self, c: &Commit, lsn: u64) -> Result<Option<Vec<Followed>>> {
@@ -226,6 +244,12 @@ impl Writer<'_> {
                 }
             }
         }
+        // A source from elsewhere is trusted less than its files say.
+        let cap = self
+            .r
+            .get::<Source>(STORE, self.r.id_of(&["source", source]))?
+            .map(|s| s.trust)
+            .unwrap_or_default();
         let mut done = Vec::new();
         for (f, page) in files.iter().zip(&found) {
             let nothing = Followed {
@@ -235,7 +259,7 @@ impl Writer<'_> {
             done.push(match (&f.now, page) {
                 (None, Some(p)) => self.file_gone(*p, f.save, at, in_git, lsn)?,
                 (None, None) => nothing,
-                (Some(now), p) => self.file_is(*p, f, now, at, in_git, lsn)?,
+                (Some(now), p) => self.file_is(*p, f, &at_most(now, &cap), at, in_git, lsn)?,
             });
         }
         // Once all pages are there, so that it doesn't matter which comes first.
@@ -243,7 +267,7 @@ impl Writer<'_> {
             if let Some(now) = &f.now
                 && matches!(d.outcome, Outcome::AsInGit | Outcome::StaysPrivate)
             {
-                self.what_is_on_it(d.page, now, lsn)?;
+                self.what_is_on_it(d.page, &at_most(now, &cap), lsn)?;
             }
         }
         Ok(done)
@@ -331,7 +355,11 @@ impl Writer<'_> {
             waits: if in_git { 0 } else { lsn },
             ..now.page.clone()
         };
-        let (page, new) = self.put_text(found.zip(old), &page, &now.body, &now.chunks, at, lsn)?;
+        let there = match found {
+            Some(id) => (id, old),
+            None => (self.number_for(f.number)?, None),
+        };
+        let (page, new) = self.put_text(there, &page, &now.body, &now.chunks, at, lsn)?;
         let outcome = if new.is_private() && !now.page.is_private() {
             Outcome::StaysPrivate
         } else {
@@ -374,13 +402,11 @@ impl Writer<'_> {
             };
             let on = Some((&*row.slug, page));
             let new = self.as_saved(&fact, on, about.as_deref())?;
-            let (print, subject) = (
-                fingerprint(&new.text),
-                (self.r).subject(&row.source, about.as_deref().unwrap_or(&new.subject))?,
-            );
+            let words = exactly(&new.text);
+            let subject = self.r.subject_said(&new, about.as_deref())?;
             let mut same = None;
             for (id, f) in &had {
-                if fingerprint(&f.text) == print && self.r.subject_of(f)?.is(&subject) {
+                if exactly(&f.text) == words && self.r.subject_of(f)?.is(&subject) {
                     same = Some(*id);
                     break;
                 }
@@ -388,7 +414,7 @@ impl Writer<'_> {
             let found = same.and_then(|id| had.remove_entry(&id));
             let id = match &found {
                 Some((id, _)) => *id,
-                None => match self.save_fact(0, &new, on, about.as_deref(), &[], lsn) {
+                None => match self.save_fact(&new, on, about.as_deref(), &[], lsn) {
                     // The file still has it.
                     Err(Error::Refused(why)) if why == "fact_withdrawn" => continue,
                     done => done?,
@@ -404,6 +430,7 @@ impl Writer<'_> {
             let mut new = Fact {
                 page: old.page,
                 about: old.about,
+                about_name: old.about_name.clone(),
                 on: old.on.clone(),
                 subject: old.subject.clone(),
                 superseded_by: old.superseded_by,

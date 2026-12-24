@@ -6,8 +6,9 @@
 use crate::beside::Held;
 use crate::change::{date_and_time, purged_text};
 use crate::follow::{Commit, Content, File, Followed, Since};
-use crate::rows::{Before, Older, Page, Saving, Unread};
-use crate::store::{Reader, Result, STORE, Tables, WAITS, Writer, hex, key, refuse};
+use crate::rows::{Before, Older, Page, Saving, Unread, Withdrawal};
+use crate::store::{Called, Reader, Result, STORE, Tables, WAITS, Writer, hex, key, refuse};
+use crate::withdrawals::FOLDER;
 use gbrain_git::InGit;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +24,19 @@ pub trait Pages: Send + Sync {
         path: &str,
         bytes: &[u8],
     ) -> std::result::Result<Option<Text>, String>;
+    /// The same file with the mark that its page is private, or why it can't have one.
+    fn marked_private(&self, _bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        Err("nobody knows how to mark it".into())
+    }
+    /// What is withdrawn in this file. `None` if it's something else.
+    fn withdrawal(
+        &self,
+        _source: &str,
+        _path: &str,
+        _bytes: &[u8],
+    ) -> Option<std::result::Result<Withdrawal, String>> {
+        None
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct Text {
@@ -64,11 +78,27 @@ pub(crate) struct Read {
     slug: String,
     from: Option<String>,
     pub now: Option<std::result::Result<Text, String>>,
+    /// It isn't a page then. `Ok(None)`: it's gone.
+    withdrawal: Option<std::result::Result<Option<Withdrawal>, String>>,
 }
 /// Something like a picture is no page and is left out.
 pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Read> {
     let one = |f: &OnDisk| {
+        let withdrawal = match &f.bytes {
+            Some(b) => pages.withdrawal(source, &f.path, b).map(|w| w.map(Some)),
+            None => f.path.starts_with(FOLDER).then_some(Ok(None)),
+        };
+        if withdrawal.is_some() {
+            return Some(Read {
+                path: f.path.clone(),
+                slug: String::new(),
+                from: None,
+                now: None,
+                withdrawal,
+            });
+        }
         Some(Read {
+            withdrawal,
             slug: pages.slug(&f.path)?,
             now: (f.bytes.as_ref()).and_then(|b| pages.read(source, &f.path, b).transpose()),
             path: f.path.clone(),
@@ -103,11 +133,17 @@ impl<T: Tables> Reader<T> {
         all.sort_by(|a, b| a.1.path.cmp(&b.1.path));
         Ok(all.into_iter().map(|u| u.1).collect())
     }
+    /// What a purge notes of this text.
+    pub fn prints(&self, now: &Content) -> Vec<Vec<u8>> {
+        let (page, body) = (&now.page, &now.body);
+        purged_text(&self.names, page, &body.truth, &body.timeline)
+    }
     /// Whether this text was purged from the page of this file.
     pub fn was_purged(&self, now: &Content) -> Result<bool> {
-        let (page, body) = (&now.page, &now.body);
-        let all = purged_text(&self.names, page, &body.truth, &body.timeline);
-        Ok(all.iter().any(|k| matches!(self.found(k), Ok(Some(_)))))
+        Ok(self
+            .prints(now)
+            .iter()
+            .any(|k| matches!(self.found(k), Ok(Some(_)))))
     }
     /// The ids of what this file said in Git before the saves of the last days, the newest first.
     pub fn before(&self, source: &str, path: &str) -> Result<Vec<String>> {
@@ -152,16 +188,39 @@ impl Writer<'_> {
             self.holds(&s.save.id, Held::Undone)?;
             return Ok(answer(Vec::new(), Vec::new()));
         }
+        // Written again it was asked for before, and the first of the two may be in Git by now.
+        if !s.after.is_empty() && !self.again && !self.r.was_answered(&s.after)? {
+            return refuse("not_moved: the page didn't get into the other source");
+        }
+        if !s.after.is_empty() {
+            for path in &s.opens {
+                self.leaves(&s.source, path, pages)?;
+            }
+        }
         let read = read(pages, &s.source, &on_disk(s));
-        let files = self.as_pages(&s.source, read, |_| lsn, !self.again)?;
+        let mut files = self.as_pages(&s.source, read, |_| lsn, !self.again)?;
+        if let Some((source, path)) = &s.moved_from {
+            let page = self.leaves(source, path, pages)?;
+            if page == 0 && !self.again {
+                return refuse(format!("changed_meanwhile: {path}"));
+            }
+            files.iter_mut().for_each(|f| f.number = page);
+        }
         let mut purged = Vec::new();
         for path in &s.purges {
-            if let Some(slug) = pages.slug(path)
-                && let Some((page, _)) = self.r.page_from(&s.source, &slug, path)?
-            {
-                self.purge_page(page, lsn, at)?;
-                purged.push(page);
+            let Some(slug) = pages.slug(path) else {
+                continue;
+            };
+            for (page, how) in self.r.called(&s.source, &slug)? {
+                let row = self.r.get::<Page>(page, 0)?;
+                if how != Called::Also && row.is_some_and(|r| r.path == *path) {
+                    self.purge_page(page, lsn, at)?;
+                    purged.push(page);
+                }
             }
+        }
+        for k in &s.purged {
+            self.note(k, lsn)?;
         }
         for now in files.iter().filter_map(|f| f.now.as_ref()) {
             self.said_again(now)?;
@@ -202,6 +261,19 @@ impl Writer<'_> {
         Ok(answer(all, purged))
     }
 
+    /// The page of this file is in another source from now on. Gives its number, or 0 if there is none.
+    fn leaves(&mut self, source: &str, path: &str, pages: &dyn Pages) -> Result<u64> {
+        let Some(slug) = pages.slug(path) else {
+            return Ok(0);
+        };
+        let at = self.r.id_of(&["unread", source, path]);
+        self.drop_row::<Unread>(STORE, at)?;
+        let Some((page, row)) = self.r.page_from(source, &slug, path)? else {
+            return Ok(0);
+        };
+        self.take_out(page, &row, true)?;
+        Ok(page)
+    }
     /// Words that were purged and are saved again on purpose may come from Git too from now on.
     pub(crate) fn said_again(&mut self, now: &Content) -> Result<()> {
         let (page, body) = (&now.page, &now.body);
@@ -210,13 +282,18 @@ impl Writer<'_> {
     }
     /// For one that was held when the store was lost.
     pub(crate) fn holds_again(&mut self, s: &Saving, why: Held) -> Result<()> {
+        self.answers_again(s)?;
+        self.holds(&s.save.id, why)
+    }
+    /// For one that had nothing for Git. What it did to a page is done: one of that name in Git is newer.
+    pub(crate) fn answers_again(&mut self, s: &Saving) -> Result<()> {
         let lsn = self.applied()? + 1;
         self.count("applied", lsn)?;
         let hash = s.save.asked();
         let payload = asked(&self.r, &hash);
         let answer = json!({ "lsn": lsn, "source": s.source, "asked": hash, "answer": s.answer });
-        self.answer(&s.save.id, &payload, lsn, &answer)?;
-        self.holds(&s.save.id, why)
+        s.purged.iter().try_for_each(|k| self.note(k, lsn))?;
+        self.answer(&s.save.id, &payload, lsn, &answer)
     }
 
     /// The save doesn't wait any more.
@@ -228,14 +305,43 @@ impl Writer<'_> {
         self.note(&self.r.waits_key(id), Held::number(Some(why)))
     }
 
-    /// Which page each file is. `save` is the number of the save it is from.
+    /// Which page each file is. `save` is the number of the save it is from. What the files withdraw is gone after this.
     fn as_pages(
         &mut self,
         source: &str,
-        read: Vec<Read>,
+        mut read: Vec<Read>,
         save: impl Fn(&str) -> u64,
         strict: bool,
     ) -> Result<Vec<File>> {
+        for r in read.extract_if(.., |r| r.withdrawal.is_some()) {
+            let at = self.r.id_of(&["unread", source, &r.path]);
+            match r.withdrawal {
+                Some(Err(why)) if strict => {
+                    return refuse(format!("unreadable: {}: {why}", r.path));
+                }
+                Some(Err(why)) => {
+                    let row = Unread {
+                        source: source.into(),
+                        path: r.path,
+                        why,
+                        ..Unread::default()
+                    };
+                    self.put(STORE, at, &row)?;
+                }
+                Some(Ok(w)) => {
+                    self.drop_row::<Unread>(STORE, at)?;
+                    match w {
+                        Some(w) => self.withdrawn_in_file(&w)?,
+                        // A later save of it may wait.
+                        None if save(&r.path) < 2 => {
+                            self.not_withdrawn_in_file(source, &r.path)?;
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
         let gone: BTreeSet<String> = read
             .iter()
             .filter(|r| r.now.is_none())
@@ -319,6 +425,7 @@ impl Writer<'_> {
                         save: save(&r.path),
                         slug: r.slug,
                         now: Some(now),
+                        number: 0,
                     });
                 }
             }

@@ -30,6 +30,7 @@ fn as_recorded(t: &Text, pages: &BTreeSet<String>) -> Value {
         "slug": c.page.slug,
         "type": c.page.kind,
         "title": c.page.title,
+        "trust": c.page.trust,
         "frontmatter": c.page.frontmatter,
         "truth": c.body.truth,
         "timeline": c.body.timeline,

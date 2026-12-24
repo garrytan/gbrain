@@ -1,16 +1,17 @@
 //! One source's repository.
 
-use crate::files::{Files, read, sync_dir};
+use crate::files::{Files, read, sync_dir, sync_objects};
 use crate::run::{Going, Objects, git, line, output, run};
 use crate::{Error, Result, Save, Step, Who};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// Names the saves in a commit: number and hash of each.
 pub(crate) const SAVE: &str = "Gbrain-Save";
@@ -19,16 +20,20 @@ const OURS: &str = "gbrain <gbrain@localhost>";
 const NEXT: &str = "refs/worktree/gbrain/next";
 /// Git holds a lock on a branch for milliseconds. One this old is from a Git that was killed.
 const OLD_LOCK: Duration = Duration::from_secs(60);
+/// After this, a system has written a file to the disk by itself, with a lot to spare.
+const LEFT_IN_MEMORY: Duration = Duration::from_secs(600);
 
 pub struct Repo {
     pub(crate) files: Files,
     /// The checkout, and the source's folder in it, with a slash at its end unless it's empty.
     top: PathBuf,
-    prefix: String,
+    pub(crate) prefix: String,
     /// Git's folder for this checkout, and the one all checkouts of the repository share.
     own: PathBuf,
     shared: PathBuf,
     branch: String,
+    /// The last commit that is known to be on the disk with all before it, and until when every object is.
+    on_disk: Mutex<(Option<String>, Option<SystemTime>)>,
 }
 
 /// What is to become one commit.
@@ -202,6 +207,7 @@ impl Repo {
             own: git_dir,
             shared,
             branch: format!("refs/heads/{branch}"),
+            on_disk: Mutex::default(),
         };
         drop(repo.alone()?);
         Ok(repo)
@@ -503,6 +509,16 @@ impl Repo {
                 new = self.on_newer(was.as_deref(), &new, now.as_deref(), ours)?;
                 was = now;
             }
+            // Git leaves what a person commits in memory for up to half a minute. Lost in a power cut, it would break the history below ours.
+            let mut on_disk = self.on_disk.lock().unwrap();
+            if was.is_some() && on_disk.0 != was {
+                let now = SystemTime::now();
+                let long_ago = now - LEFT_IN_MEMORY;
+                let since = on_disk.1.map_or(long_ago, |t| t.max(long_ago));
+                sync_objects(&self.shared.join("objects"), since)?;
+                // Files have the time of a clock that ticks less often.
+                *on_disk = (was.clone(), Some(now - Duration::from_secs(2)));
+            }
             let Some(branch) = self.lock_branch(was.as_deref(), &new)? else {
                 continue;
             };
@@ -533,11 +549,13 @@ impl Repo {
             sync_dir(&self.own)?;
             let at = self.shared.join(&self.branch);
             sync_dir(at.parent().unwrap_or(&self.shared))?;
+            on_disk.0 = Some(new.clone());
             return Ok(new);
         }
-        Err(Error::Git(
-            "another program keeps Git's index locked".into(),
-        ))
+        Err(Error::Git(format!(
+            "another program keeps {} locked",
+            self.branch
+        )))
     }
     /// Waits a moment for somebody else's Git. `git commit -a` keeps the index locked until its message is written, so a file that is changed in that
     /// time could still get into that commit.
@@ -574,13 +592,14 @@ impl Repo {
         c.env("GIT_INDEX_FILE", next)
             .args(["update-index", "-z", "--add", "--index-info"]);
         output(&mut c, entries)?;
-        fs::File::open(next)?.sync_all()?;
         Ok(before)
     }
     /// The branch, locked by a Git that moves it from `from` to `new` when it's told to. `None` if it's elsewhere or somebody else has it.
     fn lock_branch(&self, from: Option<&str>, new: &str) -> Result<Option<Going>> {
-        // A lock with this in it is ours.
-        fs::write(self.files.own.join("going"), new)?;
+        // A lock with this in it is ours. On the disk first, or after a power cut the lock could be there without it.
+        let mut going = fs::File::create(self.files.own.join("going"))?;
+        going.write_all(new.as_bytes())?;
+        going.sync_all()?;
         let none = "0".repeat(new.len());
         let mut c = self.git();
         c.args(["update-ref", "-m", "gbrain: saves", "--stdin"]);
@@ -713,7 +732,10 @@ impl Repo {
             &format!("{since}..{to}"),
         ]);
         let mut all: Vec<(String, By)> = Vec::new();
-        for one in text(&output(&mut c, b"")?).split('\0').skip(1) {
+        // Without `since` nobody can say.
+        let (is_there, out, _) = run(&mut c, b"")?;
+        let out = if is_there { &out[..] } else { b"" };
+        for one in text(out).split('\0').skip(1) {
             let (head, message) = one.split_once('\u{1}').unwrap_or_default();
             let (commit, saves) = head.split_once('\n').unwrap_or_default();
             let by = if !saves.trim().is_empty() {
@@ -734,6 +756,10 @@ impl Repo {
             None => all.push((to.into(), By::Others)),
         }
         Ok(all)
+    }
+    /// Whether this commit is there and whole.
+    pub(crate) fn has(&self, commit: &str) -> Result<bool> {
+        Ok(run(self.git().args(["cat-file", "commit", commit]), b"")?.0)
     }
     /// Texts by their ids. `None` if there is none any more.
     pub fn blobs(&self, ids: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
@@ -1070,6 +1096,7 @@ impl Repo {
             own: self.own.clone(),
             shared: self.shared.clone(),
             branch: self.branch.clone(),
+            on_disk: Mutex::default(),
         };
         let mut known = BTreeMap::new();
         let mut objects = self.objects()?;

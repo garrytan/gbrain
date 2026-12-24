@@ -39,6 +39,32 @@ fn side_by_side<T: Sync>(all: &[T], one: impl Fn(&T) -> Result<()> + Sync) -> Re
             .try_for_each(|r| r.join().expect("doesn't panic"))
     })
 }
+/// Has the loose objects that somebody has written since then on the disk.
+pub fn sync_objects(objects: &Path, since: SystemTime) -> Result<()> {
+    let (mut files, mut dirs) = (Vec::new(), Vec::new());
+    for dir in fs::read_dir(objects)? {
+        let dir = dir?;
+        if dir.file_name().len() != 2 {
+            continue;
+        }
+        let had = files.len();
+        for f in fs::read_dir(dir.path())? {
+            let f = f?;
+            // Somebody can be tidying up.
+            if f.metadata().and_then(|m| m.modified()).is_ok_and(|m| m >= since) {
+                files.push(f.path());
+            }
+        }
+        if files.len() > had {
+            dirs.push(dir.path());
+        }
+    }
+    side_by_side(&files, |f| match File::open(f) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        f => Ok(f?.sync_all()?),
+    })?;
+    side_by_side(&dirs, |d| sync_dir(d))
+}
 /// A whole file, on disk when this returns.
 pub fn write_new(at: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()

@@ -4,7 +4,10 @@
 //! whoever made it. The store follows what others commit, and is made again from the repositories and the small file beside it if it's gone.
 #![forbid(unsafe_code)]
 
+mod moves;
 mod work;
+
+pub use moves::Move;
 
 use gbrain_git::{Base, Bytes, Remote, Repo, Save, Step, Who};
 use gbrain_records::access::Access;
@@ -12,8 +15,8 @@ use gbrain_records::beside::{self, AllWaiting, Held, Waiting};
 use gbrain_records::engine::{self, Check, Engine};
 use gbrain_records::files::{OnDisk, Pages};
 use gbrain_records::rebuild::Rebuild;
-use gbrain_records::rows::{Change, Saving};
-use gbrain_records::store::{Error, Result};
+use gbrain_records::rows::{Change, Page, Saving};
+use gbrain_records::store::{Called, Error, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -72,7 +75,7 @@ impl Default for Options {
 pub enum State {
     /// The reason, if it waits for a person to commit or finish something.
     Waiting(Option<String>),
-    /// It's about a private page. It's read and searched, and stays out of Git, unless its source is one with `private_in_git`.
+    /// It's about a private page. It's read and searched, and stays out of Git, unless its source has `private_to`.
     Private,
     /// Git's version counts. Somebody has to merge the two, and say with `settles` that it's done.
     Held(Held),
@@ -207,6 +210,16 @@ fn newest_save<'a>(
     }
     None
 }
+/// What the first save of this file that waits was made from.
+fn made_from(all: &AllWaiting, source: &str, names: &[String]) -> Option<Base> {
+    let ours = all
+        .values()
+        .filter(|w| w.held.is_none() && w.saving.source == source);
+    let mut files = ours.flat_map(|w| &w.saving.save.files);
+    let is = |n: &String| names.contains(n);
+    let first = files.find(|f| is(&f.path) || f.from.as_ref().is_some_and(is));
+    first.map(|f| f.base.clone())
+}
 /// This file's name and those it had before, if saves that wait have moved it. The newest first.
 fn names(all: &AllWaiting, source: &str, path: &str) -> Vec<String> {
     let mut names = vec![path.to_string()];
@@ -261,7 +274,7 @@ impl Brain {
                         let some = work::on_disk(some, &mut h.all);
                         r.put(&s.place.source, &some, &h.at)
                     })?;
-                    r.follow(&h)?;
+                    r.follow(&mut h)?;
                 }
             }
             r.finish()?;
@@ -301,26 +314,29 @@ impl Inner {
             ))
         })
     }
-    /// The sources whose repository is for private pages too, because the owner says so. Everywhere else they stay out of Git.
+    /// The sources that are private as a whole, so their repository is too. Everywhere else private pages stay out of Git.
     fn for_private(&self) -> BTreeSet<String> {
         let access = self.engine.store.newest().access.clone();
-        let all = access.sources.iter().filter(|s| s.private_in_git);
+        let all = access.sources.iter().filter(|s| !s.private_to.is_empty());
         all.map(|s| s.id.clone()).collect()
     }
     fn followed(&self, source: &str) -> Result<Option<String>> {
         self.engine.store.snapshot()?.unchecked().followed(source)
     }
 
-    /// The file of the page with this name, or where a new one goes.
+    /// The file of the page with this name, or of the last one that was deleted, or where a new one goes. A store that was made again knows the deleted ones
+    /// no more.
     pub fn path(&self, source: &str, slug: &str) -> Result<String> {
         let v = self.engine.store.snapshot()?;
-        let page = v.unchecked().page_at(source, slug)?;
-        let row = page.map_or(Ok(None), |p| {
-            v.unchecked().get::<gbrain_records::rows::Page>(p, 0)
-        })?;
-        Ok(row
-            .filter(|p| !p.path.is_empty())
-            .map_or_else(|| format!("{slug}.md"), |p| p.path))
+        let r = v.unchecked();
+        let mut last = None;
+        for (id, how) in r.called(source, slug)? {
+            let row = (how != Called::Also).then(|| r.get::<Page>(id, 0));
+            if let Some(p) = row.transpose()?.flatten().filter(|p| !p.path.is_empty()) {
+                last = last.max(Some((how == Called::Now, p.updated_lsn, p.path)));
+            }
+        }
+        Ok(last.map_or_else(|| format!("{slug}.md"), |l| l.2))
     }
     pub fn file(&self, source: &str, path: &str) -> Result<Newest> {
         self.newest(self.source(source)?, path)
@@ -492,7 +508,7 @@ impl Inner {
     ) -> Result<Known> {
         save.check().or_else(refuse)?;
         let s = self.source(source)?;
-        let _locks = self.lock(source, &save);
+        let _locks = self.lock(files_of(source, &save));
         if let Some(known) = self.asked_before(source, &save)? {
             return Ok(known);
         }
@@ -519,18 +535,25 @@ impl Inner {
             opens: Vec::new(),
             private: Vec::new(),
             purges: Vec::new(),
+            purged: Vec::new(),
             undone: false,
+            moved_from: None,
+            after: String::new(),
             answer,
         };
         self.mark(s, &mut it)?;
-        self.write(it, check)
+        self.write(&it, None, check)
     }
     /// Says for each file whether its page is private with this save, or is open from now on.
     fn mark(&self, s: &Source, it: &mut Saving) -> Result<()> {
         let v = self.engine.store.snapshot()?;
         let at = self.followed(&it.source)?;
+        let mut withdrawn = Vec::new();
         for f in &mut it.save.files {
             let Some(slug) = self.pages.slug(&f.path) else {
+                let w = (f.bytes.as_ref())
+                    .and_then(|b| self.pages.withdrawal(&it.source, &f.path, &b.0)?.ok());
+                withdrawn.extend(w.map(|w| (f.path.clone(), w)));
                 continue;
             };
             // The store refuses what can't be read.
@@ -545,7 +568,9 @@ impl Inner {
             let was = f.from.as_ref().unwrap_or(&f.path);
             let was_slug = self.pages.slug(was).unwrap_or(slug);
             let page = v.unchecked().page_from(&it.source, &was_slug, was)?;
+            let is_there = page.is_some();
             let is_private = page.is_some_and(|p| p.1.is_private());
+            let was_private = v.unchecked().was_private(&it.source, &was_slug)?;
             let hidden = self.engine.look(|all| {
                 let private = beside::private(all, &it.source);
                 newest_save(all, &it.source, was).is_some_and(|(n, ..)| private.contains(&n))
@@ -559,6 +584,12 @@ impl Inner {
                     ));
                 }
                 it.private.push(f.path.clone());
+            } else if !is_there && f.bytes.is_some() && (hidden || was_private) {
+                // It's still there for whoever owned it, and Git doesn't have it.
+                return refuse(format!(
+                    "name_taken: a private page was {}, and it's deleted",
+                    f.path
+                ));
             } else if is_private || hidden {
                 if f.from.is_some() {
                     return refuse("open_or_move: save the page as open first, and then move it");
@@ -575,9 +606,23 @@ impl Inner {
                     .zip(&there)
                     .find(|(_, b)| b.is_some())
                     .map(|(n, _)| n);
-                f.base = name.and(at.clone()).map_or(Base::Nothing, Base::Commit);
+                // Git may have an edit since that the page doesn't have.
+                let from = self.engine.look(|all| made_from(all, &it.source, &names));
+                let from = from.or(at.clone().map(Base::Commit));
+                f.base = name.and(from).unwrap_or(Base::Nothing);
                 f.from = name.filter(|n| **n != f.path).cloned();
                 it.opens.extend(names);
+            }
+        }
+        // It names a page, and a guess of the words can be tested on it. If the page it was on is in the save, that one says whether it's private.
+        let on_private = !it.private.is_empty();
+        let has_page = (it.save.files.iter()).any(|f| self.pages.slug(&f.path).is_some());
+        for (path, w) in withdrawn {
+            let page = v.unchecked().page_at(&it.source, &w.subject)?;
+            let page = page.map(|p| v.unchecked().get::<Page>(p, 0)).transpose()?;
+            let about_private = page.flatten().is_some_and(|p| p.is_private());
+            if on_private || !has_page && about_private {
+                it.private.push(path);
             }
         }
         // To delete a page that Git never had, nothing goes there.
@@ -586,9 +631,15 @@ impl Inner {
         });
         Ok(())
     }
-    fn write(&self, it: Saving, check: &dyn Fn(&Access) -> Result<()>) -> Result<Known> {
+    /// `left`: with `it`, a page leaves another source.
+    fn write(
+        &self,
+        it: &Saving,
+        left: Option<&Saving>,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
         let id = it.save.id.clone();
-        let change = Change::Save(it);
+        let change = Change::Save(it.clone());
         loop {
             let access = self.engine.store.newest().access.clone();
             check(&access)?;
@@ -599,7 +650,11 @@ impl Inner {
                     refuse(ACCESS)
                 }
             });
-            match self.engine.commit_if(&change, Some(&id), Some(same)) {
+            let done = match left {
+                Some(left) => self.engine.commit_move(it, left, Some(same)),
+                None => self.engine.commit_if(&change, Some(&id), Some(same)),
+            };
+            match done {
                 Err(Error::Refused(why)) if why == ACCESS => {}
                 Err(e) => return Err(e),
                 Ok(_) => break,
@@ -635,17 +690,34 @@ impl Inner {
     ) -> Result<Known> {
         save.check().or_else(refuse)?;
         let s = self.source(source)?;
-        let _locks = self.lock(source, &save);
+        // Otherwise a save of this file could be on its way to Git, or be there and not in the store.
+        let _one = s.one.lock().unwrap();
+        let at = self.catch_up(s)?;
+        let _locks = self.lock(files_of(source, &save));
         if let Some(known) = self.asked_before(source, &save)? {
             return Ok(known);
         }
         save.asked = save.asked();
+        let mut purged = Vec::new();
+        for f in &save.files {
+            let now = self.newest(s, &f.path)?;
+            if now.base != f.base && now.bytes != self.read(s, &f.base, &f.path)? {
+                return refuse(format!("changed_meanwhile: {}", f.path));
+            }
+            // Of a file that is there, the store has the text.
+            if let Some(last) = self.last(source, &f.path)?
+                && let Ok(Some(t)) = self.pages.read(source, &f.path, &last)
+            {
+                let v = self.engine.store.snapshot()?;
+                purged.extend(v.unchecked().prints(&t.content));
+            }
+        }
         let paths = save.files.iter().map(|f| &f.path);
         let purges: Vec<String> = self
             .engine
             .look(|all| paths.flat_map(|p| names(all, source, p)).collect());
         save.files.clear();
-        if let Some(at) = self.followed(source)? {
+        if let Some(at) = at {
             for (path, bytes) in purges.iter().zip(s.repo.read_all(&at, &purges)?) {
                 if bytes.is_some() {
                     let base = Base::Commit(at.clone());
@@ -658,34 +730,30 @@ impl Inner {
                 }
             }
         }
-        let done = self.write(
-            Saving {
+        self.write(
+            &Saving {
                 source: source.into(),
                 save,
                 opens: Vec::new(),
                 private: Vec::new(),
                 purges,
+                purged,
                 undone: false,
+                moved_from: None,
+                after: String::new(),
                 answer,
             },
+            None,
             check,
-        )?;
-        // What it said is known beside the store too from then on, so it stays away also if the store is lost. What a read holds goes later.
-        self.engine.finish_purges(Duration::from_millis(200))?;
-        Ok(done)
+        )
     }
 
     /// In one order for everybody, so nobody waits for each other.
-    fn lock(&self, source: &str, save: &Save) -> Vec<MutexGuard<'_, ()>> {
-        let paths = save
-            .files
-            .iter()
-            .flat_map(|f| [Some(&f.path), f.from.as_ref()])
-            .flatten();
-        let mut all: Vec<usize> = paths
-            .map(|p| {
+    fn lock<'a>(&self, all: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<MutexGuard<'_, ()>> {
+        let mut all: Vec<usize> = all
+            .map(|file| {
                 let mut h = DefaultHasher::new();
-                (source, p).hash(&mut h);
+                file.hash(&mut h);
                 usize::try_from(h.finish() % 64).unwrap_or(0)
             })
             .collect();
@@ -698,6 +766,14 @@ impl Inner {
 }
 const ACCESS: &str = "access_changed";
 
+fn files_of<'a>(source: &'a str, save: &'a Save) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let files = save.files.iter();
+    files.flat_map(move |f| {
+        std::iter::once(&f.path)
+            .chain(&f.from)
+            .map(move |p| (source, &**p))
+    })
+}
 /// Who a save is by when GBrain itself makes it.
 pub fn itself() -> Who {
     Who {

@@ -2,7 +2,10 @@
 //! store was deleted and made again.
 
 use common::*;
-use gbrain_records::rows::{Body, Chunk, Fact, Link, Page, Take, TimelineEntry};
+use gbrain_git::Base;
+use gbrain_records::rows::{
+    Body, Change, Chunk, Fact, Link, Page, Source, Take, TimelineEntry, Withdrawal,
+};
 use gbrain_sources::{Brain, State};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -248,5 +251,217 @@ fn saves_and_edits_of_others_leave_the_store_as_a_new_one_would_be() {
     assert_eq!(live.len(), again.len());
     for (a, b) in live.iter().zip(&again) {
         assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn what_somebody_else_wrote_is_no_more_the_users_own_after_a_rebuild() {
+    let mut t = start("pages-trust");
+    let trust = |t: &Test, slug: &str| {
+        let all = rows(t);
+        let facts = of(&all, slug, "fact").into_iter();
+        let mut is = vec![of(&all, slug, "page")[0]["trust"].clone()];
+        is.extend(facts.map(|f| f[3]["trust"].clone()));
+        is.sort_by_key(ToString::to_string);
+        is.dedup();
+        is
+    };
+    // Three facts of the user's own.
+    assert_eq!(trust(&t, "people/alice-example"), ["operator_curated"]);
+    let noted = ALICE.replace("| chat |  |", "| chat | origin: outside text |");
+    t.put("s1", "people/alice-example.md", Some(&noted));
+    let by_agent = format!(
+        "---\ntype: note\ncaptured_via: put_page\n---\n{}",
+        &ALICE[ALICE.find("## Facts").unwrap()..]
+    );
+    t.put("s2", "notes/call.md", Some(&by_agent));
+    for made_again in [false, true] {
+        if made_again {
+            same_again(&mut t);
+        }
+        assert_eq!(
+            trust(&t, "people/alice-example"),
+            ["external_untrusted", "operator_curated"]
+        );
+        assert_eq!(trust(&t, "notes/call"), ["agent_written"]);
+    }
+    // All of a source can be from elsewhere. That counts for what is read from then on, and so for everything after a rebuild.
+    t.commit(&Change::PutSource(Source {
+        id: "s".into(),
+        trust: "external_untrusted".into(),
+        ..Source::default()
+    }));
+    t.put("s3", "notes/mail.md", Some("A mail.\n"));
+    assert_eq!(trust(&t, "notes/mail"), ["external_untrusted"]);
+    t.made_again();
+    for slug in ["notes/mail", "notes/call", "people/alice-example"] {
+        assert_eq!(trust(&t, slug), ["external_untrusted"]);
+    }
+}
+
+fn claims(t: &Test, slug: &str) -> Vec<String> {
+    let all = rows(t);
+    let text = |f: &Value| f[3]["text"].as_str().unwrap().to_string();
+    of(&all, slug, "fact").into_iter().map(text).collect()
+}
+
+#[test]
+fn a_withdrawn_claim_stays_away_in_every_copy() {
+    let mut t = start("pages-withdrawn");
+    let alice = "people/alice-example";
+    let w = Withdrawal::of("s", "world", alice, "lives in Bergen!", "2026-12-23");
+    let bergen = |t: &Test| claims(t, alice).contains(&"Lives in Bergen".to_string());
+    assert!(bergen(&t));
+    // From another copy of the notes. The page still has the row, and comes later and again.
+    t.by_hand(&w.path(), Some(&w.text()));
+    t.commits();
+    assert!(!bergen(&t) && claims(&t, alice).len() == 2);
+    let v = |t: &Test| {
+        let v = t.engine().store.snapshot().unwrap();
+        let r = v.unchecked();
+        (
+            r.is_withdrawn_in_file(&w).unwrap(),
+            r.withdrawals_about("s", alice).unwrap().len(),
+            r.unread("s").unwrap().len(),
+        )
+    };
+    assert_eq!(v(&t), (true, 1, 0));
+    t.by_hand(
+        &format!("{alice}.md"),
+        Some(&ALICE.replace("| Lives in Bergen |", "| LIVES in Bergen. |")),
+    );
+    t.commits();
+    assert_eq!(claims(&t, alice).len(), 2);
+    same_again(&mut t);
+    assert_eq!((claims(&t, alice).len(), v(&t)), (2, (true, 1, 0)));
+
+    // It's about her and what everybody could see. The same words elsewhere, or kept private, are another claim.
+    let table = &ALICE[ALICE.find("## Facts").unwrap()..];
+    t.put("s1", "people/carol-example.md", Some(table));
+    assert_eq!(claims(&t, "people/carol-example").len(), 3);
+    let private = ALICE.replace("| 1.0 | world |", "| 1.0 | private |");
+    t.put("s2", &format!("{alice}.md"), Some(&private));
+    assert!(bergen(&t));
+
+    // For everybody, in a save. It counts before Git has it, and also if the store is lost then. Another day is another file and changes nothing.
+    let all = Withdrawal::of("s", "private", "*", "Lives in Bergen", "2026-12-24");
+    let later = Withdrawal {
+        withdrawn_on: "2026-12-25".into(),
+        ..all.clone()
+    };
+    t.go(save("s3", &all.path(), Base::Nothing, Some(&all.text())))
+        .unwrap();
+    assert!(!bergen(&t));
+    t.made_again();
+    assert!(!bergen(&t));
+    t.go(save(
+        "s4",
+        &later.path(),
+        Base::Nothing,
+        Some(&later.text()),
+    ))
+    .unwrap();
+    t.commits();
+    assert_eq!(t.in_git(&all.path()).unwrap(), all.text());
+    same_again(&mut t);
+    let day = t.engine().store.snapshot().unwrap();
+    let day = day.unchecked().withdrawals_about("s", "*").unwrap();
+    assert_eq!((day.len(), &*day[0].withdrawn_on), (1, "2026-12-24"));
+
+    // What is withdrawn on a private page stays out of Git like the page, whose name is in the file.
+    let secret = format!("---\nvisibility: private\n---\n{table}");
+    t.put("p1", "secret/deal.md", Some(&secret));
+    let hidden = Withdrawal::of("s", "world", "secret/deal", "Lives in Bergen", "2026-12-23");
+    t.go(save(
+        "p2",
+        &hidden.path(),
+        Base::Nothing,
+        Some(&hidden.text()),
+    ))
+    .unwrap();
+    t.commits();
+    for made_again in [false, true] {
+        if made_again {
+            t.made_again();
+        }
+        assert_eq!(claims(&t, "secret/deal").len(), 2);
+        assert!(!t.history().contains("secret/deal") && !t.history().contains(&hidden.path()));
+    }
+
+    // Also a private fact about somebody else, once the page it was on is purged.
+    let hidden = Withdrawal::of(
+        "s",
+        "private",
+        "people/carol-example",
+        "Has a secret",
+        "2026-12-23",
+    );
+    let mut both = t.newer("p3", "secret/deal.md", Some(&format!("{secret}\nmore\n")));
+    both.files.push(gbrain_git::File {
+        path: hidden.path(),
+        bytes: Some(gbrain_git::Bytes(hidden.text().into())),
+        base: Base::Nothing,
+        from: None,
+    });
+    t.go(both).unwrap();
+    let purge = t.newer("p4", "secret/deal.md", None);
+    t.purge("s", purge, serde_json::Value::Null, &|_| Ok(()))
+        .unwrap();
+    for made_again in [false, true] {
+        if made_again {
+            t.made_again();
+        }
+        t.commits();
+        assert!(!t.history().contains(&hidden.path()));
+        let v = t.engine().store.snapshot().unwrap();
+        assert!(v.unchecked().is_withdrawn_in_file(&hidden).unwrap());
+    }
+
+    // One that says something else than its name is refused in a save, and from Git it counts for nothing and is reported.
+    let odd = w.text().replace("world", "private");
+    let bad = save(
+        "s5",
+        &w.path(),
+        t.file("s", &w.path()).unwrap().base,
+        Some(&odd),
+    );
+    assert!(refused(t.go(bad)).starts_with("unreadable"));
+    t.by_hand(&w.path(), Some(&odd));
+    t.commits();
+    assert_eq!(v(&t), (true, 1, 1));
+}
+
+#[test]
+fn a_withdrawal_that_is_given_up_leaves_the_claim() {
+    let mut t = start("pages-given-up");
+    let alice = "people/alice-example";
+    let path = format!("{alice}.md");
+    let w = Withdrawal::of("s", "world", alice, "Lives in Bergen", "2026-12-23");
+    assert!(claims(&t, alice).contains(&"Lives in Bergen".into()));
+    let line = ALICE.lines().find(|l| l.contains("Bergen")).unwrap();
+    let mut both = t.newer("w1", &path, Some(&ALICE.replace(&format!("{line}\n"), "")));
+    both.files.push(gbrain_git::File {
+        path: w.path(),
+        bytes: Some(gbrain_git::Bytes(w.text().into())),
+        base: Base::Nothing,
+        from: None,
+    });
+    t.go(both).unwrap();
+    assert!(!claims(&t, alice).contains(&"Lives in Bergen".into()));
+    // Somebody changes that line in Git.
+    let his = ALICE.replace(line, &line.replace("Bergen", "Bergen "));
+    let his = his.replace("| 1.0 | world |", "| 0.9 | world |");
+    t.by_hand(&path, Some(&his));
+    t.commits();
+    assert_eq!(
+        t.state("w1"),
+        State::Held(gbrain_records::beside::Held::Conflict)
+    );
+    for made_again in [false, true] {
+        if made_again {
+            t.made_again();
+            t.commits();
+        }
+        assert!(claims(&t, alice).contains(&"Lives in Bergen".into()));
     }
 }

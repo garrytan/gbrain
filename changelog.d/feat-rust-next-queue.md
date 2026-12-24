@@ -1,0 +1,11 @@
+**Let the opt-in Rust engine keep a brain in Git: confirm a save at once, commit it within seconds, and make the database again from Git.**
+
+### Added
+
+- Add `gbrain-sources`, `gbrain-git` and `gbrain-pages` under `rust-next/stage1-integrated/`. A save is on disk and readable when it is confirmed, and goes to Git in one commit with whatever else waits, under the name of whoever made it. Nothing uses them yet: PostgreSQL and PGLite stay GBrain's engines.
+- Follow what people and other programs commit. If both sides changed the same lines, Git's version is live and the save is kept until somebody merges the two.
+- Keep a save when an editor that still had an older text open puts that back. Two cases aren't noticed: an edit of exactly the lines the save had changed, and, after the store was made again, saves from before that. The save's text is in Git's history either way.
+- Keep private pages out of Git, except in a source that is private as a whole (`private_to`).
+- Move a page from one source to another in one step, for example into a private one and back. It keeps its links, facts and mark. The old repository's history keeps the text.
+- Push only if the user turns it on. A repository's `pre-push` hook runs; its hooks for commits don't, and the source's status names them.
+- Make the store again from the repositories and one small file beside it. Claims keep how far they are trusted, withdrawn ones stay away, and an embedding whose text is the same is taken over from the search index. Git brings back everything except the embeddings, so back up the index's folder too if you don't want to pay for them twice.
