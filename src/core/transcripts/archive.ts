@@ -66,7 +66,7 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
+import { largerUnread, unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
 import {
   collectDayVoiceLinks,
   upsertPageVoiceRefLinks,
@@ -216,7 +216,7 @@ interface ArchiveReadRecord {
   mode?: 'run' | 'backfill';
   conversations?: number;
   newest?: string;
-  unread?: UnreadSessions;
+  unread?: UnreadSessions; waiting?: boolean; // waiting: the last run reached its deadline before this reader
   error?: { at: string; code: string; message: string; fix?: Action };
 }
 
@@ -271,7 +271,7 @@ export interface ArchiveRunOpts {
   now?: Date;
   /** Override transcripts.archive.quiet_minutes for this run (0 releases same-day open-day holds immediately). */
   quietMinutes?: number;
-  longFilesOnly?: boolean; // only Claude Code and Codex sessions over 50 MiB; leaves the last-read record alone
+  longFilesOnly?: boolean; // only Claude Code and Codex sessions over 50 MiB; in the last-read record it only adds the ones it couldn't read
   /** Override transcripts.archive.max_bytes for this run (see effectiveArchiveMaxBytes for what it means per format). */
   maxBytes?: number;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (default false, or transcripts.codex.include_guardian). */
@@ -688,15 +688,16 @@ interface DayWrite {
   pending?: string[];
 }
 
-/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. */
+/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. A reader the last run had no time for goes first, so one with very much to read never keeps the others out for good. */
 async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOpts: ArchiveScanOpts,
   ctx: { sourceId: string; mode: 'run' | 'backfill'; dryRun: boolean; at: string; result: ArchiveRunResult; pastDeadline: () => boolean }): Promise<ArchiveScanEntry[]> {
   const entries: ArchiveScanEntry[] = [];
-  const { result, pastDeadline } = ctx;
+  const { result, pastDeadline, at } = ctx;
+  const record = await readArchiveReads(engine, ctx.sourceId);
   const reads = new Map<string, { harness: string; conversations: number; newest?: string; unread?: UnreadSessions; error?: ArchiveReaderError }>();
-  for (const reader of readers) {
-    if (entries.length && pastDeadline()) break;
+  for (const reader of [...readers].sort((a, b) => Number(record[b.name]?.waiting ?? false) - Number(record[a.name]?.waiting ?? false))) {
     if (reader.unavailable) { result.info.push(reader.unavailable); continue; }
+    if (entries.length && pastDeadline()) { record[reader.name] = { ...record[reader.name], harness: reader.harness, waiting: true }; continue; }
     try {
       let found = 0;
       let newest: string | undefined;
@@ -718,13 +719,12 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
       reads.set(reader.name, { harness: reader.harness, conversations: 0, error });
     }
   }
-  if (ctx.dryRun || scanOpts.longFilesOnly || !reads.size) return entries;
-  const { at } = ctx;
-  const record = await readArchiveReads(engine, ctx.sourceId);
+  if (ctx.dryRun || !reads.size) return entries;
   for (const [name, read] of reads) {
     const prior = record[name];
+    if (scanOpts.longFilesOnly) { if (prior && read.unread) prior.unread = largerUnread(prior.unread, read.unread); continue; }
     if (read.error) {
-      record[name] = { ...prior, harness: read.harness, error: { at, code: read.error.code, message: read.error.message, ...(read.error.fix ? { fix: read.error.fix } : {}) } };
+      record[name] = { ...prior, waiting: undefined, harness: read.harness, error: { at, code: read.error.code, message: read.error.message, ...(read.error.fix ? { fix: read.error.fix } : {}) } };
       continue;
     }
     const newest = [prior?.newest, read.newest].filter((v): v is string => !!v).sort().pop();

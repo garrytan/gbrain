@@ -12,6 +12,11 @@ export interface UnreadSessions { skipped: number; cut: number }
 
 export type UnreadKind = keyof UnreadSessions;
 
+/** Two counts that can name the same files, as one: the larger of each. */
+export function largerUnread(a: UnreadSessions | undefined, b: UnreadSessions): UnreadSessions {
+  return { skipped: Math.max(a?.skipped ?? 0, b.skipped), cut: Math.max(a?.cut ?? 0, b.cut) };
+}
+
 /** What the size of a file no run opens this time already says: over the limit, a Codex rollout loses its middle and any other session file is skipped. */
 export function unreadBySize(format: TranscriptFormat, bytes: number, maxBytes?: number): UnreadKind | null {
   const limit = archiveFileLimit(format, maxBytes);

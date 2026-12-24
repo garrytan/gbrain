@@ -23,6 +23,7 @@
  * and a managed brain's write coordinator embed new pages as they arrive), and backfilled days stay held.
  */
 
+import { hostname } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -32,6 +33,7 @@ import { resolveCliWriteWaitMs } from '../persistence/write-wait.ts';
 import { insideCoordinatedWrite } from '../persistence/context.ts';
 import { resolveArchiveEnabled } from './archive-default.ts';
 import { addDays } from './archive-day.ts';
+import { isReadInPieces } from './byte-cap.ts';
 import type { ArchiveReader, ArchiveRunResult, runTranscriptArchive } from './archive.ts';
 
 export const ARCHIVE_MAINTENANCE_KEY = 'transcripts.archive.last_maintenance';
@@ -150,9 +152,11 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const finished = (state ? JSON.parse(state) : {}) as { done?: boolean; long_files?: boolean };
-        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is opened once more for those only.
-        const longFilesOnly = finished.done === true && !finished.long_files;
+        const finished = (state ? JSON.parse(state) : {}) as { done?: boolean; long_files?: string[] };
+        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is opened once more for those
+        // only, on every machine (each has its own session files), and until each of them could be read.
+        const machine = hostname();
+        const longFilesOnly = finished.done === true && !finished.long_files?.includes(machine);
         const done = finished.done === true && !longFilesOnly;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (!done && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
@@ -164,7 +168,8 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.held += backfill.held;
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, long_files: true, at }));
+          const unread = Object.entries(backfill.unread ?? {}).some(([harness, u]) => isReadInPieces(harness) && u.skipped + u.cut > 0);
+          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, long_files: [...(finished.long_files ?? []), ...(unread ? [] : [machine])], at }));
         }
         if (record.errors.length) {
           record.status = 'partial';

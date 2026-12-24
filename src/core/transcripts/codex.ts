@@ -24,6 +24,7 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type {
@@ -327,6 +328,7 @@ export const codexAdapter: TranscriptAdapter = {
     let guardianReview = false;
     let interactive = false;
     const messages: TranscriptMessage[] = [];
+    const repeatedIds: string[] = [];
     let rawMeta: Record<string, unknown> | undefined;
 
     for (const line of lines) {
@@ -371,7 +373,11 @@ export const codexAdapter: TranscriptAdapter = {
         };
         continue;
       }
-      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(messages.at(-1), mapped.message.text)) continue;
+      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(messages.at(-1), mapped.message.text)) {
+        // A bounded read whose cut lay between the two copies saved this one. The archive has to know that it is still here.
+        repeatedIds.push(archiveMessageId(mapped.message));
+        continue;
+      }
       if (mapped.kind === 'user' || mapped.kind === 'assistant') {
         messages.push(library.keep(mapped.message));
         continue;
@@ -396,6 +402,7 @@ export const codexAdapter: TranscriptAdapter = {
           ...(interactive ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages,
+        ...(repeatedIds.length ? { filteredMessageIds: repeatedIds } : {}),
       };
     }
     return {

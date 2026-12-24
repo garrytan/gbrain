@@ -125,7 +125,7 @@ export interface ParsedSession {
   meta: TranscriptSessionMeta;
   /** Oldest → newest. Empty-message sessions are skipped by the caller. */
   messages: TranscriptMessage[];
-  /** Archive message IDs of recognized synthetic notices still present in the source store that the adapter filtered out. */
+  /** Archive message IDs of recognized synthetic notices, and of second copies of a kept message, still present in the source store that the adapter filtered out. */
   filteredMessageIds?: string[];
 }
 

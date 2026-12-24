@@ -134,8 +134,9 @@ days already written. `run` covers today and the previous `transcripts.archive.r
 ## Long Claude Code and Codex sessions
 
 A session file of any size is saved whole. Releases before this one skipped a Claude Code file over 50 MiB and left out
-the middle of a Codex one. After the upgrade, the next maintenance pass goes over the old ones once and adds what is
-missing, as long as the harness still has the file; `gbrain transcripts archive backfill --from <day>` does it at once.
+the middle of a Codex one. After the upgrade, the next maintenance pass on each machine goes over the old ones once and
+adds what is missing, as long as the harness still has the file. A file it can't read then is tried again on the next
+pass. `gbrain transcripts archive backfill --from <day>` does it at once.
 A page that was saved with a gap keeps its address, and the messages on it stay as they are.
 
 ## Large Hermes stores (`transcripts.archive.max_bytes`)

@@ -6,8 +6,8 @@
  * DATABASE_URL is set.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkTranscriptArchiveFreshness } from '../src/commands/doctor/checks/transcript-archive.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -173,5 +173,62 @@ for (const backend of testBackends()) describe(`sessions over 50 MiB (${backend}
     for (const text of SAID) expect(pages[0]!.body).toContain(text);
 
     expect((await pass('2026-11-11T09:00:00Z')).record!.backfill).toBeUndefined();
+
+    // The next machine that shares this brain has session files of its own.
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, long_files: ['another-machine'], at: '2026-11-11T09:00:00.000Z' }));
+    expect((await pass('2026-11-12T09:00:00Z')).record!.backfill).toMatchObject({ done: true });
+    expect(JSON.parse((await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY))!).long_files).toEqual(['another-machine', hostname()]);
+  });
+
+  test('upkeep tries an old long session again that it could not read, and doctor says so until then', async () => {
+    longSession(join(dir, 'claude-code'), 'claude-code', 'old-long', '2026-09-01', 5, 52);
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-10-01T00:00:00.000Z' }));
+    // Stands for a file that can't be opened: tests can run as root, who ignores file permissions.
+    let blocked = true;
+    const read = readers().map(r => ({ ...r, scan: (opts: Parameters<NonNullable<typeof r.scan>>[0]) => blocked && opts.longFilesOnly && r.harness === 'claude-code'
+      ? (async function* () { opts.onUnread?.('skipped'); })() : r.scan!(opts) }));
+    const pass = (at: string) => runArchiveMaintenance(engine, { runner: 'test', now: new Date(at), readers: read });
+    const doctor = async (at: string) => (await checkTranscriptArchiveFreshness(engine, { readers: read, nowMs: Date.parse(at) })).message;
+
+    await pass('2026-11-10T09:00:00Z');
+    expect(await conversations()).toEqual([]);
+    expect(await doctor('2026-11-10T09:00:00Z')).toContain('claude-code: 1 session is missing or incomplete');
+    blocked = false;
+    expect((await pass('2026-11-11T09:00:00Z')).record!.backfill).toMatchObject({ written: 1, done: true });
+    const [page] = await conversations();
+    for (const text of SAID) expect(page!.body).toContain(text);
+    expect(await doctor('2026-11-11T09:00:00Z')).not.toContain('missing or incomplete');
+  });
+
+  test('codex: the same request twice, with the old cut between the two, does not keep the gap', async () => {
+    const path = join(dir, 'codex', 'rollout-twice.jsonl');
+    mkdirSync(join(dir, 'codex'));
+    const line = (time: string, type: string, payload: object) => JSON.stringify({ type, timestamp: `2026-11-10T08:${time}.000Z`, payload }) + '\n';
+    const user = (time: string, message: string) => line(time, 'event_msg', { type: 'user_message', message });
+    const answer = (time: string, text: string) => line(time, 'response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });
+    const output = (time: string) => line(time, 'response_item', { type: 'function_call_output', call_id: time, output: 'x'.repeat(100_000) });
+    writeFileSync(path, line('00:00', 'session_meta', { id: 'twice', timestamp: '2026-11-10T08:00:00.000Z', cwd: '/repo', cli_version: '0.154.0' })
+      + user('00:01', 'Start the audit.') + output('00:02') + output('00:03') + answer('00:04', 'Audit started.') + user('00:05', 'continue') + output('00:06') + output('00:07') + user('00:08', 'continue') + answer('00:09', 'Audit finished.'));
+    const run = (maxBytes?: number) => runTranscriptArchive(engine, { mode: 'run', now: NOW, readers: readers(), ...(maxBytes ? { maxBytes } : {}) });
+    await run(120_000);
+    const [cut] = await conversations();
+    expect(cut!.body).toContain('continue');
+    expect(cut!.body).not.toContain('Audit started.');
+
+    appendFileSync(path, user('00:10', 'Send me the summary.'));
+    expect(await run()).toMatchObject({ written: 1, errors: [] });
+    const [page] = await conversations();
+    for (const text of ['Start the audit.', 'Audit started.', 'continue', 'Audit finished.', 'Send me the summary.']) expect(occurrences(page!.body, text)).toBe(1);
+  });
+
+  test('a harness the time budget left out is read first by the next run', async () => {
+    longSession(join(dir, 'claude-code'), 'claude-code', 'large', '2026-11-10', 1, 1);
+    longSession(join(dir, 'codex'), 'codex', 'small', '2026-11-10', 0, 0);
+    const pass = async (at: string) => {
+      await runArchiveMaintenance(engine, { runner: 'test', now: new Date(at), readers: readers(), budgetMs: 0 });
+      return [...new Set((await conversations()).map(p => p.slug.split('/')[1]))].sort();
+    };
+    expect(await pass('2026-11-10T09:00:00Z')).toEqual(['claude-code']);
+    expect(await pass('2026-11-10T16:00:00Z')).toEqual(['claude-code', 'codex']);
   });
 });
