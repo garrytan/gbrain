@@ -21,7 +21,7 @@ import { SERVE_LAUNCHD_LABEL, SERVE_SYSTEMD_UNIT, serveServiceRestartArgv, serve
 import { detectRuntimeInstallMethod } from '../core/macos-removable-volume.ts';
 import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 import { autopilotLockPath, resolveAutopilotJob } from '../core/autopilot-paths.ts';
-import { cronLineBelongsToBrain, plistPath, scriptWrapperPath, systemdUnitPath } from './autopilot/jobs.ts';
+import { cronLineStartsBrain, plistPath, scriptWrapperPath, systemdUnitPath } from './autopilot/jobs.ts';
 import { readSupervisorBuild, readSupervisorPid } from '../core/minions/supervisor-pid.ts';
 import { parseEtimeToMs, readWorkers } from '../core/minions/worker-registry.ts';
 import { installedVersion, runtimeInstallRoot } from '../core/runtime-build.ts';
@@ -31,7 +31,7 @@ import { resolveQuietHoursWindow, resolveSelfUpgradeMode } from '../core/self-up
 import { evaluateQuietHours } from '../core/minions/quiet-hours.ts';
 import { logSelfUpgrade } from '../core/audit/self-upgrade-audit.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
-import { missingBunStartFlags } from '../core/bun-start-flags.ts';
+import { bunStartArgs } from '../core/bun-start-flags.ts';
 import {
   classifyGbrainCommand, collectHostProcesses, copyFix, gbrainEntry, launcherName, mismatchedBuilds, PENDING_BUILD, planRestart, runRestartSteps, verifyRestart,
   homeFromPsEnvironment, unitFromCgroup,
@@ -189,7 +189,7 @@ function readCrontab(): string | null {
 export function autopilotLauncher(crontab: () => string | null = readCrontab, declared: string | undefined = loadConfig()?.self_upgrade?.autopilot_launcher,
   lockPid: number | null = readAutopilotLockPid()): AutopilotLauncher | null {
   const job = resolveAutopilotJob();
-  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && scriptWrapperPath(line) !== null && cronLineBelongsToBrain(line, job);
+  const relaunches = (line: string) => /^\*(?:\/[1-5])?\s+\*\s+\*\s+\*\s+\*\s/.test(line.trim()) && scriptWrapperPath(line) !== null && cronLineStartsBrain(line, job);
   if (crontab()?.split('\n').some(relaunches)) return { kind: 'cron', wait_ms: HANDOFF_WAIT_MS, pid: lockPid };
   return declared === 'external' ? { kind: 'declared', wait_ms: HANDOFF_WAIT_MS, pid: lockPid } : null;
 }
@@ -273,7 +273,7 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
 function selfInvocation(): string[] {
   const entry = process.argv[1];
   if (!entry) return ['gbrain'];
-  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...missingBunStartFlags(process.execArgv), ...process.execArgv, entry];
+  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...bunStartArgs(process.execArgv), entry];
 }
 
 /** The real executor for restart steps; `pidFile` is the default supervisor PID file. */

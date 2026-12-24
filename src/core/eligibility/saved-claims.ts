@@ -30,8 +30,14 @@ const FROM: Record<TrustTier, string> = {
 const USER_SAID = 'the user told an agent this';
 
 const NOTE = 'These rows of the Facts table are not part of the user\'s own notes.';
-const NOTE_USER_SAID = 'What the user told an agent is the user\'s own word and can be newer than the page.';
-const NOTE_UNCONFIRMED = 'The confidence in the table does not mean anyone checked an unconfirmed row. Where one disagrees with the page, give both: what the user\'s notes say first, then the claim with its source and date, as unconfirmed. A word like "new" or "this month" in it is not a date.';
+const NOTE_USER_SAID = 'What the user told an agent is the user\'s own word: where it changes something on the page, it is the current value.';
+const RELIED_ON = 'If the user has said that they checked it or rely on that source, use it.';
+const GIVE_BOTH = (claim: string) => `Otherwise, where it disagrees with the user's notes, give both: what the notes say first, then ${claim} with its source and date, as unconfirmed. A word like "new" or "this month" in it is not a date.`;
+const NOTE_UNCONFIRMED = `The confidence in the table does not mean anyone checked an unconfirmed row. ${RELIED_ON} ${GIVE_BOTH('the claim')}`;
+
+/** The same for a whole page that came from outside, such as a transcript a connector brought in. */
+export const outsidePageNote = (origin: string, savedAt?: Date | string) =>
+  `This page is not part of the user's own notes. It came from outside (${origin}${savedAt ? `, first saved on ${new Date(savedAt).toISOString().slice(0, 10)}` : ''}) and nobody has confirmed it. ${RELIED_ON} ${GIVE_BOTH('this')}`;
 
 const FACT_PAGE = 100;
 
