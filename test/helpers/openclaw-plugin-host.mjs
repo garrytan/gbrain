@@ -1,13 +1,13 @@
 /**
  * A stand-in OpenClaw host: loads the assembled plugin under Node, runs the steps on stdin, prints what each returned.
- * Steps: { call, args, context }, { parallel: [step] }, { wait: ms }, { stop: true }, { start: true }.
+ * Steps: { call, args, context, abortAfter }, sessions read after `sessionDelay` ms, { parallel: [step] }, { wait: ms }, { stop: true }, { start: true }.
  */
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
-const { packageDir, config = {}, pluginConfig, sessions = {}, steps, mode = 'full' } = JSON.parse(input);
+const { packageDir, config = {}, pluginConfig, sessions = {}, sessionDelay = 0, steps, mode = 'full' } = JSON.parse(input);
 
 // The plugin closes an idle GBrain after a minute; the test does not wait that long.
 const realSetTimeout = globalThis.setTimeout;
@@ -24,7 +24,7 @@ plugin.register({
   config,
   pluginConfig,
   logger: { info: log('info'), warn: log('warn'), error: log('error') },
-  runtime: { agent: { session: { getSessionEntryAsync: async ({ sessionKey }) => sessions[sessionKey] } } },
+  runtime: { agent: { session: { getSessionEntryAsync: ({ sessionKey }) => new Promise((resolve) => realSetTimeout(() => resolve(sessions[sessionKey]), sessionDelay)) } } },
   registerTool: (tool, options) => tools.set(options.name, { tool, options }),
   registerService: (value) => { service = value; },
 });
@@ -36,8 +36,10 @@ async function step(value) {
   if (value.stop) return service.stop();
   if (value.start) return service.start(serviceContext);
   const context = { agentId: 'main', sessionId: 's1', assertInvocationCurrent() {}, ...value.context };
+  const controller = new AbortController();
+  if (value.abortAfter) realSetTimeout(() => controller.abort(), value.abortAfter);
   try {
-    return { ok: await tools.get(value.call).tool.create(context).execute('call-1', value.args ?? {}) };
+    return { ok: await tools.get(value.call).tool.create(context).execute('call-1', value.args ?? {}, controller.signal) };
   } catch (error) {
     return { error: error.message };
   }

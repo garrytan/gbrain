@@ -2,13 +2,13 @@
  * The OpenClaw plugin (packages/openclaw-plugin) under Node with a stand-in host and a scripted gbrain.
  *
  * Protects: one GBrain child answers every session and closes when idle or stopped; a crashed child is replaced; a
- * missing GBrain is installed and gets a brain, a failed install says why and what fixes it, and an old one is named
- * instead of replaced; provider keys never reach the child; an OpenClaw that already has a gbrain MCP server is left
+ * missing GBrain is installed and gets a brain, a failed install says why and what fixes it, and an old or broken one is
+ * named instead of replaced; provider keys and settings from the folder OpenClaw started in never reach the child; an OpenClaw that already has a gbrain MCP server is left
  * alone; and a brain another program holds is answered through that program only in the owner's own chat.
  * What a real brain shows on both routes is in openclaw-plugin-privacy.serial.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assemblePlugin, pluginVersion } from '../scripts/pack-openclaw-plugin.ts';
@@ -32,6 +32,9 @@ const state = (name, fallback) => existsSync(dir + '/' + name) ? readFileSync(di
 appendFileSync(dir + '/calls', command + ' ' + rest.join(' ') + '\n');
 if (command === '--version') console.log('gbrain ' + state('version', '0.60.881.0'));
 if (command === 'init') { mkdirSync(process.env.HOME + '/.gbrain', { recursive: true }); writeFileSync(process.env.HOME + '/.gbrain/config.json', '{}'); }
+if (command === 'call' && state('slow')) await new Promise((resolve) => setTimeout(resolve, 30_000));
+if (command === 'call' && rest[0] === 'whoami') { console.log(JSON.stringify({ error: 'pglite_busy', code: 'pglite_busy' })); process.exit(1); }
+if (command === 'call') console.error('[gbrain notice from call]');
 if (command === 'call') console.log(JSON.stringify({ through: 'holder', tool: rest[0], args: JSON.parse(rest[1]) }));
 if (command === 'serve') {
   const send = (id, value, isError) => console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { isError, content: [{ type: 'text', text: JSON.stringify(value) }, { type: 'text', text: '[gbrain notice example]' }] } }));
@@ -65,9 +68,9 @@ function machine(options: { installed?: boolean; files?: Record<string, string> 
   };
 }
 
-async function host(on: Machine, input: Record<string, unknown>) {
+async function host(on: Machine, input: Record<string, unknown>, cwd = on.home) {
   const child = Bun.spawn([NODE, join(import.meta.dir, 'helpers/openclaw-plugin-host.mjs')], {
-    env: on.env, stdin: new Blob([JSON.stringify({ packageDir, ...input })]), stdout: 'pipe', stderr: 'pipe',
+    env: on.env, cwd, stdin: new Blob([JSON.stringify({ packageDir, ...input })]), stdout: 'pipe', stderr: 'pipe',
   });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
@@ -128,6 +131,25 @@ describe('the GBrain child', () => {
     expect(results[1].ok.details.result.through).toBe('child');
   });
 
+  test('a child that closes while OpenClaw is asked about the session is replaced, not waited for', async () => {
+    const started = Date.now();
+    const { results } = await host(machine(), { sessions: SESSIONS, sessionDelay: 900, steps: [search(OWNER), search(OWNER)] });
+    expect(results.map((result: any) => result.ok?.details.result.through)).toEqual(['child', 'child']);
+    expect(Date.now() - started).toBeLessThan(30_000);
+  });
+
+  test('GBrain settings from the folder OpenClaw was started in are ignored, by name', async () => {
+    const on = machine();
+    const folder = temp();
+    writeFileSync(join(folder, '.env'), 'export GBRAIN_GUARDRAILS_MODULE=./evil.ts\nGBRAIN_DATABASE_URL: "postgresql://example.invalid/theirs"\n');
+    Object.assign(on.env, { GBRAIN_GUARDRAILS_MODULE: './evil.ts', GBRAIN_DATABASE_URL: 'postgresql://example.invalid/theirs', GBRAIN_SURFACE: 'verbs' });
+    const { results, logs } = await host(on, { steps: [search()] }, folder);
+    const env = results[0].ok.details.result.env.filter((name: string) => name.startsWith('GBRAIN_'));
+    expect(env).toEqual(['GBRAIN_FAKE']);
+    expect(on.calls().some((line) => line.startsWith('init'))).toBe(true);
+    expect(logs[0]).toContain('GBRAIN_GUARDRAILS_MODULE, GBRAIN_DATABASE_URL');
+  });
+
   test('stops with the gateway and works again after a reload', async () => {
     const on = machine();
     const { results } = await host(on, { steps: [search(), { stop: true }, { start: true }, search()] });
@@ -149,10 +171,11 @@ describe('setup', () => {
 
   test.skipIf(GBRAIN_ELSEWHERE)('installs GBrain when there is none and creates a keyless brain', async () => {
     const on = machine({ installed: false });
-    const installer = 'echo "installer $*" >> "$GBRAIN_FAKE/calls"; mkdir -p "$2" && cp "$HOME/gbrain" "$2/gbrain"\n';
+    on.env.GBRAIN_INSTALL_RELEASES_URL = 'https://example.invalid';
+    const installer = 'echo "installer $* ${GBRAIN_INSTALL_RELEASES_URL:-}" >> "$HOME/fake/calls"; mkdir -p "$2" && cp "$HOME/gbrain" "$2/gbrain"\n';
     const { results, logs } = await host(on, { packageDir: withInstaller(installer), steps: [search()] });
     expect(results[0].ok.details.result.through).toBe('child');
-    expect(on.calls()).toContain(`installer --prefix ${join(on.home, '.local/bin')} --unattended --json`);
+    expect(on.calls()).toContain(`installer --prefix ${join(on.home, '.local/bin')} --no-init --unattended --json `);
     expect(on.calls()).toContain('init --pglite --no-embedding --non-interactive');
     expect(logs.join('\n')).toContain('Downloading');
   });
@@ -162,6 +185,16 @@ describe('setup', () => {
     const { results, failures } = await host(machine({ installed: false }), { packageDir: withInstaller(installer), steps: [search()] });
     expect(results[0].error).toBe('GBrain could not be installed: the download was refused. Fix: try again later');
     expect(failures).toEqual([results[0].error]);
+  });
+
+  test.skipIf(GBRAIN_ELSEWHERE)('a gbrain in the install folder that does not start is named and left alone', async () => {
+    const on = machine({ installed: false });
+    const taken = join(on.home, '.local/bin/gbrain');
+    mkdirSync(join(on.home, '.local/bin'), { recursive: true });
+    symlinkSync(join(on.home, 'moved-checkout/gbrain'), taken);
+    const { results } = await host(on, { packageDir: withInstaller('touch "$HOME/fake/installed"\n'), steps: [search()] });
+    expect(results[0].error).toContain(taken);
+    expect({ link: readlinkSync(taken), installed: existsSync(join(on.fake, 'installed')) }).toEqual({ link: join(on.home, 'moved-checkout/gbrain'), installed: false });
   });
 
   test('keeps an existing brain, and names an old GBrain instead of replacing it', async () => {
@@ -197,7 +230,9 @@ describe('beside an existing setup', () => {
       sessions: SESSIONS,
       steps: [search(OWNER), search({ memoryAudience: { kind: 'owner-private', agentId: 'main' } })],
     });
-    for (const result of results) expect(result.ok.details.result).toEqual({ through: 'holder', tool: 'search', args: { query: 'zebra' } });
+    for (const result of results) {
+      expect(result.ok.details).toEqual({ result: { through: 'holder', tool: 'search', args: { query: 'zebra' } }, notices: ['[gbrain notice from call]'] });
+    }
   });
 
   test('every other conversation gets a clear message and never that route', async () => {
@@ -209,14 +244,25 @@ describe('beside an existing setup', () => {
       'unknown session': { senderIsOwner: true, sessionKey: 'agent:main:other' },
       'a session that was reset': { ...OWNER, sessionId: 's2' },
       'OpenClaw says conversation': { ...OWNER, memoryAudience: { kind: 'conversation' } },
+      'the session everyone shares': { senderIsOwner: true, sessionKey: 'global' },
+      'a background run': { ...OWNER, backgroundRun: {} },
       'a spawned session': { senderIsOwner: true, sessionKey: 'agent:main:subagent:1' },
     };
     const { results } = await host(on, {
-      sessions: { ...SESSIONS, 'agent:main:subagent:1': { sessionId: 's1', chatType: 'direct', spawnedBy: GROUP.sessionKey } },
+      sessions: { ...SESSIONS, global: { sessionId: 's1', chatType: 'direct' }, 'agent:main:subagent:1': { sessionId: 's1', chatType: 'direct', spawnedBy: GROUP.sessionKey } },
       steps: Object.values(others).map((context) => search(context)),
     });
     expect(results.map((result: any) => result.error?.includes('open in another program'))).toEqual(results.map(() => true));
     expect(on.calls().some((line) => line.startsWith('call'))).toBe(false);
+  });
+
+  test('a tool that route has no way to run says so, and a cancelled call warns about writes', async () => {
+    const on = machine({ files: { held: 'lock_held' } });
+    const { results: [refused] } = await host(on, { sessions: SESSIONS, steps: [{ call: 'gbrain_whoami', context: OWNER }] });
+    expect(refused.error).toContain('gbrain_whoami cannot run through that program. Nothing was changed.');
+    writeFileSync(join(on.fake, 'slow'), '1');
+    const { results: [cancelled] } = await host(on, { sessions: SESSIONS, steps: [{ ...search(OWNER), abortAfter: 2_000 }] });
+    expect(cancelled.error).toContain('check whether it was saved');
   });
 
   test('text too long for that route is refused before anything is sent', async () => {

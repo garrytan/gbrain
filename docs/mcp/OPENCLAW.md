@@ -19,14 +19,15 @@ A bot that several people DM connects over HTTP as well: see
 OpenClaw agent GBrain without Bun, an API key, a server or a login. It uses the
 GBrain on the machine or installs the stable release, creates a local brain when
 there is none, and registers the core tools as `gbrain_query`, `gbrain_search`
-and so on. It needs OpenClaw 2026.12.18 or newer.
+and so on. It needs OpenClaw 2026.12.18 or newer, and a Mac with Apple silicon or
+x86-64 Linux with glibc unless GBrain is already installed.
 
 GBrain has not released it on ClawHub yet, so OpenClaw's Plugins page does not
 offer it. Until then, build it from a checkout:
 
 ```bash
 bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin     # prints the .tgz path
-openclaw plugins install npm-pack:<that path> --accept-capabilities
+openclaw plugins install npm-pack:<that path> --accept-capabilities   # asks first; a script adds --force
 ```
 
 Don't install what ClawHub has today: `gbrain` there is an unofficial upload of
@@ -39,11 +40,13 @@ Beside an existing setup:
 |---|---|
 | An `mcp.servers.gbrain` entry ([Option 2](#option-2-openclaw-mcp-add)) | Leaves GBrain to that entry and registers no tools. `openclaw mcp unset gbrain` and a restart switch to the plugin. |
 | `gbrain setup openclaw` | Works with it. |
-| Claude Code, Codex or `gbrain serve --http` has the PGLite brain open | Asks that program, only in a chat between the owner and the agent. Elsewhere the agent says the brain is in use. |
+| Claude Code, Codex or `gbrain serve --http` has the PGLite brain open | Asks that program, only in a chat between the owner and the agent. Elsewhere the agent says the brain is in use. Eight of the tools can't run that way and say so. |
 | Private pages are open to local programs (`search.remote_private_pages`, `mcp.stdio_member`) | Answers only in the owner's own chat. |
 
 In a group chat, or when someone else is talking, it never returns a page marked
-`visibility: private`.
+`visibility: private`. In the owner's own chat such a page is hidden too, unless
+the owner sets `search.remote_private_pages` or another program has the brain
+open.
 
 ## The context-engine plugin
 

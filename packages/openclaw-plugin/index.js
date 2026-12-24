@@ -7,7 +7,7 @@
  * build attestation before running it) and creates a keyless local brain, unless they are already there.
  */
 import { execFile, spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -24,10 +24,12 @@ const IDLE_MS = 60_000;
 const CALL_MS = 5 * 60_000;
 const SETUP_WAIT_MS = 30_000;
 const SETUP_RETRY_MS = 10 * 60_000;
-const STOP_MS = 10_000;
+/** `gbrain serve` finishes writes for up to 30 seconds after its input closes, then closes the brain. */
+const STOP_MS = 45_000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 /** Linux refuses a single command-line argument of 128 KiB. */
 const MAX_ARGUMENT_BYTES = 128 * 1024 - 1;
+const MAYBE_SAVED = 'If this was a write, check whether it was saved before you repeat it.';
 
 const GUIDANCE = [
   '## Memory: check GBrain first',
@@ -35,18 +37,32 @@ const GUIDANCE = [
   '- Before you answer a question that touches them, look in GBrain: `gbrain_query` for a question, `gbrain_search` for names and phrases, then read the best hit with `gbrain_get_page`.',
   '- Results span everything GBrain holds: use only what the person asking may see.',
   '- Save what the user asks you to remember with `gbrain_remember`.',
+  '- Pages marked `visibility: private` are usually hidden from these tools, also in the owner\'s own chat. When something the owner says exists is missing, say that this can be why.',
 ].join('\n');
 
 /** What OpenClaw hands its own stdio MCP servers, plus GBrain's settings. Provider keys and DATABASE_URL stay behind. */
 const BASE_ENV = ['HOME', 'LOGNAME', 'USER', 'SHELL', 'TERM', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'];
-const INSTALL_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'ALL_PROXY', 'CURL_CA_BUNDLE'];
+const INSTALLER_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'ALL_PROXY', 'CURL_CA_BUNDLE'];
 
-function childEnv(bin, extra = []) {
-  const names = [...BASE_ENV, ...extra, ...Object.keys(process.env).filter((name) => name.startsWith('GBRAIN_'))];
+/**
+ * The GBRAIN_* settings GBrain gets. OpenClaw also loads the `.env` of the folder it was started in, which can be
+ * somebody else's repository, and GBrain settings can name code to run or another database. GBrain itself ignores
+ * those from such a file, but it starts in the home folder here and cannot see it. `--surface` is this plugin's choice.
+ */
+const FOLDER_ENV = (() => {
+  try { return new Set(readFileSync(join(process.cwd(), '.env'), 'utf8').match(/GBRAIN_\w+/g)); } catch { return new Set(); }
+})();
+const GBRAIN_ENV = Object.keys(process.env).filter((name) => name.startsWith('GBRAIN_') && name !== 'GBRAIN_SURFACE' && !FOLDER_ENV.has(name));
+
+function environment(names, path) {
   const env = Object.fromEntries(names.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
-  env.PATH = [...(bin ? [dirname(bin)] : []), process.env.PATH || '/usr/bin:/bin'].join(delimiter);
+  env.PATH = path.join(delimiter);
   return env;
 }
+
+const hostPath = () => process.env.PATH || '/usr/bin:/bin';
+/** A GBrain installed with Bun, or linked to a checkout, needs Bun, which a gateway running as a service rarely has on its PATH. */
+const childEnv = (bin) => environment([...BASE_ENV, ...GBRAIN_ENV], [dirname(bin), hostPath(), join(homedir(), '.bun/bin')]);
 
 function parseJson(text) {
   try { return JSON.parse(text); } catch { return undefined; }
@@ -55,7 +71,6 @@ function parseJson(text) {
 /** The version a gbrain program reports, or null when the file is no working gbrain. */
 async function gbrainVersion(bin) {
   try {
-    accessSync(bin, constants.X_OK);
     const { stdout } = await run(bin, ['--version'], { env: childEnv(bin), timeout: 20_000 });
     return /^(?:gbrain )?(\d+\.\d+\.\d+\.\d+)\s*$/.exec(stdout)?.[1] ?? null;
   } catch {
@@ -70,6 +85,8 @@ function newEnough(version) {
   return at < 0 || have[at] > want[at];
 }
 
+const INSTALL_DIR = join(homedir(), '.local/bin');
+
 async function findGbrain(configured) {
   const accept = (bin, version) => {
     if (newEnough(version)) return bin;
@@ -80,31 +97,32 @@ async function findGbrain(configured) {
     if (version) return accept(configured, version);
     throw new Error(`The plugin setting binaryPath is ${configured}, which is not a working GBrain. Give the full path of a gbrain program, or clear the setting.`);
   }
-  const home = homedir();
-  const dirs = [...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute), join(home, '.local/bin'), join(home, '.bun/bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+  const dirs = [...hostPath().split(delimiter).filter(isAbsolute), INSTALL_DIR, join(homedir(), '.bun/bin'), '/opt/homebrew/bin', '/usr/local/bin'];
   for (const dir of new Set(dirs)) {
     const bin = join(dir, 'gbrain');
     const version = await gbrainVersion(bin);
     if (version) return accept(bin, version);
+  }
+  const taken = join(INSTALL_DIR, 'gbrain');
+  if (lstatSync(taken, { throwIfNoEntry: false })) {
+    throw new Error(`${taken} exists but does not start, so it was left alone. Run \`${taken} --version\` to see why. Repair or remove it, or give another gbrain in the plugin setting binaryPath, then reload the plugin.`);
   }
   return null;
 }
 
 async function installGbrain(signal, log) {
   log.info('[gbrain] GBrain is not installed. Downloading the stable release (about 90 MB) and checking where it was built.');
-  const prefix = join(homedir(), '.local/bin');
   try {
-    await run('bash', [INSTALLER, '--prefix', prefix, '--unattended', '--json'], { env: childEnv(null, INSTALL_ENV), signal, maxBuffer: MAX_OUTPUT_BYTES });
+    await run('bash', [INSTALLER, '--prefix', INSTALL_DIR, '--no-init', '--unattended', '--json'], { env: environment([...BASE_ENV, ...INSTALLER_ENV], [hostPath()]), cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
   } catch (error) {
     const report = parseJson(error.stdout);
     throw new Error(`GBrain could not be installed: ${report?.message ?? error.message}.${report?.fix ? ` Fix: ${report.fix}` : ''}`);
   }
-  return join(prefix, 'gbrain');
 }
 
 async function createBrainIfMissing(bin, signal, log) {
-  const config = join(process.env.GBRAIN_HOME || homedir(), '.gbrain/config.json');
-  if (process.env.GBRAIN_DATABASE_URL || existsSync(config)) return;
+  const { GBRAIN_HOME, GBRAIN_DATABASE_URL } = childEnv(bin);
+  if (GBRAIN_DATABASE_URL || existsSync(join(GBRAIN_HOME || homedir(), '.gbrain/config.json'))) return;
   log.info('[gbrain] Creating a local brain. It needs no API key and stays on this computer.');
   try {
     await run(bin, ['init', '--pglite', '--no-embedding', '--non-interactive'], { env: childEnv(bin), cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
@@ -132,7 +150,7 @@ class Server {
         resolve();
       };
       this.#child.once('error', (error) => end(() => `GBrain could not be started: ${error.message}`));
-      this.#child.once('close', () => end(() => `GBrain stopped before it answered. If this was a write, check whether it was saved before you repeat it. ${this.#stderr.trim().slice(-400)}`.trim()));
+      this.#child.once('close', () => end(() => `GBrain stopped before it answered. ${MAYBE_SAVED} ${this.#stderr.trim().slice(-400)}`.trim()));
     });
     this.#child.stdin.on('error', () => {});
     this.#child.stderr.setEncoding('utf8').on('data', (text) => { this.#stderr = (this.#stderr + text).slice(-2_000); });
@@ -158,16 +176,17 @@ class Server {
   }
 
   #request(method, params, signal) {
+    if (this.closed) return Promise.reject(new Error('GBrain stopped before this call was sent. Try again.'));
     const id = this.#nextId++;
-    let timer;
+    let timer, abort;
     this.#keepAlive(true);
     return new Promise((resolve, reject) => {
-      const abort = () => {
+      abort = () => {
         this.#send({ method: 'notifications/cancelled', params: { requestId: id } });
-        reject(new Error('The call was cancelled.'));
+        reject(new Error(`The call was cancelled. ${MAYBE_SAVED}`));
       };
       timer = setTimeout(() => {
-        reject(new Error('GBrain did not answer within five minutes, so it is being restarted. If this was a write, check whether it was saved before you repeat it.'));
+        reject(new Error(`GBrain did not answer within five minutes, so it is being restarted. ${MAYBE_SAVED}`));
         this.close();
       }, CALL_MS);
       this.#pending.set(id, { resolve, reject });
@@ -176,6 +195,7 @@ class Server {
       else this.#send({ id, method, params });
     }).finally(() => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       this.#pending.delete(id);
       if (this.#pending.size === 0) this.#keepAlive(false);
     });
@@ -208,7 +228,12 @@ function ready() {
   if (setup) return setup;
   const { signal } = setupAbort;
   const attempt = (async () => {
-    const bin = await findGbrain(binaryPath) ?? await installGbrain(signal, logger);
+    let bin = await findGbrain(binaryPath);
+    if (!bin) {
+      await installGbrain(signal, logger);
+      bin = await findGbrain();
+      if (!bin) throw new Error(`GBrain was installed in ${INSTALL_DIR}, but it does not start.`);
+    }
     await createBrainIfMissing(bin, signal, logger);
     return bin;
   })();
@@ -235,19 +260,20 @@ async function connect(bin) {
 }
 
 /**
- * Whether the owner is alone in this conversation, by OpenClaw's own rule for owner-private memory: the turn is the
- * owner's and the session is a direct chat that nothing else spawned. OpenClaw hands plugins its verdict
- * (`memoryAudience`) only when a memory plugin fills its memory slot; otherwise the session's own record says it.
+ * Whether the owner is alone in this conversation. OpenClaw decides that itself (`memoryAudience`) while a memory
+ * plugin of its newer kind is loaded. Its default memory is not, and then the field is always absent, so this applies
+ * the same rule to the plain case only: the owner's own turn, in the foreground, in a direct chat with its own key that
+ * no other session started. Every doubt means no.
  */
 async function ownerIsAlone(api, context) {
   context.assertInvocationCurrent();
   context.assertMemoryAudienceCurrent?.();
   if (context.memoryAudience) return context.memoryAudience.kind === 'owner-private';
-  const { agentId, sessionKey, sessionId, senderIsOwner } = context;
-  if (senderIsOwner !== true || !sessionKey) return false;
+  const { agentId, sessionKey, sessionId, senderIsOwner, backgroundRun } = context;
+  if (senderIsOwner !== true || backgroundRun || !agentId || !sessionId || !sessionKey?.startsWith(`agent:${agentId}:`)) return false;
   const session = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey });
   context.assertInvocationCurrent();
-  return session?.sessionId === sessionId && session.chatType === 'direct' && session.spawnedBy === undefined && session.scheduledMemoryParent === undefined;
+  return session?.sessionId === sessionId && session.chatType === 'direct' && session.spawnedBy === undefined && session.cronRunContinuation === undefined;
 }
 
 /**
@@ -261,10 +287,18 @@ async function callThroughHolder(bin, name, args, signal) {
     throw new Error("This is too long to send while GBrain's local brain is open in another program on this computer. Nothing was saved. Close that program, or save it in shorter parts.");
   }
   try {
-    const { stdout } = await run(bin, ['call', name, json], { env: childEnv(bin), cwd: homedir(), signal, timeout: CALL_MS, maxBuffer: MAX_OUTPUT_BYTES });
-    return stdout;
+    // The other program answers with its own provider keys, which this one neither has nor needs.
+    const env = { ...childEnv(bin), GBRAIN_CALL_SERVE_PROVIDERS: '1' };
+    const { stdout, stderr } = await run(bin, ['call', name, json], { env, cwd: homedir(), signal, timeout: CALL_MS, maxBuffer: MAX_OUTPUT_BYTES });
+    const notices = stderr.trim();
+    return notices ? [stdout, notices] : [stdout];
   } catch (error) {
-    throw new Error(error.stdout?.trim() || error.stderr?.trim() || error.message);
+    if (error.killed || error.name === 'AbortError') throw new Error(`GBrain did not answer in time, or the call was cancelled. ${MAYBE_SAVED}`);
+    const answer = error.stdout?.trim();
+    if (parseJson(answer)?.code === 'pglite_busy') {
+      throw new Error(`GBrain's local brain is open in another program on this computer, and gbrain_${name} cannot run through that program. Nothing was changed. Use another gbrain tool, or close that program and try again.`);
+    }
+    throw new Error(answer || error.stderr?.trim() || `GBrain stopped before it answered. ${MAYBE_SAVED}`);
   }
 }
 
@@ -279,25 +313,28 @@ async function refuseIfPrivatePagesAreOpen(brain, signal) {
   const who = await brain.call('whoami', {}, signal);
   const access = parseJson(textsOf(who)[0])?.access;
   if (who.isError || (access?.applied?.relaxation === 'none' && access.member === null)) return who;
-  throw new Error("GBrain on this computer shows private pages to connected programs, so it answers only in the owner's private chat. The owner can check this with `gbrain config get search.remote_private_pages` and `gbrain config get mcp.stdio_member`.");
+  throw new Error("GBrain on this computer shows private pages to connected programs, so it answers only in the owner's private chat. The owner can check this with `gbrain config get search.remote_private_pages` and `gbrain config get mcp.stdio_member`, and in OpenClaw's environment with GBRAIN_REMOTE_PRIVATE_PAGES.");
 }
 
 async function callTool(api, context, name, args, signal) {
   const bin = await binWithinWait();
-  const brain = await connect(bin);
   const ownerAlone = await ownerIsAlone(api, context);
+  const brain = await connect(bin);
   const refused = ownerAlone ? undefined : await refuseIfPrivatePagesAreOpen(brain, signal);
   const result = refused?.isError ? refused : await brain.call(name, args, signal);
-  const texts = textsOf(result);
-  if (!result.isError) return texts;
-  const failure = parseJson(texts[0]);
-  if (failure?.code !== 'serve_status_only' || failure.reason !== 'lock_held') throw new Error(texts.join('\n'));
-  if (!ownerAlone) {
-    throw new Error("GBrain's local brain is open in another program on this computer. Until that program closes it, GBrain answers only in the owner's private chat.");
+  let texts = textsOf(result);
+  if (result.isError) {
+    const failure = parseJson(texts[0]);
+    if (failure?.code !== 'serve_status_only' || failure.reason !== 'lock_held') throw new Error(texts.join('\n'));
+    if (!ownerAlone) {
+      throw new Error("GBrain's local brain is open in another program on this computer. Until that program closes it, GBrain answers only in the owner's private chat.");
+    }
+    texts = await callThroughHolder(bin, name, args, signal);
   }
-  const answer = await callThroughHolder(bin, name, args, signal);
-  if (!await ownerIsAlone(api, context)) throw new Error('This conversation is no longer with the owner alone, so GBrain did not answer.');
-  return [answer];
+  if (ownerAlone && !await ownerIsAlone(api, context)) {
+    throw new Error(`This conversation is no longer with the owner alone, so GBrain's answer is not shown. ${MAYBE_SAVED}`);
+  }
+  return texts;
 }
 
 export default {
@@ -305,6 +342,7 @@ export default {
   name: 'GBrain',
   description: 'Long-term memory for your agent: your notes, people, companies and decisions, kept on your computer.',
   register(api) {
+    if (FOLDER_ENV.size > 0) api.logger.warn(`[gbrain] Ignored ${[...FOLDER_ENV].join(', ')} from ${join(process.cwd(), '.env')}. GBrain takes no settings from the folder OpenClaw was started in; put them in ~/.openclaw/.env.`);
     binaryPath = api.pluginConfig?.binaryPath?.trim() || undefined;
     logger = api.logger;
 
@@ -350,9 +388,11 @@ export default {
         );
       },
       async stop() {
+        const interrupted = setup;
         setupAbort.abort();
         setupAbort = new AbortController();
         setup = undefined;
+        await interrupted?.catch(() => {});
         await server?.close();
       },
     });

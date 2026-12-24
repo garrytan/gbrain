@@ -209,6 +209,18 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     expect(setting.stderr).toContain('GBRAIN_SEARCH_EXCLUDE');
   }, 90_000);
 
+  test('gbrain call with GBRAIN_CALL_SERVE_PROVIDERS=1 takes the serve\'s provider settings, and still refuses when the pages it would see differ', async () => {
+    const ask = ['call', 'search', '{"query":"alice"}'];
+    const accept = { ...KEY, GBRAIN_CALL_SERVE_PROVIDERS: '1' };
+    expect((await cli(ask, KEY)).stdout).toContain('pglite_busy');
+    const answered = await cli(ask, accept);
+    expect(answered.exitCode).toBe(0);
+    expect(answered.stdout).toContain('people/alice-example');
+    const hidden = await cli(ask, { ...accept, GBRAIN_SEARCH_EXCLUDE: 'people/' });
+    expect(hidden.exitCode).not.toBe(0);
+    expect(hidden.stdout).not.toContain('people/alice-example');
+  }, 90_000);
+
   test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys, search excludes, schema pack, or PG timeout differ', async () => {
     const extraEnv = {
       OPENAI_API_KEY: 'test',

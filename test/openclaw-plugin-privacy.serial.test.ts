@@ -80,13 +80,16 @@ describe('route one: the plugin\'s own GBrain', () => {
 
 describe('route two: another program has the brain open', () => {
   let http: ServeHttp;
-  beforeAll(async () => { http = await startServeHttp({ cwd: home, env }); }, 120_000);
+  // Like a Claude Code session started from a shell that has a provider key; OpenClaw's GBrain has none.
+  beforeAll(async () => { http = await startServeHttp({ cwd: home, env: { ...env, OPENAI_API_KEY: 'example-provider-key' } }); }, 120_000);
   afterAll(async () => { await http?.stop(); });
 
   test('a group gets a clear message and no page, and the owner finds both', () => {
     for (const answer of ask(group)) expect(answer.error).toContain('open in another program');
     const own = ask(owner);
+    expect(own.map((answer) => answer.error)).toEqual([undefined, undefined, undefined]);
     expect(JSON.stringify(own[0].ok)).toContain(OPEN);
+    expect(JSON.stringify(own[1].ok)).toContain(PRIVATE);
     expect(JSON.stringify(own[2].ok)).toContain(PRIVATE);
   });
 
