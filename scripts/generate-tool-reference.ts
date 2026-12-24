@@ -2,7 +2,7 @@
 /**
  * Generate docs/mcp/TOOL_REFERENCE.md from the live MCP registry
  * (OPERATION_MANIFEST, VERB_NAMES, CORE_OPS, STARTER_OPS,
- * STARTER_CALLABLE_PARAMS, STARTER_PARAM_VALUES, STARTER_PARAM_CEILINGS,
+ * STARTER_CALLABLE_PARAMS, STARTER_PARAM_CEILINGS,
  * TOOL_PACKS) merged with curated long-form guidance from
  * scripts/tool-reference-notes.json.
  *
@@ -26,7 +26,6 @@ import {
   STARTER_CALLABLE_PARAMS,
   STARTER_OPS,
   STARTER_PARAM_CEILINGS,
-  STARTER_PARAM_VALUES,
   TOOL_PACK_NAMES,
   TOOL_PACKS,
   filterOpsForSurface,
@@ -102,11 +101,6 @@ function formatAvailability(
 ): string {
   if (advertisedParams.has(paramName)) return 'starter';
   if (!Object.prototype.hasOwnProperty.call(callableHidden, paramName)) return 'full only';
-  const allowedValues = STARTER_PARAM_VALUES[opName]?.[paramName];
-  if (allowedValues && allowedValues.length > 0) {
-    const vals = [...allowedValues].sort(asciiCompare).map(codeSpan).join(', ');
-    return `starter (callable: ${vals} only)`;
-  }
   const ceiling = STARTER_PARAM_CEILINGS[opName]?.[paramName];
   if (ceiling !== undefined) {
     return `starter (callable: ${codeSpan(`<= ${ceiling}`)})`;

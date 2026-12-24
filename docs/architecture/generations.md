@@ -112,7 +112,8 @@ ineligible: `not_chronicle_shaped`, `dream_generated` or `too_short`, rechecked 
 adapter's `proofHolds`) or `originGone` (the chronicle phase retires the events of a deleted depth page). Ownership
 stays content-addressed: an event is the extractor's while its content hash is on the chronicle ledger, its identity is
 the one the live generation recorded, or it is exactly what this publication proposed; an operator-edited or
-operator-deleted event is never an item, so nothing overwrites, retires or revives it.
+operator-deleted event is never an item, so nothing overwrites, retires or revives it. A rename moves the page's
+`depth:` generations to the new slug and drops a held result; the event pages keep the slug they were written with (#13022).
 `gbrain repair generations --kind chronicle-event --mode restore` brings retired events and their rows back.
 
 ### Synthesis
