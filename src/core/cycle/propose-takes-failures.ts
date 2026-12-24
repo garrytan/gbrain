@@ -85,15 +85,20 @@ export async function listFailedProposals(engine: BrainEngine, sourceId: string)
   return rows.map(row => ({ slug: row.slug, code: row.claim_text.slice(TOMBSTONE_PREFIX.length, -1), prompt_version: row.prompt_version, proposed_at: row.proposed_at }));
 }
 
-/** Deletes the failure tombstones (and ledger records) of one page or every page of a source, so the next run re-extracts them. */
-export async function retryFailedProposals(engine: BrainEngine, sourceId: string, slug?: string): Promise<{ released: string[] }> {
+async function dropTombstones(engine: BrainEngine, sourceId: string, slug?: string): Promise<string[]> {
   const rows = await engine.executeRaw<{ slug: string }>(
     `DELETE FROM take_proposals WHERE source_id = $1 AND status = 'rejected' AND acted_at IS NULL AND starts_with(claim_text, $2)
         AND ($3::text IS NULL OR page_slug = $3) RETURNING page_slug AS slug`, [sourceId, TOMBSTONE_PREFIX, slug ?? null]);
+  return [...new Set(rows.map(row => row.slug))].sort();
+}
+
+/** Deletes the failure tombstones (and ledger records) of one page or every page of a source, so the next run re-extracts them. */
+export async function retryFailedProposals(engine: BrainEngine, sourceId: string, slug?: string): Promise<{ released: string[] }> {
+  const released = await dropTombstones(engine, sourceId, slug);
   const ledger = await loadFailureLedger(engine, sourceId);
   const pages = slug === undefined ? {} : Object.fromEntries(Object.entries(ledger.pages).filter(([key]) => key !== slug));
   if (Object.keys(pages).length !== Object.keys(ledger.pages).length) await saveFailureLedger(engine, sourceId, { ...ledger, pages });
-  return { released: [...new Set(rows.map(row => row.slug))].sort() };
+  return { released };
 }
 
 /** One page whose extractor call failed this run, as the phase reports it. */
@@ -166,13 +171,8 @@ export class ProposeTakesFailures {
   }
 
   /** A page keeps one failure tombstone, naming the model that failed last. */
-  private async dropTombstones(engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
-    await engine.executeRaw(`DELETE FROM take_proposals WHERE source_id = $1 AND page_slug = $2 AND status = 'rejected' AND acted_at IS NULL
-      AND starts_with(claim_text, $3)`, [sourceId, slug, TOMBSTONE_PREFIX]);
-  }
-
   private async hold(engine: BrainEngine, sourceId: string, slug: string, contentHash: string, code: string): Promise<void> {
-    await this.dropTombstones(engine, sourceId, slug);
+    await dropTombstones(engine, sourceId, slug);
     await engine.executeRaw(
       `INSERT INTO take_proposals
          (source_id, page_slug, content_hash, prompt_version, proposal_run_id,
@@ -205,7 +205,7 @@ export class ProposeTakesFailures {
       ledger.success = { prompt_version: this.promptVersion, at: now };
       if (Object.keys(ledger.pages).length > 0) changed.add(sourceId);
       delete ledger.pages[slug];
-      await this.dropTombstones(engine, sourceId, slug);
+      await dropTombstones(engine, sourceId, slug);
     }
     for (const { sourceId, slug, contentHash, failure } of this.failures) {
       const ledger = this.ledgers.get(sourceId)!;
