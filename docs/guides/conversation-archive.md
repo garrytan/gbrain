@@ -94,6 +94,10 @@ false` turns both off.
   their deadline before that reader. The fix is `gbrain transcripts archive run`;
 - the archive is on but no maintenance pass has run it in that long. The fix is `gbrain autopilot --install`
   (a persistent service, so it asks first);
+- a session on this machine is missing from the archive or saved only in part, because its file could not be read or is
+  over 50 MiB. The message says how many sessions of each harness that is. The run prints the same line and its `--json`
+  has it under `unread`, but it doesn't fail for it. Claude Code deletes its session files after 30 days by default, so
+  set `cleanupPeriodDays` higher in its `settings.json` to keep them until gbrain can read them;
 - days are held (each is listed with its code, such as `archive_owner_unset` or `archive_redaction_failed`), a reader
   failed on the last run, or the last pass recorded an error.
 
@@ -102,7 +106,8 @@ Off is ok with no detail, and a harness with no readable sessions, or one no run
 Neither this check nor `gbrain transcripts archive status` reads a session or calls the OpenClaw Gateway, so both
 answer in about a second however many sessions there are. They read the archive's ledger and config, and what each
 run (`run`, `backfill` or the maintenance pass, never a `--dry-run`) recorded about every reader: how many
-conversations it read, the newest session day any run has seen, and the reader's error if the last run failed. Status
+conversations it read, the newest session day any run has seen, how many session files it couldn't read completely, and
+the reader's error if the last run failed. Status
 shows those as of that run, with its time; a reader no run has read yet says so.
 
 Every command takes `--json` and `--source <id>` (the archive source, `conversations` by default).

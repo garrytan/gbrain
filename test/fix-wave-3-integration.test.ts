@@ -56,7 +56,7 @@ import { handleToolCall } from '../src/mcp/server.ts';
 import { ALL_SOURCES } from '../src/core/source-id.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { capture } from './helpers/wave-scenarios.ts';
-import { createConnectorFixture, options, json, googleConfig, githubConfig, issueFixture, githubFetch, contact, withGoogleAccount, withPausedOwnerBudget } from './helpers/connector-fixture.ts';
+import { asOwnPages, createConnectorFixture, options, json, googleConfig, githubConfig, issueFixture, githubFetch, contact, withGoogleAccount, withPausedOwnerBudget } from './helpers/connector-fixture.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 
@@ -146,8 +146,8 @@ test('check 2 (S1): the no-op skip holds across a user timeline entry, a withdra
     expect(await engine.executeRaw('SELECT 1 FROM persistence_source_bindings WHERE source_id=$1', [f.id])).toHaveLength(bound ? 1 : 0);
     // A withdrawn fact and a live fact on the same page.
     const ctx = ctxFor(engine, f.id);
-    const live = await submitRememberMutation(ctx, { fact: 'Example live detail', entity: slug, provenance: 'integration', visibility: 'world' }) as { id: number };
-    const remembered = await submitRememberMutation(ctx, { fact: 'Example retired detail', entity: slug, provenance: 'integration', visibility: 'world' }) as { id: number };
+    const live = await asOwnPages(engine, f.id, () => submitRememberMutation(ctx, { fact: 'Example live detail', entity: slug, provenance: 'integration', visibility: 'world' })) as { id: number };
+    const remembered = await asOwnPages(engine, f.id, () => submitRememberMutation(ctx, { fact: 'Example retired detail', entity: slug, provenance: 'integration', visibility: 'world' })) as { id: number };
     await submitForgetMutation(ctx, 'forget', { id: remembered.id });
     // An upstream change re-renders the page from the provider: the user's entry survives (#5567).
     org = 'Renamed Example Org';

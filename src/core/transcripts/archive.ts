@@ -70,6 +70,7 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { fileHasTimes, mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
+import { unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
@@ -143,6 +144,7 @@ export interface ArchiveScanOpts {
   snapshotPool?: HermesSnapshotPool;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  onUnread?: (kind: UnreadKind) => void; // once per session file skipped or read only in part
 }
 
 export interface ArchiveReader {
@@ -192,6 +194,7 @@ interface ArchiveReadRecord {
   mode?: 'run' | 'backfill';
   conversations?: number;
   newest?: string;
+  unread?: UnreadSessions;
   error?: { at: string; code: string; message: string; fix?: Action };
 }
 
@@ -227,6 +230,7 @@ export interface ArchiveRunResult {
   info: string[];
   /** Every failure of this run (ArchiveRunError); empty exactly when the run exits 0. */
   errors: ArchiveRunError[];
+  unread?: Record<string, UnreadSessions>; // per harness; they fail no run
   message?: string;
   fix?: Action;
   /** The run reached deadlineAtMs and left conversations for the next run. */
@@ -621,7 +625,6 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
 /** A run writes its pages in batches of this many conversation-days or bytes, so memory stays bounded on a large store. */
 const FLUSH_DAYS = 200;
 
-
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
@@ -658,20 +661,23 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
   ctx: { sourceId: string; mode: 'run' | 'backfill'; dryRun: boolean; at: string; result: ArchiveRunResult; pastDeadline: () => boolean }): Promise<ArchiveScanEntry[]> {
   const entries: ArchiveScanEntry[] = [];
   const { result, pastDeadline } = ctx;
-  const reads = new Map<string, { harness: string; conversations: number; newest?: string; error?: ArchiveReaderError }>();
+  const reads = new Map<string, { harness: string; conversations: number; newest?: string; unread?: UnreadSessions; error?: ArchiveReaderError }>();
   for (const reader of readers) {
     if (entries.length && pastDeadline()) break;
     if (reader.unavailable) { result.info.push(reader.unavailable); continue; }
     try {
       let found = 0;
       let newest: string | undefined;
-      for await (const entry of scanReader(reader, scanOpts)) {
+      const unread: UnreadSessions = { skipped: 0, cut: 0 };
+      for await (const entry of scanReader(reader, { ...scanOpts, onUnread: kind => { unread[kind]++; } })) {
         entries.push(entry);
         found++;
         if (entry.newest && (!newest || entry.newest > newest)) newest = entry.newest;
       }
-      reads.set(reader.name, { harness: reader.harness, conversations: found, ...(newest ? { newest } : {}) });
-      if (found === 0) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
+      const unreadNote = unreadMessage(reader.harness, unread);
+      if (unreadNote) result.unread = { ...result.unread, [reader.harness]: unread };
+      reads.set(reader.name, { harness: reader.harness, conversations: found, ...(newest ? { newest } : {}), ...(unreadNote ? { unread } : {}) });
+      if (found === 0 && !unreadNote) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
     } catch (err) {
       if (classifyItemFailure(err).scope === 'run') throw err;
       const e = err as { code?: string; message?: string; fix?: Action };
@@ -690,7 +696,7 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
       continue;
     }
     const newest = [prior?.newest, read.newest].filter((v): v is string => !!v).sort().pop();
-    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}) };
+    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(read.unread ? { unread: read.unread } : {}) };
   }
   await engine.setConfig(LAST_READ_PREFIX + ctx.sourceId, JSON.stringify(record));
   return entries;
@@ -1372,7 +1378,7 @@ export interface ArchiveStatus {
    * (read_at, read_mode; null when no run has read it yet): status never reads a reader itself. In run mode a run
    * reads only recently active conversations, so conversations counts those; newest_session_day is the newest any run saw.
    */
-  harnesses: Array<{ harness: string; reader: string; conversations: number; newest_session_day: string | null; newest_archived_day: string | null; read_at: string | null; read_mode?: 'run' | 'backfill'; info?: string }>;
+  harnesses: Array<{ harness: string; reader: string; conversations: number; newest_session_day: string | null; newest_archived_day: string | null; read_at: string | null; read_mode?: 'run' | 'backfill'; info?: string; unread?: UnreadSessions }>;
   archived_days: number;
   archived_entries: number;
   held: Array<{ harness: string; day: string; code: string }>;
@@ -1411,7 +1417,8 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
     const newest = read?.newest ? localDay(read.newest, zone) : null;
     if (!read?.at) { out.harnesses.push({ ...row, newest_session_day: newest }); continue; }
     out.harnesses.push({ ...row, conversations: read.conversations ?? 0, newest_session_day: newest, read_at: read.at, ...(read.mode ? { read_mode: read.mode } : {}),
-      ...(newest ? {} : { info: 'no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest' }) });
+      ...(read.unread ? { unread: read.unread } : {}),
+      ...(newest || read.unread ? {} : { info: 'no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest' }) });
   }
   const rescope = await archiveRescopeSkipped(engine, opts.sourceId);
   if (rescope) out.rescope = rescope;

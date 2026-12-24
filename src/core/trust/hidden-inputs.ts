@@ -9,7 +9,8 @@
  * `test/model-input-privacy.test.ts` lists every caller of a chat model with the rule it follows and fails for one it doesn't know.
  */
 import type { BrainEngine } from '../engine.ts';
-import { ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
+import { derivationPrivateSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
+import { meetingEntryReadableSql } from '../search/meeting-timeline-access.ts';
 import { remoteEntityFloorSql } from '../access/member-facts.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -32,15 +33,18 @@ export async function asOtherReader<T>(engine: BrainEngine, fn: () => Promise<T>
   return withoutCallerAccess(() => withEngineScope(engine, fn));
 }
 
+/** Page `alias` is one that a reader without further rights doesn't get, or whose label keeps what is made from it private (inside `asOtherReader`). */
+export const hiddenPageSql = (alias: string): string => `COALESCE(${derivationPrivateSql(alias)} OR NOT ${privatePagesFilterFragment(alias)}, true)`;
+
 /** `alias` (input_table, input_id) names a row that a reader of `source` without further rights doesn't get (inside `asOtherReader`); a row that is gone counts as hidden. */
 export function hiddenInputSql(alias: string, source: string): string {
   const id = `(CASE WHEN ${alias}.input_id ~ '^[0-9]{1,18}$' THEN ${alias}.input_id::bigint END)`;
   const page = `hp.source_id=${source} AND hp.deleted_at IS NULL AND ${privatePagesFilterFragment('hp')}`;
   return `NOT COALESCE(CASE ${alias}.input_table
-    WHEN 'pages' THEN EXISTS (SELECT 1 FROM pages hp WHERE hp.id=${id} AND ${page})
+    WHEN 'pages' THEN EXISTS (SELECT 1 FROM pages hp WHERE hp.id=${id} AND ${page} AND NOT ${hiddenPageSql('hp')})
     WHEN 'facts' THEN EXISTS (SELECT 1 FROM facts hf WHERE hf.id=${id} AND hf.source_id=${source} AND hf.visibility='world' AND ${remoteProvenanceFloorSql('hf')} AND ${remoteEntityFloorSql('hf')})
     WHEN 'takes' THEN EXISTS (SELECT 1 FROM takes ht JOIN pages hp ON hp.id=ht.page_id WHERE ht.id=${id} AND ht.holder='world' AND ${page}${ownerOnlyTakeAllowedSql('ht')})
-    WHEN 'timeline_entries' THEN EXISTS (SELECT 1 FROM timeline_entries hl JOIN pages hp ON hp.id=hl.page_id WHERE hl.id=${id} AND ${page}${ownerOnlyTimelineAllowedSql('hl')}
+    WHEN 'timeline_entries' THEN EXISTS (SELECT 1 FROM timeline_entries hl JOIN pages hp ON hp.id=hl.page_id WHERE hl.id=${id} AND ${page}${ownerOnlyTimelineAllowedSql('hl')} AND ${meetingEntryReadableSql('hl', privatePagesFilterFragment, { sources: [] })}
       AND (hl.event_page_id IS NULL OR EXISTS (SELECT 1 FROM pages he WHERE he.id=hl.event_page_id AND he.deleted_at IS NULL AND ${privatePagesFilterFragment('he')}))) END, false)`;
 }
 
