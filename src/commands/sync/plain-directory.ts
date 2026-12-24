@@ -24,6 +24,8 @@ import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
+import { incompleteExportRefusal } from '../import-source-refusal.ts';
+import { collectUnreadablePaths } from '../import-unreadable.ts';
 
 
 /**
@@ -77,18 +79,22 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
   const { runImport, collectSyncableFiles, ImportAbortError } = await import('../import.ts');
+  const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   if (opts.dryRun) {
-    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine) })
+    const partialExport = firstSync ? incompleteExportRefusal(root) : null;
+    if (partialExport) throw new ImportAbortError(partialExport.message, 1, undefined, partialExport);
+    const unreadable = collectUnreadablePaths({ root, exclude, includeHidden: opts.includeHidden, managed, syncedBefore: !firstSync });
+    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine), onUnreadable: unreadable.onUnreadable })
       .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude) && !(managed && isReservedSkillBundlePath(path)));
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
+    if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
   }
-  const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', syncedBefore: !firstSync, ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).

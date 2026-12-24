@@ -52,10 +52,18 @@ region-exempt	The module-size ratchet has one policy (`ratchet`); migrate.ts is 
 schema\.sql \+ pglite-schema\.ts|pglite-schema\.ts \+ schema\.sql	Schema DDL has one hand-edited copy: edit src/schema.sql (or the TS fragment its region banner names), then `bun run build:schema` regenerates schema-embedded.generated.ts and pglite-schema.generated.ts.
 EOF
 
+# grep and rg exit 1 for "no match" and 2 or more when they could not read something.
+scan() {
+  local rc=0
+  "$@" || rc=$?
+  [ "$rc" -le 1 ] || { echo "ERROR: $1 could not scan the tree (exit $rc)" >&2; return "$rc"; }
+}
+
 fail=0
 hits=0
 while IFS=$'\t' read -r pattern fix; do
   [ -n "$pattern" ] || continue
+  found=$(scan grep -rnIE "$pattern" "${SCAN[@]}") || exit 2
   while IFS= read -r hit; do
     [ -n "$hit" ] || continue
     file="${hit%%:*}"
@@ -70,12 +78,13 @@ while IFS=$'\t' read -r pattern fix; do
     echo "Why:  refactor wave 1 retired this workflow; agents follow these docs literally and would edit the wrong file." >&2
     echo "Fix:  rewrite the sentence to the current instruction: $fix" >&2
     echo "See:  docs/ci-guards.md#retired-phrase-guard" >&2
-  done < <(grep -rnIE "$pattern" "${SCAN[@]}" 2>/dev/null || true)
+  done <<< "$found"
 done <<< "$RETIRED"
 
 if [ "$fail" -ne 0 ]; then
   echo "" >&2
   echo "✗ retired phrases: $hits hit(s) in CLAUDE.md / AGENTS.md / CONTRIBUTING.md / docs / skills" >&2
+  echo "GBRAIN_CHECK_SHOWN: rewrite each sentence as its Fix line says, then bun run check:retired-phrases"
   exit 1
 fi
 echo "✓ retired phrases: none in CLAUDE.md, AGENTS.md, CONTRIBUTING.md, docs/ or skills/ (historical records exempt)"

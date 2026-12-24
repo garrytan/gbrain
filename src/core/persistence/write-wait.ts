@@ -18,6 +18,8 @@ import { shellQuote } from '../shell-quote.ts';
 export const AGENT_WRITE_WAIT_MS = 5_000;
 /** CLI default: long enough for a normal commit over a remote pooler (#5232 measured ~8 s). */
 export const CLI_WRITE_WAIT_MS = 30_000;
+/** put_pages holds its reply this long when the call names no wait_ms. */
+export const PAGE_BATCH_DEFAULT_WAIT_MS = 25_000;
 export const MAX_WRITE_WAIT_MS = 600_000;
 /** Transport budget beyond the wait for identity checks and admission (O-DX-1). */
 export const WRITE_ADMISSION_HEADROOM_MS = 15_000;
@@ -41,6 +43,9 @@ function parseMs(value: unknown, where: string): number | null {
   return n;
 }
 
+export const isWireWriteWaitMs = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= WIRE_WRITE_WAIT_MAX_MS;
+
 /**
  * #6007: a caller's `wait_ms` on a write (total reply deadline from arrival).
  * Absent → undefined (the context default applies). Outside 0-30000 → the
@@ -48,7 +53,7 @@ function parseMs(value: unknown, where: string): number | null {
  */
 export function parseWireWriteWaitMs(value: unknown): number | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > WIRE_WRITE_WAIT_MAX_MS) {
+  if (!isWireWriteWaitMs(value)) {
     throw new OperationError('invalid_write_wait',
       `wait_ms must be a whole number of milliseconds from 0 to ${WIRE_WRITE_WAIT_MAX_MS} (got ${JSON.stringify(value)}); nothing was written.`,
       `Resubmit the same write with the same request_id and wait_ms between 0 and ${WIRE_WRITE_WAIT_MAX_MS} (for example 25000), or omit wait_ms for the 5000 ms default.`,
@@ -177,22 +182,33 @@ export function retryableNotAdmittedDelayMs(error: unknown): number | null {
 export async function replayWhilePending<T>(send: () => Promise<T>, waitMs: number,
   sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))): Promise<T> {
   const deadline = Date.now() + waitMs;
+  let admitted: unknown; // the last answer that carried a pending receipt
   for (;;) {
     try { return await send(); }
     catch (error) {
       const receipt = pendingReceiptOf(error);
       const remaining = deadline - Date.now();
       if (receipt) {
+        admitted = error;
         if (remaining <= 0) throw error;
         await sleep(Math.min(Math.max(receipt.retry_after_ms ?? 1000, 50), remaining));
         continue;
       }
       const notAdmittedDelay = retryableNotAdmittedDelayMs(error);
-      if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) throw error;
+      if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) {
+        // #12507: a replay the owner had no room for; the write itself was admitted, and may still commit.
+        throw admitted !== undefined && (refusedAttempt(error) || provesNotAdmitted(error)) ? admitted : error;
+      }
       await sleep(Math.max(notAdmittedDelay, 50));
     }
   }
 }
+
+/** #12507: the `detail` of the local listener's own capacity refusal, which comes before the owner looks at the request. */
+export const PERSISTENCE_LISTENER_CAPACITY = 'listener_capacity';
+/** The listener refused this attempt for its own capacity: it ran nothing, so the same request may be sent again. Says nothing about an earlier attempt. */
+export const refusedAttempt = (error: unknown): error is OperationError =>
+  error instanceof OperationError && error.code === 'queue_capacity' && error.detail === PERSISTENCE_LISTENER_CAPACITY;
 
 /** GST-5715: direct CLI execution helper that pins a stable request_id and replays pre-admission retryable waits. */
 export async function runDirectOpWithWriteWait<T>(

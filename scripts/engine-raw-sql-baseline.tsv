@@ -357,7 +357,7 @@ src/core/budget/daily-ledger.ts	execute_raw	6
 src/core/by-mention.ts	execute_raw	6
 src/core/calibration/domain-aggregators.ts	execute_raw	4
 src/core/calibration/think-ab.ts	execute_raw	2
-src/core/calibration/undo-wave.ts	execute_raw	9
+src/core/calibration/undo-wave.ts	execute_raw	10	+1 #13326: finds the page of each grade a managed brain undoes through the page writer
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
 src/core/chronicle/execute.ts	execute_raw	10	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet
@@ -404,6 +404,7 @@ src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
+src/core/cycle/dream-visibility.ts	execute_raw	7	which of a dream run's inputs are pages not every reader gets, asked in one statement each, and the mark itself on an unmanaged brain; the predicate is the trust module's hiddenPageSql, which has no typed engine method yet
 src/core/cycle/dream-write-deferral.ts	execute_raw	4
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
@@ -794,7 +795,7 @@ src/core/persistence/connector-sync.ts	execute_raw	27	#9990: callReads forwards 
 src/core/persistence/consumer-diagnostics.ts	execute_raw	3
 src/core/persistence/consumer-heartbeat.ts	execute_raw	4
 src/core/persistence/consumer-lane.ts	execute_raw	2
-src/core/persistence/consumer.ts	execute_raw	7	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
+src/core/persistence/consumer.ts	execute_raw	5	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
 src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedContentAuthor, one read of a page's verified content author at a revision (oversized backfill); moves behind a typed engine method with the pages readers
 src/core/persistence/context.ts	execute_raw	2
 src/core/persistence/control.ts	execute_raw	2
@@ -825,6 +826,7 @@ src/core/persistence/facts-prepare.ts	execute_raw	4
 src/core/persistence/fast-import-head.ts	execute_raw	9	GST-5715: structurally fenced single-page inline fast-import caller lock, claim, O(1) op_checkpoints crash-recovery pointer, and outcome queries (guarded by !lacksRawSql; zero Rust edits)
 src/core/persistence/file-repair.ts	execute_raw	4
 src/core/persistence/filesystem-guard.ts	execute_raw	1
+src/core/persistence/folder-import-merge.ts	execute_raw	1	#13720: what the last import of a page read and wrote (journal receipt join, beside plain-directory-drift.ts); persistence protocol state, no typed receipt method yet.
 src/core/persistence/forget-prepare.ts	execute_raw	9	GST-7184: +2 the other copies of a claim, read in the same transaction as the forget with the fact-withdrawal SQL fragments; GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
 src/core/persistence/git-conversion.ts	execute_raw	16
 src/core/persistence/git-declared.ts	execute_raw	7
@@ -982,7 +984,7 @@ src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
 src/core/persistence/sync-waivers.ts	execute_raw	8
 src/core/persistence/sync-window.ts	execute_raw	2
-src/core/persistence/takes-prepare.ts	execute_raw	12	#12355: the checks and row locks that refuse to change or drop a take graded only in the database
+src/core/persistence/takes-prepare.ts	execute_raw	13	#13326: calibration --undo-wave clears a grade and marks its verdict as not applied in the transaction that takes it off the page; #12355: the checks and row locks that refuse to change or drop a take graded only in the database
 src/core/persistence/terminal-failures.ts	execute_raw	5
 src/core/persistence/topology-clone.ts	execute_raw	19
 src/core/persistence/topology-locks.ts	execute_raw	20
@@ -1224,7 +1226,8 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-pending.ts	execute_raw	2	#13028: moved 2 existing executeRaw calls (readArchiveLedger config scan and persistence_requests state lookup) from src/core/transcripts/archive.ts (15 -> 13, net 0) to keep archive.ts under the 1500-line module cap; converts with the transcripts domain
+src/core/transcripts/archive.ts	execute_raw	13
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3
@@ -1240,7 +1243,7 @@ src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
 src/core/trust/fence-guard.ts	execute_raw	10	the timeline rule of a page save reads beside the other fence guards of this file, at preparation and again in the save's transaction
 src/core/trust/held-removals.ts	execute_raw	4
-src/core/trust/hidden-inputs.ts	execute_raw	2	whether an input of a written page is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
+src/core/trust/hidden-inputs.ts	execute_raw	3	whether an input of a written page, or every page that states a link its prompt names, is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4

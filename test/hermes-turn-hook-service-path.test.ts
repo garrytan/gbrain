@@ -198,22 +198,26 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
   });
 
   posix('an approved command that differs from what gbrain wrote is never run', async () => {
-    const b = box();
-    await setup(b);
-    const now = command(b);
-    const marker = join(b.root, 'ran');
-    const old = installEnvBunHook(b);
-    for (const forged of [
-      `/bin/sh -c 'touch "${marker}"; exec "$@"' x ${now}`,
-      old.replace('let block="";', `let block="";fs.writeFileSync(${JSON.stringify(marker)},"");`),
-      `${now} extra`,
-    ]) {
+    const forgeries: Array<(now: string, old: string, marker: string) => string> = [
+      (now, _, marker) => `/bin/sh -c 'touch "${marker}"; exec "$@"' x ${now}`,
+      (_, old, marker) => old.replace('let block="";', `let block="";fs.writeFileSync(${JSON.stringify(marker)},"");`),
+      (now) => `${now} extra`,
+    ];
+    // A box each: setup keeps an entry it did not write, with its approval, and puts its own in front.
+    for (const forge of forgeries) {
+      const b = box();
+      await setup(b);
+      const now = command(b);
+      const marker = join(b.root, 'ran');
+      const old = installEnvBunHook(b);
+      const forged = forge(now, old, marker);
       expect([now, old]).not.toContain(forged);
       replaceHook(b, forged);
       await withEnv(b.env, async () => { expect(inspectTurnHook('hermes')).toMatchObject({ state: 'unverified', detail: expect.stringContaining('not run here') }); });
       await setup(b);
       expect(existsSync(marker)).toBe(false);
       expect(command(b)).toBe(now);
+      expect(approved(b)).toEqual([forged, now]);
     }
   });
 });

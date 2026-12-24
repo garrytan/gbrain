@@ -246,7 +246,7 @@
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: (line: string) => void) => Promise<\"present\" | \"swapped\">",
           "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; }) => Promise<T[]>",
-          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; jitOff?: boolean; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",
           "expireCapturedFacts: (args: { sourceId: string; ids: readonly number[]; context: string; }) => Promise<Array<{ id: number; }>>",
@@ -523,7 +523,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter) => Promise<HeldGenerationListRow[]>",
           "listHeldRows: (q: HeldRowsQuery) => Promise<Array<{ id: number; trust_tier: string; }>>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<IdentityMemberRef>) => Promise<IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
@@ -2315,7 +2315,7 @@
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: (line: string) => void) => Promise<\"present\" | \"swapped\">",
           "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; }) => Promise<T[]>",
-          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; jitOff?: boolean; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",
           "expireCapturedFacts: (args: { sourceId: string; ids: readonly number[]; context: string; }) => Promise<Array<{ id: number; }>>",
@@ -2594,7 +2594,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter) => Promise<HeldGenerationListRow[]>",
           "listHeldRows: (q: HeldRowsQuery) => Promise<{ id: number; trust_tier: string; }[]>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<IdentityMemberRef>) => Promise<IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
@@ -6045,7 +6045,7 @@
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: (line: string) => void) => Promise<\"present\" | \"swapped\">",
           "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; }) => Promise<T[]>",
-          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; jitOff?: boolean; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",
           "expireCapturedFacts: (args: { sourceId: string; ids: readonly number[]; context: string; }) => Promise<Array<{ id: number; }>>",
@@ -6322,7 +6322,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter) => Promise<HeldGenerationListRow[]>",
           "listHeldRows: (q: HeldRowsQuery) => Promise<Array<{ id: number; trust_tier: string; }>>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<IdentityMemberRef>) => Promise<IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
@@ -8683,7 +8683,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -10066,7 +10066,7 @@
           "addAttachment: (jobId: number, input: AttachmentInput) => Promise<Attachment>",
           "cancelJob: (id: number, opts?: { owner?: JobOwner; ownerClientId?: string; ownerActor?: JobActor; }) => Promise<MinionJob | null>",
           "cancelJobs: (ids: number[], opts?: { reason?: string; rootStatuses?: MinionJobStatus[]; owner?: JobOwner; ownerClientId?: string; ownerActor?: JobActor; }) => Promise<MinionJob[]>",
-          "claim: (lockToken: string, lockDurationMs: number, queue: string, registeredNames: string[], opts?: { excludeWatchdogSuspects?: boolean; suspectWaitMs?: number; excludeNames?: string[]; }) => Promise<MinionJob | null>",
+          "claim: (lockToken: string, lockDurationMs: number, queue: string, registeredNames: string[], opts?: { excludeWatchdogSuspects?: boolean; suspectWaitMs?: number; excludeNames?: string[]; onlyTree?: number; }) => Promise<MinionJob | null>",
           "classifyPrivateQueueForRecovery: (queueName: string) => Promise<\"orphan\" | \"live\" | \"unowned\" | \"not_orphan\">",
           "completeJob: (id: number, lockToken: string, result?: Record<string, unknown>) => Promise<MinionJob | null>",
           "deferJob: (id: number, lockToken: string, note: string, delayMs: number) => Promise<MinionJob | null>",
@@ -10230,6 +10230,7 @@
           "maxRssMb?: number | undefined",
           "maxStalledCount?: number | undefined",
           "onJobSettled?: ((job: MinionJob) => void) | undefined",
+          "onlyJobTree?: number | undefined",
           "pollInterval?: number | undefined",
           "queue?: string | undefined",
           "rssCheckInterval?: number | undefined",
@@ -11155,7 +11156,7 @@
           "listHeldGenerationRows: (sourceIds: readonly string[], kind: string, filter: generationRepairImpl.GenerationRepairFilter) => Promise<generationRepairImpl.HeldGenerationListRow[]>",
           "listHeldRows: (q: trustFenceImpl.HeldRowsQuery) => Promise<{ id: number; trust_tier: string; }[]>",
           "listHostConsumerRows: (hostId: string, opts?: { signal?: AbortSignal; direct?: boolean; }) => Promise<persistenceClaimsImpl.ConsumerRowRead[]>",
-          "listIdentityDecisions: () => Promise<identityDecisionsImpl.IdentityDecisionsRead>",
+          "listIdentityDecisions: (renamesOf?: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>) => Promise<identityDecisionsImpl.IdentityDecisionsRead>",
           "listImportOriginDirs: (excludeSourceId: string) => Promise<sourcesImpl.ImportOriginDirRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownNames: (opts: knownNamesImpl.KnownNamesStatementOpts) => Promise<knownNamesImpl.KnownNamesRow[]>",
@@ -14004,7 +14005,7 @@
         "kind": "function",
         "name": "persistSynthesis",
         "signature": [
-          "(engine: BrainEngine, result: ThinkResult, scope?: { sourceId?: string; allowedSources?: string[]; }) => Promise<{ slug: string; evidenceInserted: number; warnings: string[]; }>"
+          "(engine: BrainEngine, result: ThinkResult, scope?: { sourceId?: string; allowedSources?: string[]; private?: boolean; }) => Promise<{ slug: string; evidenceInserted: number; warnings: string[]; }>"
         ]
       },
       {

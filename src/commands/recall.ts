@@ -485,7 +485,7 @@ export async function recallVerbForCaller(engine: BrainEngine, args: string[], r
 }
 
 export type RecallVerbResult = {
-  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
+  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; valid_from?: string | null; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
   facts_order?: 'relevance' | 'newest';
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; suggestion: string };
@@ -659,7 +659,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.facts.length) {
     lines.push(result.facts_order === 'relevance' ? 'Facts (ranked by relevance to the question):' : 'Facts:');
     const factLine = (f: RecallVerbResult['facts'][number], indent: string) =>
-      `${indent}#${f.fact_id} [${f.kind}]${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
+      `${indent}#${f.fact_id} [${f.kind}]${f.valid_from ? ` [${f.valid_from.slice(0, 10)}]` : ''}${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
     const byId = new Map(result.facts.map(f => [f.fact_id, f]));
     if (result.facts_groups?.length) {
       for (const g of result.facts_groups) {
@@ -1310,7 +1310,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const cli = getCliOptions();
     const source = sourceValue ?? null;
     const delegated = await maybeDelegateLocalOperation('forget', params, cfg, {
-      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: requestIndex < 0,
     });
     let result: {
       id: string;
@@ -1318,14 +1318,17 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string };
       stale_compiled_views?: Array<{ path: string; command: string; cwd: string }>;
     };
+    const { captureOpNotice, withCommandNotices } = await import('../cli/op-notices.ts');
     if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
       const sourceId = await resolveSourceId(connected, source);
       const op = operations.find(operation => operation.name === 'forget')!;
       result = await op.handler({ engine: connected, config: cfg ?? { engine: 'pglite' }, remote: false,
-        dryRun: false, sourceId, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
+        dryRun: false, sourceId, emitNotice: captureOpNotice, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
     }
+    const shown = withCommandNotices('forget', result, json, delegated.handled ? delegated.meta : undefined);
+    result = shown.result as typeof result;
     if (json) console.log(JSON.stringify(result, null, 2));
     else {
       process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
@@ -1342,6 +1345,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stderr.write(formatStaleCompiledViewsWarning(result.stale_compiled_views));
       }
     }
+    if (shown.stderr) process.stderr.write(shown.stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, json)) return;
     throw error;
@@ -1397,7 +1401,8 @@ function renderHumanList(rows: FactRow[]): string {
     const tag = r.entity_slug ? `[${r.entity_slug}] ` : '';
     const conf = effectiveConfidence(r).toFixed(2);
     const expired = r.expired_at ? ' (expired)' : '';
-    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, conf ${conf})${expired}`);
+    const dated = r.valid_from ? r.valid_from.toISOString().slice(0, 10) : `saved ${r.created_at.toISOString().slice(0, 10)}`;
+    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, ${dated}, conf ${conf})${expired}`);
   }
   return parts.join('\n') + '\n';
 }
