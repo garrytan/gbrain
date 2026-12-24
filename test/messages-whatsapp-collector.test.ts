@@ -489,6 +489,10 @@ run('WhatsApp collector', () => {
     expect(t.owner.inbox).toEqual([text]);
     expect(await send(t, '15550002222', 'Hi Eve', 'a2')).toMatchObject({ exit: 0 });
     expect(t.eve.inbox).toEqual(['Hi Eve']);
+    // Into a group only once he has written there himself.
+    expect(await send(t, lunch, 'Hi all', 'a3')).toMatchObject({ exit: 1, state: 'failed', code: 'group_not_joined' });
+    await t.server.group(t.owner, lunch, { conversation: 'Me too' });
+    await until('his own message', () => t.messages().some(m => m.text === 'Me too'));
     expect(await send(t, lunch, 'Hi all', 'a3')).toMatchObject({ exit: 0 });
     expect([t.dana.inbox, t.eve.inbox]).toEqual([[text, 'Hi all'], ['Hi Eve', 'Hi all']]);
     expect(await send(t, '+15550003333', 'nobody', 'a4')).toMatchObject({ exit: 1, message: expect.stringContaining('no WhatsApp account') });
@@ -504,9 +508,9 @@ run('WhatsApp collector', () => {
     expect((await show()).read_at).toBeNull();
     receipt(t.dana.pn, 'read');
     await until('read', async () => (await show()).read_at);
-    expect(await show()).toEqual({ id: 'a1', chat: t.dana.pn, state: 'sent', message: null, at: expect.any(String), delivered_at: '2026-12-23T04:26:40.000Z', read_at: '2026-12-23T04:26:40.000Z' });
+    expect(await show()).toEqual({ api: 1, id: 'a1', chat: t.dana.pn, state: 'sent', message: null, code: null, draft: null, at: expect.any(String), delivered_at: '2026-12-23T04:26:40.000Z', read_at: '2026-12-23T04:26:40.000Z' });
     const chat = t.dana.pn;
-    expect(t.messages().filter(m => m.direction === 'out').map(m => [m.chat, m.text, m.group])).toEqual([[chat, text, false], [t.eve.pn, 'Hi Eve', false], [lunch, 'Hi all', true]]);
+    expect(t.messages().filter(m => m.direction === 'out').map(m => [m.chat, m.text, m.group])).toEqual([[chat, text, false], [t.eve.pn, 'Hi Eve', false], [lunch, 'Me too', true], [lunch, 'Hi all', true]]);
     expect(noticed(t.server.frames, wireIds(t))).toEqual([]);
     expect(t.server.frames.filter(f => f.tag === 'message' && f.attrs.category !== 'peer').length).toBe(3);
   }, 60_000);
@@ -522,7 +526,7 @@ run('WhatsApp collector', () => {
     const t = await setUp();
     await t.linked();
     const made = await group(t, 'Bike trip', ['+15550001111', '+1 555 000 2222', '15550001111'], 'g1');
-    expect(made).toEqual({ exit: 0, id: 'g1', group: 'Bike trip', members: ['+15550001111', '+15550002222'], chat: '120363999000000000@g.us', state: 'sent', message: null, at: expect.any(String), delivered_at: null, read_at: null } as never);
+    expect(made).toEqual({ exit: 0, api: 1, code: null, draft: null, id: 'g1', group: 'Bike trip', members: ['+15550001111', '+15550002222'], chat: '120363999000000000@g.us', state: 'sent', message: null, at: expect.any(String), delivered_at: null, read_at: null } as never);
     expect(t.server.groups.get(made.chat!)).toEqual({ subject: 'Bike trip', people: [t.owner, t.dana, t.eve] });
     // The same again, in another order, is the same group; anything else under this ID is refused.
     expect(await group(t, 'Bike trip', ['+15550002222', '+15550001111'], 'g1')).toEqual(made);

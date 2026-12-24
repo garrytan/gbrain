@@ -38,6 +38,7 @@ gbrain messages show whatsapp --id approval-17 --json
   exactly that; for a group, the exact name and people. Text you wrote yourself, word for word, needs no extra step. The
   command's help tells every agent so. gbrain itself can't tell whether you were asked: whoever can run commands on the
   server can send.
+- It goes into a group only once you have written there, or when you created the group with `gbrain messages group`.
 - The text goes out exactly as it is in the file.
 - The same `--id` never sends twice; it returns what became of the first message.
 - Only the person or group you name gets it, also when a phone asks for a message again. If WhatsApp knows the number under
@@ -45,6 +46,30 @@ gbrain messages show whatsapp --id approval-17 --json
 - Exit code 0: sent. 1: not sent. 3: it may have been sent, so look at the chat before you send it again.
 - `show` also says when the message was delivered and read.
 - The command works only on the server itself. No MCP tool and no web address can send.
+
+### Chats and drafts
+
+For an app on the same machine that shows your chats and lets you answer. Every answer is one JSON object with `api: 1`.
+
+```bash
+gbrain messages chats whatsapp --json                         # newest chat first, and the open drafts
+gbrain messages read whatsapp --chat 15550001111@s.whatsapp.net --json
+gbrain messages draft whatsapp --to +15550001111 --text-file message.txt --id draft-1 --by "Helper" --json
+gbrain messages send whatsapp --to +15550001111 --text-file message.txt --id approval-19 --draft draft-1 --json
+gbrain messages decline whatsapp --draft draft-1 --json
+gbrain messages cancel whatsapp --id approval-19 --json
+```
+
+- **A draft sends nothing.** `send --draft` sends it only if it is still open and still has exactly the recipient and text
+  you give, so an approval counts for nothing once an agent has changed the draft. `--edited` allows another text, for when
+  you changed it yourself. A draft gives one message at most; it is open again only if nothing went out.
+- **`cancel`** makes an ID unusable, so a request that arrives late can't send any more. What is on its way stays as it is.
+- **`chats` and `read`** show messages until 30 days after they were saved on a page; older ones are on the pages.
+  `connection` says whether collecting works; after `report_good_until` nobody has reported any more, so the server may be stopped.
+- `code` says why something failed: `not_connected`, `no_connection_now`, `no_account`, `other_number`, `group_not_joined`,
+  `draft_changed`, `draft_closed`, `cancelled`, `refused`, `id_used`.
+
+### Creating a group
 
 `gbrain messages group` creates one group with the people you name, and writes nothing in it:
 

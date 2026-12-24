@@ -99,9 +99,10 @@ export const COMMAND_SWITCHES: Readonly<Record<string, readonly string[]>> = {
   'edge-proposals': ['--all-held', '--all-applied'],
 };
 
-/** Value flags of a command with no curated help that every path reads as `--flag <value>` (migrate-engine.ts parseArgs, migrate-graduation.ts flagValue and routesToGraduation); their `=` form splits. */
+/** Value flags of a command with no curated help that every path reads as `--flag <value>` (migrate-engine.ts parseArgs, migrate-graduation.ts flagValue and routesToGraduation; messages.ts parseArgs); their `=` form splits. */
 export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
   migrate: ['--to', '--url'],
+  messages: ['--to', '--text-file', '--id', '--name', '--member', '--draft', '--by', '--chat', '--before', '--limit'],
   relay: [
     '--host', '--port', '--db-path', '--socket', '--secret-path', '--allowed-host', '--harness',
     '--tls-cert', '--tls-key', '--release-sha', '--ghome-dir', '--resolved-path', '--triage-inbox-dir',
