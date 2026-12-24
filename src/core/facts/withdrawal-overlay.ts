@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
+import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -179,6 +180,145 @@ export function partialFenceRuns(text: string, entryOpen: boolean): { head: numb
   return { head, tail: open === null ? text.length : Math.max(open, 0) };
 }
 
+/** One complete facts fence without the rows in `rowNums`; every other line stays as it is. The fence must parse without warnings. */
+export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>): string {
+  return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, header => header.findIndex(cell => cell.trim() === '#')) + FACTS_FENCE_END;
+}
+
+/**
+ * Strike the rows in `strikeRows` inside a facts fence that parses without warnings, keeping every other line, such as a
+ * person's note, byte for byte. So does a row that is struck already, whose padding would otherwise set a page apart from its file.
+ */
+export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
+  const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
+  const lines = inner.split('\n');
+  let sawHeader = false;
+  // The header's width before it got `context`, until its separator or the first row. A line of dashes of any other width is a person's own.
+  let widened = 0;
+  let layout: FactsFenceColumn[] = [];
+  let named = 0;
+  let rowNumCol = 0;
+  let claimCol = -1;
+  let validUntilCol = -1;
+  let contextCol = -1;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (!line.trim()) { kept.push(line); continue; }
+    const cells = parseRowCells(line);
+    if (!cells) { kept.push(line); continue; }
+    if (!sawHeader) {
+      const lower = cells.map(c => c.toLowerCase());
+      if (lower.includes('claim') && lower.includes('kind')) {
+        sawHeader = true;
+        const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+        if (!('problem' in header)) {
+          ({ layout, named } = header);
+          rowNumCol = layout.indexOf('#');
+          claimCol = layout.indexOf('claim');
+          validUntilCol = layout.indexOf('valid_until');
+          contextCol = layout.indexOf('context');
+          // A layout in the canonical order lists every column, also those after the last one this header names.
+          if (contextCol === -1 || contextCol >= named) {
+            const cr = line.endsWith('\r') ? '\r' : '';
+            if (contextCol === -1) {
+              contextCol = layout.length;
+              layout = [...layout, 'context'];
+            }
+            named += 1;
+            widened = cells.length;
+            kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'context'].join(' | ')} |${cr}`);
+            continue;
+          }
+        }
+      }
+      kept.push(line);
+      continue;
+    }
+    if (isSeparatorRow(cells)) {
+      if (cells.length === widened) {
+        widened = 0;
+        const cr = line.endsWith('\r') ? '\r' : '';
+        kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
+      } else {
+        kept.push(line);
+      }
+      continue;
+    }
+    widened = 0;
+    if (!layout.length || factsRowProblem(layout, named, cells)) {
+      kept.push(line);
+      continue;
+    }
+    const rowNum = parseInt(cells[rowNumCol] ?? '', 10);
+    if (!Number.isFinite(rowNum)) { kept.push(line); continue; }
+    const struck = strikeRows.get(rowNum);
+    if (!struck) { kept.push(line); continue; }
+    const cr = line.endsWith('\r') ? '\r' : '';
+    const before = cells.map(c => escapeFenceCell(c)), escaped = [...before];
+    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+    if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
+    if (contextCol >= 0 && struck.context !== undefined) {
+      while (escaped.length <= contextCol) escaped.push('');
+      escaped[contextCol] = escapeFenceCell(struck.context);
+    }
+    kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(' | ')} |${cr}`);
+  }
+  return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
+}
+
+/** `body` with each facts fence that parses without warnings rendered again from its rows, which loses whatever a row can't hold. For comparing only, never for storing. */
+export function renderFactsFences(body: string): string {
+  if (!body.includes('gbrain:facts:begin')) return body;
+  for (const block of withdrawalFenceBlocks(body).reverse()) {
+    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts) + body.slice(block.end);
+  }
+  return body;
+}
+
+/** `1.0` and `1.00` as `1`. Compared as text, because a number would round digits a person typed. */
+function plainDecimal(cell: string): string {
+  const text = cell.trim();
+  return /^\d+\.\d+$/.test(text) ? text.replace(/\.?0+$/, '') : text;
+}
+
+/** Every value of a facts fence by row and column, or null when it holds anything else, such as a note or a column gbrain doesn't know. */
+function factsFenceValues(fence: string): string | null {
+  let columns: FactsFenceColumn[] | undefined;
+  const rows: string[] = [];
+  for (const line of fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').filter(line => line.trim())) {
+    const cells = parseRowCells(line);
+    if (!cells) return null;
+    if (columns && isSeparatorRow(cells)) continue;
+    if (!columns) {
+      const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+      if ('problem' in header) return null;
+      columns = header.layout;
+      continue;
+    }
+    const layout = columns;
+    if (cells.slice(layout.length).some(cell => cell.trim())) return null;
+    rows.push(JSON.stringify(cells.map((cell, at): [string, string] => [layout[at]!, layout[at] === 'confidence' ? plainDecimal(cell) : cell.trim()])
+      .filter(([, value]) => value !== '').sort(([a], [b]) => (a < b ? -1 : 1))));
+  }
+  return JSON.stringify(rows);
+}
+
+/** `body` with each facts fence rendered again where that changes its layout and nothing else: padding, separator line, column order. */
+export function plainFactsLayout(body: string): string {
+  if (!body.includes('gbrain:facts:begin')) return body;
+  for (const block of withdrawalFenceBlocks(body).reverse()) {
+    const values = block.parsed.warnings.length ? null : factsFenceValues(body.slice(block.start, block.end));
+    const rendered = values === null ? '' : renderFactsTable(block.parsed.facts);
+    if (values !== null && factsFenceValues(rendered) === values) body = body.slice(0, block.start) + rendered + body.slice(block.end);
+  }
+  return body;
+}
+
+/** Both bodies of a page with `render` applied, for a comparison: `renderFactsFences` leaves out what rendering loses, `plainFactsLayout` only the layout (#13031: older versions stored a page with a forgotten row with its table rendered, and left the file as its author laid it out). */
+export function renderFactsBodies(page: { compiled_truth: string; timeline?: string | null }, render = renderFactsFences) {
+  return { compiled_truth: render(page.compiled_truth), timeline: render(page.timeline ?? '') };
+}
+
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
 export function overlayWithdrawalBody(body: string, normalizedBody: string, withdrawals: PageWithdrawal[]): string {
   if (!withdrawals.length || !body.includes('gbrain:facts:begin')) return body;
@@ -192,18 +332,24 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
     const block = blocks[i], norm = normalized[i];
     if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length) continue;
     const claims = new Map(norm.parsed.facts.map(f => [f.rowNum, f.claim]));
-    let changed = false;
+    const drop = new Set<number>();
+    const strikeRows = new Map<number, ParsedFact>();
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.
-    const facts = block.parsed.facts.flatMap(f => {
+    for (const f of block.parsed.facts) {
       const claim = claims.get(f.rowNum);
-      if (claim === undefined) return [f];
+      if (claim === undefined) continue;
       const entry = ledger.get(`${f.visibility}:${createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex')}`)
         ?? ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`);
-      if (!entry) return [f];
-      changed = true;
-      return entry.purged ? [] : [withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10))];
-    });
-    if (changed) body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+      if (entry?.purged) drop.add(f.rowNum);
+      else if (entry) strikeRows.set(f.rowNum, withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10)));
+    }
+    if (!drop.size && !strikeRows.size) continue;
+    // Line by line, never rendered again from the parsed rows: this text replaces the stored page, so a note, a currency
+    // sign or a digit lost here is lost for good (#13031).
+    let fence = body.slice(block.start, block.end);
+    if (drop.size) fence = dropFactsFenceRows(fence, drop);
+    if (strikeRows.size) fence = strikeFactsFenceRows(fence, strikeRows);
+    body = body.slice(0, block.start) + fence + body.slice(block.end);
   }
   return body;
 }

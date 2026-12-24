@@ -3,15 +3,18 @@
  * tombstone (fact_purges, take_purges) are dropped from incoming Markdown,
  * not struck, before hashing, chunking and projection. A stale file, a
  * re-sync or a revert to an older body therefore cannot bring a purged claim
- * back into canonical text, chunks, facts or takes. Malformed fences are left
- * for the withdrawal path's diagnostics (it refuses a purged claim inside one).
+ * back into canonical text, chunks, facts or takes. Only the purged rows' own
+ * lines change: purge rewrites saved versions too, so a note, a custom column
+ * or an unusual cell lost here could never be restored (#13031). Malformed
+ * fences are left for the withdrawal path's diagnostics (it refuses a purged
+ * claim inside one).
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { renderFactsTable } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderTakesFence } from '../takes-fence.ts';
-import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { editTableRows } from '../fence-shared.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderReservationRow } from '../takes-fence.ts';
+import { dropFactsFenceRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
 function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts: boolean; takes: boolean }> {
@@ -55,7 +58,7 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
       if (block.parsed.warnings.length || !block.parsed.facts.length) continue;
       const drop = await purgedFenceRows(engine, sourceId, block.parsed.facts, subject);
       if (!drop.size) continue;
-      body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts.filter(f => !drop.has(f.rowNum))) + body.slice(block.end);
+      body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
     }
   }
   if (hasTakes && purges.takes) {
@@ -66,7 +69,8 @@ export async function dropPurgedFenceRows(engine: BrainEngine, sourceId: string,
     const drop = new Set(rows);
     const { beginIdx, endIdx } = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
     if (beginIdx === -1 || endIdx === -1) return body;
-    body = body.slice(0, beginIdx) + renderTakesFence(parsed.takes.filter(t => !drop.has(t.rowNum)), [...parsed.reservedRowNums, ...drop]) + body.slice(endIdx + TAKES_FENCE_END.length);
+    const start = beginIdx + TAKES_FENCE_BEGIN.length;
+    body = body.slice(0, start) + editTableRows(body.slice(start, endIdx), drop, () => 0, renderReservationRow) + body.slice(endIdx);
   }
   return body;
 }
@@ -76,8 +80,8 @@ export function dropFactFenceRowsByNumber(body: string, keep: (row: { rowNum: nu
   if (!body.includes('gbrain:facts:begin')) return body;
   for (const block of withdrawalFenceBlocks(body).reverse()) {
     if (block.parsed.warnings.length) continue;
-    const kept = block.parsed.facts.filter(f => keep({ rowNum: f.rowNum, claim: f.claim, visibility: f.visibility }));
-    if (kept.length !== block.parsed.facts.length) body = body.slice(0, block.start) + renderFactsTable(kept) + body.slice(block.end);
+    const drop = new Set(block.parsed.facts.filter(f => !keep({ rowNum: f.rowNum, claim: f.claim, visibility: f.visibility })).map(f => f.rowNum));
+    if (drop.size) body = body.slice(0, block.start) + dropFactsFenceRows(body.slice(block.start, block.end), drop) + body.slice(block.end);
   }
   return body;
 }

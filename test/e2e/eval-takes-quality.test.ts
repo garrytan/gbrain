@@ -5,7 +5,7 @@
  * verifies that the same code path works against actual Postgres:
  *   - migration v49 lands the eval_takes_quality_runs table
  *   - INSERT with receipt_json JSONB roundtrips correctly
- *   - 4-sha UNIQUE constraint enforces ON CONFLICT DO NOTHING idempotency
+ *   - 4-sha UNIQUE constraint keeps one row per receipt
  *   - trend SELECT path returns expected shape
  *   - rubric_version segregation (codex review #3) holds against postgres.js
  *
@@ -197,21 +197,20 @@ d('v0.32 EXP-5 — eval_takes_quality_runs on real Postgres', () => {
     });
   });
 
-  test('trend index used: explain shows index access on (rubric_version, created_at)', async () => {
+  test('the trend read of one rubric version can use its index on (rubric_version, created_at)', async () => {
     const engine = getEngine();
-    // Seed a couple of rows to have something to scan.
-    await writeReceiptToDb(engine, fixture({ corpus: 'e2e_008' }));
-    const rows = await engine.executeRaw<{ 'QUERY PLAN': string }>(
-      `EXPLAIN SELECT id, created_at FROM eval_takes_quality_runs
-         WHERE rubric_version = 'v1.0'
-         ORDER BY created_at DESC
-         LIMIT 5`,
-    );
-    const plan = rows.map((r: any) => r['QUERY PLAN']).join('\n');
-    // On a small table the planner can pick Seq Scan; the test passes
-    // either way as long as the query is satisfiable. We don't gate on
-    // index pickup specifically (small-table planner heuristics make it
-    // brittle) — just verify the SELECT shape executes.
-    expect(plan.length).toBeGreaterThan(0);
+    const plan = await engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL enable_seqscan = off');
+      await tx.executeRaw('SET LOCAL enable_sort = off');
+      return tx.executeRaw<{ 'QUERY PLAN': string }>(
+        `EXPLAIN SELECT id, created_at FROM eval_takes_quality_runs
+           WHERE rubric_version = 'v1.0'
+           ORDER BY created_at DESC
+           LIMIT 5`,
+      );
+    });
+    const lines = plan.map(r => r['QUERY PLAN']).join('\n');
+    expect(lines).toContain('Index Scan using eval_takes_quality_runs_trend_idx');
+    expect(lines).toContain('rubric_version');
   });
 });

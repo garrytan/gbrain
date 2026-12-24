@@ -61,8 +61,8 @@ export async function runDelegatedCliOperation(
   render: (operation: string, result: unknown, params: Record<string, unknown>) => string,
 ): Promise<boolean> {
   try {
-    const delegated = await maybeDelegateLocalOperation(operation, params, config,
-      options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { ...options, timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : options);
+    const delegated = await maybeDelegateLocalOperation(operation, params, config, { ...options, refuseEnvMismatch: true,
+      ...(options.timeoutMs === undefined && !isPersistenceIpcMutation(operation) ? { timeoutMs: DEFAULT_READ_WALLCLOCK_MS } : {}) });
     if (!delegated.handled) return false;
     if (options.room !== undefined) return await printDelegatedRoom(operation, delegated, options.room, params, render);
     if (delegated.meta?.retrieval) options.emitResponseMeta?.('retrieval', delegated.meta.retrieval);
@@ -81,12 +81,13 @@ export async function runDelegatedCliOperation(
 }
 
 /** GBRA-498: a delegated answer for --room: the owner's marks (or every item unknown), the notices, then the room summary. */
-async function printDelegatedRoom(operation: string, delegated: { result: unknown; room?: { meta: unknown; notices: unknown[] } }, room: string,
+async function printDelegatedRoom(operation: string, delegated: { result: unknown; room?: { meta: unknown; notices: unknown[]; call_notices?: unknown } }, room: string,
   params: Record<string, unknown>, render: (operation: string, result: unknown, params: Record<string, unknown>) => string): Promise<true> {
   const roomCli = await import('../cli/room.ts');
   const marked = await roomCli.delegatedRoom(operation, delegated, room);
-  const { applyCliOpNotices } = await import('../cli/op-notices.ts');
-  const { result, stderr } = applyCliOpNotices(roomCli.cliRoomResult(marked, params.json === true), params.json === true, { op: operation, retrieval: null });
+  const { applyCliOpNotices, withRenderedNotices } = await import('../cli/op-notices.ts');
+  const own = applyCliOpNotices(roomCli.cliRoomResult(marked, params.json === true), params.json === true, { op: operation, retrieval: null });
+  const { result, stderr } = withRenderedNotices(own, delegated.room?.call_notices, params.json === true);
   const output = (await import('../cli/guest-lines.ts')).withGuestLines(operation, result, params, render(operation, result, params));
   if (output) await writeStdoutFinal(output);
   if (stderr) process.stderr.write(stderr);
