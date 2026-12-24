@@ -217,8 +217,9 @@ for (const backend of testBackends()) describe(`sessions over 50 MiB (${backend}
 
     test('one message recorded in both shapes does not keep the gap', async () => {
       const day = (time: string) => `10T08:00:${time}`;
-      const text = start + user(day('01'), 'Start the audit.') + output(day('02')) + output(day('03')) + answer(day('04'), 'Audit started.')
-        + user(day('05'), 'Go on.') + output(day('06')) + output(day('07')) + item(day('08'), 'Go on.') + answer(day('09'), 'Audit finished.');
+      const pasted = line(day('05'), 'event_msg', { type: 'user_message', message: 'Go on.', images: ['x'.repeat(50_000)] });
+      const text = start + user(day('01'), 'Start the audit.') + output(day('02')) + answer(day('04'), 'Audit started.')
+        + pasted + item(day('05'), 'Go on.') + line(day('06'), 'response_item', { type: 'reasoning', text: 'x'.repeat(70_000) }) + answer(day('09'), 'Audit finished.');
       const cut = (await archive(text, 120_000))['2026-11-10']!;
       expect(cut).toContain('Go on.');
       expect(cut).not.toContain('Audit started.');
@@ -226,8 +227,9 @@ for (const backend of testBackends()) describe(`sessions over 50 MiB (${backend}
       for (const part of ['Start the audit.', 'Audit started.', 'Go on.', 'Audit finished.', 'Send me the summary.']) expect(occurrences(page, part)).toBe(1);
     });
 
-    test('two requests with the same words are both kept, each on its day', async () => {
-      const text = start + user('08T08:00:01', 'Retry the sync.') + output('08T08:00:02') + output('09T08:00:00') + output('10T08:00:00') + user('10T08:00:01', 'Retry the sync.') + answer('10T08:00:02', 'Synced.');
+    for (const [shape, again] of [['the same', user], ['the other', item]] as const) test(`two requests with the same words are both kept, each on its day (second one in ${shape} record shape)`, async () => {
+      const text = start + user('08T08:00:01', 'Retry the sync.') + output('08T08:00:02') + line('08T08:00:03', 'event_msg', { type: 'turn_aborted', reason: 'interrupted' }) + output('09T08:00:00')
+        + line('10T08:00:00', 'event_msg', { type: 'task_started', turn_id: 'turn-2' }) + again('10T08:00:01', 'Retry the sync.') + answer('10T08:00:02', 'Synced.');
       expect((await archive(text, 120_000))['2026-11-10']).toContain('Retry the sync.');
       const pages = await archive(text);
       expect(pages['2026-11-08']).toContain('Retry the sync.');

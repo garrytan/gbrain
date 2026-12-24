@@ -87,10 +87,9 @@ function textFromBlocks(content: unknown, blockType: string): string {
 
 /**
  * #5163: a rollout written across the 0.152 -> 0.153 change can record one
- * typed turn as both `user_message` and `item_completed` UserMessage. The
- * second copy is the same text in the other shape, with no assistant turn
- * between them (`previous` is null after one, and after a copy). The same text
- * in the same shape was typed twice.
+ * typed turn as both `user_message` and `item_completed` UserMessage, one
+ * right after the other. Only that counts as a copy: the same text in the same
+ * shape, or with any record between the two, was typed again.
  */
 export function isRepeatedCodexUserTurn(previous: CodexUserLine | null, line: CodexUserLine): boolean {
   return previous !== null && previous.shape !== line.shape && previous.message.text === line.message.text;
@@ -339,6 +338,8 @@ export const codexAdapter: TranscriptAdapter = {
     for (const line of lines) {
       const t = line.trim();
       if (!t) continue;
+      const lineBefore = previousUser;
+      previousUser = null;
       let entry: unknown;
       try {
         entry = JSON.parse(t);
@@ -378,14 +379,13 @@ export const codexAdapter: TranscriptAdapter = {
         };
         continue;
       }
-      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(previousUser, mapped)) {
+      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(lineBefore, mapped)) {
         // A bounded read whose cut lay between the two copies saved this one. The archive has to know that it is still here.
         repeatedIds.push(archiveMessageId(mapped.message));
-        previousUser = null;
         continue;
       }
       if (mapped.kind === 'user' || mapped.kind === 'assistant') {
-        previousUser = mapped.kind === 'user' ? mapped : null;
+        if (mapped.kind === 'user') previousUser = mapped;
         messages.push(library.keep(mapped.message));
         continue;
       }

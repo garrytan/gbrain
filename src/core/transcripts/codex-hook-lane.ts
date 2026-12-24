@@ -181,6 +181,8 @@ export function parseCodexHookTranscript(
     if (i === headLines && opts.checkSkippedForLibraries === true) observeSkippedRange(path, skippedFrom, skippedTo, library);
     const t = line.trim();
     if (!t) continue;
+    const lineBefore = previousUser;
+    previousUser = null;
     let entry: unknown;
     try {
       entry = JSON.parse(t);
@@ -200,13 +202,12 @@ export function parseCodexHookTranscript(
         if (!cwd && mapped.cwd) cwd = mapped.cwd;
         break;
       case 'user':
-        if (isRepeatedCodexUserTurn(previousUser, mapped)) { previousUser = null; break; }
+        if (isRepeatedCodexUserTurn(lineBefore, mapped)) break;
         previousUser = mapped;
         genuineUserTurnIndexes.push(turns.length);
         turns.push({ role: mapped.message.role, text: mapped.message.text });
         break;
       case 'assistant':
-        previousUser = null;
         turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
         break;
       case 'tool_call':
