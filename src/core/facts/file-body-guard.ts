@@ -121,10 +121,10 @@ interface StoredState extends StoredBody {
 }
 
 /**
- * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside), its tags, and the title
+ * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside, unless in `alsoCompare`), its tags, and the title
  * and type its frontmatter declares equal `state`'s. With `fewerTags` the file may lack tags the state has.
  */
-function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTags = false): boolean {
+function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTags = false, alsoCompare: readonly string[] = []): boolean {
   if (!fileBodyMatchesStored(fileBytes, slug, state)) return false;
   const parsed = parseMarkdown(fileBytes, `${slug}.md`);
   const declared = parseMarkdownHead(fileBytes).frontmatter;
@@ -132,6 +132,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
   if (parsed.typeExplicit && parsed.type !== state.type) return false;
   const storedTags = Array.isArray(state.tags) ? state.tags.map(String) : [];
   if (fewerTags ? !parsed.tags.every(tag => storedTags.includes(tag)) : JSON.stringify([...new Set(parsed.tags)].sort()) !== JSON.stringify([...new Set(storedTags)].sort())) return false;
+  if (alsoCompare.some(key => parsed.frontmatter[key] !== undefined && (state.frontmatter?.[key] === undefined || stableJson(parsed.frontmatter[key]) !== stableJson(state.frontmatter[key])))) return false;
   const file = contentHashFrontmatterAndTags({ frontmatter: parsed.frontmatter });
   const stored = contentHashFrontmatterAndTags({ frontmatter: state.frontmatter ?? {} });
   return Object.entries(file.frontmatter).every(([key, value]) => stored.frontmatter[key] !== undefined && stableJson(value) === stableJson(stored.frontmatter[key]));
@@ -155,9 +156,12 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
  * `leaving` (#13395): the page is about to be deleted for good. `textWrite` is what `firstTextWrite` found: when it is
  * set, only the versions older than that write count, and the live page does not. A tag the brain has and the file lacks
  * is no edit of the file.
+ *
+ * `alsoCompare` (#13720): ephemeral frontmatter keys that count as an edit too, for a caller that would lose what a person set there. A tag the
+ * file lacks is no edit then either: the page has it, and an import that cannot add it leaves the file so (#13398).
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null } } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null }; alsoCompare?: readonly string[] } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
@@ -169,9 +173,10 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
          AND ($3::uuid IS NULL OR v.archived_write_request_id = $3::uuid OR v.snapshot_at < (SELECT r.created_at FROM persistence_requests r WHERE r.id = $3::uuid)) ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug, opts.leaving?.textWrite ?? null]);
+  const fewerTags = !!opts.leaving || !!opts.alsoCompare;
   return states.some(state => {
-    if (fileHeldBy(bytes, slug, state, !!opts.leaving)) return true;
+    if (fileHeldBy(bytes, slug, state, fewerTags, opts.alsoCompare)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;
-    return candidate !== null && fileHeldBy(candidate, slug, state, !!opts.leaving);
+    return candidate !== null && fileHeldBy(candidate, slug, state, fewerTags, opts.alsoCompare);
   }) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
 }
