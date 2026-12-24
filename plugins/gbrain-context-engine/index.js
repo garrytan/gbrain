@@ -15039,12 +15039,14 @@ __export(exports_retrieval_reflex, {
   DEFAULT_MAX_POINTERS: () => DEFAULT_MAX_POINTERS,
   GET_PAGE_REACH: () => GET_PAGE_REACH,
   PROACTIVE_CANONICAL_COMPLETENESS_CUE: () => PROACTIVE_CANONICAL_COMPLETENESS_CUE,
+  SURNAME_PUSH_CONFIDENCE: () => SURNAME_PUSH_CONFIDENCE,
   logDeliveredReflexPointers: () => logDeliveredReflexPointers,
   reflexPointerRationale: () => reflexPointerRationale,
   renderPointerBlock: () => renderPointerBlock,
   renderPointerLine: () => renderPointerLine,
   resolveEntitiesToPointers: () => resolveEntitiesToPointers,
-  safeSynopsis: () => safeSynopsis
+  safeSynopsis: () => safeSynopsis,
+  surnamePushEnabled: () => surnamePushEnabled
 });
 async function weakTitleHits(engine, scope, norms, onDegraded) {
   if (!norms.length)
@@ -15060,6 +15062,9 @@ async function weakTitleHits(engine, scope, norms, onDegraded) {
     onDegraded?.("reflex_weak_title", err);
     return [];
   }
+}
+function surnamePushEnabled() {
+  return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
 }
 async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}) {
   if (!candidates.length)
@@ -15078,6 +15083,7 @@ async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}
   const surnamePatterns = [];
   const surnameTokens = [];
   const surnameTokenToNorm = new Map;
+  let surnamePush;
   const titleToNorm = new Map;
   const slugToNorm = new Map;
   for (const c of candidates) {
@@ -15114,7 +15120,7 @@ async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}
       if (!slugToNorm.has(s))
         slugToNorm.set(s, norm);
     }
-    if (lexicalArms && !/\s/.test(c.query) && c.query.length >= 3 && /^\p{Lu}/u.test(c.query)) {
+    if (lexicalArms && !/\s/.test(c.query) && c.query.length >= 3 && /^\p{Lu}/u.test(c.query) && ((surnamePush ??= surnamePushEnabled()) || opts.surnameMatches)) {
       const tokenLc = c.query.toLowerCase();
       if (!surnameTokenToNorm.has(tokenLc)) {
         surnameTokenToNorm.set(tokenLc, norm);
@@ -15326,7 +15332,7 @@ async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}
     source_id: s.source_id,
     synopsis: safeSynopsis(overlaid[i]),
     arm: s.arm,
-    confidence: ARM_CONFIDENCE[s.arm],
+    confidence: s.arm === "title-surname" && surnamePush ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[s.arm],
     matchedNorm: s.matchedNorm,
     ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug }))
   }));
@@ -15412,8 +15418,9 @@ function logDeliveredReflexPointers(engine, pointers) {
     logVolunteerEventsFireAndForget(engine, volunteerEventRowsFrom(pointers.map((p) => ({ ...p, rationale: reflexPointerRationale(p) })), { channel: "reflex" }));
   } catch {}
 }
-var PREFIX_SQL, DEFAULT_MAX_POINTERS = 3, SYNOPSIS_MAX = 160, PURE_CJK_RE, WEAK_TITLE_ENTITY_TYPES, ARM_CONFIDENCE, GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
+var PREFIX_SQL, DEFAULT_MAX_POINTERS = 3, SYNOPSIS_MAX = 160, PURE_CJK_RE, WEAK_TITLE_ENTITY_TYPES, ARM_CONFIDENCE, SURNAME_PUSH_CONFIDENCE = 0.72, GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
 var init_retrieval_reflex = __esm(() => {
+  init_config();
   init_registry();
   init_activation();
   init_labels();
@@ -15433,7 +15440,7 @@ var init_retrieval_reflex = __esm(() => {
   ARM_CONFIDENCE = {
     alias: 0.9,
     title: 0.8,
-    "title-surname": 0.72,
+    "title-surname": 0.6,
     "cjk-title": 0.72,
     "weak-title": 0.72,
     "slug-suffix": 0.6,
@@ -15446,6 +15453,9 @@ function clampMaxPages(n) {
   if (typeof n !== "number" || !Number.isFinite(n) || n < 1)
     return VOLUNTEER_DEFAULT_MAX_PAGES;
   return Math.min(Math.floor(n), VOLUNTEER_MAX_PAGES_CAP);
+}
+function effectiveMinConfidence(n) {
+  return typeof n === "number" && n >= 0 && n <= 1 ? n : VOLUNTEER_DEFAULT_MIN_CONFIDENCE;
 }
 function rationaleFor(arm, display, c, windowSize) {
   const armText = arm === "alias" ? `alias match "${display}"` : arm === "title" ? `exact title match "${display}"` : arm === "title-surname" ? `surname match "${display}"` : arm === "cjk-title" ? `exact CJK title/slug match "${display}"` : `slug match "${display}"`;
@@ -15471,14 +15481,15 @@ function candidatesByNorm(candidates) {
 }
 function gateVolunteeredPointers(block, byNorm, opts) {
   const maxPages = clampMaxPages(opts.maxPages);
-  const minConfidence = typeof opts.minConfidence === "number" && opts.minConfidence >= 0 && opts.minConfidence <= 1 ? opts.minConfidence : VOLUNTEER_DEFAULT_MIN_CONFIDENCE;
+  const minConfidence = effectiveMinConfidence(opts.minConfidence);
   const out = [];
   for (const p of block.pointers) {
     if (opts.excludeSlugs?.has(p.slug))
       continue;
     const cand = (p.matchedNorm ? byNorm.get(p.matchedNorm) : undefined) ?? byNorm.get(normalizeAlias(p.display));
     const boost = cand && (cand.occurrences >= 2 || cand.inNewestTurn) ? VOLUNTEER_SALIENCE_BOOST : 0;
-    const confidence = Math.min(0.99, ARM_CONFIDENCE[p.arm] + boost);
+    const base = p.arm === "title-surname" && p.confidence >= SURNAME_PUSH_CONFIDENCE ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[p.arm];
+    const confidence = Math.min(0.99, base + boost);
     if (confidence < minConfidence)
       continue;
     const rawDisplay = typeof p.display === "string" ? p.display : typeof p.slug === "string" ? p.slug : "";
@@ -15506,6 +15517,7 @@ async function volunteerStage(resolve, candidates, windowSize, opts = {}) {
     suppression: "slug-only",
     maxPointers: VOLUNTEER_MAX_PAGES_CAP * 2,
     lexicalArms: opts.lexicalArms,
+    ...effectiveMinConfidence(opts.minConfidence) < VOLUNTEER_DEFAULT_MIN_CONFIDENCE ? { surnameMatches: true } : {},
     probe: "volunteer"
   });
   if (!block)
@@ -25659,12 +25671,12 @@ function readSegmentLedger(dir, sessionId) {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
-    return parsed.filter((e) => !!e && typeof e === "object" && typeof e.hash === "string" && typeof e.ts === "string");
+    return parsed.filter((e) => !!e && typeof e === "object" && typeof e.hash === "string" && typeof e.ts === "string").map(({ turns, ...e }) => Array.isArray(turns) && turns.every((t) => t === null || typeof t === "string") ? { ...e, turns } : e);
   } catch {
     return [];
   }
 }
-function appendSegmentLedger(dir, sessionId, hash) {
+function appendSegmentLedger(dir, sessionId, hash, turns) {
   const p = join20(dir, ledgerFileName(sessionId));
   if (!isOwnMark(p))
     throw new Error("the user has a file with this name");
@@ -25672,7 +25684,7 @@ function appendSegmentLedger(dir, sessionId, hash) {
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1)
     return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString() });
+  entries.push({ hash, ts: new Date().toISOString(), ...turns ? { turns } : {} });
   replaceFile(p, JSON.stringify(entries) + `
 `);
   return entries.length;
@@ -25765,8 +25777,13 @@ function readOpenclawEventsTail(events, opts = {}) {
     library.observe(events[i]);
   return mapOpenclawEntries(events.slice(start), library);
 }
+function openclawEventKey(entry) {
+  const { id, timestamp } = entry;
+  return typeof id === "string" && id ? createHash17("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
+}
 function mapOpenclawEntries(entries, library) {
   const turns = [];
+  const turnKeys = [];
   const boundaryTurnIndexes = [];
   const toolCalls = [];
   const toolCallTurnIndexes = [];
@@ -25788,9 +25805,10 @@ function mapOpenclawEntries(entries, library) {
     } else if (mapped.kind === "message") {
       mappedAnything = true;
       turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
+      turnKeys.push(openclawEventKey(entry));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...library.marked ? { libraryMarked: true } : {} } : null;
+  return mappedAnything ? { turns, turnKeys, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...library.marked ? { libraryMarked: true } : {} } : null;
 }
 function wbFileName(sessionId, hash24, stamp) {
   return `${safeIdComponent(sessionId)}.wb-${hash24.replace(/[^0-9a-f]/g, "")}${stampPart(stamp)}.txt`;
@@ -34072,7 +34090,7 @@ function createGBrainContextEngine(ctx) {
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
     (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source);
     const w = writeSegment(dir, sessionId, rendered.text, stamp);
-    const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
+    const ordinal = appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
     resetMemoForNewSegment(memo, w.hash);
     memoSet(sessionId, memo);
