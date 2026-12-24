@@ -13,3 +13,4 @@ important: data-loss
 
 **Keep backups in a safe place.** They hold your source folders as they are, so also files such as `.env` with passwords or keys in them. A restore doesn't write `.env` files and a few other files that programs take settings from; it names each one. They stay in the backup, and `gbrain backup extract <backup file> --file "<path>" --output <new path>` gets them out.
 <!-- behavior-change: backup_includes_source_files_gst6990 -->
+<!-- behavior-change: backup_size_skip_extract_gst6990 -->
