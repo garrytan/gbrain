@@ -2,7 +2,7 @@
 /**
  * Generate docs/mcp/TOOL_REFERENCE.md from the live MCP registry
  * (OPERATION_MANIFEST, VERB_NAMES, CORE_OPS, STARTER_OPS,
- * STARTER_CALLABLE_PARAMS, STARTER_PARAM_VALUES, STARTER_PARAM_CEILINGS,
+ * STARTER_CALLABLE_PARAMS, STARTER_PARAM_CEILINGS,
  * TOOL_PACKS) merged with curated long-form guidance from
  * scripts/tool-reference-notes.json.
  *
@@ -26,12 +26,12 @@ import {
   STARTER_CALLABLE_PARAMS,
   STARTER_OPS,
   STARTER_PARAM_CEILINGS,
-  STARTER_PARAM_VALUES,
   TOOL_PACK_NAMES,
   TOOL_PACKS,
   filterOpsForSurface,
 } from '../src/mcp/surface.ts';
 import { toolAnnotations } from '../src/mcp/tool-defs.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export const TOOL_REFERENCE_PATH = 'docs/mcp/TOOL_REFERENCE.md';
 export const TOOL_REFERENCE_NOTES_PATH = 'scripts/tool-reference-notes.json';
@@ -101,11 +101,6 @@ function formatAvailability(
 ): string {
   if (advertisedParams.has(paramName)) return 'starter';
   if (!Object.prototype.hasOwnProperty.call(callableHidden, paramName)) return 'full only';
-  const allowedValues = STARTER_PARAM_VALUES[opName]?.[paramName];
-  if (allowedValues && allowedValues.length > 0) {
-    const vals = [...allowedValues].sort(asciiCompare).map(codeSpan).join(', ');
-    return `starter (callable: ${vals} only)`;
-  }
   const ceiling = STARTER_PARAM_CEILINGS[opName]?.[paramName];
   if (ceiling !== undefined) {
     return `starter (callable: ${codeSpan(`<= ${ceiling}`)})`;
@@ -288,7 +283,7 @@ export function main(
   try {
     resolvedNotes = notes ?? loadToolReferenceNotes(root);
   } catch (err) {
-    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`FAIL: ${(err instanceof Error ? err.message : String(err)).replace(/\s*[\r\n]+\s*/g, ' ')}`);
     return 1;
   }
 
@@ -302,6 +297,7 @@ export function main(
     }
     console.error(`FAIL: ${TOOL_REFERENCE_PATH} is stale or missing.`);
     console.error('Fix:  bun run build:tool-reference (or bun run regen:all), then commit it.');
+    console.error(shownLine('bun run build:tool-reference'));
     return 1;
   }
 
