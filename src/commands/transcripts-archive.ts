@@ -28,7 +28,7 @@ Writes one redacted page per conversation per local day (conversations/<harness>
 (conversations/days/<day>) into the archive source (default "conversations"). On by default on a personal brain,
 where the maintenance pass runs it; "gbrain transcripts archive off" stops it, and a shared brain turns it on with
 "gbrain transcripts archive on". Backfilled pages are keyword-only until "gbrain embed --held" approves their cost.
-Pass --max-bytes N (e.g. 1gb, 2gb, up to 16gb) or set transcripts.archive.max_bytes to raise the Hermes SQLite store cap (single-file JSONL transcripts stay capped at 50 MiB).
+Pass --max-bytes N (e.g. 1gb, 2gb, up to 16gb) or set transcripts.archive.max_bytes to raise the Hermes SQLite store cap (Claude Code and Codex sessions have no size limit; other JSONL transcripts stay capped at 50 MiB).
 Guide: docs/guides/conversation-archive.md`;
 
 function flag(args: string[], name: string): string | undefined {
