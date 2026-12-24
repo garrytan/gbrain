@@ -42,6 +42,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
 import { compareTrust, guessKeepsFact, storedTrustTier, type TaintInput, type WriteTrust } from '../trust/tier.ts';
 import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { supersededValidUntil } from './supersede-interval.ts';
 
 /**
@@ -220,6 +221,8 @@ export async function writeSingleFact(
   const localPath = resolvedSlug ? await lookupSourceLocalPath(engine, sourceId) : null;
   const fenceable = resolvedSlug !== null && localPath !== null;
 
+  /** A row of the page's own `## Facts` table that this fact replaces: struck there once the new row exists. */
+  let strikeId: number | null = null;
   if (fenceable) {
     const result = await writeFactsToFence(
       engine,
@@ -276,6 +279,9 @@ export async function writeSingleFact(
     // defensive null-localPath echo) / targetUnresolvable (#4204: source
     // tree unusable) → DB-only path below.
   }
+  // The insert below expires a replaced fact in the facts table only. On a page a connector writes, the page's own table
+  // can still hold that row, so it is struck there too, whether or not gbrain writes files.
+  if (supersedeId !== null && resolvedSlug !== null && await isConnectorPage(engine, sourceId, resolvedSlug)) { strikeId = supersedeId; supersedeId = null; }
 
   const inserted = await maintenanceTransaction(engine, async tx => {
     const row = await tx.insertFact(newFact, { // gbrain-allow-direct-insert: writeSingleFact legacy path for unparented / thin-client / stub-guarded facts (mirrors the pipeline's fallback buckets)
@@ -286,6 +292,8 @@ export async function writeSingleFact(
     if (row.status !== 'duplicate' && input.gate) await recordFlaggedRow(tx, input.gate, { table: 'facts', id: row.id, sourceId });
     return row;
   }, input.derivation?.trust);
+
+  if (strikeId !== null && await expireSuperseded(engine, strikeId, inserted.id)) supersedeId = strikeId;
 
   return {
     id: inserted.id,

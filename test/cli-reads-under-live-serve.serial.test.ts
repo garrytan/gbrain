@@ -181,6 +181,14 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     expect((await cli(['entity', 'nobody-zzz', '--json'], { GBRAIN_FAIL_ON_EMPTY: '1' })).exitCode).toBe(12);
   }, 90_000);
 
+  test('a skill resolver setting changed while the serve runs refuses nothing on PGLite', async () => {
+    const set = await cli(['config', 'set', 'skills.resolver.top_k', '7']);
+    expect(set.exitCode, set.stderr).toBe(0);
+    const r = await cli(['search', 'alice', '--json']);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(stable(r.stdout)).toBe(cold.get('search')!);
+  }, 90_000);
+
   test('a read whose settings the serve does not share never answers from the serve', async () => {
     const r = await cli(['search', 'alice', '--json'], { GBRAIN_SEARCH_EXCLUDE: 'people/' });
     expect(r.stdout).not.toContain('people/alice-example');
@@ -207,6 +215,18 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     const setting = await cli(['list', '--json'], { GBRAIN_SEARCH_EXCLUDE: 'people/' });
     expect(setting.exitCode).toBe(1);
     expect(setting.stderr).toContain('GBRAIN_SEARCH_EXCLUDE');
+  }, 90_000);
+
+  test('gbrain call with GBRAIN_CALL_SERVE_PROVIDERS=1 takes the serve\'s provider settings, and still refuses when the pages it would see differ', async () => {
+    const ask = ['call', 'search', '{"query":"alice"}'];
+    const accept = { ...KEY, GBRAIN_CALL_SERVE_PROVIDERS: '1' };
+    expect((await cli(ask, KEY)).stdout).toContain('pglite_busy');
+    const answered = await cli(ask, accept);
+    expect(answered.exitCode).toBe(0);
+    expect(answered.stdout).toContain('people/alice-example');
+    const hidden = await cli(ask, { ...accept, GBRAIN_SEARCH_EXCLUDE: 'people/' });
+    expect(hidden.exitCode).not.toBe(0);
+    expect(hidden.stdout).not.toContain('people/alice-example');
   }, 90_000);
 
   test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys, search excludes, schema pack, or PG timeout differ', async () => {
