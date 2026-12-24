@@ -57,9 +57,11 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
     const { servedBrainUnchanged } = await import('./serve-brain-ref.ts');
     const config = { ...toEngineConfig(cfg!), pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
     const engine = await constructEngine(config);
-    // Runs under the brain's lock, before anything is written: what the checks above saw must still hold.
+    // Runs under the brain's lock, before anything is written: what the checks above saw must still hold, and a reader
+    // that had to wait for the lock lets the others go first.
+    const opening = performance.now();
     const removeGuard = installPgliteCreateGuard(canonical => {
-      if (someoneWaits(canonical)) throw new StayClosed('busy', 'another gbrain process waits for the brain');
+      if (someoneWaits(canonical) || performance.now() - opening > 1_000) throw new StayClosed('busy', 'another gbrain process waits for the brain');
       if (!servedBrainUnchanged(canonical)) throw new StayClosed('closed', 'the brain was moved or replaced');
     });
     try { await (engine as unknown as QuietOpen).connectForRestore(config, { keepRepairEpisode: true }); } finally { removeGuard(); }
@@ -70,8 +72,9 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       else if (Date.now() - lastAsked > IDLE_MS) leaving.resolve('nobody asked for ten minutes');
     }, ASK_POLL_MS);
     try {
-      const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
-      if (await hasPendingMigrations(engine)) throw new StayClosed('closed', 'the brain has pending migrations');
+      const { hasPendingMigrations, schemaVersionSeen } = await import('../core/migrate-pending.ts');
+      const { LATEST_SCHEMA_VERSION } = await import('../core/schema-migrations/latest.generated.ts');
+      if (await hasPendingMigrations(engine) || schemaVersionSeen(engine) !== LATEST_SCHEMA_VERSION) throw new StayClosed('closed', 'the brain\'s schema is not the one this gbrain needs');
       const { resolveMcpStdioSourceScope } = await import('../mcp/server.ts');
       const { bindResolveIpcForServe } = await import('../mcp/resolve-ipc-binding.ts');
       const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true });

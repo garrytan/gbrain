@@ -265,7 +265,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // compile from; remote-brain support is a filed follow-up).
   { name: 'compile-context', phase: 'pre-connect-own-engine', thinClient: 'refuse', selfHelp: true, routes_source: true, load: () => import('./commands/compile-context.ts') },
   // Started by the OpenClaw plugin, not by people: a PGLite brain's page pointers while no serve runs. It opens the brain itself, or stays closed.
-  { name: 'context-reader', phase: 'pre-connect-own-engine', thinClient: 'none', skipStartupHooks: true, load: () => import('./commands/context-reader.ts') },
+  { name: 'context-reader', phase: 'pre-connect', thinClient: 'none', skipStartupHooks: true, help: () => import('./help/context-reader.ts'), load: () => import('./commands/context-reader.ts') },
   { name: 'smoke-test', phase: 'pre-connect', thinClient: 'none', load: () => import('./commands/smoke-test.ts') },
   // selfHelp: #4152: dream ships its own printHelp AND the `dream retriage --help` subverb help
   // (dispatched engine-free before parseArgs). The generic stub would hide both — `gbrain dream

@@ -204,7 +204,6 @@ export const CLI_ROUTING_FLAGS: Record<string, readonly string[]> = {
   'compile-context': ['--brain', '--source'],
   'config': ['--brain'],
   'connectors': ['--brain'],
-  'context-reader': ['--brain'],
   'conversation-parser': ['--brain'],
   'core': ['--brain'],
   'correct': ['--brain', '--source'],
