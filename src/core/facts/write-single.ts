@@ -39,6 +39,7 @@
 
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordContestedFact } from '../trust/supersede-handlers.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
 import { compareTrust, guessKeepsFact, storedTrustTier, type TaintInput, type WriteTrust } from '../trust/tier.ts';
 import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
@@ -200,6 +201,10 @@ export async function writeSingleFact(
     && (compareTrust(input.derivation.trust.tier, storedTrustTier(decision.candidate!.trust_tier)) < 0
       || guessKeepsFact(input.derivation.trust.origin?.content_origin, decision.candidate!.write_origin));
   if (decision.status === 'superseded' && !kept) supersedeId = decision.candidate!.id;
+  const contest = async (id: number | undefined): Promise<void> => {
+    if (kept && id !== undefined) await recordContestedFact(engine, { sourceId, oldId: Number(decision.candidate!.id), oldTier: storedTrustTier(decision.candidate!.trust_tier),
+      newId: Number(id), newTier: input.derivation!.trust.tier, guard: 'derived_fact' });
+  };
 
   const newFact: NewFact = {
     fact: factText,
@@ -267,6 +272,7 @@ export async function writeSingleFact(
           degraded_dedup: degradedDedup,
         };
       }
+      await contest(newId);
       return {
         id: newId,
         status: 'inserted',
@@ -294,6 +300,7 @@ export async function writeSingleFact(
   }, input.derivation?.trust);
 
   if (strikeId !== null && await expireSuperseded(engine, strikeId, inserted.id)) supersedeId = strikeId;
+  if (inserted.status !== 'duplicate') await contest(inserted.id);
 
   return {
     id: inserted.id,

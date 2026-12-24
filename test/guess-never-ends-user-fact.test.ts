@@ -122,6 +122,15 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
     }
   }, 60_000);
 
+  test('confirming one of two guesses ends the other one and the old note', async () => {
+    const slug = await newPage();
+    const old = await remember('Example renews at 52 seats.', slug);
+    for (const seats of [46, 48]) await remember(`Example renews at ${seats} seats.`, slug, { content_origin: 'inferred', replaces: String(old.id) });
+    expect(await active(slug)).toHaveLength(3);
+    expect((await remember('Example renews at 46 seats.', slug, { content_origin: 'user_said' })).status).toBe('superseded');
+    expect(await active(slug)).toEqual(['Example renews at 46 seats.']);
+  }, 60_000);
+
   test('a guess about something else, and a second guess, leave the user\'s confirmed value alone', async () => {
     const slug = await newPage();
     await remember('Example renews at 46 seats.', slug, { content_origin: 'inferred' });
@@ -149,6 +158,9 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
       derivation: { trust, inputs: [] } } as never));
     expect(written.status).toBe('inserted');
     expect(await active(slug)).toEqual(['Example owes the signed form.', 'Example owes the unsigned form.']);
+    const said = await remember('Example owes the unsigned form.', slug, { kind: 'commitment', content_origin: 'user_said' });
+    expect(said.status).toBe('superseded');
+    expect(await active(slug)).toEqual(['Example owes the unsigned form.']);
   }, 60_000);
 
   test('a page write marked inferred keeps the rows it changes or drops; one marked user_said replaces them', async () => {
@@ -178,6 +190,28 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
       expect({ later, active: await active(slug) }).toEqual({ later, active: [...remains] });
     }
   }, 120_000);
+
+  test('the nightly consolidation still ends an older guess at the date of what the user said later, and the take is the user\'s', async () => {
+    const slug = await newPage();
+    await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 1.1 }));
+    await remember('Example works from Oslo now.', slug, { valid_from: '2026-01-01', content_origin: 'inferred' });
+    await remember('Example works from Bergen now.', slug, { valid_from: '2026-03-01', content_origin: 'user_said' });
+    await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
+    expect(await active(slug)).toHaveLength(2);
+    await runPhaseConsolidate(engine, { sourceId: 'default', minFactsPerBucket: 2, minOldestAgeMs: 0 } as never);
+    expect(await active(slug)).toEqual(['Example works from Bergen now.']);
+    expect(await engine.executeRaw('SELECT t.claim FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.slug=$1', [slug])).toMatchObject([{ claim: 'Example works from Bergen now.' }]);
+  }, 60_000);
+
+  test('search doesn\'t label a note as corrected by an unmarked save that was kept beside it', async () => {
+    const slug = await newPage(), name = `Umbra${pages}`;
+    const old = await remember(`${name} renewal is for 52 seats.`, slug);
+    const next = await remember(`${name} renewal is for 46 seats, correction, not 52.`, slug);
+    expect(next.contested).toBeDefined();
+    const { _meta } = await call('search', { query: `${name} renewal seats` });
+    const rows = (_meta?.retrieval?.saved_facts ?? []) as Array<{ id: number; corrected_by?: number }>;
+    expect(rows.map(r => [Number(r.id), r.corrected_by]).sort()).toEqual([[Number(old.id), undefined], [Number(next.id), undefined]]);
+  }, 60_000);
 
   test('search labels a note as corrected by the user\'s correction, and not by a guess worded like one', async () => {
     for (const [origin, corrected] of [['inferred', false], ['user_said', true]] as const) {

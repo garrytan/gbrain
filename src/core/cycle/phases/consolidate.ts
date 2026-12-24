@@ -44,7 +44,7 @@ import { declareDerivation, derivedMaintenanceTransaction, derivedWriteTrust, is
 import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gate.ts';
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
-import { compareTrust, isGuessOrigin, type TaintInput, type WriteTrust } from '../../trust/tier.ts';
+import { isGuessOrigin, type TaintInput, type WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
@@ -316,10 +316,8 @@ export async function runPhaseConsolidate(
       // #5575 ENG-3: a take's tier is the least trusted fact in its cluster, so
       // external facts cluster apart from owner facts and their takes are external.
       const taint = new Map((await readTaintInputs(engine, unconsolidated.map(f => ({ table: 'facts' as const, id: f.id })))).map(i => [Number(i.id), i]));
-      // Guesses cluster apart from what the user said too, so no guess dates its end or becomes its take (guessKeepsFact).
-      const isGuess = (f: FactRow) => isGuessOrigin(f.write_origin?.content_origin) && compareTrust(taint.get(f.id)!.tier, 'agent_written') <= 0;
-      const clusters = [false, true].flatMap(external => [false, true].flatMap(guess =>
-        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external && isGuess(f) === guess), threshold, claims, vetoTracker.clusterOpts)));
+      const clusters = [false, true].flatMap(external =>
+        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims, vetoTracker.clusterOpts));
 
       // Resolve entity_slug → page_id. If page missing in this source, skip.
       const pageRows = await engine.executeRaw<{ id: number }>(
@@ -346,7 +344,9 @@ export async function runPhaseConsolidate(
         // Take selection: pick the highest-confidence fact's text as the
         // take claim (v0.31 deterministic). v0.32 will swap to a Sonnet
         // synthesis pass.
-        const best = cluster.reduce((a, b) => (b.confidence > a.confidence ? b : a));
+        // A guess states the take only when the cluster holds nothing else.
+        const stated = cluster.filter(f => !isGuessOrigin(f.write_origin?.content_origin));
+        const best = (stated.length ? stated : cluster).reduce((a, b) => (b.confidence > a.confidence ? b : a));
         const avgWeight = cluster.reduce((s, f) => s + f.confidence, 0) / cluster.length;
         const sources = Array.from(new Set(cluster.map(c => c.source_session ?? c.source).filter(Boolean))).join(',');
         const sinceISO = cluster
