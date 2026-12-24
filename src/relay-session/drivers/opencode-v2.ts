@@ -142,7 +142,7 @@ function resolveOpenCodeBaseUrl(opts: { baseUrl?: string; env?: Record<string, s
   return { baseUrl: null, source: 'missing' };
 }
 
-function resolveOpenCodeAuth(opts: {
+export function resolveOpenCodeAuth(opts: {
   username?: string;
   password?: string;
   passwordFile?: string;
