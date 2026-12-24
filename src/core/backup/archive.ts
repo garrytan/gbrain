@@ -224,7 +224,13 @@ export function extractFromBackup(archive: string, path: string, into: string, b
       catch (error) {
         if (existsSync(output)) throw taken();
         if (wanted[0]!.to !== staged) throw error;
-        copyFileSync(staged, output, constants.COPYFILE_EXCL); // a disk without hard links, such as a USB stick
+        // A disk without hard links, such as a USB stick. Any failure but EEXIST left a file made here.
+        try { copyFileSync(staged, output, constants.COPYFILE_EXCL); }
+        catch (failed) {
+          if ((failed as NodeJS.ErrnoException).code === 'EEXIST') throw taken();
+          rmSync(output, { force: true });
+          throw failed;
+        }
       }
     } finally { rmSync(staged, { recursive: true, force: true }); }
     return { output, files: wanted.length };
