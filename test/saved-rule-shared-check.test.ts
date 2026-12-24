@@ -44,6 +44,7 @@ for (const backend of testBackends()) {
       (await loadOperation(name))!.handler({ engine, config: { engine: engine.kind }, remote, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, params);
     const codeOf = (e: unknown) => { const x = e as { canonical?: string; code?: string } | null; return x?.canonical ?? x?.code; };
     const confirm = async (id: number | string) => purgeConfirmToken((await engine.executeRaw<{ fact_hash: string }>('SELECT gbrain_fact_fingerprint(fact) AS fact_hash FROM facts WHERE id = $1', [Number(id)]))[0]!);
+    const shown = async (id: number | string) => { const dry = await op('purge_fact', { id: String(id), dry_run: true }) as { confirm_token: string; expected_revision: string }; return { confirm: dry.confirm_token, expected_revision: dry.expected_revision }; };
     const ruleRow = (i: number, fact: string, disposition: string) => ({ id: 950_000 + i, entity_slug: null, fact, kind: 'preference', notability: 'high', confidence: 1, source: 'owner', visibility: 'private',
       context: `rule_meta:${JSON.stringify({ v: 1, scope: { audience_scope: 'owner_direct', action_class: 'send' }, disposition })}`, valid_from: new Date('2026-12-01T00:00:00Z'), valid_until: null, expired_at: null,
       superseded_by: null, source_session: null, source_markdown_slug: null, row_num: null, created_at: new Date('2026-12-01T00:00:00Z'), trust_tier: 'user_confirmed' });
@@ -134,7 +135,7 @@ for (const backend of testBackends()) {
         const [saved] = await engine.executeRaw<{ id: number | string }>("INSERT INTO facts (source_id, fact, kind, visibility, source, context) VALUES ('default', $1, 'preference', 'private', 'owner', $2) RETURNING id",
           [`The harbor ${name} recap may go out unread.`, ruleRow(0, '', 'allow').context]);
         const id = Number(saved!.id);
-        await op(name, { id: String(id), ...(name === 'purge_fact' ? { confirm: await confirm(id), request_id: crypto.randomUUID() } : {}) });
+        await op(name, { id: String(id), ...(name === 'purge_fact' ? { ...await shown(id), request_id: crypto.randomUUID() } : {}) });
         expect(await engine.executeRaw('SELECT 1 FROM facts WHERE id = $1 AND expired_at IS NULL', [id])).toEqual([]);
         expect((await at.heldSavedRules(engine)).map(r => r.item.fact_id)).toEqual([factId]);
         expect((await previewPreTool(engine, other)).answer.decision).toBe('none');
@@ -148,13 +149,14 @@ for (const backend of testBackends()) {
       const save = () => captureScopedCorrection(engine, { source_id: 'default', claim, disposition: 'deny', provenance: 'owner', owner_confirmed: true, remote: false, create_new: true });
       const prepared = await prepareForgetMutation(engine, { intent: { id }, source_id: 'default', authority: { remote: false }, slug: 'memory/unattributed', page_id: null, operation: 'forget', worktree_id: null } as never, { engine: engine.kind } as never);
       await engine.transaction(tx => prepared.validate!(tx));
+      const seen = await shown(id);
       let saved: number | null = null;
       let checked = false;
       const late = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
         executeRaw: async (sql: string, params?: unknown[]) => { const rows = await engine.executeRaw(sql, params); checked ||= sql.includes('f.id = ANY($2::bigint[]) OR'); return rows; },
         transaction: async (fn: never) => { if (checked) saved ??= (await save()).fact_id!; return engine.transaction(fn); },
       }) as BrainEngine;
-      const purge = (await loadOperation('purge_fact'))!.handler({ engine: late, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id, confirm: await confirm(id), request_id: crypto.randomUUID() });
+      const purge = (await loadOperation('purge_fact'))!.handler({ engine: late, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id, ...seen, request_id: crypto.randomUUID() });
       expect(await purge.then(() => null, (e: unknown) => e)).toMatchObject({ code: 'policy_confirm_required', reason: 'declined' });
       expect(saved).not.toBeNull();
       await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'policy_confirm_required' });

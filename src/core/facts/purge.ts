@@ -31,6 +31,8 @@ import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyCo
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
+import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from './derivation-inputs.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { authorizeStoredRequest, submissionAuthority } from '../persistence/authority.ts';
@@ -88,9 +90,17 @@ export interface PurgePlan {
   reviewRows: number;
   /** Per review table: rows naming the purged facts (all dropped by the purge). */
   review: Record<'decide_review_queue' | 'decide_review_proposals' | 'decide_proposals', number>;
+  /** The stored statements this purge deletes, each with its text: what the dry run shows and `revision` binds. */
+  statements: PurgeStatement[];
   /** A digest of the target set; a confirmation binds to it. */
   revision: string;
 }
+
+/** One stored statement a purge deletes. `about` is the entity it is keyed to, `page` and `row` the page table row that holds it, `date` its event or start date. */
+export interface PurgeStatement { store: 'facts' | 'takes' | 'write_gate_holds' | 'take_proposals' | 'open_loops' | 'facts_table' | 'takes_table'; id?: number; about?: string | null; page?: string | null; row?: number | null; date?: string | null; text: string }
+
+/** What a purge's DELETE of one statement row returns, compared with the row the user confirmed. */
+type GoneStatement = { id: number; about: string | null; date: string | null; text: string };
 
 /** The refusal every route but the trusted local CLI gets (same envelope on stdio, HTTP and thin clients). */
 export function purgeHostOnly(id: unknown): OperationError {
@@ -106,6 +116,8 @@ function notFound(rawId: string): OperationError {
     'Ids come from remember or recall. A purged fact no longer exists; check an earlier purge by its request id with --status.',
     { fix: readFix('Lists recent facts with their ids, read-only.', { argv: ['gbrain', 'recall', '--json'] }) });
 }
+
+const dryRunFix = (p: Pick<PurgeParams, 'rawId' | 'sourceId' | 'allSubjects'>, why: string) => readFix(why, { argv: ['gbrain', 'forget', p.rawId, '--purge', ...(p.allSubjects ? ['--all-subjects'] : []), '--source', p.sourceId, '--dry-run', '--json'] });
 
 async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Promise<PurgeTarget | null> {
   const [row] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,
@@ -203,17 +215,87 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al
   });
   const inputs: DerivationRef[] = [...factIds.map(id => ({ table: 'facts', id })), ...takes.map(t => ({ table: 'takes', id: t.id }))];
   const derived = await derivedRowsFrom(engine, inputs);
-  const [counts] = await engine.executeRaw<{ q: number; rp: number; dp: number }>(`SELECT
+  const [counts] = await engine.executeRaw<{ q: number; rp: number; dp: number; brain: string | null; incarnation: string }>(`SELECT
+    (SELECT brain_id::text FROM persistence_brain WHERE singleton=1) AS brain,(SELECT incarnation::text FROM sources WHERE id=$1) AS incarnation,
     (SELECT count(*)::int FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS q,
     (SELECT count(*)::int FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS rp,
     (SELECT count(*)::int FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($3::bigint[]) OR old_fact_id=ANY($3::bigint[]))) AS dp`,
   [target.source_id, factIds.map(String), factIds]);
   const review = { decide_review_queue: Number(counts?.q ?? 0), decide_review_proposals: Number(counts?.rp ?? 0), decide_proposals: Number(counts?.dp ?? 0) };
+  const statements = (await engine.executeRaw<PurgeStatement>(`SELECT 'facts' AS store,id,entity_slug AS about,source_markdown_slug AS page,row_num AS row,(valid_from AT TIME ZONE 'UTC')::date::text AS date,fact AS text,1 AS part
+      FROM facts WHERE id=ANY($2::bigint[])
+    UNION ALL SELECT 'takes',k.id,NULL,p.slug,k.row_num,k.since_date::text,k.claim,2 FROM takes k JOIN pages p ON p.id=k.page_id WHERE k.id=ANY($3::bigint[])
+    UNION ALL SELECT 'write_gate_holds',id,payload->>'entity_slug',NULLIF(slug,''),NULL,NULL,COALESCE(payload->>'fact',payload->>'claim',''),3 FROM write_gate_holds
+      WHERE source_id=$1 AND gbrain_fact_fingerprint(COALESCE(payload->>'fact',payload->>'claim',''))=$4
+    UNION ALL SELECT 'take_proposals',id,NULL,page_slug,NULL,NULL,claim_text,4 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$4
+    UNION ALL SELECT 'open_loops',id,counterparty_slug,page_slug,NULL,(due_at AT TIME ZONE 'UTC')::date::text,summary,5 FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[])
+    ORDER BY part,id`, [target.source_id, factIds, takes.map(t => t.id), target.fact_hash]))
+    .map(({ store, id, about, page, row, date, text }) => ({ store, id: Number(id), about, page, row: row === null ? null : Number(row), date, text }));
+  // The brain and the source are part of what the user agreed to: another brain can hold the same ids and texts.
+  const home = [counts?.brain, counts?.incarnation];
   const { createHash } = await import('node:crypto');
-  const revision = createHash('sha256').update(JSON.stringify({ subject, factIds, takes: takes.map(t => t.id),
+  const revision = createHash('sha256').update(JSON.stringify({ home, source: target.source_id, target: target.id, visibility: target.visibility, subject, factIds, takes: takes.map(t => t.id),
+    statements: statements.map(s => [s.store, s.id, s.about, s.page, s.row, s.date, s.text]),
     pages: pages.map(p => [p.page_id, p.revision]), requests: requests.map(r => r.id), stagings })).digest('hex').slice(0, 16);
-  return { subject, factIds, takes, pages, versions: Number(versions?.n ?? 0), requests, stagings, held, derived,
+  return { subject, factIds, takes, pages, versions: Number(versions?.n ?? 0), requests, stagings, held, derived, statements,
     reviewRows: review.decide_review_queue + review.decide_review_proposals + review.decide_proposals, review, revision };
+}
+
+/**
+ * Rows of the affected pages' facts and takes tables the purge drops that no planned row stands for: a line saved to the
+ * page but not extracted yet, for example. A planned row stands for one table row, the one with its page, number, text
+ * and, where the table gives them, its entity and date. The match is dropPurgedFenceRows' under the tombstones this purge writes.
+ */
+async function unstoredTableRows(engine: BrainEngine, target: PurgeTarget, plan: PurgePlan): Promise<PurgeStatement[]> {
+  if (!plan.pages.length) return [];
+  const planned = plan.statements.filter(s => s.store === 'facts' || s.store === 'takes');
+  const holding = new Set((await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT f.source_markdown_slug AS slug FROM facts f
+    WHERE f.id=ANY($1::bigint[]) AND ${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL`, [plan.factIds])).map(r => r.slug));
+  const rows: PurgeStatement[] = [];
+  const collect = (page: string, text: string) => {
+    const inScope = plan.subject === '*' || plan.subject === page;
+    const facts = inScope || holding.has(page)
+      ? withdrawalFenceBlocks(text).flatMap(b => b.parsed.warnings.length ? [] : b.parsed.facts).filter(f => f.visibility === target.visibility) : [];
+    const table = inScope && text.includes(TAKES_FENCE_BEGIN) ? parseTakesFence(text) : null;
+    const takes = table && !table.warnings.length ? table.takes : [];
+    const found: PurgeStatement[] = [...facts.map(f => ({ store: 'facts_table' as const, about: f.entity ?? null, page, row: f.rowNum, date: f.validFrom || null, text: f.claim })),
+      ...takes.map(t => ({ store: 'takes_table' as const, about: null, page, row: t.rowNum, date: t.sinceDate || null, text: t.claim }))];
+    for (const row of found) {
+      const i = planned.findIndex(s => row.store === `${s.store}_table` && s.page === page && s.row === row.row && s.text === row.text
+        && (!row.about || row.about === s.about) && (!row.date || s.date?.startsWith(row.date) === true));
+      if (i < 0) rows.push(row); else planned.splice(i, 1);
+    }
+  };
+  for (const page of await engine.executeRaw<{ id: number; slug: string; body_storage: string; compiled_truth: string | null; timeline: string | null }>(`SELECT id,slug,body_storage,
+      CASE WHEN body_storage<>'segmented' THEN compiled_truth END AS compiled_truth,CASE WHEN body_storage<>'segmented' THEN timeline END AS timeline
+    FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) ORDER BY slug`, [target.source_id, plan.pages.map(p => p.page_id)])) {
+    if (page.body_storage === 'segmented') await rewriteLiveSegmentedFences(engine, Number(page.id), async fence => { collect(page.slug, fence); return fence; });
+    else for (const text of [page.compiled_truth, page.timeline]) if (text) collect(page.slug, text);
+  }
+  const matched = new Set<number>();
+  for (const batch of withdrawalMatchBatches(rows.map((r, i) => ({ i, claim: r.text })))) {
+    for (const hit of await engine.executeRaw<{ i: number }>(`SELECT r.i FROM jsonb_to_recordset($1::text::jsonb) r(i int,claim text)
+      WHERE gbrain_fact_fingerprint(r.claim)=$2`, [JSON.stringify(batch), target.fact_hash])) matched.add(Number(hit.i));
+  }
+  return rows.filter((_, i) => matched.has(i));
+}
+
+/**
+ * What the dry run shows the user before they agree: every statement the purge deletes and the pages it edits. A
+ * statement with the target's exact text is marked `same_text` and not repeated; one that differs carries its text,
+ * since a fingerprint ignores capitals and punctuation and it may state something else.
+ */
+async function purgePreview(engine: BrainEngine, target: PurgeTarget, plan: PurgePlan): Promise<{ would_delete: Array<Omit<PurgeStatement, 'text'> & { same_text: boolean; text?: string }>; would_edit_pages: string[]; would_stop_uploads: number }> {
+  const statements = [...plan.statements, ...await unstoredTableRows(engine, target, plan)];
+  return { would_delete: statements.map(({ text, row, date, ...s }) => ({ ...s, ...(row == null ? {} : { row }), ...(date ? { date } : {}),
+    same_text: text === target.fact, ...(text === target.fact ? {} : { text }) })), would_edit_pages: plan.pages.map(p => p.slug), would_stop_uploads: plan.stagings.length };
+}
+
+/** Refuse a purge whose targets are not the ones of the dry run the user confirmed. Thrown inside the transaction, so nothing is deleted. */
+function changedSinceDryRun(p: PurgeParams): OperationError {
+  return opError('revision_conflict', 'What this purge would remove changed since its dry run.',
+    'Nothing was purged. Run the dry run again, show the user the new list, and confirm that one.',
+    { fix: dryRunFix(p, 'Lists what the purge would delete now and prints the new revision, without changing anything.') });
 }
 
 /** The belief streams a fact purge batches: each purged fact's stream, the rewritten pages, and each derived row's stream. */
@@ -498,8 +580,8 @@ export function purgeConfirmToken(target: Pick<PurgeTarget, 'fact_hash'>): strin
 /**
  * The purge_fact handler. `dry_run` (or ctx.dryRun) returns the receipt with
  * would-remove counts and the confirmation token; a real run needs
- * `confirm` equal to that token (the fingerprint's first 8 hex), and an
- * `expected_revision` from the dry run when given must still match.
+ * `confirm` equal to that token (the fingerprint's first 8 hex), and the
+ * `expected_revision` of the dry run the user saw, which must still match.
  */
 export async function submitPurgeFactMutation(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (ctx.remote !== false) throw purgeHostOnly(params.id);
@@ -545,14 +627,16 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   const plan = await planFactPurge(ctx.engine, target, p.allSubjects);
   if (!dryRun && params.confirm !== token) throw opError('confirmation_required', 'Purge needs a confirmation bound to this fact.',
     `Run the dry run first (gbrain forget ${p.rawId} --purge --dry-run), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
-    { fix: { argv: ['gbrain', 'forget', p.rawId, '--purge', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
-      why: 'Prints what the purge would remove and the confirmation token, without changing anything.' } });
+    { fix: dryRunFix(p, 'Prints what the purge would remove and the confirmation token, without changing anything.') });
   if (!dryRun) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, p.id);
+  if (!dryRun && typeof params.expected_revision !== 'string') throw opError('confirmation_required', 'Purge needs the revision of the dry run the user saw.',
+    `Show the user the dry run (gbrain forget ${p.rawId} --purge --dry-run) and, once they agree to exactly what it lists, pass its expected_revision.`,
+    { fix: dryRunFix(p, 'Lists what the purge would delete and prints the revision to confirm, without changing anything.') });
   // GBRA-217 (A7) / #8634: run checkout/history trailer scan before issuing a dry-run confirmation receipt.
   const trailers = await scanPurgeTrailers(ctx.engine, { sourceId: p.sourceId, claim: target.fact, rawId: p.rawId, ...(p.reasonScanLimit ? { limit: p.reasonScanLimit } : {}) });
   if (dryRun) {
     const receipt = await verifyFactPurge(ctx.engine, { target, plan, dryRun: true });
-    return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...receipt };
+    return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...await purgePreview(ctx.engine, target, plan), ...receipt };
   }
   if (!principal) throw new Error('unreachable');
   const { similarActiveAfterForget } = await import('./similar-active.ts');
@@ -582,8 +666,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     await (await import('../policy/saved-rules.ts')).assertNoSavedRuleReached(tx, p.id);
     committedPlan = await planFactPurge(tx, current, p.allSubjects);
     if (typeof params.expected_revision === 'string' && params.expected_revision !== committedPlan.revision) {
-      throw opError('revision_conflict', 'What this purge would remove changed since its dry run.',
-        'Run the dry run again, review the new receipt, and confirm that one.');
+      throw changedSinceDryRun(p);
     }
     const slug = current.source_markdown_slug ?? current.entity_slug ?? 'memory/unattributed';
     await lockCounters(tx, ['brain', principalKey(principal), ...redactionCounterKeys([...committedPlan.requests, ...committedPlan.held])]);
@@ -627,14 +710,23 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         + (await tx.executeRaw(`DELETE FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[])) RETURNING 1`, [p.sourceId, ids])).length
         + (await tx.executeRaw(`DELETE FROM trust_proposals WHERE source_id=$1 AND ((target_table='facts' AND target_id=ANY($2::bigint[])) OR (related_table='facts' AND related_id=ANY($2::bigint[]))
             OR (target_table='takes' AND target_id=ANY($3::bigint[])) OR (related_table='takes' AND related_id=ANY($3::bigint[]))) RETURNING 1`, [p.sourceId, ids, plan.takes.map(t => t.id)])).length;
-      const loops = (await tx.executeRaw('DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[]) RETURNING 1', [p.sourceId, ids])).length;
+      const loopRows = await tx.executeRaw<GoneStatement>(`DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[])
+        RETURNING id,counterparty_slug AS about,(due_at AT TIME ZONE 'UTC')::date::text AS date,summary AS text`, [p.sourceId, ids]);
+      const loops = loopRows.length;
       // #5575: held writes carrying the claim (fact text or take claim) and the gate receipts naming purged rows or those holds.
-      const holdIds = (await tx.executeRaw<{ id: string }>(`DELETE FROM write_gate_holds WHERE source_id=$1
-          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 RETURNING id::text AS id`, [p.sourceId, current.fact_hash])).map(r => r.id);
+      const holdRows = await tx.executeRaw<GoneStatement>(`DELETE FROM write_gate_holds WHERE source_id=$1 AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2
+          RETURNING id,payload->>'entity_slug' AS about,NULL AS date,COALESCE(payload->>'fact',payload->>'claim','') AS text`, [p.sourceId, current.fact_hash]);
+      const holdIds = holdRows.map(r => String(r.id));
       const gateReceipts = (await tx.executeRaw(`DELETE FROM write_gate_receipts WHERE (target_table='facts' AND target_id=ANY($1::text[]))
           OR (target_table='takes' AND target_id=ANY($2::text[])) OR (target_table='write_gate_holds' AND target_id=ANY($3::text[])) RETURNING 1`,
         [ids.map(String), plan.takes.map(t => String(t.id)), holdIds])).length;
-      const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING 1', [p.sourceId, current.fact_hash])).length;
+      const proposalRows = await tx.executeRaw<GoneStatement>('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING id,NULL AS about,NULL AS date,claim_text AS text', [p.sourceId, current.fact_hash]);
+      const proposals = proposalRows.length;
+      // These writers do not take the source lock, so one can add or rewrite a row after the plan above: delete exactly what was confirmed, or nothing.
+      const same = (rows: GoneStatement[]) => JSON.stringify(rows.map(r => [Number(r.id), r.about, r.date, r.text]).sort((a, b) => Number(a[0]) - Number(b[0])));
+      for (const [store, rows] of [['write_gate_holds', holdRows], ['take_proposals', proposalRows], ['open_loops', loopRows]] as const) {
+        if (same(rows) !== same(plan.statements.filter(s => s.store === store) as GoneStatement[])) throw changedSinceDryRun(p);
+      }
       const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,
         [p.sourceId, current.fact.toLowerCase()])).length;
       const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;
