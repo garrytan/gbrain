@@ -358,7 +358,7 @@ src/core/budget/daily-ledger.ts	execute_raw	6
 src/core/by-mention.ts	execute_raw	6
 src/core/calibration/domain-aggregators.ts	execute_raw	4
 src/core/calibration/think-ab.ts	execute_raw	2
-src/core/calibration/undo-wave.ts	execute_raw	9
+src/core/calibration/undo-wave.ts	execute_raw	10	+1 #13326: finds the page of each grade a managed brain undoes through the page writer
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
 src/core/chronicle/execute.ts	execute_raw	10	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet
@@ -405,6 +405,7 @@ src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
+src/core/cycle/dream-visibility.ts	execute_raw	7	which of a dream run's inputs are pages not every reader gets, asked in one statement each, and the mark itself on an unmanaged brain; the predicate is the trust module's hiddenPageSql, which has no typed engine method yet
 src/core/cycle/dream-write-deferral.ts	execute_raw	4
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
@@ -826,6 +827,7 @@ src/core/persistence/facts-prepare.ts	execute_raw	4
 src/core/persistence/fast-import-head.ts	execute_raw	9	GST-5715: structurally fenced single-page inline fast-import caller lock, claim, O(1) op_checkpoints crash-recovery pointer, and outcome queries (guarded by !lacksRawSql; zero Rust edits)
 src/core/persistence/file-repair.ts	execute_raw	4
 src/core/persistence/filesystem-guard.ts	execute_raw	1
+src/core/persistence/folder-import-merge.ts	execute_raw	1	#13720: what the last import of a page read and wrote (journal receipt join, beside plain-directory-drift.ts); persistence protocol state, no typed receipt method yet.
 src/core/persistence/forget-prepare.ts	execute_raw	9	GST-7184: +2 the other copies of a claim, read in the same transaction as the forget with the fact-withdrawal SQL fragments; GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
 src/core/persistence/git-conversion.ts	execute_raw	16
 src/core/persistence/git-declared.ts	execute_raw	7
@@ -983,7 +985,7 @@ src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
 src/core/persistence/sync-waivers.ts	execute_raw	8
 src/core/persistence/sync-window.ts	execute_raw	2
-src/core/persistence/takes-prepare.ts	execute_raw	12	#12355: the checks and row locks that refuse to change or drop a take graded only in the database
+src/core/persistence/takes-prepare.ts	execute_raw	13	#13326: calibration --undo-wave clears a grade and marks its verdict as not applied in the transaction that takes it off the page; #12355: the checks and row locks that refuse to change or drop a take graded only in the database
 src/core/persistence/terminal-failures.ts	execute_raw	5
 src/core/persistence/topology-clone.ts	execute_raw	19
 src/core/persistence/topology-locks.ts	execute_raw	20
