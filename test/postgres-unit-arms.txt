@@ -1318,6 +1318,7 @@ test/sync-managed-rename-tombstone-13015.test.ts
 test/sync-metafile-foreign-slug-7341.test.ts
 test/sync-mirror-catchup-gst2515.test.ts
 test/sync-mirror-parked-gst2843.test.ts
+test/sync-no-embed-14120.serial.test.ts
 test/sync-off-unattended-gst3337.test.ts
 test/sync-origin-live-wins-6517.test.ts
 test/sync-page-identity-hold-gbra130.test.ts
