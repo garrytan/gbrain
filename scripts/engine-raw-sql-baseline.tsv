@@ -404,7 +404,7 @@ src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
-src/core/cycle/dream-visibility.ts	execute_raw	7	which of a dream run's inputs are pages not every reader gets, asked in one statement each, and the mark itself on an unmanaged brain; the predicate is the trust module's hiddenPageSql, which has no typed engine method yet
+src/core/cycle/dream-visibility.ts	execute_raw	8	which of a dream run's inputs are pages not every reader gets or only their owner gets, asked in one statement each, and the mark itself on an unmanaged brain; the predicate is the trust module's hiddenPageSql, which has no typed engine method yet
 src/core/cycle/dream-write-deferral.ts	execute_raw	4
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
