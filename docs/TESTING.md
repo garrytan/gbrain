@@ -152,8 +152,8 @@ The script header documents the shared entry point for cut tools.
 
 ### Event parity
 
-Every test file and Bun cell runs on each push to master, nightly, on manual
-dispatch and in the merge queue. A pull request runs the cheap tier;
+Every test file and Bun cell runs on each push to master (a newer push takes
+over), nightly, on manual dispatch and in the merge queue. A pull request runs the cheap tier;
 merge needs `full-suite` and `e2e-full-suite` from a full run on its head
 ([full CI for PRs](ci-event-parity.md#full-ci-on-pull-requests)).
 Each narrower PR behavior is a named exception whose comment names the run

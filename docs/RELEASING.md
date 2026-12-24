@@ -806,8 +806,9 @@ between the commit it tested and the release commit.
   run id>`), which gates the same commit; otherwise land the repair and open
   the next release.
 - **Cancelled or skipped run:** nothing is published and the job fails with
-  `gh run rerun <id>`. Master push runs are keyed by commit, so a newer push
-  no longer cancels them; and between releases many master commits share one
+  `gh run rerun <id>`. The push runs of a commit titled `v<version> release (#N)`
+  are keyed by commit, so a newer push never cancels them (any other push to
+  `master` gives way to the next one); and between releases many master commits share one
   VERSION, so the gate never follows to a later commit.
 - **Backfill:** `gh workflow run release.yml --ref master` gates and publishes
   master HEAD's VERSION only while HEAD is the release commit (the
@@ -1556,23 +1557,28 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## ClawHub bundle plugin publish (manual)
+## OpenClaw plugin on ClawHub (manual, not released yet)
 
-`openclaw.plugin.json` makes this repository a ClawHub bundle plugin (see
-[docs/mcp/OPENCLAW.md](mcp/OPENCLAW.md)). Publishing a new version to ClawHub is
-a manual step outside `release.yml`, run from a clean checkout of the release
-tag by an owner with an authenticated `clawhub` CLI:
+[`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
+plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
+does not publish it. The first release and every later one need the owner's
+explicit go. Publish only once the stable release contains the plugin's own commit:
+the plugin installs stable, and an older `gbrain call` still refuses `query`,
+`search` and `recall` beside a program with other provider keys. From a clean
+checkout of the release tag:
 
 ```bash
-bun run prepublish:clawhub   # bun run build:all: bin/gbrain-darwin-arm64 + bin/gbrain-linux-x64
-bun run publish:clawhub      # clawhub package publish . --family bundle-plugin
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
+clawhub package validate /tmp/gbrain-plugin/package
+clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
 ```
 
-`build:all` compiles only those two targets; the full binary matrix ships
-through the GitHub release job above. `gbrain upgrade` never runs
-`clawhub update gbrain` (#8464): that command updates a ClawHub *skill* named
-gbrain from any publisher, and we publish none, so it would install someone
-else's package.
+ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as
+`A.B.(1000*C+D)`: 0.60.885.2 becomes 0.60.885002.
+
+`gbrain upgrade` never runs `clawhub update gbrain` (#8464): that command updates
+a ClawHub *skill* named gbrain from any publisher, and we publish none, so it
+would install someone else's package.
 
 ## Plugin dist tree (codex/claude lanes)
 
