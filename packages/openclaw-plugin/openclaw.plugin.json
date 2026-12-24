@@ -1,0 +1,17 @@
+{
+  "id": "gbrain",
+  "name": "GBrain",
+  "description": "Long-term memory for your agent: your notes, people, companies and decisions, kept on your computer. No API key needed. If GBrain isn't installed yet, enabling this downloads it (about 90 MB).",
+  "categories": ["memory"],
+  "activation": { "onStartup": true },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "binaryPath": { "type": "string", "description": "Full path of the gbrain program to use instead of the one the plugin finds or installs." }
+    }
+  },
+  "uiHints": {
+    "binaryPath": { "label": "GBrain program", "placeholder": "/usr/local/bin/gbrain", "help": "Leave empty to use the installed GBrain, or to install it.", "advanced": true }
+  }
+}

@@ -45,6 +45,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
 import { claimColumns } from '../facts/typed-claim.ts';
 import { holdPage, releaseEntitySlug } from './hold-page.ts';
+import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
 import {
   addTrustAllowRule, getTrustAllowRule, normalizeTrustAllowRule, parseAllowRuleRef, principalLabel, removeTrustAllowRule, type TrustAllowRule,
 } from './allow-rules.ts';
@@ -249,6 +250,13 @@ async function releaseCellOf(engine: BrainEngine, hold: HoldRow): Promise<{ cell
   const { releaseCell, releaseCellFields } = await import('./release-publish.ts');
   const cell = await releaseCell(engine, hold);
   return cell ? { cell, fields: releaseCellFields(cell) } : null;
+}
+/** What the owner is told when the released fact stays in the database: it is about a page a connector writes, and no row of its table. */
+async function databaseOnlyDetail(engine: BrainEngine, id: number): Promise<Record<string, unknown> | null> {
+  const hold = await getWriteGateHold(engine, id);
+  if (!hold || hold.kind !== 'fact' || typeof hold.payload.row_num === 'number') return null;
+  const slug = releaseEntitySlug(hold, await holdPage(engine, hold));
+  return slug && await isConnectorPage(engine, hold.source_id, slug) ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : null;
 }
 /** #7656: what a fact release raises besides its text, for the preview: the fence cell an index-existing release indexes, else the held payload. */
 function releasedFields(hold: HoldRow, cell: ParsedFact | null): string {
@@ -567,7 +575,8 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
           ?? await engine.transaction(tx => holdStore.release(tx, ref.id, principalLabel(by),
             async row => holdBinding(row, (await releaseCellOf(tx, row))?.fields ?? null) === opts.binding));
         if (!released) throw opError('preview_changed', `h${ref.id} was decided meanwhile; nothing was changed.`, 'Run gbrain trust review.');
-        return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier };
+        const detail = await databaseOnlyDetail(engine, ref.id);
+        return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier, ...(detail ? { detail } : {}) };
       }
       throw unsupported(input.action, ref!);
     }

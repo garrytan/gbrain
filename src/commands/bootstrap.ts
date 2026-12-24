@@ -1717,7 +1717,7 @@ async function runAttach(ws: string, rest: string[], home: string): Promise<numb
     console.log('\nRemaining steps (attach validates + records; run these next):');
     const brainDir = join(ws, 'brain');
     const commands: Record<string, string> = {
-      register_source: `gbrain sources add ${res.manifest.source_id} --path ${brainDir}`,
+      register_source: res.movedFrom ? `gbrain sources set-path ${res.manifest.source_id} ${shellQuoteForDisplay(brainDir)}` : `gbrain sources add ${res.manifest.source_id} --path ${shellQuoteForDisplay(brainDir)}`,
       hooks_repair: `gbrain bootstrap hooks --harness ${harness} --repair`,
       mcp_add: `(covered by the hooks step — MCP registration rides it)`,
       verify: 'gbrain bootstrap verify',
