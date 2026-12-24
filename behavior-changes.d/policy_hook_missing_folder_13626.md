@@ -1,0 +1,4 @@
+---
+kind: action
+---
+If you use gbrain's agent policy hooks in Claude Code or Codex, run gbrain policy setup --harness claude-code (or codex) once more and start a new session. If your policy is not enforced, setup asks for a code to turn it on; leave it empty to refresh the hook and keep enforcement off. The hooks stay in the harness's settings when gbrain's folder is deleted, and what they did then depended on the machine: some blocked every tool call though the policy was never enforced, others let every call through though it was. A refreshed hook says itself whether enforcement is on. With enforcement on, a missing folder or hook script blocks the call and the message says how to get out; otherwise the call goes through with one line on stderr. gbrain policy enforce keeps the refreshed hooks up to date. A hook you do not refresh behaves as before.

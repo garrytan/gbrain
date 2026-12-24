@@ -11,9 +11,18 @@
  * every verb asks (check.ts); a claimed advisory or host mode keeps that mode, so the owner's host is never overridden.
  */
 import { createHash } from 'node:crypto';
+import { readBrainRef } from '../brain-ref.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
+import type { PolicyHookMarking } from '../setup/policy-hook.ts';
 import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, POLICY_ENFORCEMENT_KEY, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
+
+/** What a harness policy hook's own command says about enforcement (setup/policy-hook.ts): enforced or not_enforced. */
+export const POLICY_ENFORCEMENT_ENV = 'GBRAIN_POLICY_ENFORCEMENT';
+/** The brain_ref that enforcement belongs to, beside it in the same command. */
+export const POLICY_BRAIN_ENV = 'GBRAIN_POLICY_BRAIN';
+/** A brain without a brain_ref, in the hook's command, the prefilter's map and a hook request. */
+export const UNKNOWN_BRAIN = 'unknown';
 
 export const ENFORCEMENT_MODES = ['advisory', 'enforced', 'host'] as const;
 export type EnforcementMode = (typeof ENFORCEMENT_MODES)[number];
@@ -74,18 +83,23 @@ export function describeMode(mode: EnforcementMode): string {
 }
 
 /** gbrain policy enforce: the owner confirms at the terminal, or `proof` comes from the owner session. */
-export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode, opts: { proof?: (digest: string) => OwnerProof; probe?: TerminalProbe } = {}): Promise<{ status: 'unchanged' | 'changed'; mode: EnforcementMode; was: EnforcementMode }> {
+export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode, opts: { proof?: (digest: string) => OwnerProof; probe?: TerminalProbe } = {}): Promise<{ status: 'unchanged' | 'changed'; mode: EnforcementMode; was: EnforcementMode; hooks: PolicyHookMarking[] }> {
   const read = await readEnforcement(engine);
   const was = read.mode;
-  if (was === mode && !read.unverified) return { status: 'unchanged', mode, was };
+  const { reconcilePolicyHooks } = await import('../setup/policy-hook.ts');
+  if (was === mode && !read.unverified) return { status: 'unchanged', mode, was, hooks: await reconcilePolicyHooks(engine) };
   const digest = enforcementDigest(mode);
   const argv = ['gbrain', 'policy', 'enforce', mode];
   const proof = opts.proof ? opts.proof(digest)
     : await confirmOnTerminal({ argv, digest, probe: opts.probe, subject: 'enforcement change', route: OWNER_SESSION_ENFORCE_ROUTE,
       summary: [`Enforcement: ${was}${read.unverified ? ' (its stored record no longer verifies)' : ''} → ${mode}`, describeMode(mode)] });
   if (proof.digest !== digest || proof.method === 'narrowing_only') throw confirmRequiredError(argv, { reason: 'declined' }, '', OWNER_SESSION_ENFORCE_ROUTE);
+  const brain = await readBrainRef(engine);
   await withOwnerProof(proof, () => engine.setConfig(POLICY_ENFORCEMENT_KEY, JSON.stringify({ mode, proof } satisfies StoredEnforcement)));
+  // Before anything else that can fail. Turning it on goes into the hooks without asking the brain again; turning it off needs
+  // the brain to still say so, or a late or cut-off request could take away what the owner turned on again meanwhile.
+  const hooks = await reconcilePolicyHooks(engine, { ...(mode === 'enforced' ? { saved: { enforced: true, proven: true, brain } } : {}), confirmed: was === 'enforced' });
   const saved = await import('./saved-rules.ts');
   await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine));
-  return { status: 'changed', mode, was };
+  return { status: 'changed', mode, was, hooks };
 }
