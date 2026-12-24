@@ -58,15 +58,20 @@ export interface DiscoverOpts {
    * guardian rollouts never appear as permanent phantom gaps in `transcripts status`.
    */
   includeGuardian?: boolean;
+  /** Called for each folder or file that is there but could not be looked at, so its sessions are missing from the list. */
+  onUnreadable?: () => void;
 }
 
+const isGone = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
+
 /** Recursively list regular files under root (lstat: symlinks are skipped). */
-function walk(dir: string, out: string[], depth = 0): void {
+function walk(dir: string, out: string[], onUnreadable?: () => void, depth = 0): void {
   if (depth > 6) return; // harness layouts are shallow; don't wander
   let entries: string[];
   try {
     entries = readdirSync(dir);
-  } catch {
+  } catch (err) {
+    if (!isGone(err)) onUnreadable?.();
     return;
   }
   for (const name of entries) {
@@ -74,11 +79,12 @@ function walk(dir: string, out: string[], depth = 0): void {
     let st;
     try {
       st = lstatSync(p);
-    } catch {
+    } catch (err) {
+      if (!isGone(err)) onUnreadable?.();
       continue;
     }
     if (st.isSymbolicLink()) continue;
-    if (st.isDirectory()) walk(p, out, depth + 1);
+    if (st.isDirectory()) walk(p, out, onUnreadable, depth + 1);
     else if (st.isFile()) out.push(p);
   }
 }
@@ -125,10 +131,10 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
     }
     const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
-    walk(root, files);
+    walk(root, files, opts.onUnreadable);
     if (format === 'codex') {
       const archived = codexArchivedSibling(root);
-      if (archived && isRealDir(archived)) walk(archived, files);
+      if (archived && isRealDir(archived)) walk(archived, files, opts.onUnreadable);
     }
     for (const p of files) {
       if (!exts.some((ext) => p.endsWith(ext)) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
