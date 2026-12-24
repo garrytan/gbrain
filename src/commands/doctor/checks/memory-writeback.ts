@@ -44,6 +44,7 @@ import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context
 import { CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureStopped, corpusFileStarted, corpusRefusedPages, corpusRetentionDays, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure, type CorpusFailureRecord } from '../../../core/context/corpus-segments.ts';
 import { isOwnCorpusFolder, listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
+import { recordFor } from '../../../core/bootstrap/harness-apps.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
 import {
   probeAmbientBlock,
@@ -536,12 +537,12 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     try {
       const receipt = readHarnessReceiptState(resolveGbrainHome());
       if (receipt.state === 'ok') {
-        // Both hosts render the identical body today — computed once.
-        const expectedBody = renderAmbientInstructionBlock({
+        // Every host renders the identical body, except for the serve it was connected to.
+        const expectedBody = (host: 'claude-code' | 'codex' | 'opencode') => renderAmbientInstructionBlock({
           mode: wb.mode as 'salient' | 'all',
           transientTtl: wb.transient_ttl,
           visibility: wb.visibility,
-          serveUrl: receipt.receipt.url,
+          serveUrl: recordFor(receipt.receipt, host).url,
         });
         for (const t of receipt.receipt.targets) {
           if (t.kind !== 'instructions' || !t.path) continue;
@@ -562,7 +563,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
             if (probe.state === 'absent' || probe.state === 'damaged') {
               entry.probe = probe.state === 'damaged' ? 'damaged' : 'missing';
               problems.push(`${t.host} instruction block ${probe.state === 'damaged' ? 'has damaged markers' : 'missing'} at ${t.path} — after the user agrees, reinstall: gbrain bootstrap harness --yes`);
-            } else if (probe.interior !== expectedBody) {
+            } else if (probe.interior !== expectedBody(t.host)) {
               entry.probe = 'drift';
               // The combo converges even when the file-plane posture stamp is
               // stale (e.g. facts.default_visibility flipped on ANOTHER
