@@ -98,9 +98,10 @@ export const replayState = (records: readonly ReplayRecord[]): PurgeReplayState 
 /**
  * `fresh`: the replay is part of the restore, so nothing was saved here since the backup. `backup`: when that was made; null for a replay by hand from a record file, where the time given may only be the guess of the command
  * purge-gate.ts prints. `existed_by`: for a purge recorded by a version that did not note when a row was made, when the purged row was there
- * at the latest: a brain replayed by hand (`allTimes`) may have been used since the backup. Null proves no row.
+ * at the latest: a brain replayed by hand (`allTimes`) may have been used since the backup. Null proves no row. `other`: recorded under another
+ * identity of the source, so its numbers may be another row's here.
  */
-type ReplayedIntent = PurgeMirrorIntent & { fresh: boolean; backup: string | null; existed_by: string | null };
+type ReplayedIntent = PurgeMirrorIntent & { fresh: boolean; backup: string | null; existed_by: string | null; other?: true };
 
 /**
  * One replayed purge inside the restore transaction. No other process can reach the restored database, so it takes no page keys.
@@ -476,7 +477,7 @@ async function withhold(tx: BrainEngine, intent: PurgeMirrorIntent, run: ReplayR
 /** An entry that names a purged id stays out either way: whoever keeps the fact saves it in other words, under a new id. */
 async function withholdUnverified(tx: BrainEngine, intent: ReplayedIntent, run: ReplayRun) {
   const { own, maybe, takes, maybeTakes } = await readReplayedFact(tx, intent), { ids, unclear } = await replayedFactIds(tx, intent, own.map(r => r.id));
-  if (ids.length && run.present.has('config')) await recordPurgedFacts(tx, intent.source_id, ids);
+  if (ids.length && !intent.other && run.present.has('config')) await recordPurgedFacts(tx, intent.source_id, ids);
   return { ...(own.length + maybe.length + takes.length + maybeTakes.length ? {} : { unresolved: true as const }), ...await withhold(tx, intent, run, [...own, ...maybe], [...takes, ...maybeTakes], [...ids, ...unclear]) };
 }
 
@@ -865,13 +866,16 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
 const RECORD_CONFIRMED_KEY = 'purge_replay.record_confirmed';
 
 /**
- * Replays the purges newer than `archivedAt` for the restored database's sources (matching incarnation), in
+ * Replays the purges newer than `archivedAt` for the restored database's sources, in
  * recorded order, then appends `coverage.restored` naming the archive time and the outcome on every source with
  * coverage. `lines` null means no mirror could be read: `purge_replay: 'unavailable'`. An archive older than the
  * ledger (no `belief_events`) replays tombstones and row removal only and reports `ledger: 'absent'`. A purge whose
  * tombstones the restored database already holds (same request) is in the archive and is skipped. `allTimes` drops
  * the archive-time filter: the Postgres path reads a complete pre-restore database, where a purge that started
  * before the dump and committed after it has a `purged_at` below the archive time (review #10).
+ * A purge recorded under another identity of the source (`incarnation`) deletes nothing: its numbers may be other rows' here, so nothing
+ * proves a row. What it may mean is hidden and named, and closes the source. The time given with a record may be a guess, so an older one
+ * counts too when it may mean something here.
  */
 export async function replayPurgesInRestore(tx: BrainEngine, input: {
   lines: PurgeMirrorLine[] | null;
@@ -924,8 +928,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   if (lines) {
     const committed = new Set(lines.filter(l => l.kind === 'committed').map(l => l.request));
     const seen = new Set<string>();
-    const newer = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && (input.allTimes || l.recorded_at > input.archivedAt)
-      && sources.some(s => s.id === l.source_id && s.incarnation === l.source_incarnation));
+    const newer = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && (input.allTimes || l.recorded_at > input.archivedAt) && sources.some(s => s.id === l.source_id));
     const pending: Array<{ intent: ReplayedIntent; replay: boolean }> = [];
     for (const intent of newer) {
       if (seen.has(intent.request)) continue;
@@ -937,6 +940,12 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       }
       if (before?.outcome === 'complete' || await holdsPurge(tx.executeRaw.bind(tx), intent.request)) continue;
       if (replayFault === 'skip_replay') continue;
+      const here = sources.find(s => s.id === intent.source_id)!.incarnation;
+      if (intent.source_incarnation !== here) {
+        const { page_id: _page, ...rest } = intent;
+        if (input.record || intent.recorded_at > input.archivedAt) pending.push({ intent: { ...rest, source_incarnation: here, lifetimes: [], facts: intent.facts.map(({ page_id: _of, ...fact }) => fact), fresh: false, backup: null, existed_by: null, other: true }, replay: false });
+        continue;
+      }
       const backup = input.allTimes && input.record ? null : input.archivedAt;
       pending.push({ intent: { ...intent, fresh: !input.allTimes, backup, existed_by: backup !== null && input.allTimes && Date.parse(backup) < Date.parse(intent.recorded_at) ? backup : backup && intent.recorded_at }, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
     }
@@ -962,8 +971,9 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       const found = intent.scope === 'page' && intent.slug ? await replayedPage(tx, intent, ledger) : null;
       if (replay && found?.page) input.onPage?.({ source_id: intent.source_id, slug: found.page.slug });
       const page = found && { slug: found.page?.slug ?? intent.slug, ...(found.page ? {} : { absent: true as const }), ...(found.similar.length ? { similar: found.similar.map(p => p.slug), open_pages: found.similar } : found.page && !replay ? { open_pages: [{ id: found.page.id, slug: found.page.slug }] } : {}) };
-      const done = replay ? await replayOne(tx, intent, ledger, run) : { outcome: 'unverified' as const, ...(intent.scope === 'fact' ? await withholdUnverified(tx, intent, run) : {}) };
+      const done = replay ? await replayOne(tx, intent, ledger, run) : { outcome: intent.other && committed.has(intent.request) ? 'partial' as const : 'unverified' as const, ...(intent.scope === 'fact' ? await withholdUnverified(tx, intent, run) : {}) };
       const detail: ReplayDetail = { ...done, ...(done.outcome === 'complete' ? {} : page) };
+      if (intent.other && intent.recorded_at <= input.archivedAt && !leavesOpen(detail)) continue;
       if (hasConfig) await tx.setConfig(`${REPLAYED_KEY}${intent.request_id}`, `${detail.outcome} ${JSON.stringify({ ...detail, source_id: intent.source_id })}`);
       replays.push({ ...detail, request: intent.request, request_id: intent.request_id, scope: intent.scope, ...(detail.outcome === 'complete' ? {} : { source_id: intent.source_id }) });
     }
