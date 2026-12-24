@@ -15,6 +15,10 @@ gbrain sends nothing by itself: only what this command names. "group" creates on
 nothing in it; "chat" in its result is the group's chat ID. "show" says what became of a message or a group: whether it
 was sent, delivered and read, or created.
 
+For agents: before "send", show the owner the exact text and who gets it, and run it only once he has approved exactly
+that; before "group", the exact name and people. Ask again if anything changes, and use a new --id for each approval.
+What he wrote himself, word for word, for a person he named needs no extra question. gbrain can't check this for you.
+
   --to         a phone number with its country code (+15550001111), or a chat ID (…@g.us for a group)
   --text-file  the message; "-" reads it from standard input
   --name       the group's name, up to 100 characters

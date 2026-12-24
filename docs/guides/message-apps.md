@@ -34,6 +34,10 @@ gbrain messages send whatsapp --to +15550001111 --text-file message.txt --id app
 gbrain messages show whatsapp --id approval-17 --json
 ```
 
+- **You approve what your agent writes.** It shows you the exact text and who gets it, and sends only once you have approved
+  exactly that; for a group, the exact name and people. Text you wrote yourself, word for word, needs no extra step. The
+  command's help tells every agent so. gbrain itself can't tell whether you were asked: whoever can run commands on the
+  server can send.
 - The text goes out exactly as it is in the file.
 - The same `--id` never sends twice; it returns what became of the first message.
 - Only the person or group you name gets it, also when a phone asks for a message again. If WhatsApp knows the number under
