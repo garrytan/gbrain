@@ -61,6 +61,15 @@ beforeEach(() => {
 });
 
 describe('run_onboard protected-scope gate', () => {
+  test('a cap does not turn an unknown mode into an automatic run', async () => {
+    const probe = mock(async () => []);
+    checksBehavior = probe;
+    await expect(run_onboard.handler(ctxOf(['admin']), { mode: 'automatic', max_usd: 1 }))
+      .rejects.toMatchObject({ code: 'invalid_params' });
+    expect(probe).not.toHaveBeenCalled();
+    expect(runRemediationCalls).toHaveLength(0);
+  });
+
   test("scopes=['admin']: protected job filtered into skipped_missing_scope, plain job submits", async () => {
     const res = await run_onboard.handler(ctxOf(['admin']), { mode: 'auto', max_usd: 1 }) as {
       submitted: string[];

@@ -304,7 +304,7 @@ SOLO_CHECKS=(
 # Checks whose findings are shown instead of stopping the run, because being
 # wrong about them loses nothing for good: wording, sizes, counts, generated
 # docs, test hygiene. A check that guards data, access, money, releases or
-# anything else with no way back never goes here (docs/ci-guards.md#shown-checks).
+# anything else with no way back never goes here whole (docs/ci-guards.md#shown-checks).
 # ──────────────────────────────────────────────────────────────────────────
 SHOWN_CHECKS=(
   "check:fuzz-purity"
@@ -342,8 +342,19 @@ SHOWN_CHECKS=(
   "check:changelog-headings"
   "check:readme-append"
   "check:structural-manifest"
-  # Shown only when every stale artifact is itself a shown one (mayShow in scripts/regen-all.ts).
+  # Mixed checks: shown only when every finding in the run is of the undoable kind;
+  # the script leaves the marker out as soon as one is not (docs/ci-guards.md#mixed-checks).
   "check:regen-all"
+  "check:public-surface"
+  "check:rust-engine-status"
+  "check:agent-contract"
+  "check:test-env-opt-ins"
+  "check:install-ref"
+  "check:skill-refs"
+  "check:layering"
+  "check:bootstrap-templates"
+  "check:compile-autoload"
+  "check:guard-self-test"
 )
 
 if [ "${GBRAIN_VERIFY_SKIP_TYPECHECK:-}" = "1" ]; then
