@@ -10,7 +10,9 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
 import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
-import { isProviderKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId } from '../core/ai/saved-provider-keys.ts';
+import { DEFAULT_GITHUB_TOKEN_ENV, type RepoAccess } from '../core/github-saved-key.ts';
+import { setGitHubSource, withGitHubSources } from './serve-http-connections-github.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
 import {
@@ -120,9 +122,8 @@ export {
 };
 
 const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
-  ...SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
+  ...ALL_SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
   ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
-  ['exa', 'Exa'], ['github', 'GitHub'],
 ];
 
 /** The source setting that names a source's own token variable. */
@@ -340,7 +341,10 @@ export class ConnectionsService {
     const name = PROVIDER_NAMES.find(([p]) => p === provider)?.[1];
     if (!name) return null;
     const ai = await providerKeyReport(provider, this.env, this.engine);
-    if (ai) return { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: [] };
+    if (ai) {
+      const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
+      return provider === 'github' ? withGitHubSources(row, this.engine, this.env) : row;
+    }
     const shadow = detectEnvShadow(provider, this.env);
     const connector = isConnectorStoreProvider(provider);
     const used = connector || provider === GOOGLE_PROVIDER;
@@ -369,7 +373,7 @@ export class ConnectionsService {
       return (await loadAllSources(this.engine)).flatMap((s) => {
         const cfg = parseSourceConfig(s.config);
         const name = cfg[field.key];
-        return !s.archived && typeof name === 'string' && name.trim() && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
+        return !s.archived && typeof name === 'string' && name.trim() && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
       });
     } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
       rethrowCapabilityRefusal(err);
@@ -389,16 +393,22 @@ export class ConnectionsService {
     grant_generation: number;
     provider_row: ProviderRow | null;
     notice: string | null;
+    needs_confirmation?: true;
+    repositories?: RepoAccess[];
+    confirm?: string;
   }> {
     const parsed = parseConnectionId(rawId, correlationId);
     if (!isProviderKeyId(parsed.credentialId) || !(this.vault instanceof FileVaultBackend) || typeof body.enabled !== 'boolean') {
       throw new ConnectionProblemError(buildProblemDetails({
         code: 'INVALID_REQUEST',
-        detail: `This switch needs { "enabled": true } or { "enabled": false } and one of: ${SAVED_KEY_PROVIDERS.map((p) => `${p.provider}:default`).join(', ')}.`,
+        detail: `This switch needs { "enabled": true } or { "enabled": false } and one of: ${ALL_SAVED_KEY_PROVIDERS.map((p) => `${p.provider}:default`).join(', ')}.`,
         correlationId,
       }));
     }
-    const entry = await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, body.enabled ? parseExpectedGeneration(body, correlationId) : undefined);
+    const expected = body.enabled ? parseExpectedGeneration(body, correlationId) : undefined;
+    const { entry, shown } = body.source_id === undefined
+      ? { entry: await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, expected), shown: null }
+      : await setGitHubSource(this.vault, this.engine, this.fetchImpl, { ...parsed, sourceId: body.source_id, enabled: body.enabled, confirm: body.confirm, expected, correlationId });
     if (!entry) {
       throw new ConnectionProblemError(buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: `No saved key for ${parsed.credentialId}.`, upstream: parsed.provider, correlationId }));
     }
@@ -409,6 +419,7 @@ export class ConnectionsService {
       grant_generation: entry.meta.grant_generation ?? 0,
       provider_row: await this.providerRow(parsed.provider),
       notice: otherKeyInUseNotice(parsed.provider, this.env),
+      ...(shown ? { needs_confirmation: true as const, repositories: shown.repositories, confirm: shown.confirm } : {}),
     };
   }
 
