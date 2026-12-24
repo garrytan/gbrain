@@ -91,6 +91,9 @@ describe('the chats', () => {
     } while (before);
     expect(seen).toEqual(['better', ...Array.from({ length: 23 }, (_, i) => `m${22 - i}`)]);
     expect(pages).toBe(5);
+    const lost = message(DANA, 'lost', 21, { direction: 'out', text: null, attachments: ['a message WhatsApp could not decrypt'] });
+    queue.receive([{ ...lost, key: `${lost.key}?` }]);
+    expect((await run(['read', '--chat', DANA, '--limit', '1'])).messages).toMatchObject([{ text: null, attachments: ['a message WhatsApp could not decrypt'], send: null }]);
     expect((await run(['read', '--chat', DANA, '--before', 'x'])).exit).toBe(2);
     expect((await run(['read', '--chat', DANA, '--limit', '0'])).exit).toBe(2);
   });

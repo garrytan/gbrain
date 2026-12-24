@@ -39,7 +39,9 @@ function chatRow(queue: MessageQueue, outbox: Outbox, chat: string, last: ChatMe
 export const draftRow = (queue: MessageQueue, { at, ...draft }: Draft): DraftRow => ({ ...draft, at: new Date(at).toISOString(), ...named(queue, queue.resolve(draft.chat)) });
 
 /** The chats with the newest message first, and every open draft. */
-export function listChats(queue: MessageQueue, limit: number): ChatList {
+export const listChats = (queue: MessageQueue, limit: number): ChatList => queue.tx(() => chatsNow(queue, limit));
+
+function chatsNow(queue: MessageQueue, limit: number): ChatList {
   const outbox = new Outbox(queue);
   const newest = queue.db.query<{ chat: string; at: string }, [number]>(
     "SELECT coalesce(a.chat,m.chat) AS chat, max(m.at) AS at FROM (SELECT chat, max(sent_at) AS at FROM messages WHERE body<>'' GROUP BY chat) m LEFT JOIN aliases a ON a.alias=m.chat GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?").all(limit);
@@ -56,11 +58,13 @@ function stored(queue: MessageQueue, ids: readonly string[], before: { at: strin
     .all(JSON.stringify(ids), before?.at ?? '~', before?.id ?? 0, limit);
 }
 
-/** WhatsApp's own ID of a message, the last part of its key here. */
-const wireIdOf = (key: string): string | undefined => (JSON.parse(key) as string[]).at(-1);
+/** WhatsApp's own ID of a message, the last part of its key here. The line for a message that never could be decrypted has a "?" after its key. */
+const wireIdOf = (key: string): string | undefined => (JSON.parse(key.replace(/\?$/, '')) as string[]).at(-1);
 
 /** One page of a chat, newest message first, with what was sent there and the drafts for it. `before`: where the page before this one ends. */
-export function readChat(queue: MessageQueue, id: string, before: string | null, limit: number, now: number = Date.now()): ChatPage {
+export const readChat = (queue: MessageQueue, id: string, before: string | null, limit: number, now: number = Date.now()): ChatPage => queue.tx(() => pageNow(queue, id, before, limit, now));
+
+function pageNow(queue: MessageQueue, id: string, before: string | null, limit: number, now: number): ChatPage {
   const outbox = new Outbox(queue);
   const chat = queue.resolve(id);
   const ids = idsOf(queue, chat);
