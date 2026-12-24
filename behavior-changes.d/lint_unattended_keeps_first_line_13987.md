@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+The runs GBrain starts by itself (the lint phase of gbrain dream, gbrain maintain, autopilot and an open gbrain serve, and the lint and lint-fix jobs) no longer remove a note's first line because it sounds like an assistant's reply. Before, "Sure! Here are the door codes: front 4512" was deleted, and "Certainly. Here is what Bob agreed on: he pays 1.5 million" became "5 million". They now leave the line as written and list the note in the phase's details.first_lines_left. gbrain lint --fix, run by a person, still removes a line that only announces the page below it, always as a whole line, and gbrain lint shows that line first. A run that changes notes by itself names each one on stderr ("[lint] changed <file>") and in details.changed. To find a sentence an earlier run removed, look at git log -p in the notes folder, or at gbrain history <slug> on a managed brain; gbrain revert <slug> <version> --force brings that version back.

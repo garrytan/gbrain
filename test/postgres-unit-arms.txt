@@ -797,6 +797,7 @@ test/links-resolution-connection-loss.test.ts
 test/links-to-renamed-and-accented-pages-12528.test.ts
 test/lint-data-loss-13005.test.ts
 test/lint-readonly-checkout.test.ts
+test/lint-unattended-keeps-words.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
