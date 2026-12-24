@@ -83,11 +83,12 @@ export function trustLabel(tier: TrustTier): string {
  * The label of an agent-written row whose agent declared `content_origin: "user_said"`, i.e. the user's own words relayed by
  * their agent. The tier stays agent_written (no authority raise); only the
  * wording changes, so models stop discounting the user's own preferences as
- * an agent's guess. Distinct from "confirmed by you" and "your notes". A
+ * an agent's guess (it once ended in "(not yet confirmed)", and a model refused
+ * the user's own corrections over it). Distinct from "confirmed by you" and "your notes". A
  * flagged (instruction-like, unconfirmed) row never gets it: it keeps
  * "unconfirmed, agent-written". The eval harness reads this constant.
  */
-export const USER_SAID_TRUST_LABEL = 'you told your agent this (not yet confirmed)';
+export const USER_SAID_TRUST_LABEL = 'you told your agent this';
 /** The marker appended to a user_said row's short origin (`mcp:remember:user_said`) on every read surface. */
 export const USER_SAID_ORIGIN_MARKER = 'user_said';
 

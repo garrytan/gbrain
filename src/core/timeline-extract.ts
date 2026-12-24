@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { firstMaterializedMarkerIndex, materializedMarkerHash, timelineKey, timelineKeyHash } from './timeline-marker.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
+import { MEETING_SOURCE_PREFIX } from './search/meeting-timeline-access.ts';
 import { BodyReadStopped, bodyBlocks, detachedValue, retainedGenerationBlocks } from './page-body/segment-blocks.ts';
 
 export interface ExtractedTimelineEntry {
@@ -379,7 +380,8 @@ export const versionTimelineScan = (): VersionTimelineScan => ({ done: false, pr
  * does (a corrected or deleted dated bullet, however many edits ago). Rows no
  * version of the page ever produced (enrichment, meeting fan-out, inferred
  * anchors) and event-page projections are never touched, nor is a row `get_timeline` filters (withheldTimelineRows), except a
- * diary entry a version listed exactly. The page_versions
+ * diary entry a version listed exactly. A row copied from a meeting stays too: a save leaves its line out of the text and
+ * keeps the row, so only the save that drops the line deletes it (canonical-projections.ts). The page_versions
  * scan only runs when the page holds a row the current text does not produce,
  * reads one version body per statement and keeps only the keys of those rows.
  * `versions` carries that scan from a dry run before a
@@ -403,7 +405,7 @@ export async function retractRemovedTimelineEntries(
   const within = typeof current === 'string' ? undefined : current.within;
   const rows = opts.storedRows ?? await storedTimelineRows(engine, sourceId, slug);
   const { contestHeldRows, heldRows, withheldTimelineRows } = await import('./trust/fence-guard.ts');
-  const unkept = rows.filter(row => !kept.has(tupleKey(row)) && (!within || within.has(tupleKey(row))));
+  const unkept = rows.filter(row => !row.source.startsWith(MEETING_SOURCE_PREFIX) && !kept.has(tupleKey(row)) && (!within || within.has(tupleKey(row))));
   const withheld = new Map((await withheldTimelineRows(engine as BrainEngine, unkept.map(row => Number(row.id)))).map(row => [Number(row.id), row.own]));
   const extra = unkept.filter(row => !withheld.get(Number(row.id)));
   const keyOf = (row: StoredTimelineTuple) => withheld.has(Number(row.id)) ? listedKey(row, row.detail) : tupleKey(row);
