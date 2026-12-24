@@ -56,9 +56,11 @@ export function madeFromClosedSourceSql(table: 'pages' | 'facts' | 'takes' | 'ti
 
 /**
  * ` AND NOT` that test, for a remote read of `alias`, the owner's own remote reads too. Empty unless the caller's record
- * holds a whole source that reads as nobody or tests coverage live, so the SQL of an ordinary brain is unchanged.
+ * holds a whole source that reads as nobody or tests coverage live, so the SQL of an ordinary brain is unchanged. A live
+ * record that found no closed source just before its reads (`nothingClosed`) goes without it: PostgreSQL plans the whole
+ * test for every read, also when no mark exists.
  */
-export function notMadeFromClosedSourceSql(access: { folderCoverage: readonly { prefix: string }[]; liveFolderCoverage?: boolean } | null | undefined,
+export function notMadeFromClosedSourceSql(access: { folderCoverage: readonly { prefix: string }[]; liveFolderCoverage?: boolean; nothingClosed?: boolean } | null | undefined,
   table: Parameters<typeof madeFromClosedSourceSql>[0], alias: string): string {
-  return access && (access.liveFolderCoverage || access.folderCoverage.some(c => c.prefix === '')) ? ` AND NOT ${madeFromClosedSourceSql(table, alias)}` : '';
+  return access && ((access.liveFolderCoverage && !access.nothingClosed) || access.folderCoverage.some(c => c.prefix === '')) ? ` AND NOT ${madeFromClosedSourceSql(table, alias)}` : '';
 }

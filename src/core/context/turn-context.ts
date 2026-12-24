@@ -84,7 +84,7 @@ import type {
   PreActionCheckInput,
 } from '../memory-moment/contract.ts';
 import { mapErrorToCoverageFailure } from '../memory-moment/bounded-response.ts';
-import { attachPackBoundedMemory, attachTurnBoundedMemory, copyRecordVisibility, shortCircuitUnauthorizedTurn, withStrictWorldAccess } from './context-pack-bounded.ts';
+import { attachPackBoundedMemory, attachTurnBoundedMemory, copyRecordVisibility, shortCircuitUnauthorizedTurn, strictWorldReader, type StrictWorldReader } from './context-pack-bounded.ts';
 
 /**
  * v0.45.7 ambient recall (issue #1). The per-turn assembler is extended into the
@@ -447,6 +447,7 @@ export async function assembleTurnContext(
   // [G11], and serializing an independent DB read wastes it. Each arm keeps
   // its own try/catch degradation (an error empties that arm, never the block).
 
+  const strictWorld = strictWorldReader(engine);
   // Arm A: reflex pointers → volunteered pages (one shared resolve pass, #10681/#12266).
   const pointersVolunteerArm = (async (): Promise<{
     pointers: ReflexPointer[];
@@ -461,7 +462,7 @@ export async function assembleTurnContext(
     try {
       candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
-        block = await withStrictWorldAccess(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+        block = await strictWorld(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
           priorContextText: opts.priorContextText,
           suppression: 'slug-only',
           maxPointers: Math.max(DEFAULT_MAX_POINTERS, VOLUNTEER_MAX_PAGES_CAP * 2),
@@ -493,7 +494,7 @@ export async function assembleTurnContext(
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
-    await withStrictWorldAccess(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
+    await strictWorld(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
     return { pointers, volunteered };
   })();
 
@@ -525,7 +526,7 @@ export async function assembleTurnContext(
       const isExcluded = matchesPrior || suppressRuleMeta
         ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
         : undefined;
-      const meta = await withStrictWorldAccess(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
+      const meta = await strictWorld(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
@@ -562,7 +563,7 @@ export async function assembleTurnContext(
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
-    : await s6Module.then((m) => withStrictWorldAccess(() => m.applyRecallNeeded(engine, recall, {
+    : await s6Module.then((m) => strictWorld(() => m.applyRecallNeeded(engine, recall, {
       startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
     }))).catch(() => null);
   if (s6?.window) {
@@ -779,7 +780,7 @@ async function fetchHotFacts(
   opts: AssembleTurnContextOpts,
   remote: boolean,
   floor?: TrustTier,
-  strictPush = false,
+  strictWorld?: StrictWorldReader,
   suppressRuleMetaOverride?: boolean,
 ): Promise<{ facts: TurnContextFact[]; withheld: number; failure?: BoundedMemoryCoverageFailure }> {
   try {
@@ -801,10 +802,10 @@ async function fetchHotFacts(
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
-      ...(strictPush ? { forceExcludePrivate: true } : {}),
+      ...(strictWorld ? { forceExcludePrivate: true } : {}),
       ...(suppressRuleMeta ? { excludeFact: excludeRuleMeta } : {}),
     });
-    const meta = strictPush ? await withStrictWorldAccess(runHot) : await runHot();
+    const meta = strictWorld ? await strictWorld(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
@@ -870,6 +871,7 @@ async function assemblePack(
   // the build, and on PGLite's single connection orphaned card queries would
   // queue AHEAD of the caller's next work. Check between iterations so no new
   // query is issued after the deadline fires.
+  const strictWorld = isStrictPushPack ? strictWorldReader(engine) : undefined;
   const build = (async () => {
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
     packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
@@ -878,7 +880,7 @@ async function assemblePack(
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
         const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
-        const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
+        const res = strictWorld ? await strictWorld(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         if (res.found && res.card) {
           await admitCard(res);
@@ -1014,7 +1016,7 @@ async function assemblePack(
               omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
               ...(isStrictPushPack ? { forceExcludePrivate: true } : {}),
             });
-            const res = isStrictPushPack ? await withStrictWorldAccess(readFbCard) : await readFbCard();
+            const res = strictWorld ? await strictWorld(readFbCard) : await readFbCard();
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) added++;
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
@@ -1026,7 +1028,7 @@ async function assemblePack(
       }
     }
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
+    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, strictWorld, packSuppressRuleMeta);
     acc.facts = hot.facts;
     acc.withheld += hot.withheld;
     if (hot.failure) packArmFailures.push(hot.failure);
@@ -1040,7 +1042,7 @@ async function assemblePack(
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       const readMentions = () => readNewerMentions(engine, card.entity.source_id, card.entity.slug,
         { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
-      const m = isStrictPushPack ? await withStrictWorldAccess(readMentions) : await readMentions();
+      const m = strictWorld ? await strictWorld(readMentions) : await readMentions();
       if (!m) continue;
       acc.mentions.set(keyOf(card), m);
       left -= renderNewerMentionLines({ ...card, newer_mentions: m }, sources[0], opts.untrusted === true).join('\n').length + 1;
