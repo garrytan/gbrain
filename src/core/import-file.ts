@@ -120,7 +120,7 @@ export interface ImportResult {
    *  markup-heavy or oversize — stays searchable, agent warned). */
   flagged?: boolean;
   /** Which flag tier fired, when `flagged` (`instruction_like`: the #5575 write gate). */
-  flag_reason?: 'markup_heavy' | 'oversized' | 'instruction_like';
+  flag_reason?: 'markup_heavy' | 'oversized' | 'junk_pattern' | 'instruction_like';
   gate?: WriteGateAssessment; // #5575: the write-gate assessment, when the caller passed writeGate
   /** Wave B: whether search sees a segmented write on return (searchable.ts), outside the coordinator or through a managed import. */
   searchable?: boolean | 'pending';

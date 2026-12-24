@@ -25,6 +25,8 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await resetPgliteState(engine);
+  // The operator chose to hide junk; by default a junk pattern only flags.
+  await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
 });
 
 async function withHome<T>(fn: () => Promise<T>): Promise<T> {

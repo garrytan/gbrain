@@ -1216,7 +1216,6 @@ var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIAL
     ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL;
 var init_doctor_derived = __esm(() => {
   DOCTOR_DERIVED_MEMBERS = [
-    "readIgnoredPrivacyLabelCounts",
     "countSafeIndexPending",
     "countCredentialProjectionPending",
     "countPagesByTypeAndOwner",
@@ -7323,7 +7322,7 @@ async function loadConfigWithEngine(engine, base) {
   if (mergedCS.disabled === undefined && dbSanityDisabled !== undefined) {
     mergedCS.disabled = dbSanityDisabled;
   }
-  if (mergedCS.junk_disposition === undefined && (dbJunkDisposition === "quarantine" || dbJunkDisposition === "reject")) {
+  if (mergedCS.junk_disposition === undefined && (dbJunkDisposition === "flag" || dbJunkDisposition === "quarantine" || dbJunkDisposition === "reject")) {
     mergedCS.junk_disposition = dbJunkDisposition;
   }
   if (mergedCS.max_markup_ratio === undefined && dbMaxMarkupRatioStr !== undefined) {

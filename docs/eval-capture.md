@@ -15,8 +15,8 @@ from `gbrain config set`, with file and environment settings taking
 precedence, as the CLI does. The server reads that effective config once at
 startup, so restart serve after a DB-plane change (#6589). A server whose
 database is degraded at startup uses the file and environment settings only.
-Capture remains opt-in, and PII scrubbing remains enabled unless explicitly
-disabled.
+Capture remains opt-in. Captured queries are saved as they were asked unless
+`eval.scrub_pii` is `true`.
 
 ```
 MCP / CLI / subagent tool-bridge caller
@@ -81,7 +81,7 @@ guaranteed; consumers MUST key by name, not position.
 | `schema_version` | number | Always `1` on v1 rows. Forward-compat gate. |
 | `id` | number | Autoincrement primary key. Stable across exports. |
 | `tool_name` | `"query"` \| `"search"` | Which MCP operation captured this row. |
-| `query` | string | **Already PII-scrubbed** by `scrubPii` unless `eval.scrub_pii: false`. Emails / phones / SSN / Luhn-verified credit cards / JWTs / bearer tokens replaced with `[REDACTED]`. Max length 50KB (CHECK-enforced). |
+| `query` | string | The query as it was asked. With `eval.scrub_pii: true`, emails / phones / SSN / Luhn-verified credit cards / JWTs / bearer tokens are replaced with `[REDACTED]`. Max length 50KB (CHECK-enforced). |
 | `retrieved_slugs` | string[] | Deduplicated slugs that came back in `SearchResult[]`. |
 | `retrieved_chunk_ids` | number[] | Every chunk id in result order (duplicates preserved — one per hit). |
 | `source_ids` | string[] | Distinct `sources.id` values across the result set. Consumers must tolerate an empty array. |
@@ -145,8 +145,7 @@ export GBRAIN_CONTRIBUTOR_MODE=1     # in ~/.zshrc or ~/.bashrc
   "engine": "postgres",
   "database_url": "...",
   "eval": {
-    "capture": true,
-    "scrub_pii": true
+    "capture": true
   }
 }
 ```
@@ -158,9 +157,10 @@ Resolution order (most explicit wins):
 3. `GBRAIN_CONTRIBUTOR_MODE === '1'` → on
 4. otherwise → off
 
-`scrub_pii` defaults to `true` independent of capture. Set
-`eval.scrub_pii: false` to preserve raw query text (only if you control
-the brain's distribution).
+Queries are saved as they were asked, so a replay runs the same search. Set
+`eval.scrub_pii: true` if you want emails, phone numbers and similar values
+replaced before saving, for example because you plan to share an export. The
+original text isn't kept then.
 
 `gbrain config set eval.capture <true|false>` applies to **CLI commands**
 (`gbrain query`, `gbrain recall`, …): the CLI merges the DB plane into the

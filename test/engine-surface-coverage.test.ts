@@ -64,8 +64,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow',
   // named sync and import source routing (5b-03): the routing, claim, quarantine and tombstone reads, the file-claim and page-head preparation reads, the mention and extraction stamp reads, the notifier writes and job admission.
   'admitJob', 'isSourceClaimed', 'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readSourceLocalPath', 'readPageFileOrigin', 'listMentionSourceIds', 'readPageStampTimes', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost',
-  // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
-  'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'ownsSchemaTables',
+  // entity reads and writer state: the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
+  'readLivePageFrontmatter', 'ownsSchemaTables',
   // Cycle-lock leases
   'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale',
   // Alias fan-out reads (engine-sql/alias-fanout-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
@@ -263,7 +263,7 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
   'rawTransaction',
   // The member layer's private executors: the raw read the CLI reads run through, and the unscoped CLI-reads executor.
   'rawRead',
-  // The raw read the entity reads run through (no statement bound): readIgnoredPrivacyLabelPages, readLivePageFrontmatter.
+  // The raw read the entity reads run through (no statement bound): readLivePageFrontmatter.
   'untimedRead',
   'cliReads',
   'connectForRestore',

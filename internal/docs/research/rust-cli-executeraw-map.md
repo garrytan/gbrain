@@ -56,7 +56,7 @@ only when the member exists on that commit; the member name is in the table.
 | Planner statistics after import (8; a Rust no-op may be the right answer, a decision) | `projection-statistics.ts:221`, `:243`, `:316`, `planner-stats.ts:105`, `:252`, `:260`, `:265`, `:303` |
 | Extract reads | `wanted-links-store.ts:36`, `link-reconciliation.ts:25`, `timeline-extract.ts:386`, `commands/extract.ts:150` |
 | Read-command queries | `search/exact-scan.ts:187`, `wanted-links-store.ts:157`, `:159`, `ops/whois.ts:139`, `ops/graph-rank.ts:209`, `ops/extraction.ts:149`, `review-lists.ts:31` |
-| Mentions and entity resolution | `mentions/stale.ts:25`, `mentions/pass.ts:133`, `mentions/siblings.ts:80`, `entities/resolve.ts:855`, `extraction-lag.ts:68`, `search/ignored-privacy-labels.ts:157` |
+| Mentions and entity resolution | `mentions/stale.ts:25`, `mentions/pass.ts:133`, `mentions/siblings.ts:80`, `entities/resolve.ts:855`, `extraction-lag.ts:68` |
 
 ## Per command
 
@@ -106,7 +106,6 @@ Only sites first seen in this command are listed; earlier sections hold the shar
 | `src/core/planner-stats.ts:260` | import 6 | `INSERT INTO planner_stats_state (table_name, analyzed_through, analyzed_at, last_analyze_ms) VA…` | planner_stats_state | new member needed | new member: upsert planner_stats_state |
 | `src/core/planner-stats.ts:265` | import 6 | `DELETE FROM planner_stats_deltas WHERE table_name = $1 AND id <= $2` | planner_stats_deltas | new member needed | new member: trim planner_stats_deltas |
 | `src/core/planner-stats.ts:303` | import 1 | `SELECT to_regclass('planner_stats_state') IS NOT NULL AS ok` | planner_stats_state (probe) | new member needed | new member: planner stats state probe |
-| `src/core/search/ignored-privacy-labels.ts:157` | import 1 | `SELECT p.type, p.frontmatter FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) A…` | pages | new member needed | new member: type + frontmatter for a slug list, privacy filter in SQL |
 | `src/core/search/projection-statistics.ts:221` | import 1 | `SELECT pg_has_role(current_user, p.relowner, 'USAGE') OR r.rolsuper AS can_analyze FROM pg_clas…` | pg_class, pg_roles (catalog) | new member needed | new member: can-ANALYZE ownership check (planner maintenance) |
 | `src/core/search/projection-statistics.ts:243` | import 1 | `SELECT c.reltuples::float8 AS reltuples, $1::text = 'postgres' OR NOT EXISTS (SELECT 1 FROM pg_…` | pg_class (catalog) | new member needed | new member: pg_class reltuples (planner maintenance) |
 | `src/core/search/projection-statistics.ts:316` | import 1 | `ANALYZE` | whole database | new member needed | new member: ANALYZE (planner maintenance) |

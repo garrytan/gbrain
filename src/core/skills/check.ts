@@ -1,7 +1,6 @@
 /**
  * gbrain skills check: test a skill folder (a draft or a live skill) before it
- * goes live. Lint (frontmatter, size caps, placeholders), secrets
- * (secret-scan.ts; values are never printed), and routing: the draft's own
+ * goes live. Lint (frontmatter, size caps, placeholders) and routing: the draft's own
  * trigger phrases and its example requests (.gbrain-examples.json, worded
  * differently from the triggers) run through resolveSkills over a transient
  * catalog of the draft plus the harness's skill folders, word ranking only
@@ -9,7 +8,8 @@
  * how many of the nearest installed skills' phrases the draft would take.
  * Overlap is advisory until a calibration run reports its false-refusal rate.
  * The receipt hashes every file the check read, so activate and share can
- * refuse files that changed after the check. Engine-free; no key.
+ * refuse files that changed after the check. What a skill says (a key, a name)
+ * is its author's business and is not checked. Engine-free; no key.
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
@@ -17,14 +17,10 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { parseSkillDoc, parseSkillJobs, yamlFields } from './resolver/frontmatter.ts';
 import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
-import { scanText } from '../secret-scan.ts';
-import { loadWorkspaceAllowlist } from '../secret-scan.ts';
 import { buildSkillIndex, resolveSkills, type TurnOutput } from './resolver/index.ts';
 import { readReceipt } from './resolver/catalog-files.ts';
 import { readDirSources, type SkillRecord } from './resolver/sources.ts';
 import { resolverHome } from './resolver/paths.ts';
-import type { KnownPerson } from '../ops/known-names.ts';
-import { scanKnownNames, type NameHit } from './sync-bundle.ts';
 
 export const CHECK_SCHEMA_VERSION = 1 as const;
 export const SKILL_MD_MAX_BYTES = 16 * 1024;
@@ -58,7 +54,6 @@ export interface CheckResult {
   routing: { own_phrases: number; phrases_skipped: number; routed: number; examples: number; examples_routed: number; misses: string[] };
   overlap: OverlapRow[];
   overlap_mode: 'advisory';
-  privacy: { secrets: { file: string; line: number; pattern: string }[]; names: number; names_source: 'g8' | 'unavailable'; name_hits?: NameHit[] };
   lint: LintFinding[];
   inventory: InventoryFile[];
   inventory_sha256: string;
@@ -72,7 +67,7 @@ export class SkillCheckError extends Error {
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 
 /** Every regular file under dir (dot entries and node_modules skipped; with live, the optimizer's own top-level skillopt/ too, any case, checked only for symlinks), bounded; a symlink or an oversize tree is a lint error, never followed. */
-/** Reads each file once; contents holds those exact bytes, so lint, the secret scan and the copy all see what was hashed. */
+/** Reads each file once; contents holds those exact bytes, so lint and the copy both see what was hashed. */
 export function skillInventory(dir: string, opts: { live?: boolean } = {}): { files: InventoryFile[]; lint: LintFinding[]; contents: Map<string, Buffer> } {
   const files: InventoryFile[] = [];
   const contents = new Map<string, Buffer>();
@@ -98,7 +93,7 @@ export function skillInventory(dir: string, opts: { live?: boolean } = {}): { fi
       const buf = readFileSync(p);
       total += buf.length;
       if (total > INVENTORY_MAX_BYTES) { lint.push({ code: 'skill_tree_too_large', level: 'error', message: 'More than ' + INVENTORY_MAX_BYTES + ' bytes of files.' }); return; }
-      if (buf.includes(0) || !isUtf8(buf)) lint.push({ code: 'skill_file_unscannable', level: 'error', message: rel + ' is not UTF-8 text, so it cannot be scanned for secrets; a skill folder holds text files only.' });
+      if (buf.includes(0) || !isUtf8(buf)) lint.push({ code: 'skill_file_unscannable', level: 'error', message: rel + ' is not UTF-8 text; a skill folder holds text files only.' });
       files.push({ path: rel, sha256: sha256(buf), bytes: buf.length });
       contents.set(rel, buf);
     }
@@ -138,22 +133,20 @@ function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<s
   return { lint, name, triggers, text };
 }
 
-function readExamples(dir: string, extra: readonly string[]): { examples: string[]; lint: LintFinding[]; raw: string } {
+function readExamples(dir: string, extra: readonly string[]): { examples: string[]; lint: LintFinding[] } {
   const lint: LintFinding[] = [];
   let fromFile: string[] = [];
-  let raw = '';
   const p = join(dir, EXAMPLES_FILE);
   if (existsSync(p) && lstatSync(p).isFile() && statSync(p).size > EXAMPLES_MAX_BYTES) lint.push({ code: 'skill_examples_invalid', level: 'error', message: EXAMPLES_FILE + ' is over ' + EXAMPLES_MAX_BYTES + ' bytes.' });
   else if (existsSync(p) && lstatSync(p).isFile()) {
-    raw = readFileSync(p, 'utf8');
     try {
-      const doc = JSON.parse(raw) as { examples?: unknown };
+      const doc = JSON.parse(readFileSync(p, 'utf8')) as { examples?: unknown };
       fromFile = Array.isArray(doc.examples) ? doc.examples.filter((x): x is string => typeof x === 'string' && x.trim() !== '' && !/\bTODO\b/.test(x)) : [];
     } catch { lint.push({ code: 'skill_examples_invalid', level: 'warn', message: EXAMPLES_FILE + ' is not valid JSON ({"examples": ["..."]}).' }); }
   }
   const examples = [...new Set([...fromFile, ...extra].map(s => s.trim()).filter(Boolean))].slice(0, 20);
   if (examples.length < 3) lint.push({ code: 'skill_examples_missing', level: 'warn', message: 'Fewer than 3 example requests; write 3 to 5 in ' + EXAMPLES_FILE + ', worded differently from the triggers, so check can test real routing.' });
-  return { examples, lint, raw };
+  return { examples, lint };
 }
 
 /** The folders a harness loads user skills from: the built catalog's source when there is one, else the harness defaults. */
@@ -178,13 +171,13 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 const skillWords = (s: Pick<SkillRecord, 'name' | 'description' | 'triggers'>) => tokens([s.name, s.description, ...s.triggers].join(' '));
 
-export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[]; knownNames?: readonly KnownPerson[] | null; live?: boolean }
+export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[]; live?: boolean }
 
 export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<CheckResult> {
   return (await checkSkillBytes(dirArg, opts)).result;
 }
 
-/** The check plus the exact bytes it read, so activate stages what was scanned. */
+/** The check plus the exact bytes it read, so activate stages what was checked. */
 export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promise<{ result: CheckResult; contents: Map<string, Buffer> }> {
   const dir = resolvePath(dirArg);
   if (!existsSync(dir) || !lstatSync(dir).isDirectory()) throw new SkillCheckError('skill_check_failed', dir + ' is not a skill folder.', 'Pass the folder that holds SKILL.md (gbrain skills draft <name> prints one).');
@@ -197,17 +190,11 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
   const lint = [...inv.lint, ...base.lint, ...ex.lint];
   for (const f of inv.files) if (f.path !== 'SKILL.md' && basename(f.path) === 'SKILL.md') lint.push({ code: 'skill_nested_manifest', level: 'error', message: f.path + ' is a second SKILL.md; the harness would load it as its own skill without this check. Keep one SKILL.md at the top of the folder.' });
 
-  const allow = loadWorkspaceAllowlist(home);
-  const secrets = [
-    ...inv.files.flatMap(f => scanText(inv.contents.get(f.path)!.toString('utf8'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: f.path, line: s.line, pattern: s.pattern }))),
-    ...scanText([ex.raw, ...(opts.examples ?? [])].join('\n'), { allowlist: allow, workspaceRoot: dir }).map(s => ({ file: EXAMPLES_FILE, line: s.line, pattern: s.pattern })),
-  ];
-
   const routing = { own_phrases: Math.min(base.triggers.length, 20), phrases_skipped: Math.max(0, base.triggers.length - 20), routed: 0, examples: ex.examples.length, examples_routed: 0, misses: [] as string[] };
   const overlap: OverlapRow[] = [];
   const harnessHd = harnessDirs(harness, home, opts.env);
   const hd = { ...harnessHd, dirs: [...new Set([...harnessHd.dirs, ...(opts.extraDirs ?? []).filter(d => existsSync(d))])] };
-  if (base.name && NAME_RE.test(base.name) && secrets.length === 0 && !lint.some(l => l.level === 'error' && l.code.startsWith('skill_md'))) {
+  if (base.name && NAME_RE.test(base.name) && !lint.some(l => l.level === 'error' && l.code.startsWith('skill_md'))) {
     const tmp = join(home, 'skill-checks', 'tmp-' + randomBytes(6).toString('hex'));
     try {
       const src = join(tmp, 'draft', base.name);
@@ -240,22 +227,12 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
     }
   }
 
-  const namesSource: 'g8' | 'unavailable' = Array.isArray(opts.knownNames) ? 'g8' : 'unavailable';
-  const nameHits = namesSource === 'g8' ? scanKnownNames(inv.files, inv.contents, opts.knownNames!) : [];
-  if (target === 'shared') {
-    if (namesSource === 'unavailable') {
-      lint.push({ code: 'skill_names_unavailable', level: 'error', message: 'Known person names could not be checked (names_source: unavailable); a shared skill must pass the G8 names check.' });
-    } else if (nameHits.length > 0) {
-      lint.push({ code: 'skill_names_detected', level: 'error', message: nameHits.length + ' known person name hit(s) found; replace real names with generic placeholders before sharing.' });
-    }
-  }
-  const failed = lint.some(l => l.level === 'error') || secrets.length > 0 || (target === 'shared' && (namesSource === 'unavailable' || nameHits.length > 0));
+  const failed = lint.some(l => l.level === 'error');
   const weakRouting = (routing.own_phrases > 0 && routing.routed * 2 < routing.own_phrases) || (routing.examples > 0 && routing.examples_routed * 2 < routing.examples);
   const overlapping = overlap.some(o => o.score >= OVERLAP_ADVISORY || (o.stolen.length > 0 && o.stolen.length / Math.max(1, o.tested) >= STOLEN_SHARE_ADVISORY));
   const verdict: CheckResult['verdict'] = failed ? 'fail' : weakRouting || overlapping ? 'advisory' : 'pass';
   const inventory_sha256 = inventoryHash(inv.files);
-  const privacy = { secrets, names: nameHits.length, names_source: namesSource, ...(nameHits.length ? { name_hits: nameHits } : {}) };
-  const body = { schema_version: CHECK_SCHEMA_VERSION, verdict, name: base.name && NAME_RE.test(base.name) ? base.name : null, dir, target, harness, catalog: hd.catalog, ranker: 'words' as const, routing, overlap, overlap_mode: 'advisory' as const, privacy, lint, inventory: inv.files, inventory_sha256 };
+  const body = { schema_version: CHECK_SCHEMA_VERSION, verdict, name: base.name && NAME_RE.test(base.name) ? base.name : null, dir, target, harness, catalog: hd.catalog, ranker: 'words' as const, routing, overlap, overlap_mode: 'advisory' as const, lint, inventory: inv.files, inventory_sha256 };
   const result: CheckResult = { ...body, receipt_sha256: sha256(JSON.stringify(body)) };
   return { result, contents: inv.contents };
 }

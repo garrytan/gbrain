@@ -54,15 +54,15 @@ startup and keeps the old value until it restarts.
 {
   "name": "chat_fallback_chain",
   "status": "ok",
-  "message": "chat_fallback_chain is active from the brain database (gbrain config set): openai:gpt-5.6-luna -> anthropic:claude-sonnet-4-6. Providers that receive traffic when a call's own model fails: openai, anthropic. It falls back on errors only: a request a model refused is returned, not sent to another model (chat_fallback_on_refusal is off by default; gbrain config set chat_fallback_on_refusal true turns refusal fallback on). Removal is optional; ask the user.",
+  "message": "chat_fallback_chain is active from the brain database (gbrain config set): openai:gpt-5.6-luna -> anthropic:claude-sonnet-4-6. Providers that receive traffic when a call's own model fails: openai, anthropic. It falls back on errors only: a request a model refused is returned, not sent to another model (chat_fallback_on_refusal is off by default; gbrain config set chat_fallback_on_refusal true turns refusal fallback on).",
   "details": { "plane": "db", "chain": ["openai:gpt-5.6-luna", "anthropic:claude-sonnet-4-6"], "providers": ["openai", "anthropic"], "shadowed": [], "on_refusal": { "value": false, "plane": "default" } }
 }
 ```
 
-An active chain is information, not a problem: the status stays `ok`. Its
-`fix` is the removal step for the plane that set it, rendered `ask_user`
-(database) or `tell_user_to_run` (environment); an agent never removes a
-chain on its own.
+An active chain is information, not a problem: the status stays `ok` and there
+is no `fix`. A chain that can't be read or has a bad entry warns, and its `fix`
+is the removal step for the place that set it: `ask_user` (database) or
+`tell_user_to_run` (environment).
 
 ## What falls back
 

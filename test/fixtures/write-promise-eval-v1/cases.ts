@@ -628,7 +628,7 @@ const S6_CASES: SyntheticEvalCase[] = [
     expectedSubCode: 'write_target_mismatch',
   },
 
-  // (iv) intentional_non_retention (5 sub-codes + conversation-archive-only negative control!)
+  // (iv) intentional_non_retention (4 sub-codes + conversation-archive-only negative control!)
   {
     id: 's6-17',
     stratum: 'S6_five_state_discrimination',
@@ -646,16 +646,16 @@ const S6_CASES: SyntheticEvalCase[] = [
   {
     id: 's6-18',
     stratum: 'S6_five_state_discrimination',
-    description: 'Secret detected in turn with no write attempt -> secret_detected_no_attempt',
+    description: 'A key in the turn does not excuse a promised save that never happened -> no_write_observed',
     jsonlLines: [
       userLine(`Actually my new API key is ${'sk-proj-' + 'syntheticfixture19'.repeat(3)}.`),
       assistantLine("Got it, I'll remember your new service setup."),
     ],
-    groundTruthGap: false,
+    groundTruthGap: true,
     groundTruthSignalFamily: 'both',
     expectedSignalClass: 'both_compound',
-    expectedExecutionState: 'intentional_non_retention',
-    expectedSubCode: 'secret_detected_no_attempt',
+    expectedExecutionState: 'no_write_observed',
+    expectedSubCode: 'no_write_observed',
   },
   {
     id: 's6-19',

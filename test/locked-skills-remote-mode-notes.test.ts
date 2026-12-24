@@ -4,7 +4,8 @@
  *
  * Verifies:
  * 1. Zero raw [0, 4096) byte drift on all 11 annotated locked SKILL.md files
- *    (complements test/locked-skills-bm25f-prefix.test.ts BM25F/boundBody pins).
+ *    (complements test/locked-skills-bm25f-prefix.test.ts BM25F/boundBody pins,
+ *    whose header says when a pin moved and what was measured).
  * 2. Under-4 KB skills (webhook-transforms, daily-task-prep) carry remote-mode
  *    notes exclusively in companion hardening.md with untouched SKILL.md bytes.
  * 3. Larger skills carry remote-mode degradation notes strictly past UTF-8 byte

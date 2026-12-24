@@ -544,9 +544,9 @@ Claim your own sources first, so your notes are not treated as unverified.
 
 ## Doctor checks
 
-- `trust_sources_unclaimed` warns while unclaimed, non-connector sources hold
-  rows from before trust tiers, with `fix.next: tell_user_to_run` naming
-  `gbrain trust claim-sources`. It also warns, with the resume command, while
+- `trust_sources_unclaimed` lists the non-connector sources whose rows date
+  from before trust tiers and says how to label them as yours; that is no
+  warning. It warns, with the resume command, while
   a claim's lift has not finished, and names `gbrain trust claim-sources
   --relower` while rows a claim or backfill lifted rank above their own
   signals or parent page. A fresh or empty brain is ok.

@@ -464,10 +464,8 @@ Household page (`src/core/household/record.ts`, `d97ddd139c`):
 - Write admission (`householdWriteAdmission`, `src/core/household/placement.ts:276-294`)
   runs when the incoming or the stored page has type `household`, or either carries
   `household_role` (`import-file.ts:492`). It refuses a status move the table does
-  not allow (`household_transition`), and refuses a record holding something shaped
-  like a full account or card number (`account_number_key`: a frontmatter key named
-  like one, or a 13 to 19 digit run that passes the Luhn check, or a run of 10 or
-  more digits; `record.ts:111-132`, `placement.ts:165-175`).
+  not allow (`household_transition`). Numbers in a record are saved as written
+  (`account_number_key` is retired).
 - It then rewrites `household_audience` (`adults` or `shared`) and `readable_by` from
   the placement table (`placeHouseholdFrontmatter`, `:197-221`). The table maps
   `bill` and `credit` to `household/money/<kind>/` and `return` to

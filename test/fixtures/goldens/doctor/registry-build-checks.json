@@ -635,10 +635,6 @@
       },
       {
         "category": "brain",
-        "name": "privacy_label_ignored"
-      },
-      {
-        "category": "brain",
         "name": "safe_index_pending"
       },
       {
@@ -1128,10 +1124,6 @@
       {
         "category": "brain",
         "name": "chronicle_duplicate_events"
-      },
-      {
-        "category": "brain",
-        "name": "auto_chronicle_default_on"
       },
       {
         "category": "brain",

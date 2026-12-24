@@ -17,6 +17,10 @@
  *    v0.60.781.0 BM25F frontmatter fields and first-4 KB boundBody prefix
  *    byte-for-byte, while preserving non-BM25F trust-posture metadata
  *    (audience: owner, writes_pages/writes_to).
+ *    conversation-archive, two-tier-extraction and skill-creator (3) were
+ *    re-pinned when their text stopped asking for secret and sensitive-topic
+ *    scans; the 315 bundled routing-eval intents rank at least as well
+ *    (expected skill first: 234 before, 235 after, none lost).
  * 2. Every one of those 20 skills preserves #11257 eval-loop hardening either
  *    under a "## Hardening notes" section strictly past UTF-8 byte 4,096 of the
  *    trimmed body or in a companion hardening.md explicitly referenced from
@@ -153,8 +157,8 @@ const OWNER_ONLY_LOCKED = [
 ];
 
 const SKILL_CREATOR_PIN: PinnedBm25Prefix = {
-  bm25FmSha256: '4d21c7e1c0955a22811ad413b59b5a4ce0988d6312f7f22d576a7007306d8f40',
-  boundBodySha256: 'af2bb7287bf5881389e46781aa613ba03d6cf51c68d0f94c435dc55ddc62be7f',
+  bm25FmSha256: '0312ac3d5470588cfb5f290b8e536f534884b2bf30e41863b3c770f6a57f9dfe',
+  boundBodySha256: '37f0e1d7a0c932f96f90d00e90301b551ba1ffbbc7a468e7e99f4a9d5a373ee8',
 };
 
 describe('locked skills BM25F routing-prefix invariance (GST-5944)', () => {

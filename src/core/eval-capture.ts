@@ -22,7 +22,7 @@
  *               outer try / inner .catch
  *                         │
  *                         ▼
- *                  scrubPii(query)
+ *          scrubPii(query), only when eval.scrub_pii is true
  *                         │
  *                         ▼
  *             buildEvalCandidateInput(...)
@@ -57,7 +57,7 @@ export type { HybridSearchMeta };
 export interface CaptureContext {
   /** 'query' or 'search'; captured only for these two ops. */
   tool_name: 'query' | 'search';
-  /** Pre-scrub query text. scrubPii runs INSIDE buildEvalCandidateInput when scrub_pii !== false. */
+  /** The query as asked. buildEvalCandidateInput keeps it unless the owner set eval.scrub_pii. */
   query: string;
   /** Result set from the op handler. */
   results: SearchResult[];
@@ -82,7 +82,7 @@ export interface CaptureContext {
 /**
  * Build the insert row for `eval_candidates` from a capture context.
  *
- * Runs the PII scrubber on `query` unless `scrub_pii === false`. Pure
+ * Keeps `query` as asked unless `scrub_pii === true`. Pure
  * function: throws only if the scrubber throws (caller wraps in try/catch).
  *
  * Exported for testing and for CLI backfill paths; the hot-path caller is
@@ -92,8 +92,7 @@ export function buildEvalCandidateInput(
   ctx: CaptureContext,
   opts: { scrub_pii?: boolean } = {},
 ): EvalCandidateInput {
-  const shouldScrub = opts.scrub_pii !== false;
-  const query = shouldScrub ? scrubPii(ctx.query) : ctx.query;
+  const query = opts.scrub_pii === true ? scrubPii(ctx.query) : ctx.query;
 
   // Deduplicate + preserve order for slug + source_id extraction.
   // Both arrays are small (hybridSearch clamps at 100 results) so the
@@ -252,7 +251,7 @@ registerBackgroundWorkDrainer({
  *
  * The default flipped in v0.25.0 from "on for everyone" to "off unless you
  * opt in." Capturing every query a real user runs without their consent is
- * a footgun even with PII scrubbing; tying capture to CONTRIBUTOR_MODE makes
+ * a footgun; tying capture to CONTRIBUTOR_MODE makes
  * the developer-skill nature of the feature explicit. Production users get
  * a quiet brain; contributors get the BrainBench-Real replay loop with one
  * shell rc line. See docs/eval-bench.md and CONTRIBUTING.md.
@@ -266,14 +265,7 @@ export function isEvalCaptureEnabled(config: GBrainConfig | null | undefined): b
   return process.env.GBRAIN_CONTRIBUTOR_MODE === '1';
 }
 
-/**
- * PII scrubbing enabled? Defaults to true; explicit `false` opts out.
- *
- * Independent of `isEvalCaptureEnabled` — scrubbing only matters when capture
- * is actually running, but the gate stays separate so CONTRIBUTOR_MODE
- * doesn't accidentally turn off scrubbing on a brain that happens to also
- * have explicit `capture: true`.
- */
+/** Does the owner want captured queries scrubbed? Off unless `eval.scrub_pii` is true, so a captured query replays as it was asked. */
 export function isEvalScrubEnabled(config: GBrainConfig | null | undefined): boolean {
-  return config?.eval?.scrub_pii !== false;
+  return config?.eval?.scrub_pii === true;
 }

@@ -1,7 +1,6 @@
 // #5876: one-shot post-upgrade notice for the auto_chronicle default flip. Printed by
 // `gbrain post-upgrade` while the operator has not answered the change (key unset, or an explicit
-// `true` written before this release, when it had no effect). The doctor/advisor
-// `auto_chronicle_default_on` notice stays visible after this prints, until the key is set.
+// `true` written before this release, when it had no effect).
 import type { BrainEngine } from '../engine.ts';
 import {
   AUTO_CHRONICLE_KEEP_ARGV, AUTO_CHRONICLE_OPT_OUT_ARGV, CHRONICLE_NOTICE_SHOWN_KEY, autoChronicleNeedsAcknowledgement,
@@ -66,7 +65,7 @@ export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: Chr
       if_yes: `Run ${AUTO_CHRONICLE_KEEP_ARGV.join(' ')} (records the user's answer). History is paid too; ask before running it. ` +
         `Preview: ${chronicleBackfillArgv({ since, dryRun: true }).join(' ')}. Guide: docs/guides/life-chronicle.md`,
       if_no: `Run ${AUTO_CHRONICLE_OPT_OUT_ARGV.join(' ')}.`,
-      verify: 'gbrain doctor --only auto_chronicle_default_on --json',
+      verify: 'gbrain doctor --only auto_chronicle --json',
     }, {
       showUser: 'Automatic event extraction is now on: each new or changed meeting, conversation or calendar page gets one paid chat call ' +
         'and its text goes to your chat provider. Keep it on, or turn it off?',

@@ -55,15 +55,8 @@ describe('collectChronicle', () => {
     expect(conflict!.severity).toBe('warn');
   });
 
-  test('no findings on a clean brain whose operator answered the auto_chronicle default', async () => {
-    // #5876: until `config set auto_chronicle` answers it, the default-on notice is the only finding.
+  test('no findings on a clean brain, although nobody confirmed the auto_chronicle default', async () => {
     await engine.unsetConfig('chronicle.default_on_acknowledged');
-    expect((await collectChronicle.collect(ctx())).map((f) => f.id)).toEqual(['auto_chronicle_default_on']);
-    await engine.setConfig('chronicle.default_on_acknowledged', '2026-10-04T00:00:00Z');
-    try {
-      expect(await collectChronicle.collect(ctx())).toHaveLength(0);
-    } finally {
-      await engine.unsetConfig('chronicle.default_on_acknowledged');
-    }
+    expect(await collectChronicle.collect(ctx())).toEqual([]);
   });
 });

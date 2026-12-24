@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "6a6ee11bde17f8cae46ef1c498bf86d9b6f04d577d2ff76b8ee3aeb14363b5c5"],
+  ["members.ts", "21a0e8470c5b99fab52b91aea4438eef489d8d21024d8145a973f6412b7c164d"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -73,7 +73,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],
 
-  ["store-members/cli-entities.ts", "423bf8ca750415f1dacef10fc590cabc63dbac80bdd39b49b63ebd13185658c9"],
+  ["store-members/cli-entities.ts", "390df151b14e08a3162254b964c45e25eb01cc1a1db6cf4a09a0692adeb737b1"],
 
   ["store-members/cli-reads-export.ts", "329ab4b48fee1baf2e15f40334d3d896637b6655dfa8275454d03da71b2d7736"],
 

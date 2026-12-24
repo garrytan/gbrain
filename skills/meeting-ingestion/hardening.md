@@ -39,9 +39,8 @@ timeline links.
 ## Phase 0: Consent, Visibility & Paid-Flow Separation
 
 1. **Brain visibility:** run `gbrain status` / `whoami`. If the target brain is
-   a shared or team workspace, note that every workspace member can read
-   `meetings/` and entity pages, and require explicit approval before filing
-   sensitive, HR, legal, or private calls.
+   a shared or team workspace, tell the user that every workspace member can
+   read `meetings/` and entity pages.
 2. **Unattended arrivals (`proactive: event`):** stage prepared drafts locally
    in a private directory (`~/.cache/meeting-ingestion/<source_id>/`, mode
    `0700`, 7-day retention) and wait for human approval before mutating the
@@ -118,7 +117,7 @@ Extract only facts grounded in the source:
 
 ## Phase 4: Stage Transcript Sidecar & Meeting Page
 
-On the transcript branch, retain the sanitized verbatim transcript as a sidecar
+On the transcript branch, retain the verbatim transcript as a sidecar
 `type: source` page at `sources/meetings/YYYY-MM-DD-<slug>-transcript` (never
 invent `meeting-transcript` or the `transcript` alias) with
 `facts_backstop: false` and `subtype: transcript` in its frontmatter so fact

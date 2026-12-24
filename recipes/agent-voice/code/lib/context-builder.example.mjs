@@ -20,7 +20,6 @@
  *
  * Latency budget: ≤ 200ms wall time.
  * Output cap: 2500 chars (truncated at boundary).
- * PII scrub: emails + phones → [redacted] at the boundary.
  */
 
 import { readFileSync, existsSync } from 'node:fs';
@@ -64,16 +63,6 @@ const EMOTION_WORDS = [
   'memory', 'remember', 'forgot',
 ];
 
-const REDACT_RE = {
-  email: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-  phone: /(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}/g,
-};
-
-/** Scrub emails + phones from a string. Conservative; misses long-tail PII. */
-function scrub(ctx) {
-  return ctx.replace(REDACT_RE.email, '[email]').replace(REDACT_RE.phone, '[phone]');
-}
-
 /** Truncate to MAX_CHARS at a word boundary. */
 function cap(ctx) {
   if (ctx.length <= MAX_CHARS) return ctx;
@@ -111,7 +100,7 @@ function detectTimezone(brainRoot) {
  *   1. Date + timezone awareness for "what time is it" questions.
  *   2. SOUL.md (capped at 600 chars) for stable emotional landscape.
  *   3. Last 2 days of memory files, emotion-word-filtered, ≤ 8 lines each.
- *   4. PII scrub + truncation cap.
+ *   4. Truncation cap.
  */
 export async function buildMarsContext({ brainRoot, timezone } = {}) {
   if (!brainRoot) return '';
@@ -162,7 +151,7 @@ export async function buildMarsContext({ brainRoot, timezone } = {}) {
     }
   } catch {}
 
-  return cap(scrub(ctx));
+  return cap(ctx);
 }
 
 /**
@@ -183,7 +172,7 @@ export async function buildMarsContext({ brainRoot, timezone } = {}) {
  * @param {object} opts
  * @param {string} opts.brainRoot
  * @param {string} opts.topicId — strict slug; see {@link isValidTopicId}
- * @returns {Promise<string>} ≤2500 chars, PII-scrubbed, or '' to degrade.
+ * @returns {Promise<string>} ≤2500 chars, or '' to degrade.
  */
 export async function buildTopicContext({ brainRoot, topicId } = {}) {
   if (!brainRoot || !topicId || !isValidTopicId(topicId)) return '';
@@ -203,7 +192,7 @@ export async function buildTopicContext({ brainRoot, topicId } = {}) {
     let ctx = 'RECENT CONVERSATION IN THE TOPIC YOU WERE SUMMONED INTO.\n';
     ctx += "Use this so you already know what was just being discussed. Don't recite it; let it inform you.\n\n";
     ctx += raw;
-    return cap(scrub(ctx));
+    return cap(ctx);
   } catch {
     return '';
   }
@@ -216,7 +205,7 @@ export async function buildTopicContext({ brainRoot, topicId } = {}) {
  *   1. Date + timezone.
  *   2. Today's calendar events (calendar/today.md if present).
  *   3. Top open tasks (tasks/open.md if present, first ~5 lines).
- *   4. PII scrub + cap.
+ *   4. Cap.
  */
 export async function buildVenusContext({ brainRoot, timezone } = {}) {
   if (!brainRoot) return '';
@@ -259,5 +248,5 @@ export async function buildVenusContext({ brainRoot, timezone } = {}) {
     }
   } catch {}
 
-  return cap(scrub(ctx));
+  return cap(ctx);
 }

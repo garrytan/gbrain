@@ -2,12 +2,12 @@
 // Brain-state (not workspace-dependent), so it runs over MCP too. Two signals:
 //   - unresolved ontology conflicts (genuine disagreement, not supersession)
 //   - recent meetings not yet swept into the timeline (coverage gap)
-//   - automatic extraction (#5876): the unconfirmed default-on change, an invalid setting,
+//   - automatic extraction (#5876): an invalid setting,
 //     pending pages with no chat provider, failures, and 7-day spend with the largest writer's share
 // Advisory display only (no dispatch_id) — the user runs the shown command.
 import type { AdvisorCollector, AdvisorContext, AdvisorFinding } from './types.ts';
 import {
-  AUTO_CHRONICLE_KEEP_ARGV, AUTO_CHRONICLE_OPT_OUT_ARGV, autoChronicleNeedsAcknowledgement, autoChronicleSetting, chronicleSettings,
+  AUTO_CHRONICLE_KEEP_ARGV, AUTO_CHRONICLE_OPT_OUT_ARGV, autoChronicleSetting, chronicleSettings,
 } from '../chronicle/config.ts';
 import { describeChronicleActivity, readChronicleLedgerStats } from '../chronicle/ledger-stats.ts';
 import { CHRONICLE_REASONS, chronicleBackfillArgv } from '../chronicle/reasons.ts';
@@ -48,21 +48,6 @@ async function collectAutoChronicle(ctx: AdvisorContext): Promise<AdvisorFinding
   const settings = await chronicleSettings(ctx.engine);
   const stats = await readChronicleLedgerStats(ctx.engine);
   const activity = stats.available ? describeChronicleActivity(stats, settings.dailyLimit, { nameWriters: ctx.remote === false }) : '';
-  if (await autoChronicleNeedsAcknowledgement(ctx.engine)) {
-    findings.push({
-      id: 'auto_chronicle_default_on',
-      severity: 'info',
-      title: 'Automatic event extraction is on by default; confirm it with the user',
-      detail: `Each eligible new or changed meeting, conversation or calendar page gets one paid chat call (cap $${settings.jobBudgetUsd.toFixed(2)} per page, ` +
-        `at most ${settings.dailyLimit} calls per day: $${(settings.dailyLimit * settings.jobBudgetUsd).toFixed(2)} per day at most for a priced model; ` +
-        'an unpriced model has no cap). Page text goes to the configured chat provider. ' +
-        `Keep it: \`${AUTO_CHRONICLE_KEEP_ARGV.join(' ')}\`. Opt out: \`${AUTO_CHRONICLE_OPT_OUT_ARGV.join(' ')}\`.` +
-        (activity ? ` ${activity}` : ''),
-      fix: { command_argv: [...AUTO_CHRONICLE_KEEP_ARGV] },
-      collector: 'chronicle',
-      ask_user: true,
-    });
-  }
   if (stats.pending > 0 && !(await chatAvailable())) {
     findings.push({
       id: 'chronicle_chat_unavailable',

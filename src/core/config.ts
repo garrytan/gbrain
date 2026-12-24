@@ -429,11 +429,11 @@ export interface GBrainConfig {
      *  loud stderr per page but lets everything through. Default: false.
      *  Env override: `GBRAIN_NO_SANITY=1` flips to true. */
     disabled?: boolean;
-    /** Disposition for high-confidence junk (Cloudflare/CAPTCHA pattern or
-     *  operator literal). `quarantine` (default) = page lands hidden +
-     *  reviewable; `reject` = hard-block (throw → sync-failure). Issue #1699.
+    /** What a junk match (Cloudflare/CAPTCHA pattern or operator literal) does.
+     *  Unset: a built-in pattern flags the page, an operator literal hides it. `flag`,
+     *  `quarantine` (hidden + reviewable) or `reject` (throw) applies to both. Issue #1699.
      *  No env override (a destructive flip belongs in explicit config). */
-    junk_disposition?: 'quarantine' | 'reject';
+    junk_disposition?: 'flag' | 'quarantine' | 'reject';
     /** Max markup:total ratio before the fuzzy markup-heavy FLAG fires
      *  (page stays searchable, agent warned). Default: 0.85. Env override:
      *  `GBRAIN_MAX_MARKUP_RATIO`. */
@@ -1080,7 +1080,7 @@ export async function loadConfigWithEngine(
   }
   if (
     mergedCS.junk_disposition === undefined &&
-    (dbJunkDisposition === 'quarantine' || dbJunkDisposition === 'reject')
+    (dbJunkDisposition === 'flag' || dbJunkDisposition === 'quarantine' || dbJunkDisposition === 'reject')
   ) {
     mergedCS.junk_disposition = dbJunkDisposition;
   }
@@ -1168,17 +1168,14 @@ export async function loadConfigWithEngine(
   //
   // Both directions matter. `false` is not "unset": eval.capture=false is the
   // documented opt-out for a brain that has CONTRIBUTOR_MODE exported, and
-  // eval.scrub_pii=false is an explicit privacy decision. dbBool already
+  // eval.scrub_pii is the owner's own choice either way. dbBool already
   // distinguishes them ('' / null / undefined → undefined).
   // Strict, not `dbBool`. `dbBool` maps every non-empty value other than the
   // exact string 'true' to FALSE, and `config set` stores whatever it is given
-  // — so `gbrain config set eval.scrub_pii TRUE` (or `1`, or a typo like
-  // `tru`) would arrive here as `false` and silently DISABLE PII scrubbing.
-  // Measured: 'true'→true, 'false'→false, and 'tru' / 'TRUE' / '1' / 'yes' all
-  // →false under dbBool. Before this merge existed those values were inert, so
-  // adopting dbBool here would newly activate that footgun on a privacy knob.
+  // — so `gbrain config set eval.capture TRUE` (or `1`, or a typo like
+  // `tru`) would arrive here as `false` and silently turn capture off.
   // An unrecognised value is treated as unset, which falls back to the
-  // documented default (scrub on, capture per CONTRIBUTOR_MODE) — fail-safe.
+  // documented default (scrub off, capture per CONTRIBUTOR_MODE).
   //
   // Deliberately scoped to the two keys this change introduces. The same
   // looseness applies to the other dbBool keys, but tightening those is a

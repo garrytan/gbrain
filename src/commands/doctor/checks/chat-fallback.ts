@@ -125,8 +125,7 @@ export async function checkChatFallbackChain(engine: BrainEngine | null, opts: {
         : `It falls back on errors only: chat_fallback_on_refusal=false (${planes.onRefusal.plane}).`;
     return {
       name: 'chat_fallback_chain', status: 'ok', details,
-      message: `chat_fallback_chain is active from ${PLANE_LABEL[effective.plane]}: ${effective.chain.join(' -> ')}. Providers that receive traffic when a call's own model fails: ${providers.join(', ')}. ${refusal}${shadowed} Removal is optional; ask the user.`,
-      fix: chatFallbackRemovalFix(effective.plane, planes.filePath),
+      message: `chat_fallback_chain is active from ${PLANE_LABEL[effective.plane]}: ${effective.chain.join(' -> ')}. Providers that receive traffic when a call's own model fails: ${providers.join(', ')}. ${refusal}${shadowed}`,
     };
   } catch (e) {
     return checkError('chat_fallback_chain', 'read chat_fallback_chain', e);

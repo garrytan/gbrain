@@ -98,10 +98,10 @@ describe('Slice 1: 128-case synthetic write-promise evaluation (#12828)', () => 
     expect(scorecard.approaches.c2_both_compound.fp).toBe(0);
 
     // Structural FN proof: S_promise alone misses all 20 S2 rule-#12 neutral-ack corrections;
-    // combined union c1 catches all 52 explicit S1+S2+S3 gaps + 3 S6 gaps = 55 TP!
-    expect(scorecard.approaches.a_s_promise.tp).toBe(34); // S1(16) + S3(16) + S6 promise/both gaps(2)
-    expect(scorecard.approaches.b1_s_correction_raw.tp).toBe(38); // S2(20) + S3(16) + S6 correction/both gaps(2)
-    expect(scorecard.approaches.c1_combined_union.tp).toBe(55); // S1(16) + S2(20) + S3(16) + S6 gaps(3)
+    // combined union c1 catches all 52 explicit S1+S2+S3 gaps + 4 S6 gaps = 56 TP!
+    expect(scorecard.approaches.a_s_promise.tp).toBe(35); // S1(16) + S3(16) + S6 promise/both gaps(3)
+    expect(scorecard.approaches.b1_s_correction_raw.tp).toBe(39); // S2(20) + S3(16) + S6 correction/both gaps(3)
+    expect(scorecard.approaches.c1_combined_union.tp).toBe(56); // S1(16) + S2(20) + S3(16) + S6 gaps(4)
     expect(scorecard.approaches.c1_combined_union.recall).toBeGreaterThan(scorecard.approaches.a_s_promise.recall);
     expect(scorecard.approaches.c1_combined_union.recall).toBeGreaterThan(scorecard.approaches.b1_s_correction_raw.recall);
 
@@ -314,7 +314,7 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
     expect(JSON.stringify(summaryRemote)).not.toContain('hosted-corp-label');
   });
 
-  test('observed write ranks ABOVE secret_detected_no_attempt so accidental secret writes are never hidden', () => {
+  test('an observed write of a token counts as saved', () => {
     const p = join(workDir, 'secret-write.jsonl');
     writeFileSync(
       p,

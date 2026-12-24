@@ -63,7 +63,8 @@ describe('quarantine search exclusion (Q1=A)', () => {
         { noEmbed: true },
       );
 
-      // Quarantined page — Cloudflare junk containing the keyword.
+      // Quarantined page — Cloudflare junk containing the keyword, on a brain whose operator chose to hide junk.
+      await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
       const qres = await importFromContent(
         engine,
         'notes/junk',
@@ -123,8 +124,17 @@ describe('quarantine search exclusion (Q1=A)', () => {
     });
   });
 
+  test('by default a page that reads like a block page is found by search and carries the flag', async () => {
+    await withHome(async () => {
+      await importFromContent(engine, 'notes/reads-like-junk', `---\ntitle: '404'\ntype: note\n---\n\nWhat ${KW} means to me.`, { noEmbed: true });
+      const hit = (await hybridSearch(engine, KW, { limit: 20 })).find((r) => r.slug === 'notes/reads-like-junk');
+      expect(hit?.content_flag?.reason).toBe('junk_pattern');
+    });
+  });
+
   test('clearing a quarantine (force re-import) re-surfaces the page in search', async () => {
     await withHome(async () => {
+      await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
       const q = await importFromContent(
         engine,
         'notes/junk2',

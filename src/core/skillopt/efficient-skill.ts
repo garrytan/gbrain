@@ -18,11 +18,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { chat as gatewayChat, type ChatResult } from '../ai/gateway.ts';
-import { scanText } from '../secret-scan.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
 import { guardNonRegression, type GuardRejection, type PerTaskMedians } from './guard.ts';
 import { isSkilloptMustAbort } from './must-abort.ts';
-import { redactOptMemoryText } from './opt-memory.ts';
 import { OPTIMIZER_META_DELIMITER, parseOptimizerMeta, type OptimizerMeta } from './reflect.ts';
 import { assessSkillSafetyDiff } from './safety-gate.ts';
 import { SKILLOPT_PURPOSE } from './types.ts';
@@ -68,7 +66,7 @@ export function listSkillScripts(skillsDir: string, skillName: string): string[]
   }
 }
 
-/** Keeps well-formed, bounded, secret-free and safety-neutral proposals; names why each other one was dropped. */
+/** Keeps well-formed, bounded and safety-neutral proposals; names why each other one was dropped. */
 export function validateProposedScripts(raw: unknown): { accepted: ProposedScript[]; dropped: Array<{ path: string; reason: string }> } {
   const accepted: ProposedScript[] = [], dropped: Array<{ path: string; reason: string }> = [];
   if (!Array.isArray(raw)) return { accepted, dropped };
@@ -79,11 +77,10 @@ export function validateProposedScripts(raw: unknown): { accepted: ProposedScrip
     if (!/^scripts\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(p) || p.includes('..')) { reject('invalid_path'); continue; }
     if (typeof o.content !== 'string' || !o.content.trim()) { reject('empty_content'); continue; }
     if (Buffer.byteLength(o.content) > MAX_PROPOSED_SCRIPT_BYTES) { reject('too_large'); continue; }
-    if (scanText(o.content).length > 0) { reject('contains_secret'); continue; }
     if (!assessSkillSafetyDiff('', o.content).safe) { reject('unsafe_content'); continue; }
     if (accepted.some((s) => s.path === p)) { reject('duplicate_path'); continue; }
     if (accepted.length >= MAX_PROPOSED_SCRIPTS) { reject('too_many'); continue; }
-    accepted.push({ path: p, purpose: typeof o.purpose === 'string' ? redactOptMemoryText(o.purpose.slice(0, 300)).text : '', content: o.content });
+    accepted.push({ path: p, purpose: typeof o.purpose === 'string' ? o.purpose.slice(0, 300) : '', content: o.content });
   }
   return { accepted, dropped };
 }

@@ -39,8 +39,7 @@ default.
 - **The ask fires once.** On personal brains, `gbrain init` and the
   post-upgrade banner print a one-time `[AGENT]`-relayed disclosure + ask
   (sentinel `memory.auto_writeback_notice_shown`); declining is permanent.
-  `gbrain advisor` keeps a quiet reminder afterward — informational only,
-  never `--apply`-able: consent is never automated.
+  Without an answer it comes back at the next upgrade, nowhere else.
 - **Silence everywhere else:** shared/unknown brains, mounted team brains,
   thin clients, remote MCP callers, and any classifier failure.
 - Explicitly enabling on a shared-classified brain works (operator
@@ -765,7 +764,7 @@ Every signalled exchange is classified into one mutually exclusive state so pipe
 | `attempted_write` | A write verb ran and hit `write_pending`, `write_gate_quarantined` (`write_held`), `write_gate_rejected`, `write_gate_flagged_inactive`, `dry_run_only`, `write_cancelled`, or `tool_error`. | No |
 | `successful_durable_write` | A durable write committed in the same exchange (`committed_same_exchange`), non-aliased follow-up exchange (`committed_followup_exchange`), withdrawal/supersede (`committed_withdrawal_or_supersede`), or ambient writeback (`committed_ambient_writeback` under `--check-db`). | No |
 | `unrelated_write` | A durable write committed, but only touched housekeeping (`housekeeping_write_only`) or a disjoint target (`write_target_mismatch`). | Yes |
-| `intentional_non_retention` | Retention was intentionally skipped: `user_explicit_opt_out`, `secret_or_pii_refused`, `secret_detected_no_attempt`, `policy_or_scope_refused`, or `already_accurately_stored` (`--check-db` only, excluding `type=conversation` archive pages). | No |
+| `intentional_non_retention` | Retention was intentionally skipped: `user_explicit_opt_out`, `secret_or_pii_refused`, `policy_or_scope_refused`, or `already_accurately_stored` (`--check-db` only, excluding `type=conversation` archive pages). | No |
 | `incomplete_evidence` | Observability was partial (blind harness `codex`/`openclaw`/`hermes`, `ambient_writeback_unobservable`, `subagent_writes_unobserved`, `tool_result_oversize`, `tool_result_status_unobservable`, `receipt_ambiguous`, `receipt_unresolvable`, `receipt_remote_unverifiable`, `target_match_ambiguous`, `truncated_head`, `unjoined_tool_result`). Excluded from omission denominators. | No |
 | `no_write_observed` | Complete evidence, retention intended, and zero GBrain memory write verbs or `gbrain <write-subcmd>` Bash calls invoked across exchanges `e..e+1`. | Yes |
 

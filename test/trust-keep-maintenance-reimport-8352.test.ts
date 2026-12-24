@@ -78,6 +78,7 @@ for (const backend of testBackends()) {
 
     test('quarantine clear --force on an owner note drops its markers and the note stays operator_curated', async () => {
       await withHome(async () => {
+        await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
         await asOwner(engine, tx => importFromContent(tx, 'notes/q-owner', '---\ntitle: B\ntype: note\n---\n\nCloudflare Ray ID: y. body.', { noEmbed: true }));
         expect(isQuarantined((await engine.getPage('notes/q-owner'))!.frontmatter as Record<string, unknown>)).toBe(true);
         expect(await tierOf('notes/q-owner')).toBe('operator_curated');

@@ -255,9 +255,5 @@ when the old one is archived. This applies to every write, `put_page` and `edit_
 
 ## account_number_key
 
-A field, the body or the timeline of a household record looked like a full account, card or routing number (on any
-write: the household tools, `put_page`, `edit_page` or sync), so nothing was saved and the value is not repeated back.
-Leave the number out (the last four digits in a title are fine) and keep it in your bank or password manager.
-A frontmatter key shaped like a number counts too, and its name is not repeated back either. Calendar dates and date
-ranges (`2026-12-03 - 2027-01-03`) are never read as numbers. Keys named `account`, `acct`, `iban` or `routing`
-count on their own; a plain `bank` or `card` key only counts when it names the number (`card_number`, `bank_no`).
+Older versions refused a household record that held something shaped like an account, card or phone number. Nothing
+returns this code any more: records are saved as written. Make the same write again, or run `gbrain sync`.

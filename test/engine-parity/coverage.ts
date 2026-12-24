@@ -351,7 +351,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',
     // the write-time chronicle decision (engine-sql/chronicle-ledger.ts) and the chronicle executor (engine-sql/chronicle-executor.ts)
     'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations', 'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent', 'readPageTruthLead'],
-  entity_reads: ['readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter'],
+  entity_reads: ['readLivePageFrontmatter'],
   owner_only: ['ownerOnlyMarkTriggers'],
   wanted_links: ['lockRegisteredSourceIds', 'replaceWantedLinkRows'],
   salience_enrich: ['batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates', 'findAnomalies'],

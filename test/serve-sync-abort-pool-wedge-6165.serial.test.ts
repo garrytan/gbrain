@@ -687,7 +687,7 @@ describe('serve-sync abort bounds (unit)', () => {
       expect(listPagesCalled).toBe(0);
     }
 
-    // Subcase B: abort arrives DURING changedSlugs -> propagates signal into tail context and skips syncIdentityDecisions + privacy notice.
+    // Subcase B: abort arrives DURING changedSlugs -> propagates signal into tail context and skips syncIdentityDecisions.
     {
       const pglite = new PGLiteEngine();
       await pglite.connect({});
@@ -702,7 +702,6 @@ describe('serve-sync abort bounds (unit)', () => {
         let listPagesCalls = 0;
         let listPagesSawSignal = false;
         let identityCalled = false;
-        let privacyCalledAfterAbort = false;
         const wrapped = new Proxy(pglite, {
           get(target, key) {
             if (key === 'listPages') {
@@ -717,12 +716,6 @@ describe('serve-sync abort bounds (unit)', () => {
               return async (...args: Parameters<PGLiteEngine['listIdentityDecisions']>) => {
                 identityCalled = true;
                 return await target.listIdentityDecisions(...args);
-              };
-            }
-            if (key === 'readIgnoredPrivacyLabelPages') {
-              return async (...args: Parameters<PGLiteEngine['readIgnoredPrivacyLabelPages']>) => {
-                if (ac.signal.aborted) privacyCalledAfterAbort = true;
-                return await target.readIgnoredPrivacyLabelPages(...args);
               };
             }
             const value = Reflect.get(target, key, target);
@@ -741,7 +734,6 @@ describe('serve-sync abort bounds (unit)', () => {
         expect(listPagesCalls).toBe(1);
         expect(listPagesSawSignal).toBe(true);
         expect(identityCalled).toBe(false);
-        expect(privacyCalledAfterAbort).toBe(false);
       } finally {
         await pglite.disconnect();
       }

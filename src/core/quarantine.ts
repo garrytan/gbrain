@@ -3,12 +3,13 @@
  * content-quality gate writes (issue #1699).
  *
  * Why two markers, not one (Q1=A confidence split):
- *   - `quarantine` HIDES. Set ONLY for high-confidence junk (Cloudflare /
- *     CAPTCHA interstitial patterns + operator literals). The page lands
+ *   - `quarantine` HIDES. Set for a hit on the operator's own literal list, and
+ *     for a built-in junk pattern (Cloudflare / CAPTCHA interstitials) only when
+ *     the operator set `content_sanity.junk_disposition: quarantine`. The page lands
  *     (reviewable via get_page / quarantine list) but writes zero chunks
  *     and is excluded from search via `QUARANTINE_FILTER_FRAGMENT`.
- *   - `content_flag` WARNS, does NOT hide. Set for the fuzzy markup-ratio
- *     signal and for oversize. The page stays fully searchable; the marker
+ *   - `content_flag` WARNS, does NOT hide. Set for a built-in junk pattern (the
+ *     default), the fuzzy markup-ratio signal and for oversize. The page stays fully searchable; the marker
  *     rides along so search results / get_page can tell the agent "this
  *     looks like boilerplate / is unusually large — examine it." There is
  *     NO SQL filter fragment for content_flag, by design.
@@ -131,8 +132,8 @@ export async function quarantinedSlugs(engine: Pick<BrainEngine, 'listQuarantine
 export const CONTENT_FLAG_KEY = 'content_flag';
 
 export interface ContentFlagMarker {
-  /** Which fuzzy/oversize tier fired, or (#5575) the write gate flagged instruction-like content. */
-  reason: 'markup_heavy' | 'oversized' | 'instruction_like';
+  /** Which fuzzy/oversize tier fired, `junk_pattern` for text that reads like a block or error page, or (#5575) the write gate flagged instruction-like content. */
+  reason: 'markup_heavy' | 'oversized' | 'junk_pattern' | 'instruction_like';
   /** Human-readable detail surfaced to the agent on retrieval. */
   detail: string;
   /** ISO 8601 timestamp at assessment time. */

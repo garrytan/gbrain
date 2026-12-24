@@ -15,12 +15,14 @@
  *     source repo's `local_path` reporting would-blocks + size
  *     distribution without touching the DB.
  *
- * Two failure modes treated differently (D14-D16 + D6-D9 review trail):
- *   - **Scraper junk** (built-in pattern OR operator literal match) →
- *     HARD-BLOCK. Caller is expected to `throw new ContentSanityBlockError(...)`.
- *     Existing exception-handling at every wrapper site (import.ts/cli.ts,
- *     operations.ts put_page, sync.ts:929 catch) fires correctly through
- *     this single throw point. No new status vocabulary required.
+ * Three outcomes treated differently (D14-D16 + D6-D9 review trail):
+ *   - **Scraper junk** (built-in pattern match) → FLAG. The page is stored,
+ *     chunked and searchable like any other, and carries
+ *     `content_flag: junk_pattern` so a reader knows what it looks like.
+ *     The operator can choose to hide (`quarantine`) or refuse (`reject`)
+ *     such pages with `content_sanity.junk_disposition`.
+ *   - **Operator literal** (the operator's own junk list) → QUARANTINE
+ *     (hidden from search), unless `junk_disposition` says otherwise.
  *   - **Oversize alone** (bytes > block_bytes WITHOUT junk-pattern match) →
  *     SOFT-BLOCK. Caller writes the page with `frontmatter.embed_skip` set
  *     via `buildEmbedSkipMarker` from `src/core/embed-skip.ts`. The embedder
@@ -85,8 +87,11 @@ export type SanityTripReason =
   | 'oversize_warn'      // informational: bytes > bytes_warn but page lands normally
   | 'oversize_block'     // soft-block + flag: write with frontmatter.embed_skip + content_flag
   | 'high_markup'        // flag: write normally + content_flag (markup_heavy); stays searchable
-  | 'junk_pattern'       // quarantine (or reject): high-confidence junk
-  | 'literal_substring'; // quarantine (or reject): operator-supplied literal hit
+  | 'junk_pattern'       // flag by default; quarantine or reject when the operator chose that
+  | 'literal_substring'; // quarantine by default (the operator's own list), or as junk_disposition says
+
+/** What a junk match does: `flag` keeps the page searchable with a note, `quarantine` hides it, `reject` refuses the write. */
+export type JunkDisposition = 'flag' | 'quarantine' | 'reject';
 
 export interface JunkPattern {
   /** Stable identifier surfaced in error messages, audit JSONL, and
@@ -137,23 +142,23 @@ export interface ContentSanityResult {
    *  caller can compose them into an error message that `classifyErrorCode`
    *  picks up via regex. */
   reason_messages: string[];
-  /** True when high-confidence junk fired (built-in pattern OR operator
-   *  literal). The caller chooses quarantine (hide) vs reject (throw) via
-   *  `junk_disposition`. Does NOT fire on `high_markup` (that's a flag, not
-   *  a hide) or on oversize alone (that's a soft-block). */
+  /** True when the page must not become searchable: an operator literal
+   *  matched, or a built-in pattern did and the operator set
+   *  `junk_disposition` to `quarantine` (hide) or `reject` (throw). False for
+   *  every match under `flag`. Never set by `high_markup` or oversize alone. */
   shouldQuarantine: boolean;
-  /** Back-compat alias for `shouldQuarantine`. The 5 pre-v0.42 consumers
-   *  read `shouldHardBlock`; keep it identical so they compile unchanged. */
+  /** True when a built-in pattern or an operator literal matched, whatever
+   *  the disposition does with the page. */
   shouldHardBlock: boolean;
   /** True for the fuzzy/oversize "warn the agent, keep it usable" tier:
-   *  `high_markup` (page stays searchable) OR oversize-soft-block. NOT set
+   *  `high_markup` or a junk pattern (page stays searchable) OR oversize-soft-block. NOT set
    *  when `shouldQuarantine` (quarantine hides the page; a flag would be
    *  invisible). `flag_reason` names which. */
   shouldFlag: boolean;
-  /** Which flag tier fired: `markup_heavy` (in-window markup-ratio) or
-   *  `oversized` (> bytes_block). `null` when `shouldFlag` is false. The
-   *  two are mutually exclusive (the prose pass only runs below block). */
-  flag_reason: 'markup_heavy' | 'oversized' | null;
+  /** Which flag tier fired: `oversized` (> bytes_block), `junk_pattern`
+   *  (reads like a block or error page), or `markup_heavy` (in-window
+   *  markup-ratio), in that order. `null` when `shouldFlag` is false. */
+  flag_reason: 'markup_heavy' | 'oversized' | 'junk_pattern' | null;
   /** True when oversize without quarantine. Caller writes the page with
    *  `frontmatter.embed_skip` set so the embedder skips. */
   shouldSkipEmbed: boolean;
@@ -417,6 +422,9 @@ export function assessContentSanity(opts: {
    *  `~/.gbrain/junk-substrings.txt` via `src/core/content-sanity-literals.ts`.
    *  Empty array (default) means built-ins only. */
   extra_literals?: ReadonlyArray<OperatorLiteral>;
+  /** Resolved `content_sanity.junk_disposition`. Unset: a built-in pattern
+   *  flags and an operator literal quarantines. */
+  junk_disposition?: JunkDisposition;
   /** Built-in junk patterns to skip, by `name`. Resolved by the caller from
    *  `content_sanity.disabled_patterns` (#4702).
    *
@@ -425,7 +433,7 @@ export function assessContentSanity(opts: {
    *  transcripts holds none of it — but it does hold people *writing about*
    *  the things the patterns name. `access_denied` is a line-anchored body
    *  match, so a page that quotes "Access Denied when I open the staging
-   *  dashboard" at the start of a line is hidden from search. Today the
+   *  dashboard" at the start of a line matches it. The coarser
    *  escapes are `content_sanity.junk_patterns_enabled: false` (all
    *  patterns off) or the `content_sanity.disabled` kill-switch (also drops
    *  the load-bearing size gates); an operator who needs ONE pattern off
@@ -511,22 +519,25 @@ export function assessContentSanity(opts: {
 
   const reasons: SanityTripReason[] = [];
   const reason_messages: string[] = [];
-  // High-confidence junk → quarantine (hide) or reject. The fuzzy markup
-  // signal does NOT contribute here (Q1=A — it flags, it doesn't hide).
-  const shouldQuarantine =
-    junk_pattern_matches.length > 0 || literal_substring_matches.length > 0;
+  // A built-in pattern only flags unless the operator chose to hide or refuse
+  // such pages; the operator's own literals hide unless they chose `flag`. The
+  // fuzzy markup signal does NOT contribute here (Q1=A — it flags, it doesn't hide).
+  const junk = junk_pattern_matches.length > 0;
+  const shouldHardBlock = junk || literal_substring_matches.length > 0;
+  const shouldQuarantine = opts.junk_disposition === undefined
+    ? literal_substring_matches.length > 0
+    : opts.junk_disposition !== 'flag' && shouldHardBlock;
   // Oversize-without-quarantine → soft-block (don't embed). When BOTH
   // oversize and junk fire (the 890K Cloudflare dump), quarantine wins.
   const shouldSkipEmbed = oversize && !shouldQuarantine;
   // Flag (warn the agent, keep usable) for the fuzzy/oversize tier — but
-  // NOT when quarantining (a hidden page's flag is invisible). markup_heavy
-  // and oversized are mutually exclusive (prose pass only runs below block).
-  const shouldFlag = !shouldQuarantine && (high_markup || shouldSkipEmbed);
-  const flag_reason: 'markup_heavy' | 'oversized' | null = !shouldFlag
+  // NOT when quarantining (a hidden page's flag is invisible).
+  const shouldFlag = !shouldQuarantine && (high_markup || shouldSkipEmbed || shouldHardBlock);
+  const flag_reason: ContentSanityResult['flag_reason'] = !shouldFlag
     ? null
-    : high_markup
-      ? 'markup_heavy'
-      : 'oversized';
+    : shouldSkipEmbed
+      ? 'oversized'
+      : shouldHardBlock ? 'junk_pattern' : 'markup_heavy';
 
   // Reason ordering: block-level oversize first (so a soft-block that
   // ALSO hits a junk pattern documents both), then high_markup, then
@@ -572,8 +583,7 @@ export function assessContentSanity(opts: {
     reasons,
     reason_messages,
     shouldQuarantine,
-    // Back-compat alias: the 5 pre-v0.42 consumers read shouldHardBlock.
-    shouldHardBlock: shouldQuarantine,
+    shouldHardBlock,
     shouldFlag,
     flag_reason,
     shouldSkipEmbed,

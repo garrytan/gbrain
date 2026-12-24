@@ -166,7 +166,7 @@ More: [docs/guides/write-refusals.md#access_rule_invalid](../../docs/guides/writ
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A household write was refused because a field looks like a full account or card number; the value is never echoed, and nothing was written. | Household records are read by every connected agent at the caller's scope and some are shared with helpers; a full account or card number has no reason to be there and would spread with them. | Leave the number out (the last four digits in the title are fine) and submit again. | agent | `repeat the read that failed` | 1 | no |
+| Retired: an older build refused a household record because something in it looked like an account or card number; nothing emits this code any more. | Household records are saved as written, numbers included. Who may read a record is set by its audience and readable_by. | Make the same write again. Run: gbrain household due | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/household.md#account_number_key](../../docs/guides/household.md#account_number_key)
 
@@ -1477,7 +1477,7 @@ More: [docs/guides/repair.md#content-receipt-root](../../docs/guides/repair.md#c
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The content-sanity gate rejected the content because the operator set `content_sanity.junk_disposition` to `reject`. | A junk-pattern or operator-literal hit is refused instead of quarantined under that setting, so the page was not written. The same content refuses on every retry. | Remove the matched junk from the file, or switch `content_sanity.junk_disposition` back to `quarantine` (a user decision), then import it again. | agent | `repeat the read that failed` | 1 | no |
+| The content-sanity gate rejected the content because the operator set `content_sanity.junk_disposition` to `reject`. | A junk-pattern or operator-literal hit is refused under that setting instead of being saved, so the page was not written. The same content refuses on every retry. | Remove the matched junk from the file, or unset `content_sanity.junk_disposition` (a user decision) so the page is saved with a flag, then import it again. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="content_repair_needs_human"></a>
 ### content_repair_needs_human
@@ -6974,7 +6974,7 @@ More: [docs/guides/skill-resolver.md#skill_catalog_unknown](../../docs/guides/sk
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The skill check found an error (missing SKILL.md, bad frontmatter, a placeholder, a size limit, a symlink or a secret), so the skill was not put live. | A skill loads into every session of the harness, so a broken one or one holding a secret is stopped before it goes live. | Fix what gbrain skills check <draft> --json lists under lint and privacy, then check again. | agent | `repeat the read that failed` | 1 | no |
+| The skill check found an error (missing SKILL.md, bad frontmatter, a placeholder, a size limit or a symlink), so the skill was not put live. | A skill loads into every session of the harness, so a broken one is stopped before it goes live. | Fix what gbrain skills check <draft> --json lists under lint, then check again. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/skill-development.md#skill_check_failed)
 
@@ -6992,7 +6992,7 @@ More: [docs/guides/skill-development.md#skill_draft_exists](../../docs/guides/sk
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A followed skill revision failed local lint, size or secret verification and was quarantined instead of installed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Inspect quarantined revisions with gbrain skills follow-dir --json and fix or roll back the source skill. | agent | `repeat the read that failed` | 1 | no |
+| A followed skill revision failed local lint, path or size verification and was quarantined instead of installed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Inspect quarantined revisions with gbrain skills follow-dir --json and fix or roll back the source skill. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_follow_quarantined](../../docs/guides/skill-development.md#skill_follow_quarantined)
 

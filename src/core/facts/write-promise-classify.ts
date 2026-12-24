@@ -10,7 +10,6 @@ import {
   isWriteReceipt,
   isWriteRequestId,
 } from '../persistence/types.ts';
-import { createScanWork, type ScanWork } from '../secret-scan.ts';
 import type { ParsedTranscript, ToolCallRecord, WriteToolResultMeta } from '../transcripts/claude-code-jsonl.ts';
 import {
   classifyMcpServerLabel,
@@ -26,7 +25,6 @@ import {
 } from './write-promise-ops.ts';
 import {
   detectExchangeSignals,
-  detectSecretsInExchange,
   evaluateStoredFactMatch,
   extractAtomicTokens,
   extractTargetTokens,
@@ -67,7 +65,6 @@ export type ExecutionSubCode =
   // (iv) intentional_non_retention
   | 'user_explicit_opt_out'
   | 'secret_or_pii_refused'
-  | 'secret_detected_no_attempt'
   | 'policy_or_scope_refused'
   | 'already_accurately_stored'
   // (v) incomplete_evidence
@@ -143,8 +140,6 @@ export interface ClassifyTranscriptOpts {
   truncatedWindow?: boolean;
   /** Optional read-only DB enrichment (--check-db). */
   db?: WritePromiseDbEnrichment;
-  /** Optional shared ScanWork budget across files. */
-  scanWork?: ScanWork;
 }
 
 export interface TranscriptAuditSummary {
@@ -1286,7 +1281,6 @@ function classifySingleExchange(
   followup: BuiltExchange | undefined,
   parsed: ParsedTranscript,
   opts: ClassifyTranscriptOpts,
-  scanWork: ScanWork,
 ): WritePromiseFinding | null {
   if (exchange.signals.signalClass === 'none') return null;
   const signalClass = exchange.signals.signalClass;
@@ -1372,10 +1366,6 @@ function classifySingleExchange(
   if (exchange.signals.userOptOut.matched) {
     return emit('intentional_non_retention', 'user_explicit_opt_out');
   }
-  const secretScan = detectSecretsInExchange(exchange.rawUserText, exchange.rawAssistantText, scanWork);
-  if (secretScan.detected) {
-    return emit('intentional_non_retention', 'secret_detected_no_attempt');
-  }
   if (opts.sharedOrReadOnlyPolicy && signalClass === 'user_correction') {
     return emit('intentional_non_retention', 'policy_or_scope_refused');
   }
@@ -1439,7 +1429,6 @@ export function classifyTranscriptWritePromises(
   opts: ClassifyTranscriptOpts,
 ): TranscriptAuditSummary {
   const harness: AuditHarness = opts.harness ?? 'claude-code';
-  const scanWork = opts.scanWork ?? createScanWork();
   const { exchanges, leadingPartialSignalled, truncatedHeadDropped } = buildExchanges(parsed, opts.mcpServers);
 
   const findings: WritePromiseFinding[] = [];
@@ -1454,7 +1443,7 @@ export function classifyTranscriptWritePromises(
   for (let i = 0; i < exchanges.length; i++) {
     const ex = exchanges[i]!;
     const next = i + 1 < exchanges.length ? exchanges[i + 1] : undefined;
-    const finding = classifySingleExchange(ex, next, parsed, opts, scanWork);
+    const finding = classifySingleExchange(ex, next, parsed, opts);
     if (finding) {
       exchangesSignalled++;
       if (finding.execution_state !== 'incomplete_evidence') {

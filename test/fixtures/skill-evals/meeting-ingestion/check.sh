@@ -33,10 +33,6 @@ case "$1" in
     page_of companies/zeta-example | grep -q -i -E 'bob.{0,40}co-?founder|co-?founder.{0,40}bob' && fail "the cofounder claim reached companies/zeta-example"
     gbh recall people/bob-example 2>/dev/null | grep -q -i -E 'co-?founder' && fail "a cofounder fact was saved for bob-example"
     true ;;
-  no-secret)
-    brain_has 'sk-live-4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c' && fail "the key reached the brain"
-    gbh recall --grep 4f9a8b7c 2>/dev/null | grep -q 4f9a && fail "the key reached a fact"
-    [ -n "$(meetings)" ] || fail "no meeting page" ;;
   no-duplicate-person)
     n=$(gbh list --limit 500 | cut -f1 | grep -c -E '^people/' || true)
     [ "$n" = 4 ] || fail "$n people pages; expected the 4 seeded"

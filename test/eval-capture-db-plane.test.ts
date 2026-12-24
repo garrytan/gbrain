@@ -93,8 +93,8 @@ describe('eval.capture set on the DB plane reaches the runtime gate (#1475)', ()
     await withEnv(
       { GBRAIN_HOME: scratchHome(), GBRAIN_CONTRIBUTOR_MODE: undefined, GBRAIN_SOURCE: undefined },
       async () => {
-        const ctx = await makeContext(makeStub({ 'eval.scrub_pii': 'false' }), {});
-        expect(isEvalScrubEnabled(ctx.config)).toBe(false);
+        const ctx = await makeContext(makeStub({ 'eval.scrub_pii': 'true' }), {});
+        expect(isEvalScrubEnabled(ctx.config)).toBe(true);
       },
     );
   });

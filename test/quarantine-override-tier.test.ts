@@ -33,6 +33,8 @@ const home = mkdtempSync(join(tmpdir(), 'gbrain-override-tier-'));
 const env = { GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: home };
 beforeAll(async () => {
   engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+  // These cases need hidden pages: the operator chose to hide junk (a junk pattern only flags by default).
+  await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
   await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES ('mirror','mirror','{"trust_tier":"agent_written"}'::jsonb),
     ('gh','gh','{"kind":"github","gh_scope":"repos","gh_repos":"acme-example/app"}'::jsonb)`);
 }, 120_000);

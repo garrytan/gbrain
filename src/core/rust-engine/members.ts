@@ -406,7 +406,6 @@ export const RUST_ENGINE_MEMBERS = {
   getDecideProposal: 'eval_capture',
   getDecideReviewProposal: 'eval_capture',
   getWorktreeBinding: 'raw_sql',
-  readIgnoredPrivacyLabelPages: 'pages',
   readLivePageFrontmatter: 'pages',
   hasExtractedEvents: 'raw_sql',
   insertDecideCalibration: 'eval_capture',

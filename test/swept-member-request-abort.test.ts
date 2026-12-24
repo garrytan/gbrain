@@ -80,7 +80,6 @@ const SWEPT: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   hasCompanyBrainReceipt: (e) => e.hasCompanyBrainReceipt('default'),
   readGuestSourceRow: (e) => e.readGuestSourceRow('default'),
   ownsSchemaTables: (e) => e.ownsSchemaTables(),
-  readIgnoredPrivacyLabelPages: (e) => e.readIgnoredPrivacyLabelPages('default', { slugs: ['notes/a'] }),
   readLivePageFrontmatter: (e) => e.readLivePageFrontmatter('default', 'notes/a'),
 };
 
