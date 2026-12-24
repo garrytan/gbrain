@@ -7,14 +7,13 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { claudePluginEnabled, claudePluginProvidesName, pluginNamesFor, PLUGIN_LANE_NAMES } from './claude-plugin.ts';
 import { codexHookCensus, codexHookGroupRuns } from './codex-hooks.ts';
 import { classifyHarnessHook } from './hooks.ts';
 import { isTurnRuleEntry } from '../setup/turn-hook.ts';
 import { isSkillResolverEntry } from '../setup/skill-resolver-lane.ts';
 import { claudeSetupPaths } from '../setup/claude-code.ts';
 import { codexSetupPaths } from '../setup/codex.ts';
-import { CLAUDE_HOOK_SUBCOMMAND, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY } from './host-specs.ts';
+import { CLAUDE_HOOK_SUBCOMMAND, claudePluginEnabled, claudePluginProvidesName, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY, pluginNamesFor, PLUGIN_LANE_NAMES } from './host-specs.ts';
 
 export { claudePluginProvidesName, PLUGIN_LANE_NAMES };
 
