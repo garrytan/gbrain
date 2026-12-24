@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import { fileDatabases } from '../../scripts/postgres-arm-databases.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 
 describe.skipIf(!process.env.DATABASE_URL)('fileDatabases', () => {
   test('a file gets a migrated database without the rows or the managed state an earlier file left', async () => {
@@ -27,5 +29,29 @@ describe.skipIf(!process.env.DATABASE_URL)('fileDatabases', () => {
       await second.drop();
       await expect(state(second.url)).rejects.toThrow('does not exist');
     } finally { await databases.close(); }
+  }, 120_000);
+
+  test('an empty server gets the vector width the test preload pins, whatever the gateway had', async () => {
+    const name = 'gbrain_test_arm_width';
+    const admin = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, onnotice: () => {} });
+    const url = new URL(process.env.DATABASE_URL!);
+    url.pathname = `/${name}`;
+    try {
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+      await admin.unsafe(`CREATE DATABASE ${name}`);
+      configureGateway({ embedding_model: 'voyage:voyage-4', embedding_dimensions: 1024, env: {} });
+      const databases = await fileDatabases(url.toString());
+      const file = await databases.create('width');
+      const sql = postgres(file.url, { max: 1, prepare: false });
+      const [row] = await sql`SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`;
+      expect(row!.type).toBe(`vector(${LEGACY_EMBEDDING_CONFIG.embedding_dimensions})`);
+      await sql.end();
+      await file.drop();
+      await databases.close();
+    } finally {
+      resetGateway();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+      await admin.end();
+    }
   }, 120_000);
 });

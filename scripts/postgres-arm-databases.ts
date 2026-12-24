@@ -4,14 +4,18 @@
  * every new test file changed which one that was. Copying the migrated database takes about half a second.
  */
 import postgres from '#postgres';
+import { configureGateway } from '../src/core/ai/gateway.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../test/helpers/db-guard.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../test/helpers/legacy-embedding-config.ts';
 
 export interface FileDatabase { url: string; drop: () => Promise<void> }
 
 /** Migrates the database `url` names. Each `create` copies it; no test file may use it directly, or the copies carry what it left. */
 export async function fileDatabases(url: string): Promise<{ create: (id: string) => Promise<FileDatabase>; close: () => Promise<void> }> {
   assertSafeE2eDatabaseUrl(url);
+  // The vector width the test preload pins (test/helpers/legacy-embedding-preload.ts); a copy keeps the one it was made with.
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
   const engine = new PostgresEngine();
   try {
     await engine.connect({ database_url: url, poolSize: 1 });
