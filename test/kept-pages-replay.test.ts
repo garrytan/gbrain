@@ -169,33 +169,44 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect(notes!.join('\n')).toContain(`gbrain pages kept erase ${copy!.id}`);
   });
 
-  for (const moved of [false, true]) it(`a page purge replayed after a restore ${moved ? 'and a move to another engine ' : ''}names the copy of another page that holds a sentence of the edited page`, async (brain, replay) => {
+  const since: Record<string, { edited: boolean; erased: boolean }> = { 'edited': { edited: true, erased: false }, 'edited and erased': { edited: true, erased: true }, 'erased as it was': { edited: false, erased: true } };
+  for (const [what, { edited, erased }] of Object.entries(since)) it(`a page purge replayed after a restore, with the page here ${what}, ${edited ? 'names' : 'cleans'} the copy of another page that has its sentence`, async (brain, replay) => {
     await put(brain.engine, PLAN, 'The old plan.');
     await put(brain.engine, PERSON, 'Alice.');
     await put(brain.engine, LIST, 'A list.');
     await brain.engine.addLink(PLAN, PERSON, 'Known to Alice only', 'mentions', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
     const archivedAt = new Date().toISOString(), restored = await brain.copy();
     await purgePage(brain.engine, PLAN);
-    await put(restored, PLAN, 'The old plan. Written since.');
-    for (const slug of [PERSON, LIST, PLAN]) await night(restored, slug);
-    if (moved) await moveCopies(restored);
-    const { edited_copies, notes } = await replay(restored, archivedAt), left = await listKeptPages(restored);
-    expect(left).toHaveLength(3);
-    expect(edited_copies!.map(copy => copy.slug).sort()).toEqual([PLAN, PERSON].sort());
+    if (edited) await put(restored, PLAN, 'The old plan. Written since.');
+    for (const slug of [PERSON, LIST, ...(erased ? [PLAN] : [])]) await night(restored, slug);
+    const { edited_copies = [], notes = [] } = await replay(restored, archivedAt), left = await listKeptPages(restored), stays = edited && erased ? [PLAN] : [];
+    expect(left.map(copy => copy.slug).sort()).toEqual([LIST, PERSON, ...stays].sort());
+    expect(edited_copies.map(copy => copy.slug).sort()).toEqual(edited ? [PERSON, ...stays].sort() : []);
     const person = left.find(copy => copy.slug === PERSON)!;
-    expect(notes.join('\n')).toContain(`gbrain pages kept show ${person.id}`);
+    expect(JSON.stringify(await readKeptRows(restored, person.id)).includes('Known to Alice only')).toBe(edited);
+    if (edited) expect(notes.join('\n')).toContain(`gbrain pages kept show ${person.id}`);
   });
 
-  for (const edited of [false, true]) it(`a page purge replayed after a restore and a move to another engine ${edited ? 'names' : 'drops'} the copy made in between`, async (brain, replay) => {
-    await put(brain.engine, PLAN, 'The old plan.');
-    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+  for (const restoredAgain of [false, true]) it(`a page purge replayed after a restore keeps the copy of another page that had its number before a move${restoredAgain ? ', brought back and erased again' : ''}`, async (brain, replay) => {
+    await put(brain.engine, LIST, 'Agenda.', 'Meeting');
+    await put(brain.engine, PLAN, 'Agenda.', 'Meeting');
+    await brain.engine.addTimelineEntry(LIST, { date: '2026-04-20', summary: 'A meeting of its own', source: 'test' }, { sourceId: 'default' });
+    // Saved in one call, two pages have one creation time.
+    await brain.engine.executeRaw("UPDATE pages SET created_at = '2026-04-01T00:00:00Z'");
+    await night(brain.engine, LIST);
+    await moveCopies(brain.engine);
+    await brain.engine.executeRaw("UPDATE kept_page_rows SET data = data || jsonb_build_object('id', $1::int) WHERE tbl = 'pages'", [await pageId(brain.engine, PLAN)]);
+    if (restoredAgain) {
+      await bringBack(brain.engine, (await listKeptPages(brain.engine))[0]!.id);
+      await night(brain.engine, LIST);
+    }
+    const before = (await listKeptPages(brain.engine)).length, archivedAt = new Date().toISOString(), restored = await brain.copy();
     await purgePage(brain.engine, PLAN);
-    if (edited) await put(restored, PLAN, 'The old plan. Written since.');
-    await night(restored, PLAN);
-    await moveCopies(restored);
-    const { edited_copies } = await replay(restored, archivedAt), left = await listKeptPages(restored);
-    expect(left).toHaveLength(edited ? 1 : 0);
-    expect((edited_copies ?? []).map(copy => copy.id)).toEqual(left.map(copy => copy.id));
+    expect((await listKeptPages(brain.engine)).length).toBe(before);
+    const { edited_copies } = await replay(restored, archivedAt);
+    if (!restoredAgain) expect(edited_copies).toBeUndefined();
+    expect((await listKeptPages(restored)).length).toBe(before);
+    expect(JSON.stringify(await copies(restored))).toContain('A meeting of its own');
   });
 
   it('a page purge replayed after a restore keeps a new link to another page now at that name in a copy made since', async (brain, replay) => {
@@ -233,7 +244,7 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     expect((await copies(restored)).length).toBe(0);
   });
 
-  it('a page purge replayed after a restore drops a copy the purge dropped, also once it was brought back twice', async (brain, replay) => {
+  it('a page purge replayed after a restore drops or names a copy the purge dropped, also once it was brought back twice', async (brain, replay) => {
     await put(brain.engine, LIST, 'The first plan.');
     await night(brain.engine, LIST);
     await bringBack(brain.engine, (await listKeptPages(brain.engine))[0]!.id);
@@ -246,8 +257,10 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     await put(restored, 'notes/second', 'Written since.');
     await purgePage(brain.engine, PLAN);
     expect((await copies(brain.engine)).length).toBe(0);
-    await replay(restored, archivedAt);
-    expect((await copies(restored)).length).toBe(0);
+    const { edited_copies = [] } = await replay(restored, archivedAt), left = await listKeptPages(restored);
+    // The original database has no list of the copies the purge dropped, so the owner is told about this one.
+    expect(left.length).toBe(from === 'record' ? 0 : 1);
+    expect(edited_copies.map(one => one.id)).toEqual(left.map(one => one.id));
     expect((await call(restored, 'get_page', { slug: 'notes/second' })).compiled_truth).toContain('Written since.');
   });
 

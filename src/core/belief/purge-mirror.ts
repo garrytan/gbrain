@@ -506,9 +506,9 @@ const withLinkedRemoval = (tx: BrainEngine, src: string, purgedIds: readonly num
 async function replayOnCopies(tx: BrainEngine, intent: ReplayedIntent, run: ReplayRun, purged: { lifetimes?: readonly string[]; restoredId?: number; stated: readonly string[]; hashes: readonly string[] }): Promise<void> {
   const src = intent.source_id;
   if (intent.scope === 'page' && intent.slug) {
-    const edited = await dropReplayedCopies(tx, src, { slug: intent.slug, pageId: intent.page_id, created: intent.page_id === undefined ? undefined : intent.created?.pages?.[intent.page_id], existedBy: intent.existed_by, backup: intent.backup,
-      copies: intent.copies ?? [], hashes: intent.content_hashes ?? [], lifetimes: purged.lifetimes, restoredId: purged.restoredId });
-    run.editedCopies.push(...edited.filter(copy => !run.editedCopies.some(one => one.id === copy.id)));
+    const { gone, named } = await dropReplayedCopies(tx, src, { slug: intent.slug, pageId: intent.page_id, created: intent.page_id === undefined ? undefined : intent.created?.pages?.[intent.page_id], existedBy: intent.existed_by, backup: intent.backup,
+      copies: intent.copies ?? [], cut: intent.cut ?? [], hashes: intent.content_hashes ?? [], lifetimes: purged.lifetimes, restoredId: purged.restoredId });
+    run.editedCopies = [...run.editedCopies.filter(copy => !gone.includes(copy.id) && !named.some(one => one.id === copy.id)), ...named];
   }
   await redactKeptClaims(tx, src, [...new Set([...purged.stated, ...await keptClaimTexts(tx, src, purged.hashes)])]);
 }

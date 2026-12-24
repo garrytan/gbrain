@@ -74,7 +74,7 @@ import { pageChangeReasons, requestsRecordingReasons, stripPageGitNotes } from '
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { clearOwedPurges, recordOwedPurge } from './derived-origin-hold.ts';
 import { noteBelief } from '../belief/ledger.ts';
-import { appendPurgeIntent, type PurgeMirrorFact } from '../belief/purge-mirror.ts';
+import { appendPurgeIntent, type PurgeMirrorFact, type PurgeMirrorIntent } from '../belief/purge-mirror.ts';
 import { listFilesInUse, listRecordedPurges, readCreatedTimes } from '../engine-sql/facts-purge.ts';
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
@@ -444,7 +444,7 @@ type SweptStore = typeof PURGE_SWEEP_STORES[number];
  * add_timeline_entry receipts), its Git effects' commit notes, its file records and the generation ledger. Returns the
  * rows removed per store, the file blobs to delete after commit and whether the journal sweep covered every request.
  */
-export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; missingCaches: string[]; complete: boolean; copies: string[] }> {
+export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; missingCaches: string[]; complete: boolean; copies: Pick<PurgeMirrorIntent, 'copies' | 'cut'> }> {
   const { sourceId, slug, pageId, requestId, factIds, takeIds, needles, reasons } = input;
   const allFactIds = input.derivedFactIds?.length ? [...new Set([...factIds, ...input.derivedFactIds])] : factIds;
   const lookup = input.lookup ?? (<T>(_point: PurgeLookupPoint, fn: () => Promise<T>) => fn());
@@ -520,11 +520,11 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     removed.derived_generation_items = (removed.derived_generation_items ?? 0) + gen.derived_generation_items;
     removed.derived_generations = (removed.derived_generations ?? 0) + gen.derived_generations;
   }
-  let blobs = files.map(f => f.storage_path).filter(Boolean), keys: string[] = [];
+  let blobs = files.map(f => f.storage_path).filter(Boolean), keys: Pick<PurgeMirrorIntent, 'copies' | 'cut'> = {};
   if (has('kept_pages')) {
     if (!input.keepCopy) {
       const copies = await dropKeptPages(tx, sourceId, { slugs: [slug], pageIds: [pageId] });
-      keys = copies.keys;
+      keys = { ...(copies.dropped.length ? { copies: copies.dropped } : {}), ...(copies.cut.length ? { cut: copies.cut } : {}) };
       removed.kept_pages = copies.copies;
       removed.kept_page_rows = copies.rows + await redactKeptClaims(tx, sourceId, input.derivedTombstonedClaims ?? []);
       blobs.push(...copies.blobs);
@@ -719,7 +719,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
     }
     appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
-      scope: 'page', slug, page_id: page.id, created, ...(copies.length ? { copies } : {}), purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes }, undefined, await listRecordedPurges(tx.executeRaw.bind(tx)));
+      scope: 'page', slug, page_id: page.id, created, ...copies, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes }, undefined, await listRecordedPurges(tx.executeRaw.bind(tx)));
   }
   const key = `${sourceId}:${row.request_id}`;
   purgeContext.delete(key);
