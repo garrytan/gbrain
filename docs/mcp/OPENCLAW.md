@@ -115,6 +115,27 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
+### Page pointers on a local brain (default)
+
+Only one process can have a local (PGLite) brain open, and OpenClaw starts
+gbrain's MCP server at a chat's first tool call. Until then the plugin starts
+`gbrain context-reader`, which opens the brain and answers the plugin's lookups
+over the socket a gbrain server uses. The first question waits about 1.5 seconds
+for it, later ones a few milliseconds.
+
+- One reader serves every chat and window. It uses about 250 MB of memory, and
+  ends with the gateway or after ten minutes without a question.
+- It gives the brain up as soon as another gbrain process wants it: a terminal
+  command, OpenClaw's own server, a Claude Code session, a backup, a move to
+  Postgres. That server then answers the lookups; after it, the reader comes back
+  at the next question.
+- It never creates, migrates or repairs a brain. It opens one only after a gbrain
+  server of the same version has. The gateway starts one briefly to list its tools.
+- Group chats and other sessions that aren't the owner's never start it and get
+  nothing from it.
+- When it can't run, the question goes out without pointers, and the gateway log
+  says once why.
+
 ### Claude keeps its earlier thinking (default)
 
 Claude's thinking is tied to everything that came before it in the request. If

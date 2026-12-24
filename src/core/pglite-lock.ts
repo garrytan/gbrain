@@ -261,8 +261,9 @@ function inspectHolderMetadata(dataDir: string | undefined): InspectedHolder {
   let found = readHolder(dataDir);
   if (found.holder.subcommand !== READER_COMMAND || found.holder.pid === process.pid || isReaderProcess()) return found;
   const canonical = canonicalPath(dataDir!.trim()), deadline = performance.now() + READER_WAIT_MS;
-  while (found.holder.subcommand === READER_COMMAND && performance.now() < deadline) {
-    wantBrain(canonical, tokenOf(found.metadata!));
+  // Held without a record: it is between removing its record and letting go.
+  while (found.holder.held && (!found.metadata || found.holder.subcommand === READER_COMMAND) && performance.now() < deadline) {
+    if (found.metadata) wantBrain(canonical, tokenOf(found.metadata));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     found = readHolder(dataDir);
   }
