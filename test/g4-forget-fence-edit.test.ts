@@ -183,7 +183,7 @@ for (const backend of testBackends()) describe(`[${backend}] G4: forget is a fen
         expect(readFileSync(join(root, 'notes/a.md'), 'utf8')).toContain(`~~${CLAIM}~~`);
         expect(await ledger(engine, CLAIM)).toEqual([]);
         expect(await isFactWithdrawn(engine, 'default', 'world', CLAIM, null)).toBe(false);
-        git(root, 'revert', '--no-edit', 'HEAD');
+        git(root, '-c', 'user.name=Example Writer', '-c', 'user.email=writer@example.invalid', 'revert', '--no-edit', 'HEAD');
         await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
         expect(await ledger(engine, CLAIM)).toEqual(['*']);
         expect(await isFactWithdrawn(engine, 'default', 'world', CLAIM, null)).toBe(true);
