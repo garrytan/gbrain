@@ -446,7 +446,7 @@ for (const kind of testBackends()) for (const managed of [true, false]) {
     expect(JSON.stringify((await at.copies(SLUG))[0]!.rows.pages)).not.toContain('5ms');
   }), 240_000);
 
-  test(`${on}: a row that an earlier purge left in a kept copy is listed when a later purge takes it`, () => keptBrain(kind, managed, async at => {
+  for (const twice of [false, true]) test(`${on}: a row that an earlier purge left in a kept copy is listed when a later purge takes it${twice ? ', also beside a private row with the same words' : ''}`, () => keptBrain(kind, managed, async at => {
     const other = 'Bob repaired the clock in the hall';
     await at.put(SLUG, page([LATE, other]));
     await at.remove(SLUG);
@@ -454,6 +454,8 @@ for (const kind of testBackends()) for (const managed of [true, false]) {
     await at.night();
     await at.raw(() => at.engine.executeRaw(`DELETE FROM kept_page_rows WHERE tbl = 'facts'`));
     const fact = async (text: string) => Number((await at.raw(() => at.engine.insertFact({ fact: text, kind: 'fact', source: 'test', entity_slug: SLUG, visibility: 'world' } as never, { source_id: 'default' }))).id);
+    if (twice) await at.raw(() => at.engine.executeRaw(`UPDATE kept_page_rows SET data = jsonb_set(data, '{compiled_truth}', to_jsonb((data->>'compiled_truth') || $1::text)) WHERE tbl = 'pages'`,
+      [`\n${page([LATE]).split('## Facts')[1]!.replace('| world |', '| private |')}`]));
     const first = await fact(EARLY), second = await fact(other), body = async () => JSON.stringify((await at.copies(SLUG))[0]!.rows.pages);
     const old = await at.call('purge_fact', { id: second, dry_run: true });
     const one = await at.call('purge_fact', { id: first, dry_run: true });
@@ -464,6 +466,29 @@ for (const kind of testBackends()) for (const managed of [true, false]) {
     const dry = await at.call('purge_fact', { id: second, dry_run: true }), [copy] = await at.copies(SLUG);
     expect(dry.would_delete).toContainEqual({ store: 'kept_facts_table', id: copy!.id, about: null, page: SLUG, row: 1, same_text: false, text: LATE });
     await at.call('purge_fact', { id: second, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
-    expect(await body()).not.toContain('was 5ms');
+    expect((await body()).split('was 5ms')).toHaveLength(twice ? 2 : 1);
+  }), 240_000);
+
+  test(`${on}: a page purge after the dry run that adds a row to what goes from a live page refuses the fact purge`, () => keptBrain(kind, managed, async at => {
+    const other = 'Bob repaired the clock in the hall', memo = 'notes/clock-memo';
+    await at.put(SLUG, page([LATE, other]));
+    await at.put(memo, '---\ntitle: Clock memo\ntype: note\n---\nA memo.\n');
+    const [about, second] = await at.raw(async () => {
+      await at.engine.executeRaw('DELETE FROM facts');
+      const add = async (fact: string) => Number((await at.engine.insertFact({ fact, kind: 'fact', source: 'test', entity_slug: SLUG, visibility: 'world' } as never, { source_id: 'default' })).id);
+      return [await add(EARLY), await add(other)];
+    });
+    await at.raw(() => at.engine.executeRaw('UPDATE facts SET source_markdown_slug = $2 WHERE id = $1', [about, memo]));
+    const body = async () => (await at.engine.executeRaw<{ body: string }>('SELECT compiled_truth || timeline AS body FROM pages WHERE slug = $1', [SLUG]))[0]!.body;
+    const old = await at.call('purge_fact', { id: second, dry_run: true });
+    expect(JSON.stringify(old.would_delete)).not.toContain(LATE);
+    await at.call('delete_page', { slug: memo, purge: true });
+    expect(await body()).toContain(LATE);
+    await expect(at.call('purge_fact', { id: second, confirm: old.confirm_token, expected_revision: old.expected_revision })).rejects.toMatchObject({ code: 'revision_conflict' });
+    expect(await body()).toContain(LATE);
+    const dry = await at.call('purge_fact', { id: second, dry_run: true });
+    expect(dry.would_delete).toContainEqual({ store: 'facts_table', about: null, page: SLUG, row: 1, same_text: false, text: LATE });
+    await at.call('purge_fact', { id: second, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    expect(await body()).not.toContain(LATE);
   }), 240_000);
 }
