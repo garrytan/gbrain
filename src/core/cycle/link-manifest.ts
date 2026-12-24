@@ -26,6 +26,7 @@ import { buildBasenameIndex, queryBasenameIndex } from '../link-extraction.ts';
 import { extractFirstTwoSentences } from '../embedding-context.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import { stripFactsFence } from '../facts-fence.ts';
+import { closedSlugs } from './dream-visibility.ts';
 
 /**
  * Shared header literal: the renderer emits it and the oneshot runner's
@@ -44,6 +45,8 @@ export interface ManifestContext {
   slugs: Set<string>;
   /** Basename → slugs index over the same set. */
   basenameIndex: Map<string, string[]>;
+  /** The slugs among them that not every reader of the brain gets. */
+  closed: ReadonlySet<string>;
 }
 
 /** Build once per phase; reused across every transcript's manifest. */
@@ -52,7 +55,7 @@ export async function buildManifestContext(
   sourceId?: string,
 ): Promise<ManifestContext> {
   const slugs = await engine.getAllSlugs(sourceId ? { sourceId } : undefined);
-  return { slugs, basenameIndex: buildBasenameIndex(slugs) };
+  return { slugs, basenameIndex: buildBasenameIndex(slugs), closed: await closedSlugs(engine, [...slugs], sourceId) };
 }
 
 export interface LinkManifestResult {
@@ -81,7 +84,7 @@ export async function buildLinkManifest(
   ctx: ManifestContext,
   verdict: Pick<DreamVerdict, 'entities' | 'segments'> | undefined,
   transcriptBasename: string,
-  opts: { outputRoot: string; sourceId?: string },
+  opts: { outputRoot: string; sourceId?: string; /** Leave out pages that not every reader gets: what this prompt makes is open. */ openOnly?: boolean },
 ): Promise<LinkManifestResult> {
   try {
     // Queries: triage entities (≤12, already extracted + cached by the
@@ -106,7 +109,7 @@ export async function buildLinkManifest(
     const add = (slug: string): void => {
       if (seen.has(slug)) return;
       if (isDreamOutputSlug(slug, opts.outputRoot)) return;
-      if (!ctx.slugs.has(slug)) return;
+      if (!ctx.slugs.has(slug) || opts.openOnly && ctx.closed.has(slug)) return;
       seen.add(slug);
       candidates.push(slug);
     };
