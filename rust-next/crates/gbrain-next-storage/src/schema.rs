@@ -507,7 +507,7 @@ pub struct ExtractionLedgerRow {
     pub status: ExtractionStatus,
     /// UTC timestamp in microseconds.
     pub updated_at_us: TimestampUs,
-    /// Optional redacted diagnostic note.
+    /// Optional diagnostic note.
     pub detail: Option<SafeText>,
 }
 
