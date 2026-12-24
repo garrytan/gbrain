@@ -10343,7 +10343,8 @@
           "surfaceSetBy?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
           "token: string",
-          "tokenTtlSeconds?: number | null | undefined"
+          "tokenTtlSeconds?: number | null | undefined",
+          "workOnly?: boolean | undefined"
         ],
         "name": "AuthInfo"
       },

@@ -11999,6 +11999,87 @@ var init_guards = __esm(() => {
   init_transactions();
 });
 
+// src/core/scope.ts
+var WORK_SCOPES, WORK_OPERATION_REQUIRED_SCOPE, WORK_OPERATIONS, ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
+var init_scope = __esm(() => {
+  WORK_SCOPES = new Set([
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  WORK_OPERATION_REQUIRED_SCOPE = Object.freeze({
+    work_get_status: "work_read",
+    work_get_decision_context: "work_read",
+    work_list_actionable: "work_read",
+    work_shadow_diff: "work_read",
+    work_claim: "work_claim",
+    work_create_objective: "work_claim",
+    work_recover_unclaimed: "work_claim",
+    work_record_wake_event: "work_claim",
+    work_report: "work_report",
+    work_attach_evidence: "work_report",
+    work_block: "work_report",
+    work_request_judgment: "work_report",
+    work_verify_close: "work_verify"
+  });
+  WORK_OPERATIONS = Object.freeze(Object.keys(WORK_OPERATION_REQUIRED_SCOPE));
+  ALLOWED_SCOPES = new Set([
+    "read",
+    "write",
+    "admin",
+    "sources_admin",
+    "users_admin",
+    "agent",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "memory_confirm",
+    "known_names",
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  ALLOWED_SCOPES_LIST = Object.freeze([
+    "admin",
+    "agent",
+    "known_names",
+    "memory_confirm",
+    "read",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "sources_admin",
+    "users_admin",
+    "work_claim",
+    "work_read",
+    "work_report",
+    "work_verify",
+    "write"
+  ]);
+  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
+  DCR_MACHINE_SCOPES = new Set(["read"]);
+  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
+  IMPLIES = {
+    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
+    write: new Set(["write", "read"]),
+    sources_admin: new Set(["sources_admin"]),
+    users_admin: new Set(["users_admin"]),
+    read: new Set(["read"]),
+    agent: new Set(["agent"]),
+    skill_editor: new Set(["skill_editor"]),
+    skill_publisher: new Set(["skill_publisher"]),
+    skills_member_self: new Set(["skills_member_self"]),
+    memory_confirm: new Set(["memory_confirm"]),
+    known_names: new Set(["known_names"]),
+    work_read: new Set(["work_read"]),
+    work_claim: new Set(["work_claim"]),
+    work_report: new Set(["work_report"]),
+    work_verify: new Set(["work_verify"])
+  };
+});
+
 // src/core/ops/op-fix.ts
 function readFix(why, step) {
   return {
@@ -12011,6 +12092,7 @@ function readFix(why, step) {
   };
 }
 var init_op_fix = __esm(() => {
+  init_scope();
   init_contract();
 });
 
@@ -12282,53 +12364,6 @@ var init_actor_model = __esm(() => {
     "policy_reserve",
     "correct"
   ]);
-});
-
-// src/core/scope.ts
-var ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
-var init_scope = __esm(() => {
-  ALLOWED_SCOPES = new Set([
-    "read",
-    "write",
-    "admin",
-    "sources_admin",
-    "users_admin",
-    "agent",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "memory_confirm",
-    "known_names"
-  ]);
-  ALLOWED_SCOPES_LIST = Object.freeze([
-    "admin",
-    "agent",
-    "known_names",
-    "memory_confirm",
-    "read",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "sources_admin",
-    "users_admin",
-    "write"
-  ]);
-  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
-  DCR_MACHINE_SCOPES = new Set(["read"]);
-  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
-  IMPLIES = {
-    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
-    write: new Set(["write", "read"]),
-    sources_admin: new Set(["sources_admin"]),
-    users_admin: new Set(["users_admin"]),
-    read: new Set(["read"]),
-    agent: new Set(["agent"]),
-    skill_editor: new Set(["skill_editor"]),
-    skill_publisher: new Set(["skill_publisher"]),
-    skills_member_self: new Set(["skills_member_self"]),
-    memory_confirm: new Set(["memory_confirm"]),
-    known_names: new Set(["known_names"])
-  };
 });
 
 // src/core/legacy-token-scope.ts
