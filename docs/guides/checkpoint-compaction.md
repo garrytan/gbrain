@@ -22,8 +22,8 @@ after; links at the next boundary**:
 - `gbrain hook compact` (PreCompact, bootstrap-installed) writes the
   since-last-boundary window to `<corpus>/<session>.seg-<hash24>.txt` INSIDE
   its 3s deadline — before any IPC. The window is everything since the last
-  compaction, whatever its size (the file is read in pieces, backwards from
-  its end to that compaction), and a too-tight deadline degrades to a typed skip
+  compaction, whatever its size (the file is read in pieces), without what the
+  session's own file already has from an earlier session end. A too-tight deadline degrades to a typed skip
   (`deadline_scan`/`deadline_write` below) rather than an unscanned write —
   in both cases the session-end/sweep lane still covers the text. A hook
   crash after the write loses nothing: the maintenance sweep's corpus pass
@@ -55,7 +55,7 @@ happy path exactly-once and every failure path at-least-once (never loss):
 | Lane | Trigger | What it extracts |
 |---|---|---|
 | Checkpoint harvest | PreCompact IPC flush (serve FIFO, cap 8, 60s abort) | the boundary segment |
-| Session-end corpus + sweep pass 3 | SessionEnd hook + serve sweep | the post-last-boundary REMAINDER, and before it every window no segment holds (the FULL transcript when none was banked) |
+| Session-end corpus + sweep pass 3 | SessionEnd hook + serve sweep | what no segment and no earlier session end saved: the post-last-boundary REMAINDER, and the FULL transcript when nothing was banked |
 | `gbrain transcripts ingest --facts` | manual | whatever the operator points it at (operator's explicit choice) |
 
 The checkpoint harvest and the session-end lane run while
@@ -67,18 +67,21 @@ them untouched. The full truth table is in
 [ambient writeback](ambient-writeback.md#capture-lanes-and-the-off-switch).
 `gbrain transcripts ingest --facts` is an explicit choice and is never gated.
 
-Coverage is decided by **exact-set hashes**, not counts: session-end
-recomputes every boundary window's redacted hash from its own full parse and
-looks for each in the per-session ledger (`<session>.ledger.json`). What no
-segment holds (a missed compaction, a deadline'd segment write, all of it when
-the ledger is unreadable) goes into the session's own file with the remainder,
-and a note stands where a saved part is left out. Session-end reads the whole
-session file at any size, so a resumed session never replaces its saved text
-with less. Text that was already extracted isn't sent to the model again. If
-the session's file was saved shorter by an earlier release, its newest part is
-recognized when at least 8,000 characters in a row are the same; less than
-that is sent once more. When cleanup removes a segment nothing has read, it
-leaves the ledger too, and the next session-end saves that part again.
+Each message is saved once: in the session's own file or in a segment.
+Session-end reads the whole session at any size and finds the text of its own
+file in it. For each boundary window it recomputes the redacted hash of what
+that file lacks and looks for it in the per-session ledger
+(`<session>.ledger.json`), an **exact set**, not a count. If one is missing (a
+missed compaction, a deadline'd segment write, an unreadable ledger), a window
+counts as saved only while its segment file exists. What nothing holds goes to
+the end of the session's own file. That file only ever grows, so the sweep
+reads on where it stopped and pays for no message twice, also when an earlier
+release saved only the newest part of a long session. A note
+(`[Message 812 of this conversation follows.]`) stands before a part that
+doesn't follow what the file has before it. When cleanup removes a segment
+nothing has read, its hash leaves the ledger, and the next session-end saves
+its messages again. If the file's text no longer stands in the session (another
+release reads the session file differently), the file is written new.
 A session where the harness never fires SessionEnd (e.g. `/exit`)
 keeps its banked segments; the post-last-boundary remainder waits for the
 next boundary or a manual `gbrain transcripts ingest`. Degraded
@@ -118,8 +121,8 @@ only — never content.
   `skip_no_session` / `skip_shutting_down` / `skip_already_queued` (absent
   when the IPC round trip never happened).
 - `session-end` events carry the corpus mode: `remainder` / `skip_covered` /
-  `full_fallback` (some compaction has no saved segment: session end writes
-  what no segment holds, which is everything when none was saved).
+  `full_fallback` (some compaction has no saved segment: session end adds
+  what is missing, which is everything when nothing was saved).
 - `checkpoint-harvest` events (serve-side pump outcomes) carry
   `inserted`/`duplicate`/`links` counters and skip reasons: `keyless` /
   `extraction_disabled` / `already_ingested` / `claimed_elsewhere` /

@@ -25423,6 +25423,7 @@ __export(exports_corpus_segments, {
   readOpenclawBoundaryTail: () => readOpenclawBoundaryTail,
   readOpenclawEventsTail: () => readOpenclawEventsTail,
   readSegmentLedger: () => readSegmentLedger,
+  readSessionFile: () => readSessionFile,
   redactCorpusText: () => redactCorpusText,
   renderSegmentText: () => renderSegmentText,
   seatFileName: () => seatFileName,
@@ -25570,27 +25571,111 @@ function writeSegment(dir, sessionId, text, stamp) {
   replaceFile(file, text);
   return { file, hash, existed: false };
 }
-async function heldWindows(dir, sessionId, windows, retentionMs) {
+async function readSessionFile(file, turns, redact = {}) {
+  let text;
+  let session;
+  try {
+    text = readFileSync18(file, "utf8");
+    session = corpusBlocks(redactCorpusText(await Promise.resolve().then(() => (init_secret_scan(), exports_secret_scan)), turns, redact).text);
+  } catch {
+    return null;
+  }
+  const first = [0];
+  for (const turn of turns)
+    first.push(first.at(-1) + blockCount(turn));
+  if (first.at(-1) !== session.length)
+    return null;
+  const has = new Array(session.length).fill(false);
+  let end = 0;
+  const standsAt = (run, at) => at + run.length <= session.length && run.every((block, i) => session[at + i] === block);
+  const place = (run, at) => {
+    if (at < 0)
+      return false;
+    end = at + run.length;
+    has.fill(true, at, end);
+    return true;
+  };
+  const search = (run, from) => session.findIndex((_, at) => at >= from && standsAt(run, at));
+  const placeFirst = (run) => {
+    if (place(run, search(run, 0)))
+      return true;
+    const start = run.findIndex((block, i) => session[i] !== block);
+    return start > 0 && place(run.slice(0, start), 0) && place(run.slice(start), search(run.slice(start), start));
+  };
+  let run = [];
+  let at = null;
+  const placed = () => run.length === 0 || (at === null ? placeFirst(run) : standsAt(run, at) && place(run, at));
+  for (const block of corpusBlocks(text)) {
+    const note = RUN_NOTE.exec(block);
+    if (!note) {
+      run.push(block);
+      continue;
+    }
+    if (!placed())
+      return null;
+    run = [];
+    at = first[Number(note[1]) - 1] ?? Infinity;
+  }
+  if (!placed())
+    return null;
+  return { text, saved: turns.map((_, i) => !has.slice(first[i], first[i + 1]).includes(false)), end: first.indexOf(end) };
+}
+async function heldTurns(dir, sessionId, turns, boundaryTurnIndexes, saved, retentionMs) {
   const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
-  if (!ledger.size)
-    return windows.map(() => false);
-  const session = safeIdComponent(sessionId);
-  for (const name of Number.isFinite(retentionMs) ? readdirSync4(dir) : []) {
+  const segments = new Map;
+  for (const name of readdirSync4(dir)) {
     const segment = parseSegmentFileName(name);
-    if (segment?.sessionId === session && corpusTurnFileExpired(join20(dir, name), name, retentionMs, Date.now()) === "unread")
+    if (segment?.sessionId !== safeIdComponent(sessionId))
+      continue;
+    if (corpusTurnFileExpired(join20(dir, name), name, retentionMs, Date.now()) === "unread")
       ledger.delete(segment.hash);
+    else
+      segments.set(segment.hash, join20(dir, name));
   }
-  const held = [];
-  for (const win of windows) {
-    const rendered = await renderSegmentText(win);
-    held.push(!!rendered && (!rendered.text.trim() || ledger.has(segmentHash(rendered.text))));
+  const held = turns.map(() => false);
+  const windows = [];
+  for (const [i, end] of boundaryTurnIndexes.entries()) {
+    const at = [];
+    for (let t = boundaryTurnIndexes[i - 1] ?? 0;t < end; t++)
+      if (!saved?.[t])
+        at.push(t);
+    const text = (await renderSegmentText(at.map((t) => turns[t])))?.text ?? null;
+    if (text === null || text.trim())
+      windows.push({ at, text, hash: segmentHash(text ?? "") });
   }
-  return held;
+  if (windows.every((w) => w.text !== null && (ledger.has(w.hash) || segments.has(w.hash)))) {
+    for (const { at } of windows)
+      for (const t of at)
+        held[t] = true;
+    return { covered: true, held };
+  }
+  const missing = windows.filter(({ at, text, hash }) => {
+    if (text === null || !segments.delete(hash))
+      return true;
+    for (const t of at)
+      held[t] = true;
+    return false;
+  });
+  for (const { at, text } of missing) {
+    for (const [hash, file] of segments) {
+      const segment = readFileSync18(file, "utf8");
+      if (!segment.trim() || !text?.endsWith(`
+
+` + segment))
+        continue;
+      let blocks = corpusBlocks(segment).length;
+      for (let k = at.length - 1;k >= 0 && blocks > 0; k--) {
+        blocks -= blockCount(turns[at[k]]);
+        held[at[k]] = true;
+      }
+      segments.delete(hash);
+      break;
+    }
+  }
+  return { covered: false, held };
 }
 async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes) {
-  if (!boundaryTurnIndexes.length)
-    return false;
-  return (await heldWindows(dir, sessionId, splitByBoundaries(turns, boundaryTurnIndexes).windows, Infinity)).every(Boolean);
+  return boundaryTurnIndexes.length > 0 && (await heldTurns(dir, sessionId, turns, boundaryTurnIndexes, undefined, Infinity)).covered;
 }
 function readOpenclawBoundaryTail(path, opts = {}) {
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? 2097152));
@@ -25756,9 +25841,7 @@ async function bankWritebackTurn(dir, sessionId, normalizedTurn, hash24, stamp) 
 }
 async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, opts) {
   try {
-    const windowTurns = sliceBoundaryWindow(allTurns, boundaryTurnIndexes, {
-      ...opts.maxTurns ? { maxTurns: opts.maxTurns } : {}
-    });
+    const windowTurns = opts.saved ? allTurns.filter((_, i) => i >= (boundaryTurnIndexes.at(-1) ?? 0) && !opts.saved[i]) : sliceBoundaryWindow(allTurns, boundaryTurnIndexes, { ...opts.maxTurns ? { maxTurns: opts.maxTurns } : {} });
     if (windowTurns.length === 0)
       return { segment: "empty_window" };
     if (opts.remainingMs() < opts.minScanMs)
@@ -25784,35 +25867,30 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
     return { segment: `segment_${name.toLowerCase()}` };
   }
 }
-async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes, retentionMs = Infinity) {
-  const nothingHeld = () => false;
-  if (!boundaryTurnIndexes.length)
-    return { mode: "full", turns, startTurnIndex: 0, held: nothingHeld };
+async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes, opts = {}) {
+  const file = opts.sessionFile;
+  let covered = false;
+  let held = [];
   try {
-    const { windows, remainder } = splitByBoundaries(turns, boundaryTurnIndexes);
-    const held = await heldWindows(dir, sessionId, windows, retentionMs);
-    if (held.every(Boolean)) {
-      const startTurnIndex = boundaryTurnIndexes[boundaryTurnIndexes.length - 1];
-      return { mode: remainder.length ? "remainder" : "skip_covered", turns: remainder, startTurnIndex, held: (i) => i < startTurnIndex };
-    }
-    const written = [];
-    let leftOut = 0;
-    for (const [i, win] of [...windows, remainder].entries()) {
-      if (!win.length)
-        continue;
-      if (held[i]) {
-        leftOut = i + 1;
-        continue;
-      }
-      if (leftOut)
-        written.push({ role: "assistant", text: `[The conversation up to compaction ${leftOut} is saved in a file of its own.]` });
-      written.push(...win);
-      leftOut = 0;
-    }
-    return { mode: "full_fallback", turns: written, startTurnIndex: 0, held: (at) => held[boundaryTurnIndexes.findIndex((end) => at < end)] ?? false };
-  } catch {
-    return { mode: "full_fallback", turns, startTurnIndex: 0, held: nothingHeld };
+    if (boundaryTurnIndexes.length)
+      ({ covered, held } = await heldTurns(dir, sessionId, turns, boundaryTurnIndexes, file?.saved, opts.retentionMs ?? Infinity));
+  } catch {}
+  const written = [];
+  let follows = file ? file.end : covered ? boundaryTurnIndexes.at(-1) : 0;
+  for (const [i, turn] of turns.entries()) {
+    if (held[i] || file?.saved[i])
+      continue;
+    if (i !== follows)
+      written.push(runNote(i));
+    written.push(turn);
+    follows = i + 1;
   }
+  return {
+    mode: !boundaryTurnIndexes.length ? "full" : !covered ? "full_fallback" : written.length ? "remainder" : "skip_covered",
+    turns: written,
+    startTurnIndex: covered && !file ? boundaryTurnIndexes.at(-1) : 0,
+    elsewhere: (i) => held[i] ?? false
+  };
 }
 function corpusRetentionDays(cfg) {
   const v = cfg?.dream?.synthesize?.corpus_retention_days;
@@ -26054,7 +26132,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
     }
   } catch {}
 }
-var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
+var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", BLOCK_START, runNote = (turn) => ({ role: "assistant", text: `[Message ${turn + 1} of this conversation follows.]` }), RUN_NOTE, corpusBlocks = (text) => text ? text.replace(/\n$/, "").split(BLOCK_START) : [], blockCount = (turn) => corpusBlocks(toCorpusText([turn])).length, CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
 var init_corpus_segments = __esm(() => {
   init_corpus_marks();
   init_claude_code_jsonl();
@@ -26065,6 +26143,8 @@ var init_corpus_segments = __esm(() => {
   init_transcript_side_reads();
   SOURCE_STAMP_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
   SEAT_ORPHAN_GRACE_MS = 10 * 60 * 1000;
+  BLOCK_START = /\n\n(?=\[(?:user|assistant)\]\n)/;
+  RUN_NOTE = /^\[assistant\]\n\[Message (\d+) of this conversation follows\.\]$/;
   CORPUS_NON_TERMINAL_SKIPS = ["chat_unavailable"];
   CORPUS_DETERMINISTIC_FAILURE_CODES = ["page_body_segmented"];
 });

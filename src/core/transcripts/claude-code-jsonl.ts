@@ -58,7 +58,7 @@ import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
-import { jsonlLines, lastLineWith, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -550,17 +550,6 @@ export function parseTranscript(
     ...(recognizedOnly ? { recognizedOnly } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
-}
-
-/**
- * How many bytes at the end of the file `parseTranscript` needs to see everything since the last compaction: from that
- * boundary's record on, or the whole file without one.
- */
-export function bytesSinceCompaction(path: string): number {
-  const size = statSync(path).size;
-  return size - lastLineWith(path, size, 'compact_boundary', (line) => {
-    try { return isCompactBoundary(JSON.parse(line)); } catch { return false; }
-  });
 }
 
 /**

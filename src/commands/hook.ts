@@ -60,7 +60,6 @@ import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sess
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 import {
-  bytesSinceCompaction,
   confineTranscriptPath,
   parseTranscript,
   toCorpusText,
@@ -69,6 +68,7 @@ import {
   bankCompactSegment,
   bankWritebackTurn,
   decideCorpusMode,
+  readSessionFile,
   redactCorpusText,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
@@ -1421,8 +1421,8 @@ async function hookCompact(io: HookIo): Promise<number> {
       if (!conf.ok) { outcome = 'degraded'; reason = `transcript_${conf.reason}`; return; }
       transcriptPath = conf.path;
       try {
-        // #13871: everything since the last compaction, as session-end reads that stretch, so the hashes match.
-        const parsed = parseTranscript(conf.path, { maxBytes: Math.max(USER_PROMPT_TRANSCRIPT_MAX_BYTES, bytesSinceCompaction(conf.path)), checkSkippedForLibraries: true });
+        // #13871: the whole session, as session-end reads it, so the window's hash is the same there.
+        const parsed = parseTranscript(conf.path, { maxBytes: Infinity, checkSkippedForLibraries: true });
         allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
         turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
@@ -1451,7 +1451,10 @@ async function hookCompact(io: HookIo): Promise<number> {
     const speaker = hookSpeaker(io, dir, sessionId);
     if (speaker.bank !== true) { if (speaker.bank === 'failed') outcome = 'degraded'; reason = speaker.reason; return; }
     seatReasons = [...speaker.reasons, ...captureSeat(io, dir, sessionId, transcriptPath)];
+    const sessionFile = remaining() < SEGMENT_MIN_BUDGET_MS ? null
+      : await readSessionFile(join(dir, sessionCorpusFileName(sessionId, stamp)), allTurns, (await memorableGateAllowed(cfg)).allowed ? { highEntropy: true } : {});
     const banked = await bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, {
+      ...(sessionFile ? { saved: sessionFile.saved } : {}),
       remainingMs: remaining,
       minScanMs: SEGMENT_MIN_BUDGET_MS,
       minWriteMs: SEGMENT_WRITE_MIN_BUDGET_MS,
@@ -1853,11 +1856,14 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // #4618: the seat is recorded BEFORE any corpus file of this session
         // is renamed into place, so a sweep never sees one without its seat.
         if (speaker.bank === true) deferredReasons.push(...captureSeat(io, dir, sessionId, conf.path));
-        // Cathedral 5 dedup contract: a boundary window whose redacted hash is
-        // banked in the segment ledger is not written again; everything else
-        // is, the whole transcript when nothing was banked (at-least-once).
+        // Cathedral 5 dedup contract: each message is saved once. What neither
+        // this session's file nor a segment has is added to the file, which is
+        // the whole transcript when nothing was saved (at-least-once).
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
-        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes, ownFolder ? retentionMs : Infinity);
+        const redact = memorableAllowed ? { highEntropy: true } : {};
+        const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
+        const sessionFile = await readSessionFile(corpusFile, parsed.turns, redact);
+        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes, { retentionMs: ownFolder ? retentionMs : Infinity, sessionFile });
         const corpusTurns = decided.turns;
         if (decided.mode !== 'full' && speaker.bank === true) segmentMode = decided.mode;
         if (segmentMode !== 'skip_covered' && speaker.bank === true) {
@@ -1874,26 +1880,26 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             // the moment the integration is on, the corpus scan runs with the
             // same highEntropy posture as the tool-calls JSON below — the
             // local-only default keeps the cheaper vendor-prefix-only scan.
-            const redacted = redactCorpusText(scan, corpusTurns, memorableAllowed ? { highEntropy: true } : {});
+            const redacted = redactCorpusText(scan, corpusTurns, redact);
             text = redacted.text;
             // COUNT only — the findings themselves never land in telemetry [S3#7].
             redactionsN = redacted.redactions.length;
             if (memorableAllowed) {
               // Same span as the corpus, highEntropy always on — see the
               // shared helper's doc for why.
-              toolCallsJson = await redactedToolCallsJson(parsed.toolCalls, parsed.toolCallTurnIndexes.map((at) => decided.held(at) ? -1 : at), decided.startTurnIndex);
+              toolCallsJson = await redactedToolCallsJson(parsed.toolCalls, parsed.toolCallTurnIndexes.map((at) => decided.elsewhere(at) ? -1 : at), decided.startTurnIndex);
             }
           } catch {
             degrade('scan_unavailable');
           }
-          // Session-id-keyed filename: a resumed session OVERWRITES its own
+          // Session-id-keyed filename: a resumed session continues its own
           // corpus file — dedup by construction [A6]. The write is ATOMIC
           // (tmp+rename) so a concurrent sweep never reads a torn half-write,
           // and the stale `.ingested`/`.in-progress` sidecars are dropped AFTER
           // the rename so the sweep re-processes the appended transcript (a
           // resumed session's new turns were being permanently skipped when the
           // completion sidecar survived the overwrite).
-          const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
+          if (sessionFile) text = sessionFile.text + (text && '\n') + text;
           recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
           replaceFile(corpusFile, text, () => { if (!ownFolder) keepReplacedText(corpusFile, text); });
           await clearDriftStatus(io.harness ?? 'claude-code'); // #8016: a lane that saves turns again is not drifting

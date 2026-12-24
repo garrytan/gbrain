@@ -176,7 +176,7 @@ export function planCorpusWindows(
   from: { turn: number; offset: number },
   maxChars: number = MAX_TURN_TEXT_CHARS,
   skip: ReadonlySet<string> = new Set(),
-  opts?: { scrubberMode?: AgentNoiseScrubberMode; done?: ReadonlyMap<number, number> },
+  opts?: { scrubberMode?: AgentNoiseScrubberMode },
 ): CorpusWindow[] {
   const mode = opts?.scrubberMode ?? 'on';
   const scrubOn = mode === 'on';
@@ -204,7 +204,7 @@ export function planCorpusWindows(
   const firstUserTurn = turns.findIndex(turn => turn.role === 'user');
   for (let t = from.turn; t < turns.length; t++) {
     const { header, body, role } = turns[t];
-    let offset = Math.min(Math.max(t === from.turn ? from.offset : 0, opts?.done?.get(t) ?? 0), body.length);
+    let offset = t === from.turn ? Math.min(from.offset, body.length) : 0;
     if (offset >= body.length || skip.has(turns[t].sha256)) {
       last = { turn: t, offset: null };
       continue;
@@ -282,35 +282,6 @@ export function resumePoint(turns: CorpusTurn[], progress: CorpusProgress | null
     ? Math.min(cont.stripped_offset, turns[turn].body.length)
     : 0;
   return { turn, offset };
-}
-
-/**
- * How far turns from `from` on were extracted already, by index. An earlier version of the file can lack what was said
- * before or between the turns it had: older releases cut long sessions, and a compaction moves its part to a file of its
- * own. The newest of what was extracted then is looked up here as one unbroken run of at least a whole window, and
- * accounts for one place in the file. A shorter run is extracted once more: the "yes" to one question is not the "yes"
- * to another.
- */
-export function extractedFurtherOn(turns: CorpusTurn[], progress: Pick<CorpusProgress, 'turns' | 'continuation'>, from: { turn: number }): Map<number, number> {
-  const cont = progress.continuation;
-  const recorded = progress.turns.map(({ sha256 }) => ({ sha256, upTo: Infinity }));
-  if (cont && cont.turn_sha256 !== turns[from.turn]?.sha256) recorded.push({ sha256: cont.turn_sha256, upTo: cont.stripped_offset });
-  // What this version had extracted so far stands at the end of the record; the run before it is the earlier version's.
-  let end = recorded.length;
-  for (let i = from.turn - 1; i >= 0 && end > 0 && recorded[end - 1].sha256 === turns[i].sha256; i--) end--;
-  let best = { last: -1, count: 0, chars: 0 };
-  for (let last = 0; end > 0 && last < turns.length; last++) {
-    let count = 0;
-    let chars = 0;
-    for (; count < end && count <= last && recorded[end - 1 - count].sha256 === turns[last - count].sha256; count++) {
-      chars += Math.min(turns[last - count].body.length, recorded[end - 1 - count].upTo);
-    }
-    if (chars > best.chars) best = { last, count, chars };
-  }
-  const done = new Map<number, number>();
-  if (best.chars < MAX_TURN_TEXT_CHARS) return done;
-  for (let k = 0; k < best.count && best.last - k >= from.turn; k++) done.set(best.last - k, recorded[end - 1 - k].upTo);
-  return done;
 }
 
 /** The progress sidecar, or null when absent or unparseable (replayed safely). I/O errors throw. */
@@ -798,8 +769,7 @@ export async function runCorpusWindows(opts: {
   }
 
   let cursor = resumePoint(turns, state);
-  const planOpts = { ...scrubOpts, done: extractedFurtherOn(turns, state, cursor) };
-  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), planOpts);
+  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
   let shadowWouldSkip = 0;
@@ -891,7 +861,7 @@ export async function runCorpusWindows(opts: {
       if (released) state = released;
     }
   }
-  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), planOpts).filter((w) => w.text).length;
+  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts).filter((w) => w.text).length;
   // Rewritten while extracting: the snapshot's progress stands, but the file
   // is not done; its new turns wait for the next run.
   if (status === 'complete' && !sameCorpusFileStat(fileStat, corpusFileStat(await stat(full)))) status = 'changed';
