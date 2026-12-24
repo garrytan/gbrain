@@ -5350,7 +5350,7 @@
         "kind": "variable",
         "name": "CANONICAL_PRICING_VERSION",
         "signature": [
-          "\"2026-12-11.v1\""
+          "\"2026-12-23.v1\""
         ]
       },
       {
