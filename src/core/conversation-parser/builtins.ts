@@ -652,7 +652,7 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     origin: 'builtin',
     // WhatsApp ISO export: `[15/03/24, 18:37:00] Alice: hello`
     regex:
-      /^\[(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s*(\d{1,2}):(\d{2}):(\d{2})\]\s+(.+?):\s+(.*)$/,
+      /^(?:[-*+]\s+)?\[(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s*(\d{1,2}):(\d{2}):(\d{2})\]\s+(.+?):\s+(.*)$/,
     captures: {
       // dd/mm/yy + hh:mm:ss + speaker + text. Orchestrator reconstructs
       // ISO date from groups 3 (yy), 2 (mm), 1 (dd).
@@ -665,9 +665,10 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     time_format: '24h',
     timezone_policy: 'inline_utc',
     multi_line: true,
-    quick_reject: /^\[\d/,
+    quick_reject: /^(?:[-*+]\s+)?\[\d/,
     test_positive: [
       '[15/03/24, 18:37:00] Alice Example: hello',
+      '- [15/03/24, 18:37:00] Alice Example: bulleted hello',
       '[01/01/24, 00:00:00] Bob Example: midnight',
     ],
     test_negative: [
