@@ -4,6 +4,7 @@
  * Count only, never item text, so the line says nothing about what was learned. learning.note.push false turns it off.
  * The agent then asks the owner and calls learned, which reads at the caller's own scope.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { QUESTION_KINDS, learningTablePresent } from './kinds.ts';
@@ -18,7 +19,7 @@ const list = (values: readonly string[]) => values.map(v => `'${v}'`).join(', ')
 /** Unseen pending items of the last seven days in one source, with the newest run that recorded one; null when there are none or the line is off. */
 export async function learnedPushLine(engine: BrainEngine, sourceId: string, now: Date = new Date()): Promise<LearnedPush | null> {
   if (!hasCapability(engine, 'raw_sql')) return null;
-  if ((await engine.getConfig(LEARNING_PUSH_KEY))?.trim().toLowerCase() === 'false') return null;
+  if (!await readSwitch(engine, LEARNING_PUSH_KEY, true)) return null;
   if (!await learningTablePresent(engine)) return null;
   const [row] = await engine.executeRaw<{ n: number | string; q: number | string; run_id: string | null }>(
     `SELECT count(*)::int AS n, count(*) FILTER (WHERE kind IN (${list(QUESTION_KINDS)}))::int AS q,

@@ -14,6 +14,7 @@
  *   gbrain config set dream.auto_think.questions '["What patterns ...","Who ..."]'
  */
 
+import { switchWord } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { runThink, persistSynthesis, type ThinkLLMClient } from '../think/index.ts';
 import { resolveModel } from '../model-config.ts';
@@ -79,13 +80,13 @@ async function loadConfig(engine: BrainEngine): Promise<AutoThinkConfig> {
   const cooldownDays = Math.max(0, await getNumberConfig(engine, 'dream.auto_think.cooldown_days', 30));
 
   return {
-    enabled: enabledStr === 'true',
+    enabled: switchWord('dream.auto_think.enabled', enabledStr) === true,
     questions,
     maxPerCycle: maxPerStr ? Math.max(1, parseInt(maxPerStr, 10) || 5) : 5,
     budgetUsd,
     allowUnpriced: await loadAllowUnpriced(engine),
     cooldownDays,
-    autoCommit: autoCommitStr === 'true',
+    autoCommit: switchWord('dream.auto_think.auto_commit', autoCommitStr) === true,
   };
 }
 

@@ -30,6 +30,7 @@
  * + the DATABASE_URL-gated engine-parity suite).
  */
 
+import { readSwitch } from './config-switches.ts';
 import type { BrainEngine } from './engine.ts';
 import type { Link } from './types.ts';
 import { isMissingSchemaObject } from './utils.ts';
@@ -302,10 +303,7 @@ export async function confirmedCoMembers(engine: BrainEngine, sourceId: string, 
 /** Is the flag-gated retrieval union on? Fail-closed on any read error. */
 export async function isIdentityUnionEnabled(engine: BrainEngine): Promise<boolean> {
   try {
-    const v = await engine.getConfig(ENTITY_IDENTITY_UNION_CONFIG_KEY);
-    if (v === null || v === undefined) return false;
-    const s = String(v).trim().toLowerCase();
-    return s === 'true' || s === '1';
+    return await readSwitch(engine, ENTITY_IDENTITY_UNION_CONFIG_KEY, false);
   } catch {
     return false;
   }

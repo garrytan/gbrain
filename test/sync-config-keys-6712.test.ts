@@ -132,7 +132,7 @@ test('config get resolves every rollback key the way its reader does', async () 
       expect(said('sync.federated_v2')).toBe(await isFederatedV2Enabled(engine));
       resetWriteSwitches();
       expect(said('sync.foreground_priority')).toBe((await readWriteSwitches(engine)).foreground_priority);
-      expect(said('sync.job_drain')).toBe(stored !== 'false');
+      expect(said('sync.job_drain')).toBe(stored === null || !['false', '0', 'FALSE'].includes(stored)); // #13349: every off word, any case
     });
   }
 });

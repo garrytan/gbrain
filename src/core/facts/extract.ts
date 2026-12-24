@@ -23,6 +23,7 @@
  * gateway-down errors are absorbed into NULL-embedding rows.
  */
 
+import { onOffWord } from '../config-switches.ts';
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { chat, embedOne, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
 import { classifyGlobalLlmError, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
@@ -152,15 +153,12 @@ export interface ExtractorVariant {
   attribution?: boolean;
 }
 
-const flagIs = (v: string | null, values: readonly string[]) => v != null && values.includes(v.trim().toLowerCase());
-const FLAG_ON = ['true', 'on', '1'] as const;
-const FLAG_OFF = ['false', 'off', '0'] as const;
 const readFlag = (engine: BrainEngine, key: string) => Promise.resolve().then(() => engine.getConfig(key)).catch(() => null);
 
 export async function getExtractorVariant(engine?: BrainEngine): Promise<ExtractorVariant> {
   if (!engine) return {};
   const [grounding, attribution] = await Promise.all([readFlag(engine, 'extraction.date_grounding'), readFlag(engine, 'facts.attribution')]);
-  return { dateGrounding: !flagIs(grounding, FLAG_OFF), attribution: !flagIs(attribution, FLAG_OFF) };
+  return { dateGrounding: onOffWord(grounding) !== false, attribution: onOffWord(attribution) !== false };
 }
 
 /**
@@ -168,7 +166,7 @@ export async function getExtractorVariant(engine?: BrainEngine): Promise<Extract
  * per-consumer check (preregistration amendment 3, results in
  * docs/eval/decisions/p2-e2-heldout/): dream synthesis, extract_atoms and
  * propose_takes passed and follow the fact-extraction default (on unless the
- * setting is false/off/0); life chronicle events did not clear the
+ * setting is an off word); life chronicle events did not clear the
  * unresolved-phrase criterion and stays on its current prompt unless the
  * setting is explicitly true.
  */
@@ -178,7 +176,7 @@ const OPT_IN_CONSUMERS: ReadonlySet<DateGroundingConsumer> = new Set(['chronicle
 export async function isConsumerDateGroundingOn(engine: BrainEngine | undefined, consumer: DateGroundingConsumer): Promise<boolean> {
   if (!engine) return false;
   const raw = await readFlag(engine, 'extraction.date_grounding');
-  return OPT_IN_CONSUMERS.has(consumer) ? flagIs(raw, FLAG_ON) : !flagIs(raw, FLAG_OFF);
+  return onOffWord(raw) ?? !OPT_IN_CONSUMERS.has(consumer);
 }
 
 /**

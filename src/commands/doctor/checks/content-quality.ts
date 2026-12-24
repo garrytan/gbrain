@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { onOffWord } from '../../../core/config-switches.ts';
 import { lstatSync } from 'node:fs';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../../../core/embed-skip.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
@@ -108,11 +109,11 @@ async function resolveSettlementBytesWarn(engine: BrainEngine): Promise<{ bytesW
   const rows = keysToRead.length ? await engine.getConfigValues(keysToRead) : [];
   const disabled = rows.find(row => row.key === 'content_sanity.disabled')?.value;
   const warn = rows.find(row => row.key === 'content_sanity.bytes_warn')?.value;
-  if (disabled && disabled !== 'true' && disabled !== 'false') throw new Error('Invalid content_sanity.disabled');
+  if (disabled && onOffWord(disabled) === undefined) throw new Error('Invalid content_sanity.disabled');
   if (warn && (!/^[1-9]\d*$/.test(warn.trim()) || !Number.isFinite(Number(warn)))) throw new Error('Invalid content_sanity.bytes_warn');
   return {
     bytesWarn: localWarn ?? (warn ? Number(warn) : DEFAULT_BYTES_WARN),
-    disabled: localDisabled ?? (disabled === 'true'),
+    disabled: localDisabled ?? onOffWord(disabled) === true,
   };
 }
 

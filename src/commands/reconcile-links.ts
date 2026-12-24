@@ -26,6 +26,7 @@
  * gets. A page a block read refuses is listed in `skipped` and the walk goes on.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { PageMissingError } from '../core/engine-errors.ts';
 import type { Page } from '../core/types.ts';
@@ -101,8 +102,7 @@ export async function runReconcileLinks(
   // Respect auto_link config (same gate put_page uses). A user that
   // explicitly turned off auto-link doesn't want reconcile-links
   // writing edges back either.
-  const autoLinkCfg = await engine.getConfig('auto_link');
-  if (autoLinkCfg === 'false') {
+  if (!await readSwitch(engine, 'auto_link', true)) {
     return {
       status: 'auto_link_disabled',
       markdownPagesScanned: 0,

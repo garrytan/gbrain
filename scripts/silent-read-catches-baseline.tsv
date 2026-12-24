@@ -1209,7 +1209,7 @@ src/core/minions/handlers/subagent-persistence.ts#finalizeWriteAccounting	capabi
 src/core/minions/handlers/subagent.ts#makeSubagentHandler>subagentHandlerInner	promise_catch_empty	3
 src/core/minions/handlers/supervisor-audit.ts#readSupervisorEvents	catch_empty	1
 src/core/minions/handlers/sync-job-drain.ts#planJobDrain	capability_refusal_swallowed	1
-src/core/minions/handlers/sync-job-drain.ts#planJobDrain	promise_catch_empty	2
+src/core/minions/handlers/sync-job-drain.ts#planJobDrain	promise_catch_empty	1
 src/core/minions/handlers/sync.ts#makeSyncHandler<anon@1>	capability_refusal_swallowed	3
 src/core/minions/handlers/sync.ts#makeSyncHandler<anon@1>	catch_empty	2
 src/core/minions/handlers/sync.ts#makeSyncHandler<anon@1>	promise_catch_empty	3
@@ -1483,7 +1483,6 @@ src/core/persistence/sync-ghosts.ts#startScan<anon@2>	capability_refusal_swallow
 src/core/persistence/sync-git-stream.ts#loadCleanProbes	catch_empty	1
 src/core/persistence/sync-git-stream.ts#probeDirtiness	catch_empty	1
 src/core/persistence/sync-git-stream.ts#racyFloor	catch_empty	1
-src/core/persistence/sync-group.ts#resolveGrouping	promise_catch_empty	1
 src/core/persistence/sync-group.ts#whole	promise_catch_empty	1
 src/core/persistence/sync-held-deletions.ts#proveHeldDeletions	promise_catch_empty	2
 src/core/persistence/sync-holds.ts#readSyncHoldPolicy	promise_catch_empty	1
@@ -1588,7 +1587,6 @@ src/core/postgres-engine/schema-lock-timeout.ts#withSchemaLockTimeout	promise_ca
 src/core/postgres-engine/search-settings.ts#withSearchSettings	promise_catch_empty	1
 src/core/questions/auto-think-migration.ts#migrateAutoThinkToPins>read	promise_catch_empty	1
 src/core/questions/phase.ts#numberConfig	promise_catch_empty	1
-src/core/questions/phase.ts#runPhaseStandingQuestions	promise_catch_empty	1
 src/core/questions/receipt.ts#scheduledRefreshAvailable	catch_empty	1
 src/core/questions/receipt.ts#scheduledRefreshAvailable	promise_catch_empty	1
 src/core/questions/refresh.ts#refreshPin	capability_refusal_swallowed	1

@@ -1,3 +1,4 @@
+import { onOffWord, switchWord } from '../config-switches.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -85,8 +86,8 @@ function changedInventoryPaths(before: Record<string, string>, after: Record<str
 export async function legacyPublication(ctx: OperationContext): Promise<MigrationPublication> {
   const dbValue = await ctx.engine.getConfig('mcp.publish_skills');
   const value = dbValue === null ? ctx.config.mcp?.publish_skills : dbValue;
-  if (value === false || value === 'false') return 'disabled';
-  if (value === true || value === 'true') return 'prose_only';
+  if (onOffWord(value) === false) return 'disabled';
+  if (value === true || (typeof value === 'string' && switchWord('mcp.publish_skills', value) === true)) return 'prose_only';
   return 'consent_required';
 }
 

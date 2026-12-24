@@ -1,3 +1,4 @@
+import { switchWord } from './config-switches.ts';
 import { NEW_INSTALL_DEFAULT_RERANKER_MODEL } from './ai/defaults.ts';
 
 import type { BrainEngine } from './engine.ts';
@@ -1412,7 +1413,7 @@ export async function resolveRerankerPlan(
   const mode = flag ?? 'auto';
 
   if (mode === 'keep') return { exposed, action: { kind: 'none', suggestion: null } };
-  if (mode === 'off') return { exposed, action: await engine.getConfig('search.reranker.enabled') === 'false'
+  if (mode === 'off') return { exposed, action: switchWord('search.reranker.enabled', await engine.getConfig('search.reranker.enabled')) === false
     ? { kind: 'none', suggestion: null } : { kind: 'disable' } };
   if (mode !== 'auto') {
     // Explicit provider:model — validate BEFORE anything destructive runs.

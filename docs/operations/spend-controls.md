@@ -317,6 +317,11 @@ gbrain config unset cycle.extract_atoms.connector_pages       # back to the defa
 gbrain config set autopilot.auto_drain.enabled false          # stop all automatic atom drains
 ```
 
+Every on/off setting takes `true`, `on`, `yes` or `1` for on and `false`, `off`,
+`no` or `0` for off; `gbrain config set` refuses any other word. When a paid
+setting still holds an `on` that an older release did not act on, it stays off
+and `gbrain doctor` names it under `config_switch_words`.
+
 What leaves the machine while it is on: the page text of each extracted email
 thread or calendar event (message bodies, subjects, participants as rendered on
 the page, up to `cycle.extract_atoms.max_input_chars`) is sent to the

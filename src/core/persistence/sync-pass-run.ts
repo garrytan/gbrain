@@ -13,6 +13,7 @@
  *   flight, the stamp (sync-prepare.ts `applyPassCheckpoint`) publishes the converged state. Four rounds without
  *   converging stop `resumable` (`not_converged`).
  */
+import { readSwitch } from '../config-switches.ts';
 import { randomUUID } from 'node:crypto';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto } from '../sync-rename-identity.ts';
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
@@ -435,7 +436,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // row's watermark and open ids itself). #6712 PR 4b: the legacy cursors' retirement runs beside them; it writes none of
   // what they read, and its outcome is still decided first.
   const pin = Promise.all([readPassRow(engine, sourceId, incarnation),
-    readSyncAdmission(engine), engine.getConfig('sync.include_working_tree'), selectionPatterns(engine, opts),
+    readSyncAdmission(engine), readSwitch(engine, 'sync.include_working_tree', false), selectionPatterns(engine, opts),
     input.processingOptions.noSchemaPack ? null : loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null),
     readSyncTail(engine, sourceId), readGitHoldRetryPaths(engine, sourceId, incarnation), readGitSourceHolds(engine, { sourceIds: [sourceId] }),
     passIdleProbe(engine, { sourceId, incarnation, worktreeId: context.binding.worktree_id, requestHwm: null, openAtStamp: null }),
@@ -461,11 +462,11 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   const detached = refLine?.trim() === 'HEAD';
   // G3: a strict source's pass reads its commit alone, a detached HEAD's too (sync-pass.ts).
   const strict = context.source.config?.canonical === 'git';
-  const mode: SyncSelection['mode'] = !strict && (detached || (opts.workingTree ?? configuredWorking === 'true')) ? 'working' : 'committed';
+  const mode: SyncSelection['mode'] = !strict && (detached || (opts.workingTree ?? configuredWorking)) ? 'working' : 'committed';
   const selection = passSelection(patterns, opts, context, mode);
   const configured = !remote && !opts.exclude?.length && !opts.includeHidden?.length && opts.srcSubpath === undefined
     && (opts.strategy === undefined || opts.strategy === ((context.source.config?.strategy as string | undefined) ?? 'markdown'))
-    && (strict || detached || opts.workingTree === undefined || opts.workingTree === (configuredWorking === 'true'));
+    && (strict || detached || opts.workingTree === undefined || opts.workingTree === configuredWorking);
   // GBRA-150: `sync.metafile_pages typed` widens the level's universe, so it joins the selection fingerprint (`off` keeps
   // the fingerprint an older pass stamped): the first pass after the upgrade or a flip reads the whole level once.
   const metafilePages = await readMetafilePagesMode(engine);

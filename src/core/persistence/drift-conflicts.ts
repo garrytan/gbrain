@@ -19,6 +19,7 @@
  *     updates and releases it once the file and database agree again;
  *   - doctor `maintenance_write_drift` and `gbrain repair file-drift`.
  */
+import { readSwitch } from '../config-switches.ts';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -166,7 +167,7 @@ async function twinReading(engine: BrainEngine, sourceId: string, root: string, 
  */
 async function syncReadsFile(engine: BrainEngine, gitRoot: string, gitPath: string): Promise<boolean> {
   try { syncGit(gitRoot, ['cat-file', '-e', `HEAD:${gitPath}`]); return true; } catch { /* not in the HEAD commit */ }
-  const working = syncGit(gitRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).trim() === 'HEAD' || await engine.getConfig('sync.include_working_tree') === 'true';
+  const working = syncGit(gitRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).trim() === 'HEAD' || await readSwitch(engine, 'sync.include_working_tree', false);
   if (!working) return false;
   try { syncGit(gitRoot, ['check-ignore', '-q', '--', gitPath]); return false; }
   catch (error) { if ((error as { status?: number }).status === 1) return true; throw error; }

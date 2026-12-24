@@ -9,6 +9,7 @@
  * paid preapproval (consent.preapprove.paid.max_usd_per_run) covers it. A pin
  * never installs a scheduler.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix, rejectDryRun } from '../ops/op-fix.ts';
@@ -129,7 +130,7 @@ async function meterFor(ctx: OperationContext): Promise<BudgetMeter> {
     const pre = readConsentPreapprovals().paid?.max_usd_per_run;
     if (pre !== undefined) budget = Math.min(budget, pre);
   }
-  const allowUnpriced = (await ctx.engine.getConfig('cycle.standing_questions.allow_unpriced')) === 'true' || await loadAllowUnpriced(ctx.engine);
+  const allowUnpriced = await readSwitch(ctx.engine, 'cycle.standing_questions.allow_unpriced', false) || await loadAllowUnpriced(ctx.engine);
   return new BudgetMeter({ budgetUsd: budget, allowUnpriced, pricingOverrides: await loadPricingOverrides(ctx.engine), phase: 'standing_questions' });
 }
 

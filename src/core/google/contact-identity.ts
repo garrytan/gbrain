@@ -15,6 +15,7 @@
  * and writes nothing, `--apply` links every existing contact page of the source and ensures google_contacts.identity_links
  * is on, and `--unlink` (or setting google_contacts.identity_links off) removes every link the source made and turns it off.
  */
+import { onOffWord, switchWord } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
@@ -58,19 +59,14 @@ const list = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((s): 
 const refKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
 const PAGE = 500;
 
-const IDENTITY_LINKS_ON = new Set(['on', 'true', '1']);
-const IDENTITY_LINKS_OFF = new Set(['off', 'false', '0']);
-
 export function googleContactsIdentityLinksValueRefusal(value: string): string | null {
-  const v = value.trim().toLowerCase();
-  return IDENTITY_LINKS_ON.has(v) || IDENTITY_LINKS_OFF.has(v) ? null
+  return onOffWord(value) !== undefined ? null
     : `${IDENTITY_LINKS_CONFIG_KEY} must be on or off (also accepts true/false/1/0; default on: Google Contacts sync links exact-email/phone matches automatically; got "${value}"). Nothing was written.`;
 }
 
 export async function identityLinksOn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
   const raw = await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY);
-  if (raw === null || raw === undefined) return true;
-  return IDENTITY_LINKS_ON.has(String(raw).trim().toLowerCase());
+  return raw == null || switchWord(IDENTITY_LINKS_CONFIG_KEY, raw) === true;
 }
 
 /** The source's live contact pages (type person, carrying google_contact_id): every one, or those among `slugs`. */

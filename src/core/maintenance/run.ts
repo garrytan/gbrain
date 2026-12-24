@@ -18,6 +18,7 @@
  * a repo-less brain. The runner never throws to its caller: every skip and
  * failure comes back as an outcome with a code and a fix.
  */
+import { readSwitch } from '../config-switches.ts';
 import { existsSync } from 'fs';
 import { isAbsolute } from 'path';
 import type { BrainEngine } from '../engine.ts';
@@ -351,7 +352,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   const spentBefore = await readEmbedSpentToday(engine, now);
   const embed = (spent: number) => ({ spent_today_usd: Math.round(spent * 1e6) / 1e6, cap_usd: cap });
   if (cap <= 0) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_cap_off' }, embed: embed(spentBefore) };
-  if (await engine.getConfig('embedding_disabled').catch(() => null) === 'true') {
+  if (await readSwitch(engine, 'embedding_disabled', false).catch(() => false)) {
     return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embedding_disabled' }, embed: embed(spentBefore) };
   }
   const remaining = cap - spentBefore;

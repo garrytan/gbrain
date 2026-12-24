@@ -251,7 +251,7 @@ export async function readIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'
   return Array.isArray(value) ? value as IdentityReview[] : [];
 }
 
-const CONFIG_ON_PREDICATE = `NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text AND COALESCE(lower(${edgeTrimSql('value')}), '') NOT IN ('on','true','1'))`;
+const CONFIG_ON_PREDICATE = `NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text AND COALESCE(lower(${edgeTrimSql('value')}), '') NOT IN ('on','true','1','yes'))`;
 
 export async function writeIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reviews: IdentityReview[], onlyWhenConfigOn?: string): Promise<void> {
   if (!reviews.length) {

@@ -17,6 +17,7 @@
  * retains read/maintenance command parsing and presentation.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import { normalizeSlug } from '../core/utils.ts';
 import { isWriteTargetContained, isHostAbsolutePath, msysToNativePath } from '../core/path-confine.ts';
 import { resolveSourceLocalFilePath } from '../core/markdown.ts';
@@ -785,8 +786,7 @@ async function cmdExtract(engine: BrainEngine, rest: string[]): Promise<void> {
   }
 
   // A12 consent gate.
-  const bootstrapEnabledCfg = await engine.getConfig('takes.bootstrap_enabled');
-  const bootstrapEnabled = bootstrapEnabledCfg === 'true' || bootstrapEnabledCfg === '1';
+  const bootstrapEnabled = await readSwitch(engine, 'takes.bootstrap_enabled', false);
   if (!bootstrapEnabled) {
     process.stderr.write(
       `takes-bootstrap is opt-in. Enable with:\n  gbrain config set takes.bootstrap_enabled true\nThen run it again with the user's approval (--yes).\n`,

@@ -1,3 +1,5 @@
+import { switchWord } from '../core/config-switches.ts';
+import { paidSwitchLine, switchValueOrExit } from './config/switch-value.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, loadConfigWithEngine } from '../core/config.ts';
@@ -211,9 +213,9 @@ async function effectiveEmbeddingDisabled(engine: BrainEngine): Promise<{ value:
   const file = (await hostBrainSelected()) ? loadConfig()?.embedding_disabled : undefined;
   const db = await engine.getConfig(EMBEDDING_DISABLED_KEY);
   if (file === undefined && db === null) return null;
-  const value = file === true || db === 'true';
+  const value = file === true || switchWord(EMBEDDING_DISABLED_KEY, db) === true;
   const planes = `file: ${file === undefined ? 'unset' : String(file)}, db: ${db ?? 'unset'}`;
-  const agree = db === null || file === undefined || String(file === true) === db;
+  const agree = db === null || file === undefined || (file === true) === switchWord(EMBEDDING_DISABLED_KEY, db);
   return { value, note: agree
     ? `effective value (${planes}); either plane's true turns embedding off`
     : `planes disagree (${planes}); embedding stays off while either says true. Re-sync: gbrain config set ${EMBEDDING_DISABLED_KEY} <true|false>` };
@@ -429,12 +431,8 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
     if (err) { console.error(`[config] ${err}`); process.exit(1); }
   }
   if (key.startsWith('loops.')) (await import('./config/loops-values.ts')).refuseInvalidLoopsConfigValue(key, value);
-  if (key === 'google.gmail.redact_credentials') { const err = (await import('../core/google/gmail-redact.ts')).gmailRedactValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'google_contacts.identity_links') { const err = (await import('../core/google/contact-identity.ts')).googleContactsIdentityLinksValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'dream.claim_conflicts.mode') { const err = (await import('../core/facts/claim-conflicts.ts')).claimConflictsModeRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key.startsWith('recall.')) { const err = (await import('../core/facts/recall-config.ts')).recallConfigValueRefusal(key, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'sync.slug_conflicts.auto_remove') { const err = (await import('../core/repair/slug-autoheal.ts')).slugAutoRemoveValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'sync.origin_twins.auto_resolve') { const err = (await import('../core/repair/origin-twins-heal.ts')).originAutoResolveValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'sync.repo_path') { const err = (await import('../core/sync-config-keys.ts')).syncRepoPathRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'cycle.purge.mcp_request_log_retention_days') { const err = (await import('../core/mcp-request-log-retention.ts')).mcpLogRetentionRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key.startsWith('search.')) (await import('./config/keyword-timeout-value.ts')).refuseInvalidKeywordTimeoutValue(key, value);
@@ -1058,7 +1056,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       console.error(`[config] Nothing was written.`);
       process.exit(1);
     }
-    const value = tail.find(a => !a.startsWith('-')) ?? args[2];
+    const value = switchValueOrExit(key, tail.find(a => !a.startsWith('-')) ?? args[2]);
 
     // Bootstrap hook-lane keys are FILE-plane canonical: they are read by
     // engine-free processes (the harness hook children and the detached
@@ -1515,6 +1513,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // #892: keep credentials out of confirmation output and scrollback. #6795: a model pin says whether it took effect.
     if (isLegacyModelKey(key)) await reportLegacyModelWrite(engine, key, value, tail.includes('--json'));
     else console.log(`Set ${key} = ${redactConfigValue(key, value)}`);
+    const paid = paidSwitchLine(key, value);
+    if (paid) console.log(paid);
     if (key === 'facts.default_visibility') await restampVisibilityPosture(value);
 
     // v0.40.3.0 (D3 + Phase 2B): mode-switch UX. Fires only on

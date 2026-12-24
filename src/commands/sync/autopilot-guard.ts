@@ -10,6 +10,7 @@
  * classic local brains, Rust brains, CI, programmatic handlers, and explicit
  * overrides keep their existing synchronous behavior unchanged.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { BrainEngine, SourceDetailRow } from '../../core/engine.ts';
@@ -899,7 +900,7 @@ export async function maybeHandleLiveAutopilotBareSync(
     !managed && sourceRow?.local_path ? boundedHasGitRemote(sourceRow.local_path) : Promise.resolve(false),
     !managed ? automaticGitPullDisabled(engine) : Promise.resolve(true),
     probeRead(() => readChunkerVersion(engine, sourceId)),
-    probeRead(() => engine.getConfig('sync.include_working_tree')),
+    probeRead(() => readSwitch(engine, 'sync.include_working_tree', false)),
     managed && canManagePersistence
       ? probeRead(() => readManagedSyncFailures(engine, [sourceId]))
       : Promise.resolve({ ok: true, value: [] } as const),
@@ -914,7 +915,7 @@ export async function maybeHandleLiveAutopilotBareSync(
 
   const currentChunker = chunkerStamp();
   const chunkerNeedsReindex = !chunkerVersionProbe.ok || chunkerVersionProbe.value !== currentChunker;
-  const workingTreeEnabled = !workingTreeCfgProbe.ok || workingTreeCfgProbe.value === 'true';
+  const workingTreeEnabled = !workingTreeCfgProbe.ok || workingTreeCfgProbe.value;
   const hasManagedHolds = managed
     ? (!managedHoldsProbe.ok || managedHoldsProbe.value.some((entry) => entry.holds.length > 0))
     : false;

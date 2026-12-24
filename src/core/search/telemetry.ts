@@ -37,6 +37,7 @@
  * process class that dies unclean often.
  */
 
+import { switchWord } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isReadOnlyEngine } from '../read-only-state.ts';
 import type { HybridSearchMeta } from '../types.ts';
@@ -958,8 +959,7 @@ export async function readGraphSignalsStats(engine: BrainEngine, days: number): 
   let enabled: boolean;
   let source: 'config' | 'mode_default';
   if (cfg !== null && cfg !== undefined) {
-    const v = cfg.trim().toLowerCase();
-    enabled = v === 'true' || v === '1';
+    enabled = switchWord('search.graph_signals', cfg) === true;
     source = 'config';
   } else {
     const modeRaw = await engine.getConfig('search.mode').catch(() => null);

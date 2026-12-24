@@ -20,6 +20,7 @@
  * `apple_contacts.write_token_file`. Each run's outcome is one op_checkpoints row, read by
  * `gbrain apple-contacts enrich status`; it holds card ids, fields and source pages, and no email or phone.
  */
+import { readSwitch } from '../config-switches.ts';
 import { createHash } from 'node:crypto';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -64,7 +65,7 @@ const PHONE_RE = /^\+?[\d ().-]{7,}$/;
 
 /** Every enrichment change for this source, in send order (fills, then added values, then new cards), within the caps. */
 export async function proposeEnrichment(engine: BrainEngine, sourceId: string, countryCode: string): Promise<EnrichProposal[]> {
-  const createCards = ['true', 'on'].includes(String(await engine.getConfig(CREATE_CARDS_CONFIG_KEY).catch(() => null) ?? '').trim().toLowerCase());
+  const createCards = await readSwitch(engine, CREATE_CARDS_CONFIG_KEY, false).catch(() => false);
   const cards = (await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown }>(
     `SELECT id, slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}' ORDER BY slug`, [sourceId]))
     .map(row => { const fm = json(row.frontmatter); return { pageId: row.id, slug: row.slug, id: String(fm[APPLE_CONTACT_ID_KEY]), emails: list(fm.emails), phones: list(fm.phones),

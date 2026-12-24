@@ -20,6 +20,7 @@
  * behind SearchOpts.excludePrivate; this resolver decides whether to set it.
  */
 
+import { readSwitch } from '../config-switches.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { isEngineDegraded, onEngineRecovered } from '../degraded-marker.ts';
@@ -1368,8 +1369,7 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
   let expose = false;
   let readOk = false;
   try {
-    const v = await engine.getConfig(REMOTE_PRIVATE_PAGES_KEY);
-    expose = v === 'visible' || v === 'true' || v === '1';
+    expose = await readSwitch(engine, REMOTE_PRIVATE_PAGES_KEY, false);
     readOk = true;
   } catch (error) {
     if (isRecoveredRetryError(error)) { recordFailClosed(engine, true); throw error; }

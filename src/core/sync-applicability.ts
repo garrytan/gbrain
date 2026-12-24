@@ -14,6 +14,7 @@
  * such as ".") is refused `sync_anchor_relative` first, because it names
  * whatever directory gbrain runs from.
  */
+import { readSwitch } from './config-switches.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from './engine.ts';
@@ -159,7 +160,7 @@ export async function assertSyncApplicable(engine: BrainEngine, opts: { sourceId
 
 async function isKeylessEmbedding(engine: BrainEngine, noEmbed?: boolean): Promise<boolean> {
   if (noEmbed === true) return true;
-  return loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  return loadConfig()?.embedding_disabled === true || await readSwitch(engine, 'embedding_disabled', false);
 }
 
 const formatArgv = (argv: readonly string[]): string => argv.map(shellQuote).join(' ');

@@ -15,6 +15,7 @@
  * is re-exported below.
  */
 
+import { switchWord } from '../core/config-switches.ts';
 import { listenOrRefuse, type AdoptableServer } from './serve-http-listen.ts';
 import express from 'express';
 import type { Socket } from 'net';
@@ -545,7 +546,7 @@ async function logServeHttpStartup(engine: BrainEngine, options: ServeHttpOption
   let publishSkills = false;
   try {
     const dbVal = await engine.getConfig('mcp.publish_skills');
-    publishSkills = dbVal != null ? dbVal === 'true' : config?.mcp?.publish_skills === true;
+    publishSkills = dbVal != null ? switchWord('mcp.publish_skills', dbVal) === true : config?.mcp?.publish_skills === true;
   } catch {
     publishSkills = config?.mcp?.publish_skills === true;
   }

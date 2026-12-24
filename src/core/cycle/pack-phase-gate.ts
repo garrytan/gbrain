@@ -5,6 +5,7 @@
  * the DB tiers declare, and that the file-plane resolution this gate used
  * before did not, stays skipped until the operator sets `cycle.<phase>.enabled`.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { CyclePhase, PhaseResult } from '../cycle.ts';
 
@@ -36,7 +37,7 @@ export async function resolvePackPhaseGate(
     const { loadConfig } = await import('../config.ts');
     const filePlane = await loadActivePack({ cfg: loadConfig(), remote: false }).catch(() => null);
     if ((filePlane?.manifest.phases ?? []).includes(phase)) return gate;
-    if ((await engine.getConfig(`cycle.${phase}.enabled`))?.trim() === 'true') return gate;
+    if (await readSwitch(engine, `cycle.${phase}.enabled`, false)) return gate;
     return { ...gate, consent_required: true };
   } catch {
     return { declared: false, reason: 'pack_resolution_failed' };

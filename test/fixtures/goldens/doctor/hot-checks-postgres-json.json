@@ -4143,6 +4143,14 @@
           },
           {
             "category": "brain",
+            "elapsed_ms": "<volatile>",
+            "message": "Every on/off setting holds a word gbrain reads as on or off.",
+            "name": "config_switch_words",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "details": {
               "backlog": {
                 "active": 0,
@@ -10339,6 +10347,14 @@
             "priority": "hygiene",
             "readiness_state": "ok",
             "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
+            "message": "Every on/off setting holds a word gbrain reads as on or off.",
+            "name": "config_switch_words",
+            "priority": "hygiene",
             "status": "ok"
           },
           {

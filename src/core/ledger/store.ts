@@ -11,6 +11,7 @@
  * with the reservation's action_id settles it, and a hold that outlives HOLD_TTL_MS counts toward
  * nothing and is listed in the digest as unconfirmed.
  */
+import { readSwitch } from '../config-switches.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
@@ -309,7 +310,7 @@ export const LEDGER_OWNER_ONLY_KEY = 'ledger.owner_only';
 async function entryReaders(engine: BrainEngine, actor: string, ownerOnly?: boolean): Promise<string[] | undefined> {
   const ownerMember = await engine.getConfig(OWNER_MEMBER_KEY);
   if (actor.startsWith('member:')) return [...new Set([actor.slice('member:'.length), ...(ownerMember ? [ownerMember] : [])])];
-  if (ownerOnly !== true && !['true', 'on'].includes((await engine.getConfig(LEDGER_OWNER_ONLY_KEY))?.trim().toLowerCase() ?? '')) return undefined;
+  if (ownerOnly !== true && !await readSwitch(engine, LEDGER_OWNER_ONLY_KEY, false)) return undefined;
   if (!ownerMember) {
     throw opError('ledger_owner_member_missing', 'An owner-only entry needs the brain\'s owner member to label it for, and none is named, so nothing was recorded.',
       'Record it without owner_only, or ask the brain owner to name their member on the brain host (gbrain access owner set <member>).',

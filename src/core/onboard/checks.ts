@@ -15,6 +15,7 @@
 // process.exit. SQL via engine.executeRaw with `sourceScopeOpts(ctx)`
 // when ctx threads — onboard surface threads explicitly per A26.
 
+import { readSwitch } from '../config-switches.ts';
 import { embedBackfillFix } from '../embed-consent.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -494,8 +495,7 @@ export async function checkTakesCount(
 
   let bootstrapEnabled = false;
   try {
-    const cfg = await engine.getConfig('takes.bootstrap_enabled');
-    bootstrapEnabled = cfg === 'true' || cfg === '1';
+    bootstrapEnabled = await readSwitch(engine, 'takes.bootstrap_enabled', false);
   } catch {
     bootstrapEnabled = false;
   }
