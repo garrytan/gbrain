@@ -380,6 +380,13 @@ tree once; it deletes or rewrites nothing else. A meta file whose frontmatter
 `slug: acme-example`, in `projects/acme-example/index.md`) stays skipped, since the slug conflicts with
 its path; remove the `slug:` line to make it a page (#7341).
 
+To keep folders out on every sync, set `sync.exclude` to one value, a list
+separated by commas: `gbrain config set sync.exclude 'private/,drafts/**'`.
+Paths start at the source's root, so `private/`, `/private/` and `./private/**`
+mean the same folder, and a JSON list (`["private/","drafts/"]`) works too. Pages
+imported before you excluded their folder stay in the brain and are no longer
+updated; delete the ones you don't want with `gbrain delete <slug>`.
+
 A dot-directory you deliberately keep content in (say `.decisions/`) or a
 retired/staging path under `atoms/` (say `atoms/_culled/**`) can be
 waived back in with `--include-hidden '<glob>'` on `gbrain sync` — the glob
@@ -388,7 +395,7 @@ names exactly which hidden paths to admit
 stays pruned, and vendored/generated exclusions are never waived. The flag
 scopes a single sync invocation and cannot combine with `--all`; to make the
 waiver hold on every path — `sync --all`, autopilot, the dream cycle — persist
-it as the `sync.include_hidden` config key (same dialect as `sync.exclude`; a
+it as the `sync.include_hidden` config key (globs separated by commas; a
 trailing `/` means the whole subtree). Unset admits nothing, and a per-call
 flag unions with the persisted list rather than replacing it. One remaining
 bound: for dot-directories, neither form reaches a non-git directory's
