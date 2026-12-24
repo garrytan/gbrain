@@ -27,9 +27,10 @@ import { wakeshiftPublished } from '../core/wakeshift/config.ts';
 
 /**
  * GST-359 C1: initialize's serverInfo.description on every transport, at most 120 characters: the brain-first rule
- * for hosts that show the description but drop `instructions`. `instructions` is unchanged by it.
+ * for hosts that show the description but drop `instructions`. The same text also goes out while saving is off
+ * (`memory.agent_writeback off`), so it doesn't tell the agent to save unasked; `instructions` says which it is.
  */
-export const MCP_SERVER_DESCRIPTION = 'Shared memory: search gbrain before external lookup; save what the user states or decides with remember.';
+export const MCP_SERVER_DESCRIPTION = 'Shared memory: search gbrain before external lookup; remember what the user wants kept.';
 
 /** Which tools this connection can call (the tools/list predicate). */
 export type CallablePredicate = (toolName: string) => boolean;

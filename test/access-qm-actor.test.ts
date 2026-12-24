@@ -582,6 +582,8 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION.length).toBeLessThanOrEqual(120);
     expect(MCP_SERVER_DESCRIPTION).toContain('gbrain');
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
+    // It goes out whether saving is on or off, so it never tells the agent to save unasked.
+    expect(MCP_SERVER_DESCRIPTION).not.toMatch(/states|decides|unasked|without being asked/);
     // HARNESS-295051: the saving rule is on by default. GST-6435 (GBEV-267 P0): added Clause 5 simple-lookup stop rule to GBRAIN_MCP_INSTRUCTIONS.
     expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('e50e416d27c03ce2b45148741e70c86411b370c6136971a4e894c9dea7e6b077');
   });
