@@ -14,11 +14,12 @@
  * - A mass deletion is withheld with the same count whether or not old files wait, and stays withheld across re-read passes.
  * - A stop or a crash during the re-read keeps the stamp and every step that committed.
  * - A writer that never pauses cannot stop the re-read: each pass stamps the commit it settled and reads at least one step.
+ * - A file that is refused on its re-read (`sync.holds=fail`) keeps no later commit out.
  * - `--full` still reads everything before it stamps, and a handful of old files is read in the round as before.
  * Real PGLite (and Postgres when DATABASE_URL is set), real managed syncs and real Git; the time limits are set, never waited for.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { renameSync, rmSync } from 'node:fs';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -27,7 +28,7 @@ import { MANAGED_SYNC_PASS_OP } from '../src/core/persistence/sync-pass-row.ts';
 import { __setRereadLimitsForTests } from '../src/core/persistence/sync-pass-reread.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { __resetTreeReuseForTests } from '../src/core/persistence/sync-tree-reuse.ts';
-import { git, movingHeadFixture, OPTS } from './helpers/moving-head-pass.ts';
+import { git, movingHeadFixture, note, OPTS } from './helpers/moving-head-pass.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 afterEach(() => { installFaultHook(undefined); __setRereadLimitsForTests(); __resetTreeReuseForTests(); });
@@ -144,6 +145,32 @@ for (const backend of testBackends()) describe(`[${backend}] re-reads after an u
       expect({ status: moving.pass.status, toCommit: moving.pass.toCommit, commit: await lastCommit(engine), reread: moving.pass.pass?.reread, old: await old(engine) })
         .toEqual({ status: 'synced', toCommit: moving.seen[2]!.head, commit: moving.seen[2]!.head, reread: { done: 10, left: 120 - 10 * pass }, old: 120 - 10 * pass });
     }
+  }), 300_000);
+
+  test('with sync.holds=fail, an old file that is refused now does not keep a later commit out, whether or not the pass could stamp first', () => small.brain(async ({ engine, root }) => {
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    await engine.setConfig('sync.holds', 'fail');
+    // A file an older GBrain imported and this one refuses: its record names the bytes the checkout holds.
+    writeFileSync(join(root, 'notes/n0.md'), `${note('n0', 'A table without its header.')}\n## Facts\n\n<!--- gbrain:facts:begin -->\n| 1 | A claim. |\n<!--- gbrain:facts:end -->\n`);
+    commit(root, 'a file this version refuses');
+    const blob = git(root, 'rev-parse', 'HEAD:notes/n0.md');
+    await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(jsonb_set(completed_keys,'{0,blob_oid}',to_jsonb($1::text)),'{0,disk_blob_oid}',to_jsonb($1::text))
+      WHERE completed_keys->0->>'origin'='notes/n0.md' AND completed_keys->0->'parser' IS NOT NULL`, [blob]);
+    await age(engine);
+    __setRereadLimitsForTests({ inline: 0, step: 10 });
+    // Reading the working tree, a pass whose HEAD moves in every round stamps nothing; it still re-reads, and meets the refused file.
+    await engine.setConfig('sync.include_working_tree', 'true');
+    write(root, 'w0');
+    const before = await lastCommit(engine);
+    const unstamped = await small.movingPass(engine, root, () => write(root, `w${++writes}`));
+    expect({ status: unstamped.pass.status, commit: await lastCommit(engine), reread: unstamped.pass.pass?.reread }).toEqual({ status: 'blocked_by_failures', commit: before, reread: { done: 0, left: 120 } });
+    await engine.setConfig('sync.include_working_tree', 'false');
+    write(root, 'w_later');
+    const next = await performManagedSync(engine, OPTS);
+    expect({ status: next.status, commit: await lastCommit(engine), later: (await slugs(engine)).includes('notes/w_later') }).toEqual({ status: 'blocked_by_failures', commit: git(root, 'rev-parse', 'HEAD'), later: true });
+    write(root, 'w_last');
+    await performManagedSync(engine, OPTS);
+    expect((await slugs(engine)).includes('notes/w_last')).toBe(true);
   }), 300_000);
 
   test('--full reads everything before its stamp, and a few old files are read in the round', () => small.brain(async ({ engine }) => {

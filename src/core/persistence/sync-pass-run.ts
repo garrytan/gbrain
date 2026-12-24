@@ -1201,9 +1201,9 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   let folded: { head: string; done: string } | null = null, batchFolded = false;
   const doneKey = () => JSON.stringify([counts, passApplyCounts(applied)]);
   const closures = passClosureMemo();
-  // sync-pass-reread.ts: whether re-reads wait for the stamp, how many the newest read left, and that a stamp went out before them.
+  // sync-pass-reread.ts: whether re-reads wait for the stamp, which ones the newest read left, whether the pass stamped before them, and whether it is at them.
   const background = !remote && configured && !episode?.full_id && opts.fullRound !== true && !opts.conversionBinding;
-  let rereadsLeft: ShadowPath[] = [], rereadDone = 0, rereading = false;
+  let rereadsLeft: ShadowPath[] = [], rereadDone = 0, stampedFirst = false, rereading = false;
   const stampFor = (level: ShadowLevel) => passStampFor(engine, { context, head, slugMode: levelSlugMode, episode, selection, configured: configured && !(admission === 'imports_only' && (counts.pausedDeletes > 0 || applied.pausedRenames > 0)), mode, leaseToken: lease.token, retry, level, selectionFp, parserFp,
     pack, full: kind === 'full', counts, extract: !processingOptions.noExtract, since: value.telemetry.started_at, resumed, rescreen: legacyWaived.size > 0 || rereadsLeft.length > 0, closures });
 
@@ -1286,7 +1286,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     if (rereadsLeft.length) {
       await adoptStampedObligations(engine, value);
       folded = { head, done: doneKey() };
-      rereading = true;
+      stampedFirst = true;
       return await reread(level, rereadsLeft) ?? synced(true);
     }
     value.telemetry = { ...value.telemetry, outcome: 'synced', stop_reason: configured ? null : 'selection_scoped', remaining: 0 };
@@ -1309,7 +1309,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     }
     const outcome: PassOutcome = drained.status === 'blocked_by_failures' ? 'blocked' : 'resumable';
     const blockedOn = drained.managedWrite?.path ? drained.managedWrite.write_request.request_id : null;
-    // A re-read's refusal is not replayed at the next pin: that pass takes the newer commits first and re-admits it after its stamp.
+    // A re-read's refusal is not replayed at the next pin: that pass takes the newer commits first and re-admits it after them.
     if (outcome === 'blocked' && !rereading && blockedOn && obligations.blocked?.request_id !== blockedOn) obligations.blocked = { request_id: blockedOn, pass_id: passId };
     await save(outcome, drained.reason === 'timeout' ? abortStop(input.signal) : drained.reason ?? (outcome === 'blocked' ? 'blocked_by_failures' : null));
     const { runId: _run, managedCursor: _cursor, ...rest } = drained;
@@ -1324,6 +1324,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     const { step, minMs, maxMs } = rereadLimits(), begun = performance.now();
     const report = () => { value.telemetry.reread = { done: rereadDone, left: entries.length - rereadDone }; };
     report();
+    rereading = true;
     value.telemetry.remaining = 0;
     await save('open', null);
     while (rereadDone < entries.length && !input.signal?.aborted) {
@@ -1488,7 +1489,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     if (error instanceof SyncAdmissionPaused) { await save('resumable', 'admission_paused').catch(() => undefined); return result('partial', 'admission_paused'); }
     if (isConfirmedCallerAbort(error, input.signal)) {
       // A folded stamp with nothing since ended the pass: the abort stops nothing it owes.
-      if (rereading || folded?.done === doneKey()) return synced(true);
+      if (stampedFirst || folded?.done === doneKey()) return synced(true);
       await save('resumable', abortStop(input.signal!), false, true, true).catch(() => undefined); return result('partial', 'timeout');
     }
     // A Git listing that did not finish cleanly classifies nothing (design v3.2 §9): the pass stops blocked, having written nothing for that round.
