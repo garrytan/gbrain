@@ -111,8 +111,9 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
 
 /** What a line that was cut off still says: whose message it was, so that its chat can say that one is missing. */
 function cutLine(raw: string): SignalLine {
-  const field = (name: string) => new RegExp(`"${name}":"?([^",}]+)`).exec(raw)?.[1] ?? null;
-  return { exception: { type: 'CutOff' }, envelope: { sourceNumber: field('sourceNumber'), sourceUuid: field('sourceUuid'), sourceDevice: Number(field('sourceDevice')) || null, timestamp: Number(field('timestamp')) || Date.now() } };
+  const said = new Map<string, string>();
+  for (const [, name, value] of raw.matchAll(/"(sourceNumber|sourceUuid|sourceDevice|timestamp)":"?([^",}]+)/g)) if (!said.has(name!) && value !== 'null') said.set(name!, value!);
+  return { exception: { type: 'CutOff' }, envelope: { sourceNumber: said.get('sourceNumber'), sourceUuid: said.get('sourceUuid'), sourceDevice: Number(said.get('sourceDevice')) || null, timestamp: Number(said.get('timestamp')) || Date.now() } };
 }
 
 /** signal-cli writes a line's end on its own, so the last line can lack it and still be whole. */

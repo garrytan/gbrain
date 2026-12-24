@@ -66,9 +66,13 @@ function textOf({ message, mentions }: Data, directory: Directory): string | nul
 
 /** What a message says, in words and one word per attachment; null when it is Signal's own housekeeping. */
 export function contentOf(data: Data, directory: Directory): { text: string | null; attachments: string[] } | null {
+  // Signal sends a text of more than 2 KB as a file too; signal-cli puts it in the text's place when it could fetch it.
+  const files = (data.attachments ?? []).filter(file => file.contentType !== 'text/x-signal-plain');
+  const cut = files.length < (data.attachments?.length ?? 0) && Buffer.byteLength(data.message ?? '') <= 2048;
   const attachments = [
-    ...(data.attachments ?? []).map(file => attachmentOf(file, data.viewOnce)),
-    ...(data.viewOnce && !data.attachments?.length ? ['photo or video to view once'] : []),
+    ...files.map(file => attachmentOf(file, data.viewOnce)),
+    ...(cut ? ['the rest of a long text, which GBrain could not fetch'] : []),
+    ...(data.viewOnce && !files.length ? ['photo or video to view once'] : []),
     ...(data.sticker ? ['sticker'] : []),
     ...(data.contacts ?? []).map(contactOf),
     ...(data.payment ? ['payment'] : []),
@@ -76,7 +80,7 @@ export function contentOf(data: Data, directory: Directory): { text: string | nu
   const { reaction, pollCreate } = data;
   const text = words([
     textOf(data, directory),
-    ...(data.attachments ?? []).map(file => file.caption),
+    ...files.map(file => file.caption),
     data.payment?.note,
     reaction && (reaction.isRemove ? 'took a reaction back' : `reacted with ${reaction.emoji ?? 'a sticker'}`),
     ...(pollCreate ? [`Poll: ${pollCreate.question ?? ''}`, ...(pollCreate.options ?? []).map(option => `- ${option}`)] : []),

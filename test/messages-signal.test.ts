@@ -383,6 +383,9 @@ describe('what a Signal message says', () => {
   test('every kind a person can send, in words', () => {
     expect(said({ message: 'look', attachments: [{ contentType: 'image/jpeg', caption: 'the lake' }, { contentType: 'video/mp4' }, { contentType: 'audio/aac', isVoiceNote: true }, { contentType: 'audio/mp3' }, { contentType: 'application/pdf', filename: 'plan.pdf' }] }))
       .toEqual({ text: 'look\nthe lake', attachments: ['photo', 'video', 'voice note', 'audio', 'document: plan.pdf'] });
+    const long = 'long '.repeat(500);
+    expect(said({ message: long, attachments: [{ contentType: 'text/x-signal-plain' }] })).toEqual({ text: long, attachments: [] });
+    expect(said({ message: long.slice(0, 2000), attachments: [{ contentType: 'text/x-signal-plain' }] })).toEqual({ text: long.slice(0, 2000), attachments: ['the rest of a long text, which GBrain could not fetch'] });
     expect(said({ viewOnce: true, attachments: [{ contentType: 'image/jpeg' }] })).toEqual({ text: null, attachments: ['photo to view once'] });
     expect(said({ viewOnce: true })).toEqual({ text: null, attachments: ['photo or video to view once'] });
     expect(said({ reaction: { emoji: '❤️', isRemove: false } })).toEqual({ text: 'reacted with ❤️', attachments: [] });
