@@ -7,7 +7,7 @@
  * it a guest source is external, the conversation archive, meeting and Google sources are chat, and everything else is
  * curated. A rule page (type: rule) or an allowed-claims page (type: facts with claims: allowed) counts as approved,
  * unless its source is set to record or external, or the page itself is external_untrusted or was written by an agent
- * over MCP.
+ * over MCP. A row that is itself external_untrusted is never called curated, whatever its source (`rowPrecedence`).
  */
 
 export const PRECEDENCE_CLASSES = ['record', 'approved', 'curated', 'doc', 'chat', 'external'] as const;
@@ -15,6 +15,10 @@ export type Precedence = typeof PRECEDENCE_CLASSES[number];
 
 export const isPrecedence = (value: unknown): value is Precedence =>
   typeof value === 'string' && (PRECEDENCE_CLASSES as readonly string[]).includes(value);
+
+/** A row's class from its source's: outside text that landed in a curated source (a connector page, a claim an agent saved) is external. */
+export const rowPrecedence = (source: Precedence, tier: string): Precedence =>
+  source === 'curated' && tier === 'external_untrusted' ? 'external' : source;
 
 const CHAT_SOURCE_IDS = ['conversations', 'conversations-owner'];
 const CHAT_SOURCE_KINDS = ['meetings', 'google'];
