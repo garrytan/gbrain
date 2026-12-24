@@ -1075,7 +1075,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const resumingMatchingManifest = manifest !== null;
 
     const targetStats = await targetEngine.getStats();
-    const targetPageCount = targetStats.page_count + targetStats.archived_page_count;
+    const targetPageCount = targetStats.page_count + (targetStats.archived_page_count ?? 0);
     if (opts.force) {
       console.log('--force: wiping target brain...');
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
@@ -1388,7 +1388,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     try {
       let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
       const sourceFilesCount = filesResult.table_missing ? undefined : await countMigrationFiles(sourceEngine);
-      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count + sourceStats.archived_page_count, sourceTimelineCount, sourceFilesCount);
+      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count + (sourceStats.archived_page_count ?? 0), sourceTimelineCount, sourceFilesCount);
     } catch (e) {
       console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1431,7 +1431,7 @@ async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefi
 export async function verifyTarget(engine: BrainEngine, expectedPages: number, expectedTimelineEntries?: number, expectedFiles?: number): Promise<boolean> {
   let parityOk = true;
   const stats = await engine.getStats();
-  const pageCount = stats.page_count + stats.archived_page_count;
+  const pageCount = stats.page_count + (stats.archived_page_count ?? 0);
   if (pageCount === expectedPages) {
     console.log(`  ok  pages: ${pageCount} (matches source)`);
   } else {
