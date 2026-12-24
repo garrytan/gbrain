@@ -471,6 +471,24 @@ describe('a writer that slept past its lock', () => {
     expect((await vault.get('google:alice@example.com'))?.secret.refresh_token).toBe('fixture-newer-refresh');
   }, 60_000);
 
+  test('does not bring back a GitHub key its owner switched off', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.put(makeVaultEntry('github', 'default', 'fixture-github'));
+    await vault.setProviderKeyUse('github:default', true);
+
+    const sleeper = await pausedWriter(`  await new FileVaultBackend(${JSON.stringify(vaultPath)}).setGitHubSourceUse('notes', {
+    private_repos: [], source_created_at: { toJSON() { pause(); return '2026-12-19T00:00:00.000Z'; } } as unknown as string,
+  } as never);`);
+    ageLock(vaultPath);
+    await vault.setProviderKeyUse('github:default', false);
+
+    const late = await sleeper.resume();
+    const meta = (await vault.get('github:default'))?.meta;
+    expect({ on: meta?.use_allowed_at, sources: meta?.github_sources }).toEqual({ on: undefined, sources: undefined });
+    expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+  }, 60_000);
+
   test('does not replace a newer connector login', async () => {
     const target = credentialPath('slack', dir);
     const sleeper = await pausedWriter(`  saveCredential({ provider: 'slack', strategy: 'api-token', accessToken: 'fixture-late', savedAt: { toJSON() { pause(); return '2026-12-19T00:00:00.000Z'; } } as unknown as string }, ${JSON.stringify(dir)});`);
