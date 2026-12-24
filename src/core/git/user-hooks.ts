@@ -16,6 +16,7 @@ import { execFileBounded } from '../bounded-child-exec.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV, GIT_ENV_AUTH } from '../git-transport.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { hashFile } from '../persistence/large-file.ts';
 import { execFileSync } from '../spawn.ts';
 import { isGeneratedFrontmatterHook } from './frontmatter-hook.ts';
 
@@ -135,9 +136,9 @@ function kept(root: string, files: string[], dir: string): { putBack: () => stri
     const rel = relative(root, path);
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString().trim();
     const left = [` While it ran, ${rel} changed; gbrain left the file as it is now.`];
-    let now: Buffer | null = null, other = '';
-    try { now = readFileSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return left; }
-    if (now?.equals(readFileSync(copy))) return [];
+    let now: string | null, other = '';
+    try { now = hashFile(path); } catch { return left; }
+    if (now !== null && now === hashFile(copy)) return [];
     if (now) try {
       const blob = git('hash-object', '-w', '--no-filters', '--', path);
       git('update-ref', other = `${KEPT_REFS}${blob}`, blob);

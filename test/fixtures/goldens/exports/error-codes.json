@@ -337,6 +337,7 @@
     "git_detached_head",
     "git_durability_not_enabled",
     "git_home_required",
+    "git_hook_refused",
     "git_index_conflict",
     "git_index_locked",
     "git_index_stale",

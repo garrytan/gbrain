@@ -20,6 +20,7 @@ import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { retryParkedPushes } from '../src/core/persistence/git-durability-administration.ts';
 import { readGitPushHolds } from '../src/core/persistence/git-push-holds.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
+import { largeFileWork } from '../src/core/persistence/large-file.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { PUSH_UNATTENDED_ENV, readPushStatusForRoot, workspacePush } from '../src/core/workspace-push.ts';
@@ -221,6 +222,17 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     expect((await refusal(() => obeyPrePushSync(join(c.home, 'nowhere'), none))).code).toBe('git_unavailable');
     expect(tip(c.remote)).toBe(before);
   }, 60_000);
+
+  test('a large page is compared with its copy in pieces while a hook runs', async () => {
+    const c = ahead(), path = join(c.root, 'large.md'), bytes = 8 * 1024 * 1024;
+    writeFileSync(path, 'a line of text.\n'.repeat(bytes / 16));
+    hook(join(c.root, '.git/hooks/pre-commit'), c.log, 'Not today.');
+    writeFileSync(`${c.log}.open`, '');
+    const before = { ...largeFileWork };
+    await obeyCommitHook(c.root, 'pre-commit', [path], () => ({}));
+    expect([runs(c.log).length, largeFileWork.bytesRead - before.bytesRead]).toEqual([1, 2 * bytes]);
+    expect(largeFileWork.largestPiece).toBeLessThan(bytes);
+  });
 
   test('a hook that is not executable, or is one of gbrain\'s own, is not run; a check added to gbrain\'s own is', async () => {
     const c = ahead(), path = join(c.root, '.git/hooks/pre-commit');
