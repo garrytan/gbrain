@@ -23,8 +23,9 @@
  * `still reading ... (N s so far)` lines (src/core/read-heartbeat.ts): one
  * prints for every 10 s a run takes, so a slow runner adds lines a fast one
  * never prints. The doctor's own heartbeat (src/commands/doctor/heartbeat.ts)
- * is dropped for the same reason: it names whichever check is running once 5 s
- * have passed. Its `start` and `done` lines are kept.
+ * is dropped for the same reason: once 5 s have passed it names whichever check
+ * is running, or prints a long scan's note, which ends in an ellipsis. Its
+ * `start` and `done` lines are kept.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -238,7 +239,7 @@ function maskSessionLaneCensus(report: unknown): unknown {
 }
 
 const READ_HEARTBEAT_LINE = /^\[gbrain\] still reading .+ \(\d+ s so far\); no result yet\.$/;
-const DOCTOR_HEARTBEAT_LINE = /^\[doctor\.db_checks\] (?!start$|done$)[a-z][a-z0-9_.]*$/;
+const DOCTOR_HEARTBEAT_LINE = /^\[doctor\.db_checks\] (?!start$|done$)(?:[a-z][a-z0-9_.]*|\S.*…)$/;
 
 export function doctorJsonNormalizer(extra: Array<[RegExp | string, string]> = [], name = 'doctor-json-v1') {
   return defineNormalizer<GbrainRun>(name, (run) => {

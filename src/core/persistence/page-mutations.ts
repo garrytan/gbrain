@@ -561,6 +561,10 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+/** A local job that resends exactly its own write gets the receipt although the page is private by now (a dream child saves such pages itself): it holds only what the job sent. */
+const resendsOwnWrite = (ctx: OperationContext, prior: WriteRequest, digest: string): boolean =>
+  ctx.viaSubagent === true && !ctx.auth && prior.authority.restrictedNamespace === true && !prior.authority.delegated && prior.digest === digest;
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -672,9 +676,10 @@ export async function preparePageAdmission(ctx: OperationContext,
   const callerIntent = { ...p };
   delete callerIntent.request_id;
   if (prior) {
-    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
-    await authorizeStoredRequest(ctx.engine, prior);
-    assertReplayIntent(prior, intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }));
+    const digest = intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }), check = { pageVisibility: !resendsOwnWrite(ctx, prior, digest) };
+    await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug, check);
+    await authorizeStoredRequest(ctx.engine, prior, false, check);
+    assertReplayIntent(prior, digest);
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
@@ -771,8 +776,9 @@ export async function preparePageAdmission(ctx: OperationContext,
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
   if (input.unsourcedForkGuard === true) {
     const guardOp = input.operation === 'edit_page' || input.operation === 'append_page' || input.operation === 'capture' ? input.operation : 'put_page';
-    await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...p, source_id: undefined } : p,
-      { targetHasRow: guardOp === 'put_page' || guardOp === 'capture' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
+    const named = ctx.remote !== false ? { ...p, slug } : p; // a remote capture without a slug is checked by the slug derived for it
+    await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...named, source_id: undefined } : named,
+      { targetHasRow: ctx.remote === false && (guardOp === 'put_page' || guardOp === 'capture') ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
   }
   if (ctx.remote !== false && !input.managedFileImport && !input.serverComposed && (input.operation === 'capture' || (input.operation === 'put_page' && p.kind === undefined))) {
     await assertLargePageSnapshotAdmission(ctx, slug, sourceId, input.operation === 'capture' ? { ...intent, content: p.content } : intent, snapshot, input.operation === 'capture' ? 'capture' : 'put_page', authority);

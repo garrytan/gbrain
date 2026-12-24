@@ -192,7 +192,7 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
-import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
+import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
 import { getFtsLanguage } from './fts-language.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
@@ -934,7 +934,7 @@ export class PGLiteEngine implements BrainEngine {
     return () => { this._beforeDisconnect.delete(stop); };
   }
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
-    this._statements = new PgliteStatementCache(database);
+    this._statements = new PgliteStatementCache(database, undefined, this);
     this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
     this._checkpointGuard = undefined;
     return this._dbWork.database;
@@ -942,8 +942,7 @@ export class PGLiteEngine implements BrainEngine {
   private _statements: PgliteStatementCache | null = null;
   // #2034: captured at connect() so reconnect() can restore the same data dir
   // after a drop, matching PostgresEngine's _savedConfig contract.
-  private _savedConfig: EngineConfig | null = null;
-  private _filesSynced = false; // this open put every file on the disk, so its clean close may say so
+  private _savedConfig: EngineConfig | null = null; private _filesSynced = false; // _filesSynced: this open put every file on the disk, so its clean close may say so
   // Tier 3: when GBRAIN_PGLITE_SNAPSHOT loaded a post-initSchema state into
   // PGlite.create(loadDataDir), initSchema is a no-op (schema is already
   // present + migrations already applied). Saves ~1-3s per fresh test PGLite.
@@ -1064,7 +1063,7 @@ export class PGLiteEngine implements BrainEngine {
     const dataDir = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined; // undefined = in-memory
     this._savedConfig = dataDir !== undefined ? { ...config, database_path: dataDir } : config; // #2034: remember for reconnect()
     // Automatic repair failed earlier: never open (lock + create write the data dir); refuse with the consented repair.
-    const failedRepair = dataDir ? readRepairFailedMarker(dataDir) : null;
+    const failedRepair = dataDir ? repairFailedMarkerForOpen(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
     if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
@@ -1072,9 +1071,9 @@ export class PGLiteEngine implements BrainEngine {
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
-    let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
+    let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof repairFailedMarkerForOpen> = null;
     if (dataDir) {
-      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); } }
+      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = repairFailedMarkerForOpen(canonicalDir, true); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); } }
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
       if (lockedFailed) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir!, lockedFailed); } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     }
@@ -1120,10 +1119,8 @@ export class PGLiteEngine implements BrainEngine {
         await this._db.query(`UPDATE sources SET created_at = now()`);
         await this._db.query(`UPDATE persistence_brain SET brain_id = $1::uuid WHERE singleton = 1`, [crypto.randomUUID()]);
       }
-      // Healthy open: close any repair episode left open by a prior failed
-      // attempt (red-team: episodes otherwise stayed open forever — doctor
-      // kept reporting corruption-likely and a weeks-stale episode backup
-      // could be reused over much newer data). Cheap no-op without a sidecar.
+      // Healthy open: close any repair episode left open by a prior failed attempt, or
+      // doctor keeps reporting corruption-likely. Cheap no-op without a sidecar.
       if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir);
     } catch (err) {
       // v0.13.1: any PGLite.create() failure becomes actionable. v0.41.8.0
@@ -1305,6 +1302,8 @@ export class PGLiteEngine implements BrainEngine {
     // Tier 3: snapshot was loaded into PGlite — schema + migrations already
     // applied. Only record the schema version, as a cold init does.
     if (this._snapshotLoaded) return noteSchemaVersion(this, parseInt(await this.getConfig('version') ?? '', 10));
+    const { assertTableNamesFree } = await import('./taken-table-names.ts'); // engine-dynamic-import-ok: initSchema only, loads the graduation inventory and migrate.ts
+    await assertTableNamesFree('pglite', async q => (await this.db.query<Record<string, unknown>>(q)).rows); // #13352: before this reads `config`, which may be another application's
     let dims: number = DEFAULT_EMBEDDING_DIMENSIONS;
     let model: string = DEFAULT_EMBEDDING_MODEL;
     const embedded = embeddedSchemaEmbedding(this); // settings.embedding, never the process gateway
@@ -1535,8 +1534,8 @@ export class PGLiteEngine implements BrainEngine {
     return entityKeysImpl.listEntityKeyRows(unscopedExecutor(this.engineSql, 'duplicate finder: brain-wide entity keys, trusted local only'), opts);
   }
 
-  async listIdentityDecisions(): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
-    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'));
+  async listIdentityDecisions(renamesOf?: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityDecisionsRead> {
+    return identityDecisionsImpl.listIdentityDecisions(unscopedExecutor(this.engineSql, 'identity decisions: brain-wide, trusted local only'), renamesOf);
   }
 
   async listRestrictedIdentityMembers(members: ReadonlyArray<identityDecisionsImpl.IdentityMemberRef>): Promise<identityDecisionsImpl.IdentityMemberRef[]> {

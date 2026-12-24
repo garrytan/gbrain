@@ -234,7 +234,9 @@ Every write goes through the same door, whoever sends it:
   `gbrain git commit-push -m "<msg>" -- <paths>`
   ([shared checkout rules](shared-checkout-git.md#scripts-and-the-managed-checkout)).
   The next sync pass indexes the commit. An edit nobody commits is never
-  indexed.
+  indexed. `gbrain import` commits a new file for you, except when its text
+  looks like it holds a secret: that file is refused with `git_home_required`
+  until you remove the secret or commit the file yourself.
 
 Pushing is off the write path. A push conflict on a page path parks only the
 push; local commits and writes keep going.
@@ -247,7 +249,7 @@ file is refused with [`git_home_required`](write-refusals.md#git_home_required).
 
 | Class | What happens |
 |---|---|
-| Private, alias-private and lineage-private pages | Never committed. A page turning private is published as the door commit that removes its file; turning world again writes the file back at the path it had. Commits made before it turned private still hold the old text, and gbrain never rewrites history. A write that would commit private bytes is refused with [`git_private_commit_refused`](write-refusals.md#git_private_commit_refused). |
+| Private, alias-private and lineage-private pages | Never committed, unless the source is a [private source](multi-source-brains.md#private-sources): there they are ordinary pages with a file and a commit. In any other source, a page turning private is published as the door commit that removes its file; turning world again writes the file back at the path it had. Commits made before it turned private still hold the old text, and gbrain never rewrites history. A write that would commit private bytes is refused with [`git_private_commit_refused`](write-refusals.md#git_private_commit_refused). |
 | Pages under a `storage.db_only` directory in `gbrain.yml` | The door never commits under them ([storage tiering](../storage-tiering.md)). |
 | Derive-phase pages that never had a file | Kept database-only. |
 | Paths the checkout's Git ignores | Never committed and never given a Git effect. |

@@ -4,9 +4,9 @@ Thank you for helping improve GBrain. **Responsiveness is open; the code supply
 chain is closed.** Bug reports, minimal reproductions, failing test cases, and
 production issue reports are the highest-leverage contributions—we triage and
 reply quickly. Outside pull requests are warmly welcomed as bug reports, repros, and reference
-implementations; every accepted change (code, tests, documentation, and typo
-corrections alike) is independently implemented and verified internally with
-full contributor attribution. See
+implementations; after our checks, small fixes may be used as written on our
+own branch and larger or sensitive changes are rebuilt by us, always with full
+contributor attribution. See
 [Welcome PRs](#welcome-prs) and
 [How an outside pull request is handled](#how-an-outside-pull-request-is-handled)
 for how contributions work.
@@ -188,7 +188,9 @@ patterns (`scripts/check-jsonb-pattern.sh`), `\r` progress bleed to stdout
 loop" below), silent fallback to recursive chunking in the compiled binary
 (`scripts/check-wasm-embedded.sh`), stale admin-dashboard build artifacts
 (`scripts/check-admin-build.sh`), resolver drift on bundled skills
-(`bun run check:resolver`), and typecheck. The guard REGISTRY is
+(`bun run check:resolver`), and typecheck. Findings we can always undo (docs,
+sizes, counts, test hygiene) are listed with their fix and
+[don't block](docs/ci-guards.md#shown-checks). The guard REGISTRY is
 `scripts/guards-manifest.tsv`, and `scripts/guard-self-test.sh` (also in
 `verify`) proves each self-tested scanner guard (`selftest=yes` in the
 manifest; coverage ratchets up from the `todo` rows) can actually fail by
@@ -225,13 +227,8 @@ gets weighted into the CI shards forever, and keeps passing after a future
 refactor silently breaks the behavior. (An adversarial review pass found PRs
 where 7 of 8 new tests passed on master.)
 
-Every PR that fixes behavior must fill the **Discrimination test** field in
-the PR template with the actual result of checking this:
-
-> Discrimination test: reverted `<source file(s)>` to `<ref>`, ran
-> `<test file>` → `N pass / M fail`. Restored → all pass.
-
-The helper does the whole dance in one command:
+`scripts/check-test-discriminates.sh` checks that in one command and prints a
+one-line result you can include in the PR:
 
 ```bash
 bash scripts/check-test-discriminates.sh <test-file> <source-file> [<source-file>...]
@@ -380,7 +377,7 @@ scanning" for details.
 ## Building
 
 ```bash
-bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain src/cli.ts
+bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/gbrain src/cli.ts
 ```
 
 ## Adding a new operation
@@ -428,6 +425,8 @@ The full recipe for this and the other change kinds is in
 Parity tests (`test/parity.test.ts`) verify CLI/MCP/tools-json stay in sync.
 
 ## Where does my change go?
+
+First ask whether it should exist at all: [the three rules](CLAUDE.md#should-this-exist).
 
 An op added to a domain module under `src/core/ops/` keeps its automatic path:
 it appears in the CLI, the MCP server and `--tools-json` with no other edit
@@ -775,13 +774,13 @@ section in [`docs/eval-bench.md`](./docs/eval-bench.md).
 Releases go through the `/ship` skill, never hand-rolled. The full release +
 contributor process (CHANGELOG voice, version-locations sync, PR conventions,
 community-PR-wave workflow) lives in [`docs/RELEASING.md`](docs/RELEASING.md).
-Accepted outside contributions (code, tests, documentation, and typo corrections
-alike) are independently implemented and verified internally through our full
-test, evaluation, and security checks rather than merged directly from outside
-branches; contributor attribution stays attached via `Contributed by @handle`,
-`Co-Authored-By:` trailers, and `CHANGELOG.md` credit, with `master` landings
-reported separately from prereleases, verified release attestation, and `stable`
-promotion.
+Accepted outside contributions are not merged directly from outside branches:
+after our checks, a small fix may be used as written on our own branch and
+larger or sensitive changes are rebuilt by us, always verified through our full
+test, evaluation, and security checks. Contributor attribution stays attached
+via `Contributed by @handle`, `Co-Authored-By:` trailers, and `CHANGELOG.md`
+credit, with `master` landings reported separately from prereleases, verified
+release attestation, and `stable` promotion.
 
 ### gstack repo config (`.gstack/`)
 
@@ -847,22 +846,25 @@ merges.
 **Why we work this way.** External branches do not run through our full
 verification, evaluation, soak-testing, and security checks, and directly
 merging unvetted external branches increases regression and supply-chain risk.
-Independently implementing accepted changes on trusted `master` lets us respond
-rapidly to real user problems while keeping `master` landings verified
+Landing accepted changes on our own branch from trusted `master` lets us
+respond rapidly to real user problems while keeping `master` landings verified
 (reported separately from prerelease cuts, verified release attestation, and
 promotion to `stable`).
 
 **What happens to an outside pull request:**
 
-- **Every accepted outside contribution is independently implemented and reviewed
-  internally:** when we accept a bug fix, improvement, or documentation/typo
-  correction surfaced by an outside issue or pull request, maintainers own
-  reproduction and implementation—rebuilding and verifying the change from
-  scratch on current `master` through our full test, evaluation, and security
-  checks, crediting you in full, and closing your PR cleanly with a link to the
-  verified commit. We do not execute, import, copy, cherry-pick, or directly
-  merge outside branches (including documentation and typo corrections), and we
-  do not promise a fixed external-PR merge SLA.
+- **Small fixes may be used as written after our checks:** small means at most
+  50 changed lines of ordinary GBrain source, plus the test. We copy the
+  reviewed lines onto our own branch, name the author, and run our own tests.
+  The pull request itself is still closed, not merged.
+- **Larger or sensitive changes are rebuilt by us:** anything larger than that—and
+  any change touching sign-in and access, release and CI, dependencies, build
+  and package settings, install and update code, scripts, files that instruct
+  agents, generated or binary files, or anything that starts a program, contacts
+  a network, reads keys, or decodes hidden text—is rebuilt on current `master`
+  through our full test, evaluation, and security checks with full credit. We do
+  not execute or directly merge outside branches, and we do not promise a fixed
+  external-PR merge SLA.
 - **Honest release status:** when a verified fix lands on `master`, we report it
   as merged on `master` (separate from prerelease cuts, verified release
   attestation, and promotion to `stable`).
@@ -873,29 +875,26 @@ verified commit includes `Contributed by @handle` and a `Co-Authored-By:`
 trailer with your name, our PR lists yours on a `Supersedes #N` line (which
 closes your PR with a thank-you comment linking the verified commit), and every
 accepted contribution is credited in `CHANGELOG.md`. For outside PRs, **"closed,
-not merged" is the normal happy outcome**—it means your contribution landed
-through an independent internal implementation, not that your work was turned
-down. When we do not take a change, we close the PR with a short note explaining
-why and what would change our answer.
+not merged" is the normal happy outcome**—it means your contribution landed on
+our own verified branch, not that your work was turned down. When we do not take
+a change, we close the PR with a short note explaining why and what would change
+our answer.
 
-**What makes a bug report or reference PR easy to act on:**
+**Before you file a bug or send a fix:** follow
+[Reporting and fixing GBrain bugs with a coding agent](docs/guides/reporting-bugs-with-an-agent.md)
+(give that page to your agent before it searches for bugs or writes a fix). In
+addition to what that guide asks for, include:
 
-1. **User impact:** what goes wrong for someone using GBrain, in one or two
-   sentences.
-2. **Minimal repro or failing test:** steps to reproduce on current `master`,
-   or a test that fails before the fix and passes after. For CLI wording or
-   documentation fixes, show before-and-after output instead.
-3. **Version and environment:** the version where you saw the problem
-   (`gbrain version`), OS, Bun version, and database engine (PGLite or
-   Postgres).
-4. **Privacy placeholders:** never include real personal contact details,
-   credentials, private emails, or proprietary company or fund names in repros,
-   tests, fixtures, or docs—use generic placeholders such as `alice-example`,
-   `acme-example`, or `fund-a`.
+- **Version and environment:** the version where you saw the problem
+  (`gbrain version`), OS, Bun version, and database engine (PGLite or
+  Postgres).
+- **Privacy placeholders:** never include real personal contact details,
+  credentials, private emails, or proprietary company or fund names in repros,
+  tests, fixtures, or docs—use generic placeholders such as `alice-example`,
+  `acme-example`, or `fund-a`.
 
-A limit of 3 open pull requests applies only to accounts whose recent pull
-requests have mostly been closed without being taken. It never applies to
-anyone who has had a contribution accepted in the last 90 days.
+GitHub allows each person without write access at most 20 open pull requests,
+drafts included; issues don't count.
 
 Official project replies come from repository maintainers or automated GitHub
 Apps installed on `garrytan/gbrain` (such as `github-actions[bot]` for workflow
@@ -919,11 +918,11 @@ comment explaining this process when the PR opens. A red gate on an outside PR
 is expected by design and is not a negative judgment of the work. Branches
 pushed directly to `garrytan/gbrain` by maintainers pass.
 
-Because outside contributions land through independent internal implementation
-on `master`, the Fix-wave gate stays red on outside pull requests by design and
-does not indicate a rejected contribution. Once the verified internal fix lands
-on `master`, we credit you and close the reference pull request with a link to
-the landed commit. Process and settings:
+Because outside contributions land on our own verified branch on `master` rather
+than by merging a fork directly, the Fix-wave gate stays red on outside pull
+requests by design and does not indicate a rejected contribution. Once the
+verified fix lands on `master`, we credit you and close the pull request with a
+link to the landed commit. Process and settings:
 [docs/RELEASING.md](docs/RELEASING.md#fix-wave-gate).
 
 ## Welcome PRs
@@ -932,7 +931,7 @@ Issues with a minimal reproduction, failing test case, or production failure
 report are always the fastest way to help. External pull requests are warmly
 welcomed as reference implementations, repros, and design proposals—see
 [How an outside pull request is handled](#how-an-outside-pull-request-is-handled)
-for how accepted fixes are rebuilt, verified, and credited.
+for how accepted fixes are copied or rebuilt, verified, and credited.
 
 We use two labels to make scoping clear at a glance:
 
@@ -948,8 +947,8 @@ We use two labels to make scoping clear at a glance:
 - **Documentation and guides**: README, `docs/`, examples, install steps, and
   agent-loaded Markdown (`skills/`, `AGENTS.md`, `CLAUDE.md`, prompts). Clear
   typo reports, broken links, doc improvements, and reference PRs are warmly
-  welcomed; accepted changes are independently implemented, reviewed, and
-  verified internally with full attribution.
+  welcomed; accepted changes land on our own verified branch (files that
+  instruct agents are always rebuilt) with full attribution.
 - **CLI ergonomics and error messages**: clearer output, `--help` text, and
   actionable errors with before-and-after examples.
 - **Importers, exporters, collectors, and enrichment adapters**: reference
@@ -974,9 +973,9 @@ before writing code; if we accept it, we implement and verify it on current
   engines, and the PostgreSQL Rust accelerator direction is shelved; read the
   [Rust engine roadmap](docs/architecture/rust-roadmap.md) before proposing
   storage-engine changes.
-- **Auth, access, privacy, and trust boundaries**: OAuth and tokens, access
-  rules and `readable_by`, remote MCP callers, and anything that changes who
-  can read or write what.
+- **Auth and trust boundaries**: OAuth and tokens, remote MCP callers, and
+  anything that changes who can read or write what. We take
+  [no page labels or reader limits beyond the one private mark](CLAUDE.md#should-this-exist).
 - **Schema migrations** and anything that rewrites stored data on upgrade.
 - **CI, release, and install**: `.github/`, `.gstack/`, release and install
   scripts, dependencies, and lockfiles.

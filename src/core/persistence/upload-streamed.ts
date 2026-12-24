@@ -31,10 +31,12 @@ import { frontmatterBodyOffset } from '../markdown.ts';
 import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
 import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
 import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
+import { assertNoHiddenText } from './hidden-text.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
 import { hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { bodyStagingGoneError } from '../engine-sql/page-body.ts';
@@ -80,7 +82,7 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
     repeated = Object.values(view.repeated).some(Boolean);
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
-  let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let hiddenFacts = repeated || fences.some(fence => fenceRewriteWarnings(fence).length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
   // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
@@ -143,7 +145,9 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
+  if (remote && snapshot) await authorizePageVisibility(engine, row.authority, row.slug);
   if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  if (remote && snapshot) await assertNoHiddenText(engine, row, snapshot);
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);

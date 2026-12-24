@@ -5,7 +5,15 @@ public struct HTTPRequest {
     public let path: String
     public let query: [String: String]
     public let headers: [String: String]
-    public var body: [UInt8] = []
+    public var body: [UInt8]
+
+    public init(method: String, path: String, query: [String: String] = [:], headers: [String: String] = [:], body: [UInt8] = []) {
+        self.method = method
+        self.path = path
+        self.query = query
+        self.headers = headers
+        self.body = body
+    }
 }
 
 public enum HTTPParse {
@@ -67,11 +75,13 @@ public struct HTTPResponse {
         case 410: return "Gone"
         case 411: return "Length Required"
         case 413: return "Content Too Large"
+        case 415: return "Unsupported Media Type"
         case 422: return "Unprocessable Content"
         case 429: return "Too Many Requests"
         case 500: return "Internal Server Error"
         case 502: return "Bad Gateway"
         case 503: return "Service Unavailable"
+        case 504: return "Gateway Timeout"
         default: return "Status"
         }
     }

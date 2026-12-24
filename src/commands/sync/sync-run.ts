@@ -93,7 +93,8 @@ export interface SyncPlan {
 export interface SyncRun {
   /** The parent engine: checkpoint writes always use it, even from worker engines. */
   readonly engine: BrainEngine;
-  readonly ckptPaths: OpCheckpointKey;
+  /** Null for a run that keeps no checkpoint (a full sync's renames). */
+  readonly ckptPaths: OpCheckpointKey | null;
   readonly onProgress: SyncOpts['onProgress'];
   /** Cross-run skip set, seeded from the resume load. */
   readonly completed: Set<string>;
@@ -149,7 +150,7 @@ export interface SyncRun {
  */
 export function createSyncRun(
   engine: BrainEngine,
-  init: { ckptPaths: OpCheckpointKey; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number },
+  init: { ckptPaths: OpCheckpointKey | null; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number },
 ): SyncRun {
   // v0.42.x (#1794): durable, race-safe, bankable checkpoint state.
   //  - `completed`: the cross-run skip set (seeded from the resume load).
@@ -203,7 +204,7 @@ export function createSyncRun(
 }
 
 export async function flushCheckpoint(run: SyncRun): Promise<void> {
-  if (run.pendingCheckpointPaths.size === 0 || run.flushing) return;
+  if (!run.ckptPaths || run.pendingCheckpointPaths.size === 0 || run.flushing) return;
   run.flushing = true;
   // Synchronous swap (atomic under single-threaded JS): take the current
   // pending set as this flush's batch; workers accumulate into a fresh set.
@@ -264,8 +265,10 @@ export async function markCompleted(run: SyncRun, path: string): Promise<void> {
  * last_commit, so the D4 invariant holds. Deregistered on every normal return.
  */
 export function registerCheckpointCleanup(run: SyncRun): void {
+  const { ckptPaths } = run;
+  if (!ckptPaths) return;
   run.deregisterCheckpointCleanup = registerCleanup('sync-checkpoint', async () => {
-    await appendCompletedOnce(run.engine, run.ckptPaths, [...run.pendingCheckpointPaths]);
+    await appendCompletedOnce(run.engine, ckptPaths, [...run.pendingCheckpointPaths]);
   });
 }
 

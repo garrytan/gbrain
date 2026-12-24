@@ -28,13 +28,13 @@
  *   rest are `keep_db_pending` (settled, owned by sync, taken first next pass). An admitted path is `in_flight` until its
  *   Git effect writes, then row 11 settles it `published` and row 13 adopts it after the commit. A refused one is row 19.
  *
- * A remote caller (`remote: true`) writes nothing here: no hold, marker, record, withheld record or keep_db write.
+ * A remote caller (`remote: true`) writes nothing here: no hold, marker, record or keep_db write; only the withheld record, which keeps pages.
  */
 import { committedSymlinks, danglingLink, keepCommittedLinks } from './sync-entry-fault.ts';
 import { VERSION } from '../../version.ts';
 import type { BrainEngine } from '../engine.ts';
 import { resolveSlugForPath } from '../sync.ts';
-import { massReconcileAllowed, planReconcileDeletes, readSyncDeleteCaps, syncDeleteTrip } from '../sync-reconcile.ts';
+import { MASS_RECONCILE_MIN_PAGES, massReconcileAllowed, pagesBeforeArrivals, planReconcileDeletes, readSyncDeleteCaps, syncDeleteTripOf } from '../sync-reconcile.ts';
 import { filterYielding, loopYield } from './sync-yield.ts';
 import { admitKeepDbReconcile, driftSkippedSlugs, freezeKeepDbReconcile, releaseMatchedDriftSkips } from '../repair/keep-db-policy.ts';
 
@@ -50,7 +50,8 @@ import { RECOVERY_VERSION } from '../markdown.ts';
 import { clearGitHold, GIT_HOLD_OP, gitHoldFingerprint, readSyncImportProvenances, recordSyncImportProvenances, syncImportParserFor, writeGitHold,
   type GitHoldCode, type GitHoldMeta, type SyncImportProvenance } from './sync-holds.ts';
 import { assertDrainLease, inFencedSlices } from './sync-lease.ts';
-import { clearDeletesWithheld, deleteSetHash, readDeletesWithheld, readOriginDeletedMarker, retireOriginDeletedMarker, writeDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
+import { movedDeletes, recordedPath } from './sync-moved-deletes.ts';
+import { clearDeletesWithheld, deleteSetHash, MOVED_DELETES_READ, readDeletesWithheld, readOriginDeletedMarker, retireOriginDeletedMarker, writeDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
 import { isCompactMatched, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { SETTLE_MISMATCH_STREAK, type ManagedSyncPassValue, type PassRoundSummary } from './sync-pass-row.ts';
 import { syncClassAction, type SyncClassAction } from './sync-classify.ts';
@@ -80,10 +81,23 @@ export interface PassApplyState {
   holds: { file_gone: number; tombstone_edited: number; purged_differs: number; settle_mismatch: number; origin_conflict: number; page_identity_changed: number; uncommitted: number };
   settleMismatch: string[];
   adopted: number;
+  /** #13107: the deletes the valve's first look let through; null while it waits for the batch to say which ones are moves. */
+  passed: number | null;
+  /**
+   * #13107: the deletes a batch built at this head carried as deletions, and the new files (path and bytes) it could pair them
+   * with, so a later round with no other new file does not wait for a batch to say it again.
+   */
+  unpaired: { head: string; paths: Set<string>; arrivals: Set<string> };
+  /** #13107: the deletes the pass let through, by path. Those whose page is gone count towards a later round's caps. */
+  letThrough: Map<string, { slug: string; pageId: number | null }>;
   /** `paths`: what this pass screened, so a later round of the pass never screens a page again (#7189). */
   swept: { screened: number; recorded: number; paths: Set<string> };
   /** The first full round of the incarnation swept every legacy page (the pass records it in `obligations.legacy_sweep`). */
   sweptAll: boolean;
+  /** #13107: the source's file-backed pages when the pass started, before it imported anything. */
+  pagesAtStart?: number;
+  /** #13107: the newest page of that time; a page with a higher id came in since. */
+  newestPage?: number;
   withheld: DeletesWithheld | null;
   /** `obligations.deletes_withheld` hash before this pass ran, for computing `newly_withheld`. */
   priorWithheld: string | null;
@@ -111,7 +125,7 @@ export interface PassApplyState {
 
 export function newPassApplyState(priorWithheld: string | null = null): PassApplyState {
   return { markersRetired: 0, holds: { file_gone: 0, tombstone_edited: 0, purged_differs: 0, settle_mismatch: 0, origin_conflict: 0, page_identity_changed: 0, uncommitted: 0 }, settleMismatch: [], adopted: 0,
-    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 } };
+    passed: null, unpaired: { head: '', paths: new Set(), arrivals: new Set() }, letThrough: new Map(), swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 } };
 }
 
 export interface PassApplyInput {
@@ -119,6 +133,8 @@ export interface PassApplyInput {
   observedAt: string;
   remote: boolean;
   admission: SyncAdmission;
+  /** The pass reads the selection the source is configured with, not a narrower one from flags. */
+  configured: boolean;
   /** The round reads every path (a full pass); marker retirement runs only then. */
   fullRound: boolean;
   /** The pass row's obligations as pinned (`mismatch`, `legacy_sweep`). */
@@ -138,7 +154,7 @@ export interface PassApplyInput {
 /** The source-relative path (`SyncEntry.path`, the hold key) and the recorded origin of a level path. */
 export function passEntryPaths(level: Pick<ShadowLevel, 'scope' | 'slugMode'>, gitPath: string): { path: string; sourcePath: string } {
   const path = level.scope ? gitPath.slice(level.scope.length + 1) : gitPath;
-  return { path, sourcePath: level.slugMode === 'source-root' && level.scope ? path : gitPath };
+  return { path, sourcePath: recordedPath(level, gitPath) };
 }
 
 const settleAs = (entry: ShadowPath, patch: Partial<SyncClassified>) => { entry.result = { ...entry.result, inFlight: false, ...patch }; };
@@ -230,48 +246,140 @@ async function readStoredMarker(exec: Pick<BrainEngine, 'executeRaw'>, level: Sh
   return await readOriginDeletedMarker(exec, level.sourceId, level.incarnation, origin) as { kind?: string; blob_oids?: string[]; slug?: string } | null;
 }
 
+/** The new files (path and bytes) this round's batch can pair with a leaving page. */
+async function batchArrivals(level: ShadowLevel): Promise<Set<string>> {
+  const arrivals = await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !entry.result.settled && !entry.result.inFlight);
+  return new Set(arrivals.map(entry => `${entry.path}\0${entry.state.level}`));
+}
+
+/** The deletes `state.unpaired` still answers for: none once HEAD moved or another new file arrived. */
+function knownUnpaired(level: ShadowLevel, state: PassApplyState, arrivals: ReadonlySet<string>): ReadonlySet<string> {
+  return state.unpaired.head === level.head && [...arrivals].every(arrival => state.unpaired.arrivals.has(arrival)) ? state.unpaired.paths : new Set();
+}
+
+const countMoved = (found: ReadonlyMap<ShadowPath, 'moved' | 'unknown'>) => [...found.values()].filter(verdict => verdict === 'moved').length;
+
+/** #13107: the source's pages before new files came in: when the pass started, or when a pass first withheld deletions. */
+async function pagesAtStart(level: ShadowLevel, state: PassApplyState, record: DeletesWithheld | null): Promise<{ pages: number; newest: number }> {
+  if (state.newestPage === undefined) {
+    let newest = 0;
+    const step = loopYield();
+    for (const entry of level.paths) { if (step.due()) await step.pause(); if (entry.pageId !== null && entry.pageId > newest) newest = entry.pageId; }
+    state.newestPage = Math.min(newest, record?.newest_page ?? newest);
+    state.pagesAtStart = level.reconcilable;
+  }
+  // A record of a source too small for the 50% valve (a cap withheld there) says nothing about it once it has grown.
+  if (record && !record.scoped && record.reconcilable > MASS_RECONCILE_MIN_PAGES) state.pagesAtStart = Math.min(state.pagesAtStart!, record.reconcilable);
+  return { pages: state.pagesAtStart!, newest: state.newestPage };
+}
+
 /**
  * Design §2.6: the round's deletes through #2828's valve; a trip withholds them all under one source-level record.
  * GBRA-133 rename storm: a delete whose recorded bytes arrive at a new path in the same round is a rename (batchEntries pairs
  * it), not a deletion, so it is neither counted nor withheld; a whole folder moved with git mv stays a move of each page.
+ * #13107: that first look cannot see a page moved and edited at once, or one respelled at its own slug, so while new files
+ * arrive it withholds nothing: the round's batch pairs them, and `judgeBatchDeletes` looks again at the deletes left (`carried`).
+ * The caps hold for the whole pass: pages an earlier round deleted count with this round's. New files never make missing
+ * ones look few: the deletes are also judged against the pages the source had when the pass started, and when a pass first
+ * withheld them. The record keeps that count until the trip clears, so a remote pass writes it too (it only ever keeps pages).
+ * #14041: while a record stands, deletes under the limits go through except the old pages of files that moved, or may have
+ * (sync-moved-deletes.ts). The record then names those (`moved_files`), and since no limit holds anything back any more, it says
+ * nothing about how many pages later deletes are judged against. Returns whether a limit withheld them all.
  */
-async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
+async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, carried?: ReadonlySet<ShadowPath>): Promise<boolean> {
+  const record = await readDeletesWithheld(engine, level.sourceId, level.incarnation);
+  const start = await pagesAtStart(level, state, record?.trip === 'moved_files' ? null : record), old = (page: { pageId: number | null }) => page.pageId === null || page.pageId <= start.newest;
   const arriving = new Map<string, number>();
   for (const entry of await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !!entry.state.level)) {
     arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
   }
+  let moves = 0;
+  const scoped = !input.configured && !input.remote;
+  const fresh = await batchArrivals(level), known = knownUnpaired(level, state, fresh);
   const moving = (entry: ShadowPath) => {
+    if (known.has(entry.path)) return false;
     const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
+    moves++;
     return true;
   };
-  const deletes = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
+  const deletes = await filterYielding(level.paths, entry => carried ? carried.has(entry) || entry.result.withheld === true
+    : entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
   // The valve plans over every live page only when the round deletes something (no delete never trips it).
+  const earlier = new Map(state.letThrough);
   const plan = deletes.length ? await (async () => {
     const deleting = new Set(deletes.map(entry => entry.path));
     const live = await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug);
-    return planReconcileDeletes(live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
+    for (const entry of earlier.size ? live : []) earlier.delete(entry.path);
+    const all = planReconcileDeletes([...live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), ...[...earlier].map(([path, page]) => ({ slug: page.slug, source_path: path }))],
+      live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
+    const gone = [...earlier.values()].filter(old).length;
+    return { all: { deletes: all.staleSlugs.length, pages: all.reconcilableCount },
+      old: { deletes: deletes.filter(old).length + gone, pages: Math.min(start.pages, (await filterYielding(live, old)).length + gone) } };
   })() : null;
   // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) withhold too, below the 50% valve.
-  const caps = plan ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  const trip = plan && caps ? (plan.massDelete ? 'mass_ratio' as const : syncDeleteTrip(deletes.length, plan.reconcilableCount, caps)) : null;
+  const caps = plan || record ? await readSyncDeleteCaps(engine, level.sourceId) : null;
+  const population = plan ? pagesBeforeArrivals(plan.all.pages, plan.old.pages) : record?.reconcilable ?? 0;
+  const trip = plan && caps ? syncDeleteTripOf(plan.all, plan.old, caps) : null;
   const tripped = trip !== null && (input.remote || !massReconcileAllowed());
-  state.withheldCount = tripped ? deletes.length : 0;
-  if (tripped) {
-    for (const entry of deletes) settleAs(entry, { settled: true, action: 'none', withheld: true });
-    if (input.remote) return;
-    const paths = deletes.map(entry => entry.path).sort();
+  const keepsMoved = !tripped && !!record && (input.remote || !massReconcileAllowed());
+  const waits = (tripped || keepsMoved) && !carried && input.admission === 'normal' && fresh.size > 0 && deletes.some(entry => !known.has(entry.path));
+  if (waits) { state.passed = null; return false; }
+  // Pages this round can't delete although their file is gone: a write is open on them, or they are held, for example because
+  // Git can't show what happened to the file. A later round judges them again, so the record names those that may have moved too.
+  const open = keepsMoved && !carried ? await filterYielding(level.paths, entry => !isCompactMatched(entry) && entry.state.level === null && entry.state.page?.live === true
+    && (entry.result.action === 'delete' ? entry.result.inFlight : entry.result.action === 'hold' || entry.state.hold !== null)) : [];
+  const found = keepsMoved ? await movedDeletes(engine, level, [...deletes, ...open]) : null;
+  const kept = tripped ? deletes : deletes.filter(entry => found?.has(entry));
+  const named = tripped ? deletes : [...found?.keys() ?? []];
+  state.passed = deletes.length - kept.length;
+  state.withheldCount = kept.length;
+  for (const entry of kept) settleAs(entry, { settled: true, action: 'none', withheld: true });
+  if (named.length && !tripped && !input.configured) { if (!input.remote) state.withheld = record; return false; }
+  if (named.length) {
+    const paths = named.map(entry => entry.path).sort(), set_hash = deleteSetHash(paths);
+    const moved = found ? countMoved(found) : record?.set_hash === set_hash && record.moved !== undefined ? record.moved
+      : countMoved(await movedDeletes(engine, level, deletes.slice(0, MOVED_DELETES_READ)));
     await engine.transaction(async tx => {
       await assertDrainLease(tx, level.sourceId);
-      state.withheld = await writeDeletesWithheld(tx, { sourceId: level.sourceId, incarnation: level.incarnation, target: level.head, count: deletes.length,
-        reconcilable: plan!.reconcilableCount, ratio: plan!.reconcilableCount ? deletes.length / plan!.reconcilableCount : 1, set_hash: deleteSetHash(paths), samples: paths, trip: trip!, caps: caps! });
+      const withheld = await writeDeletesWithheld(tx, { sourceId: level.sourceId, incarnation: level.incarnation, target: level.head, count: named.length,
+        reconcilable: scoped && record && !record.scoped ? record.reconcilable : population, ratio: population ? named.length / population : 1, set_hash, samples: paths, trip: tripped ? trip! : 'moved_files', caps: caps!, moved,
+        ...(tripped ? { newest_page: start.newest } : {}), scoped: scoped && (record === null || record.scoped === true) });
+      if (!input.remote) state.withheld = withheld;
     });
-    return;
+    return tripped;
   }
-  if (input.remote || !await readDeletesWithheld(engine, level.sourceId, level.incarnation)) return;
-  await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });
+  if (input.remote) return false;
+  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left. A pass over
+  // a narrower selection doesn't see every missing file, so it leaves the record to one that does.
+  if (record && (carried || moves > 0 || scoped)) { state.withheld = record; return false; }
   state.withheld = null;
+  if (!record) return false;
+  await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });
+  return false;
+}
+
+/**
+ * #13107: the valve's second look, once the round's batch has paired every new file it can with a leaving page. Only the
+ * deletes the batch still carries are deletions; they are judged when the first look waited for this, or let fewer
+ * through (a file it took for a move did not land on its page). A trip withholds them, so the batch carries none.
+ */
+export async function judgeBatchDeletes<B extends { entries: Array<{ action: string; path: string }> }>(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, deletes: ShadowPath[], batch: B): Promise<B> {
+  const paths = new Set(batch.entries.flatMap(entry => entry.action === 'delete' ? [entry.path] : []));
+  const carried = new Set(deletes.filter(entry => paths.has(passEntryPaths(level, entry.path).path)));
+  if (state.passed === null || carried.size > state.passed) {
+    const arrivals = await batchArrivals(level);
+    state.unpaired = { head: level.head, paths: new Set([...knownUnpaired(level, state, arrivals), ...[...carried].map(entry => entry.path)]), arrivals };
+    const tripped = await applyDeleteValve(engine, level, input, state, carried);
+    summarizeRound(level, state);
+    if (!input.remote) input.obligations.deletes_withheld = state.withheld?.set_hash ?? null;
+    if (tripped) { batch.entries = batch.entries.filter(entry => entry.action !== 'delete'); return batch; }
+    const kept = new Set([...carried].filter(entry => entry.result.withheld).map(entry => passEntryPaths(level, entry.path).path));
+    if (kept.size) batch.entries = batch.entries.filter(entry => entry.action !== 'delete' || !kept.has(entry.path));
+  }
+  for (const entry of carried) if (entry.slug && !entry.result.withheld) state.letThrough.set(entry.path, { slug: entry.slug, pageId: entry.pageId });
+  return batch;
 }
 
 /**

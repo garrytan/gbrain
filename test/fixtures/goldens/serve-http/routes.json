@@ -697,6 +697,28 @@
         "<inline>"
       ],
       "method": "post",
+      "path": "/admin/api/v1/connections/:id/use",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/connections/:id/client",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
       "path": "/admin/api/v1/connections/:id/oauth/start",
       "when": []
     },

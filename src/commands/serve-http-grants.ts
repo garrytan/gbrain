@@ -1,8 +1,8 @@
 import type { BrainEngine } from '../core/engine.ts';
 import express, { type Express, type Request, type Response, type RequestHandler } from 'express';
 import { normalizeScopesInput } from '../core/scope.ts';
-import { GRANT_PROFILES, GrantError, grantFromRow, normalizeGrantBrain, type ClientGrant, type GrantPatch } from '../core/grants/model.ts';
-import { grantValidationContext, validateClientGrant, resolveGrantProfile, grantCatalog, readClientGrant, rescopeClientGrant, delegationReasons } from '../core/grants/service.ts';
+import { GRANT_PROFILES, GrantError, grantFromRow, normalizeGrantBrain, storedClientGrant, type ClientGrant, type GrantPatch, type MemoryLimits } from '../core/grants/model.ts';
+import { grantValidationContext, validateClientGrant, resolveGrantProfile, grantCatalog, heldMemoryLimits, readClientGrant, rescopeClientGrant, delegationReasons } from '../core/grants/service.ts';
 import { provisionHarnessGrant } from './mcp-provision.ts';
 import { publicHarnessMetadata } from '../core/harness/registry.ts';
 import type { GBrainOAuthProvider } from '../core/oauth-provider.ts';
@@ -12,7 +12,7 @@ export const GRANT_TOKEN_IMPLICATIONS = 'Client credentials stay unchanged. Sour
 
 /** HTTP input validation is deliberately separate from canonical grant validation:
  * malformed JSON must produce a 400 before any transaction or credential exists. */
-export function parseAdminGrantRequest(body: Record<string, unknown>, existing?: ClientGrant) {
+export function parseAdminGrantRequest(body: Record<string, unknown>, existing?: ClientGrant, heldLimits?: MemoryLimits | null) {
   const patch: GrantPatch = {};
   const invalid = (field: string, expected: string): never => { throw new GrantError('invalid_grant', `${field} must be ${expected}`); };
   const arrays = ['federatedRead', 'boundSlugPrefixes', 'allowedOperations', 'boundTools', 'delegatedSlugPrefixes'] as const;
@@ -76,8 +76,8 @@ export function parseAdminGrantRequest(body: Record<string, unknown>, existing?:
   if (body.profile !== undefined) {
     if (!(GRANT_PROFILES as readonly unknown[]).includes(body.profile)) invalid('profile', GRANT_PROFILES.join(', '));
     resolved = resolveGrantProfile({
-      profile: body.profile as typeof GRANT_PROFILES[number], sourceId: patch.sourceId ?? existing?.sourceId ?? 'default',
-      existing, federatedRead: patch.federatedRead, boundSlugPrefixes: patch.boundSlugPrefixes,
+      profile: body.profile as typeof GRANT_PROFILES[number], sourceId: patch.sourceId,
+      existing, heldLimits, federatedRead: patch.federatedRead, boundSlugPrefixes: patch.boundSlugPrefixes,
       boundTools: patch.boundTools ?? undefined, delegatedSlugPrefixes: patch.delegatedSlugPrefixes,
       delegatedNamespace: patch.delegatedNamespace,
     });
@@ -86,8 +86,8 @@ export function parseAdminGrantRequest(body: Record<string, unknown>, existing?:
 }
 
 export async function previewNewAdminGrant(engine: BrainEngine, name: string, patch: GrantPatch, legacy: { sourceId: string; federatedRead?: string[]; scopes: string }): Promise<ClientGrant> {
-  const grant = { ...grantFromRow({ client_id: '(assigned on registration)', client_name: name, source_id: legacy.sourceId,
-    federated_read: legacy.federatedRead ?? [legacy.sourceId], scope: legacy.scopes, delegated_namespace: 'job', delegated_slug_prefixes: null }), ...patch };
+  const grant = storedClientGrant({ ...grantFromRow({ client_id: '(assigned on registration)', client_name: name, source_id: legacy.sourceId,
+    federated_read: legacy.federatedRead ?? [legacy.sourceId], scope: legacy.scopes, delegated_namespace: 'job', delegated_slug_prefixes: null }), ...patch });
   grant.boundBrainId = normalizeGrantBrain(grant.boundBrainId);
   validateClientGrant(grant, await grantValidationContext(engine));
   return grant;
@@ -171,7 +171,7 @@ export function mountAdminGrantEdits(app: Express, requireAdmin: RequestHandler,
       const extended = Object.keys(req.body).some(key => !['clientId', 'sourceId', 'federatedRead', 'boundSlugPrefixes', 'surface'].includes(key));
       if (extended) {
         const before = await readClientGrant(engine, clientId);
-        const request = parseAdminGrantRequest(req.body, before);
+        const request = parseAdminGrantRequest(req.body, before, await heldMemoryLimits(engine, before));
         mutationStarted = !request.dryRun;
         const result = await rescopeClientGrant(engine, clientId, request.patch, {
           actor: 'admin-api', expectedRevision: request.expectedRevision ?? before.revision, dryRun: request.dryRun, repair: request.repair,
