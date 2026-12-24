@@ -156,7 +156,7 @@ The same token can also fetch the file instead of its text: a photo, a video, a 
 
 ### Turn it off, or go back
 
-- **Off:** `gbrain-apple-helper attachments-setup --off` stops it from the next request on, and a read under way returns no text. Messages keep syncing. Giving the token's name to a different token turns it off too.
+- **Off:** `gbrain-apple-helper attachments-setup --off` stops it from the next request on, and a read under way returns nothing. Messages keep syncing. Giving the token's name to a different token turns it off too.
 - **Back to an earlier helper:** check out the earlier GBrain version and run its `apple/helper/scripts/install.sh`. It ignores the attachment setting, so nothing else has to change.
 - **Permissions:** the installer signs every build with the same certificate, kept on your Mac. macOS ties Full Disk Access to that signature, so an update or going back should not need a new grant. If the helper reports `apple_full_disk_access_pending` afterwards, switch GBrain Helper off and on under Full Disk Access.
 
