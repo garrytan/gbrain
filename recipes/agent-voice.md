@@ -15,7 +15,7 @@ health_checks:
     name: OPENAI_API_KEY
     label: OPENAI_API_KEY present
 setup_time: 10 min
-cost_estimate: "$0.06-0.24/min OpenAI Realtime, optional $1-2/mo Twilio number"
+cost_estimate: "$0.02/min (you speak) to $0.08/min (it speaks) for OpenAI Realtime audio, plus text tokens; optional $1-2/mo Twilio number"
 ---
 
 # Voice Personas: Mars + Venus
@@ -24,7 +24,7 @@ A reference voice agent (WebRTC-first; OpenAI Realtime) shipped as **copy-into-y
 
 ## What ships in the bundle
 
-- **Two personas** — Mars (introspective thought partner; voice `Orus`) and Venus (sharp executive assistant; voice `Aoede`).
+- **Two personas** — Mars (introspective thought partner) and Venus (sharp executive assistant). In the browser call they speak with OpenAI's `cedar` and `marin` voices on `gpt-realtime-2.1` (set `OPENAI_REALTIME_MODEL` for another model); the Twilio bridge uses Gemini's `Orus` and `Aoede`.
 - **WebRTC browser client** at `/call?test=1` for the production-grade voice loop. Production load installs zero test instrumentation; `?test=1` enables Web Audio API tee → MediaRecorder capture for the E2E.
 - **Tool router** with a read-only allow-list by default (search, query, get_page, list_pages, find_experts, get_recent_salience, get_recent_transcripts, read_article). Write ops are denylisted; operators opt in to a bounded set via local override.
 - **Persona-aware prompt builder** with identity-first composition + Unicode sanitization for Realtime API safety.
