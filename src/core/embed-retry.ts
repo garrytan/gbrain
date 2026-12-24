@@ -15,6 +15,7 @@
 import { embedBatch } from './embedding.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { AIServiceError, readProviderFailureSignals } from './ai/errors.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
 import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
@@ -516,6 +517,15 @@ export function isEmbedRetriableError(e: unknown): boolean {
     /rate.?limit|429/i.test(msg) ||
     /bad gateway|502|503|504|service unavailable|gateway timeout/i.test(msg)
   );
+}
+
+/** A refused connection, failed lookup or account-wide rejection is independent of the page.
+ * A timeout or a server error can depend on the input and still counts toward quarantine. */
+export function isSharedEmbedProviderFailure(error: unknown): boolean {
+  if (!(error instanceof AIServiceError)) return false;
+  const { status, codes } = readProviderFailureSignals(error);
+  if (status !== undefined) return [401, 402, 403, 429].includes(status);
+  return codes.some(code => ['ECONNREFUSED', 'ConnectionRefused', 'ENOTFOUND', 'EAI_AGAIN'].includes(code));
 }
 
 /** #3374 — plain bounded backoff knobs for transient network errors. */
