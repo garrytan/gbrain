@@ -83,7 +83,7 @@ import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
-import { preserveProtectedTakes } from './protected-takes.ts';
+import { keepHiddenText } from './hidden-text.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
@@ -112,7 +112,7 @@ import { labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } fro
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
-import { originCommitted } from './sync-markers.ts';
+import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
@@ -548,6 +548,12 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
 }
 
 /** prepareFileTarget's comparison of the file at `path` (`before`, its bytes or a piecewise reading) with the snapshot. */
+/** Whether a sync that kept old pages (its withheld record) already saw this page's file gone: absent from HEAD and from the commit it judged. */
+async function keptWithoutFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id'> & Partial<Pick<WriteRequest, 'source_incarnation'>>, root: string, path: string): Promise<boolean> {
+  const record = row.source_incarnation ? await readDeletesWithheld(engine, row.source_id, row.source_incarnation) : null;
+  return record !== null && await isHeadPathAbsent(root, path) && await isHeadPathAbsent(root, path, undefined, record.target);
+}
+
 async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof prepareFileTarget>[1], snapshot: PageSnapshot | null,
   content: string | Uint8Array | StreamedFileContent | null, options: Parameters<typeof prepareFileTarget>[5] & object,
   target: { root: string; path: string; mode: Awaited<ReturnType<typeof scannerSlugRootMode>> | undefined; capturedPath: string | null | undefined; before: Buffer | FileBytes | null; binding: WorktreeBinding }): Promise<PreparedMutation['file']> {
@@ -587,6 +593,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (options.deleting === true && content === null && await sourceCanonicalGit(engine, row.source_id)) {
       return await headBlob(root, path) === null ? undefined : { path, root, content: null, expectedBeforeHash: null };
     }
+    // #14041: sync kept this page although a commit removed its file, so there is no file left to delete.
+    if (options.deleting === true && content === null && await keptWithoutFile(engine, row, root, path)) return undefined;
     await observeShadowDriftReason(engine, { row, reason: 'canonical_file_missing' });
     // #6696 (A12): tagged, so a producer can refuse this before admission and the receipt says which refusal it was.
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
@@ -1206,9 +1214,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
-    const compiled_truth=preserveProtectedTakes(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=preserveProtectedTakes(parsed.timeline??'',snapshot?.page.timeline??'');
+    const { compiled_truth, timeline }=await keepHiddenText(engine,row,snapshot,parsed,preparedIntent !== undefined);
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
-      ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);
+      ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline,type:parsed.typeExplicit || !snapshot ? parsed.type : snapshot.page.type},parsed.tags);
   }
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
