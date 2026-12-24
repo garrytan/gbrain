@@ -1638,7 +1638,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #5958: per-call extractor timeout (whole ms 1000..300000; unset scales with the output cap); cycle/phase-config-values.ts.
   'dream.propose_takes.call_timeout_ms',
   'dream.patterns.lookback_days',
-  'dream.patterns.min_evidence',
+  'dream.patterns.min_evidence', 'dream.patterns.private',
   // #2782-family: patterns-phase subagent timeouts (mirror of the
   // dream.synthesize.* pair from #1594).
   'dream.patterns.subagent_timeout_ms',

@@ -44,6 +44,11 @@ export interface WriteAuthority {
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;
+  /**
+   * A trusted dream child that writes only private pages (SubagentHandlerData.reads_private) made this write, so it may
+   * replace a live private page inside its slug list: the privacy part of the read policy is lifted, member access stays.
+   */
+  privateJob?: true;
   /** GST-3058 / #13031: direct widened owner raw-fence read access at admission ('all' when unrestricted, 'inline_only' when takesHolders-scoped). */
   ownerRawFenceReads?: 'all' | 'inline_only';
   /** GST-3058: true when the brain owner's direct non-stdio remote read widening (ownerWidened) was active at admission. */

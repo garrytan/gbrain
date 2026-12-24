@@ -637,6 +637,8 @@ export interface OperationContext {
   jobId?: number;
   subagentId?: number;
   viaSubagent?: boolean;
+  /** A trusted dream child whose every page is private: its tools read and replace the private pages of its source (never set for a delegated job). */
+  privateJob?: true;
   roomDeclared?: boolean;
   /**
    * Trusted-workspace allow-list (v0.23 dream cycle). When the cycle's

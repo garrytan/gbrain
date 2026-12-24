@@ -52,6 +52,7 @@ import { reportFileHolds, reverseWriteDreamRefs } from './derived-write-through.
 import { stampDreamProvenance } from './dream-provenance.ts';
 import { probeChatModelWithKey } from '../ai/chat-key-probe.ts';
 import { normalizeModelId } from '../model-id.ts';
+import { isConfigTruthy } from '../config.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { resolveCycleDate } from './cycle-date.ts';
 import { clearPatternsSourceDeaths, patternsBreakerSkip } from './dream-breaker.ts';
@@ -60,7 +61,7 @@ import { publicationHold, publishOrHold } from '../persistence/accepted-pending.
 import { derivedMaintenanceTransaction, isExternalTier, type DerivationDeclaration } from '../trust/taint.ts';
 import { storedTrustTier, type TaintInput } from '../trust/tier.ts';
 import { patternsDerivation, type Derivation } from './dream-taint.ts';
-import { closedReflections, PRIVATE_MARK, markPagesPrivate, withPrivateMark } from './dream-visibility.ts';
+import { closedReflections, ownerReadable, PRIVATE_MARK, markPagesPrivate, withPrivateMark } from './dream-visibility.ts';
 import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
@@ -161,7 +162,7 @@ export async function runPhasePatterns(
   engine: BrainEngine,
   opts: PatternsPhaseOpts,
 ): Promise<PhaseResult> {
-  let config: PatternsConfig, evidenceKey: string, cadenceKey: string, reflections: ReflectionRef[];
+  let config: PatternsConfig, evidenceKey: string, cadenceKey: string, reflections: ReflectionRef[], closed: ReflectionRef[];
   let retried: AppendRetry | null = null;
   try {
     throwIfAborted(opts.signal, '[dream] patterns');
@@ -200,21 +201,34 @@ export async function runPhasePatterns(
 
     // Gather reflections within lookback window.
     reflections = await gatherReflections(engine, config.lookbackDays, config.sourceSlugPrefix, opts.sourceId ?? 'default');
+    closed = config.privatePatterns ? await gatherReflections(engine, config.lookbackDays, config.sourceSlugPrefix, opts.sourceId ?? 'default', 'owner') : [];
     // GBRA-130 A-23: before any gate can skip the pass, so a failed append never waits on new evidence or a paid child.
     if (!opts.dryRun) retried = await retryPendingAppends(engine, opts, opts.sourceId ?? 'default');
   } catch (e) {
     return failed(makeError('InternalError', 'PATTERNS_PHASE_FAIL',
       e instanceof Error ? (e.message || 'patterns phase threw') : String(e)));
   }
-  // #5575 ENG-3: an external_untrusted reflection never shares a prompt with the
-  // owner's reflections. External reflections get their own pass (only with
-  // enough evidence of their own), and that pass's pattern pages are external.
+  const open = await runByTier(engine, opts, config, reflections, { evidence: evidenceKey, cadence: cadenceKey });
+  if (!closed.length) return withAppendRetry(open, retried);
+  // Private reflections never share a prompt with open ones: their patterns are pages of their own that only the owner reads.
+  const ownPages = { ...config, outputSlugPrefix: privatePatternsPrefix(config.outputSlugPrefix), privateOutput: true };
+  const privatePass = distinctOrigins(closed) >= config.minEvidence
+    ? await runByTier(engine, opts, ownPages, closed, { evidence: `${evidenceKey}.private`, cadence: `${cadenceKey}.private` }) : null;
+  return withAppendRetry(mergePass(open, privatePass, closed.length, 'private'), retried);
+}
+
+/**
+ * #5575 ENG-3: an external_untrusted reflection never shares a prompt with the owner's reflections. External reflections
+ * get their own pass (only with enough evidence of their own), and that pass's pattern pages are external.
+ */
+async function runByTier(engine: BrainEngine, opts: PatternsPhaseOpts, config: PatternsConfig, reflections: ReflectionRef[],
+  keys: { evidence: string; cadence: string }): Promise<PhaseResult> {
   const external = reflections.filter(r => isExternalTier(r.taint?.tier ?? 'unknown'));
-  const owner = await runPatternsPass(engine, opts, config, reflections.filter(r => !external.includes(r)), { evidence: evidenceKey, cadence: cadenceKey });
-  if (!external.length) return withAppendRetry(owner, retried);
+  const owner = await runPatternsPass(engine, opts, config, reflections.filter(r => !external.includes(r)), keys);
+  if (!external.length) return owner;
   const externalPass = distinctOrigins(external) >= config.minEvidence
-    ? await runPatternsPass(engine, opts, config, external, { evidence: `${evidenceKey}.external`, cadence: `${cadenceKey}.external` }) : null;
-  return withAppendRetry(mergeExternalPass(owner, externalPass, external.length), retried);
+    ? await runPatternsPass(engine, opts, config, external, { evidence: `${keys.evidence}.external`, cadence: `${keys.cadence}.external` }) : null;
+  return mergePass(owner, externalPass, external.length, 'external');
 }
 
 function insufficientOriginsSkip(
@@ -351,7 +365,8 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       // ignore the opt-in and keep the strict behavior.
       require_writes: true,
       allow_clean_zero_writes: true,
-      allowed_slug_prefixes: allowedSlugPrefixes,
+      allowed_slug_prefixes: config.privateOutput ? [outputGlob] : allowedSlugPrefixes,
+      ...(config.privateOutput ? { private_output: true, reads_private: true } : {}),
       ...await patternsChildReadBudgetBytes(engine).then(bytes => bytes ? { read_budget_bytes: bytes } : {}), // #6297: get_page results past it come back summarized
       // #1586: scope every child tool call to the cycle's resolved source so
       // put_page writes land there instead of the hardcoded 'default'.
@@ -554,6 +569,10 @@ interface PatternsConfig {
    * Config `dream.patterns.output_slug_prefix` overrides it.
    */
   outputSlugPrefix: string;
+  /** Config `dream.patterns.private` (default on): private reflections get patterns of their own, which only the owner reads. */
+  privatePatterns: boolean;
+  /** Set for the pass over private reflections: every page it writes is private and lands under `privatePatternsPrefix`. */
+  privateOutput?: boolean;
   /** #1594-family: subagent job timeout, config `dream.patterns.subagent_timeout_ms`. */
   subagentTimeoutMs: number;
   /** #1594-family: waitForCompletion timeout, config `dream.patterns.subagent_wait_timeout_ms`. */
@@ -583,6 +602,9 @@ export async function loadPatternsOutputSlugPrefix(engine: BrainEngine, outputRo
   return getSlugPrefixConfig(engine, 'dream.patterns.output_slug_prefix', `${outputRoot}/personal/patterns`);
 }
 
+/** Where the patterns of private reflections land: beside the open ones, never below them, so no pass reads or writes the other's pages. */
+export const privatePatternsPrefix = (outputSlugPrefix: string): string => `${outputSlugPrefix}-private`;
+
 async function loadPatternsConfig(engine: BrainEngine): Promise<PatternsConfig> {
   const enabledStr = await engine.getConfig('dream.patterns.enabled');
   const enabled = enabledStr === null ? true : enabledStr === 'true';
@@ -607,6 +629,7 @@ async function loadPatternsConfig(engine: BrainEngine): Promise<PatternsConfig> 
       engine, 'dream.patterns.source_slug_prefix', `${outputRoot}/personal/reflections`,
     ),
     outputSlugPrefix: await loadPatternsOutputSlugPrefix(engine, outputRoot),
+    privatePatterns: isConfigTruthy(await engine.getConfig('dream.patterns.private') ?? 'true'),
     subagentTimeoutMs: await getNumberConfig(
       engine, 'dream.patterns.subagent_timeout_ms', DEFAULT_PATTERNS_SUBAGENT_TIMEOUT_MS,
     ),
@@ -750,31 +773,41 @@ function sharedSeat(reflections: ReflectionRef[]): string | undefined {
 /** The reflections as the private-mark check takes them. */
 const reflectionInputs = (reflections: readonly ReflectionRef[]) => reflections.flatMap(r => r.taint ? [{ id: Number(r.taint.id), rawSource: r.rawSource ?? null }] : []);
 
+/** The newest reflections of the window that every reader of the source gets, or (`private`) that only its owner gets. */
 async function gatherReflections(
   engine: BrainEngine,
   lookbackDays: number,
   sourceSlugPrefix = 'wiki/personal/reflections',
   sourceId = 'default',
+  readers: 'everyone' | 'owner' = 'everyone',
 ): Promise<ReflectionRef[]> {
   const since = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000).toISOString();
   // Reflections live under the configured source slug prefix (bound as a
   // parameter; see PatternsConfig.sourceSlugPrefix / dream.patterns.source_slug_prefix).
-  const rows = await engine.executeRaw<{
+  const read = (marked: boolean) => engine.executeRaw<{
     id: number | string; slug: string; title: string | null; compiled_truth: string | null; updated_at: string | Date; seat: string | null; raw_source: string | null; trust_tier: string | null;
   }>(
     `SELECT id, slug, title, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at, frontmatter->>'seat' AS seat, frontmatter->>'raw_source' AS raw_source, trust_tier
        FROM pages
       WHERE slug LIKE $2
-        AND source_id = $3 AND deleted_at IS NULL AND COALESCE(frontmatter->>'visibility','') <> 'private'
+        AND source_id = $3 AND deleted_at IS NULL AND (COALESCE(frontmatter->>'visibility','') = 'private') = $4::boolean
         AND updated_at >= $1::timestamptz
       ORDER BY updated_at DESC
       LIMIT 100`,
-    [since, `${sourceSlugPrefix}/%`, sourceId],
+    [since, `${sourceSlugPrefix}/%`, sourceId, marked],
   );
   // A pattern is read by everyone who reads the source, so a reflection that not all of them get, or whose conversation
   // is private now, is not its evidence.
+  let rows = await read(false);
   const closed = await closedReflections(engine, rows.map(r => ({ id: Number(r.id), rawSource: r.raw_source })));
-  return rows.filter(r => !closed.has(Number(r.id))).map(r => ({
+  if (readers === 'everyone') rows = rows.filter(r => !closed.has(Number(r.id)));
+  else {
+    rows = [...rows.filter(r => closed.has(Number(r.id))), ...await read(true)];
+    // A page limited to named readers stays out: a private page made from it would be read by the owner instead.
+    const owned = await ownerReadable(engine, rows.map(r => Number(r.id)), sourceId);
+    rows = rows.filter(r => owned.has(Number(r.id))).sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()).slice(0, 100);
+  }
+  return rows.map(r => ({
     slug: r.slug,
     title: r.title ?? r.slug,
     // Both engines hand timestamptz back as Date; wrap so a string-returning
@@ -856,13 +889,13 @@ When done, briefly list the pattern slugs you wrote/updated in your final messag
  */
 async function stampPatternOutputs(engine: BrainEngine, maintenance: MaintenanceAuthority | null, written: Array<{ slug: string; source_id: string }>,
   staged: ReadonlyMap<string, string>, appends: TimelineAppend[], reflections: ReflectionRef[], derivation: Derivation & { declaration: DerivationDeclaration },
-  config: { outputSlugPrefix: string; sourceSlugPrefix: string }, sourceId: string, cycleDate: string, signal?: AbortSignal) {
+  config: { outputSlugPrefix: string; sourceSlugPrefix: string; privateOutput?: boolean }, sourceId: string, cycleDate: string, signal?: AbortSignal) {
   const heldSlugs = new Set<string>();
   const run = await beginGroundingRun(engine, sourceId);
   // G6: on a managed brain a page this run grounds carries its provenance stamp in the same publication.
   const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null,
     // A reflection marked private while the child ran: what the child wrote from it is private too.
-    private: (await closedReflections(engine, reflectionInputs(reflections))).size > 0 };
+    private: config.privateOutput === true || (await closedReflections(engine, reflectionInputs(reflections))).size > 0 };
   if (stamp.private && !maintenance) await markPagesPrivate(engine, [...written, ...appends.map(a => ({ slug: a.slug, source_id: sourceId }))], signal);
   const pages = await groundPatternPages(engine, maintenance, written, reflections, config.outputSlugPrefix, sourceId, cycleDate, signal, heldSlugs, derivation, run, stamp, staged);
   const appended = await groundTimelineAppends(engine, maintenance, appends, reflections, sourceId, cycleDate, signal, heldSlugs, derivation, run);
@@ -1339,22 +1372,21 @@ function renderPageToMarkdown(page: Page, tags: string[]): string {
 // ── Status helpers ───────────────────────────────────────────────────
 
 /**
- * #5575: the owner pass is the phase result; the external pass (null when
- * its reflections were below min_evidence) rides in `details.external_pass`
- * and its pages count toward `patterns_written`. An owner pass skipped for
- * lack of owner evidence takes the external pass's status; a failed or
- * warned external pass turns an ok owner pass into a warning.
+ * #5575: the first pass is the phase result; the pass over the external or the private reflections (null when they were
+ * below min_evidence) rides in `details.external_pass` or `details.private_pass` and its pages count toward
+ * `patterns_written`. A first pass skipped for lack of evidence takes the other pass's status; a failed or warned other
+ * pass turns an ok first pass into a warning.
  */
-function mergeExternalPass(owner: PhaseResult, external: PhaseResult | null, externalReflections: number): PhaseResult {
-  const details = { ...owner.details, reflections_external: externalReflections,
-    patterns_written: Number(owner.details.patterns_written ?? 0) + Number(external?.details.patterns_written ?? 0),
-    ...(external ? { external_pass: { status: external.status, summary: external.summary, details: external.details,
-      ...(external.error ? { error: external.error } : {}) } } : {}) };
-  if (!external) return { ...owner, details };
-  const summary = `${owner.summary}; external reflections pass: ${external.summary}`;
-  if (owner.status === 'skipped') return { ...external, summary, details };
-  const degraded = owner.status === 'ok' && (external.status === 'fail' || external.status === 'warn');
-  return { ...owner, summary, details, ...(degraded ? { status: 'warn' as const } : {}) };
+function mergePass(first: PhaseResult, other: PhaseResult | null, reflections: number, kind: 'external' | 'private'): PhaseResult {
+  const details = { ...first.details, [`reflections_${kind}`]: reflections,
+    patterns_written: Number(first.details.patterns_written ?? 0) + Number(other?.details.patterns_written ?? 0),
+    ...(other ? { [`${kind}_pass`]: { status: other.status, summary: other.summary, details: other.details,
+      ...(other.error ? { error: other.error } : {}) } } : {}) };
+  if (!other) return { ...first, details };
+  const summary = `${first.summary}; ${kind} reflections pass: ${other.summary}`;
+  if (first.status === 'skipped') return { ...other, summary, details };
+  const degraded = first.status === 'ok' && (other.status === 'fail' || other.status === 'warn');
+  return { ...first, summary, details, ...(degraded ? { status: 'warn' as const } : {}) };
 }
 
 function ok(summary: string, details: Record<string, unknown> = {}): PhaseResult {

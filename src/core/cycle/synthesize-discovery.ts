@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
-import { loadPatternsOutputSlugPrefix } from './patterns.ts';
+import { loadPatternsOutputSlugPrefix, privatePatternsPrefix } from './patterns.ts';
 import { noCandidates, partitionCompletedSynthesis } from './synthesize-completion.ts';
 import { keepSessionSourceTranscripts, type SessionSourceRouting } from './synthesize-source-routing.ts';
 import type { SynthConfig, SynthesizePhaseOpts } from './synthesize.ts';
@@ -13,6 +13,7 @@ export async function discoverSynthesisCandidates(engine: BrainEngine, opts: Syn
   const { brainDir, inputFile, date, from, to, sourceId, bypassDreamGuard, dryRun, sessionsOnly } = opts;
   const { corpusDir, meetingTranscriptsDir, minChars, excludePatterns } = config;
   let corpus: DiscoveredTranscript[] = [];
+  const patternsPrefix = await loadPatternsOutputSlugPrefix(engine, config.outputRoot);
   if (inputFile) {
     const transcript = readSingleTranscript(inputFile, { minChars, excludePatterns, bypassGuard: bypassDreamGuard, sinceMs });
     if (transcript) corpus.push(transcript);
@@ -21,7 +22,7 @@ export async function discoverSynthesisCandidates(engine: BrainEngine, opts: Syn
       corpusDir, meetingTranscriptsDir: meetingTranscriptsDir ?? undefined, minChars, excludePatterns,
       date, from, to, sinceMs, bypassGuard: bypassDreamGuard,
       excludeDirs: bypassDreamGuard || brainDir === null ? [] : [
-        config.reflectionsPrefix, config.originalsPrefix, await loadPatternsOutputSlugPrefix(engine, config.outputRoot), summaryDir,
+        config.reflectionsPrefix, config.originalsPrefix, patternsPrefix, privatePatternsPrefix(patternsPrefix), summaryDir,
       ].map(prefix => join(brainDir, prefix)),
       selfCaptureSessionIds: claudeCliSelfSessionIds(),
     });

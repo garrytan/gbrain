@@ -79,9 +79,10 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   const labelled = anyLabelled && await writerLabelledOnly(engine, authority, await writerIdentities(engine, authority));
   // GST-2091: the owner's own page write (storedOwnerWrite) to a live page is held to member access without the privacy
   // part. It is judged only for a page the privacy part hides, so every other write costs no extra lookup; a soft-deleted
-  // private page stays refused as before, so a write there never republishes it or opens its version history.
+  // private page stays refused as before, so a write there never republishes it or opens its version history. A dream
+  // child that writes only private pages (privateJob) updates the private pages it wrote before the same way.
   let owner: boolean | undefined;
-  const ownerOnLivePage = async () => await storedOwnerWrite(engine, authority)
+  const ownerOnLivePage = async () => (authority.privateJob === true && !authority.delegated || await storedOwnerWrite(engine, authority))
     && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [authority.sourceId, slug])).length > 0;
   if (!labelled && excludePrivate) {
     // Privacy is hidden whatever the policy says, and an empty identity is the strictest reading (an identity only

@@ -664,6 +664,11 @@ export interface SubagentHandlerData {
    */
   private_output?: boolean;
   /**
+   * The job's tools also read the private pages of `source_id`, so a job that writes from private pages finds and updates
+   * the pages it wrote before. Only together with `private_output`; ignored without it and for a delegated job.
+   */
+  reads_private?: boolean;
+  /**
    * What a dream child writes from. Each write checks it again, and once one of these pages is private the job writes as
    * with `private_output`. Trusted field (PROTECTED_JOB_NAMES). A job queued by an older build without it is checked by
    * its `dream_output.raw_source` or `corpus_source.raw_source`, and its outputs again by the submitting phase.
