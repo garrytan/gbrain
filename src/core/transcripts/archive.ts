@@ -969,9 +969,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const resolved = await resolvePendingDay(engine, sourceId, before, pageExists);
       const { pendingState, pendingSnap, confirmedBefore, effectiveBefore } = resolved;
       const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
-      const { slug: storedSlug, ids: storedIds } = await storedDay(engine, sourceId, resolved, pageExists);
+      const { slugs: storedSlugs, added } = storedDay(resolved, ids);
       let day: Awaited<ReturnType<typeof redactedDay>>;
-      try { day = await redactedDay(engine, sourceId, save, conv.session, { redacted, indexes: slice.indexes, slug: storedSlug, added: storedIds?.every(id => ids.includes(id) || filteredIds?.has(id)) ? i => !storedIds.includes(archiveMessageId(raw[i]!)) : undefined, source: 'transcript:' + conv.harness,
+      try { day = await redactedDay(engine, sourceId, save, conv.session, { redacted, indexes: slice.indexes, slugs: storedSlugs, added: added && (i => added(archiveMessageId(raw[i]!))), source: 'transcript:' + conv.harness,
         ...(conv.channel?.cronJob ? { cronJob: conv.channel.cronJob, cronHashLabel: 'cron-' + conversationHash8(conv.harness, conv.scopeKey ?? conv.conversationKey) } : {}) });
       } catch (err) { await hold(outcome, { code: 'archive_redaction_failed', message: (err instanceof Error ? err.message : String(err)).slice(0, 300) }, before); continue; }
       const dayInput = {
@@ -1021,7 +1021,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (pendingSettled && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
       const embeddingHold = embedHold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : embedHold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
-      if (storedSlug) await recordMovedMarkers(engine, sourceId, storedSlug, rendered.parts);
+      for (const slug of storedSlugs) await recordMovedMarkers(engine, sourceId, slug, rendered.parts);
       batch.push({
         outcome, parts: rendered.parts, harness: conv.harness,
         ...(day.redacted.session.meta.raw ? { raw: day.redacted.session.meta.raw } : {}),

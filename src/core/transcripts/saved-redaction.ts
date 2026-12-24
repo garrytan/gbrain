@@ -83,16 +83,21 @@ interface SavedBlock { at: number; speaker: string; text: string; of?: SavedBloc
  */
 export interface SavedText { titles: string[]; markers: string; minutes: Map<number, SavedBlock[]>; original: (id: string) => string | null; cronJob: string | null }
 
-/** The stored parts of the page at `slug`, or null when there are none or nothing in them is hidden. */
-export async function readSavedText(engine: BrainEngine, sourceId: string, slug: string): Promise<SavedText | null> {
-  const rows = await engine.executeRaw<{ id: number; title: string | null; segmented: boolean; body: string; cron_job: string | null; hides: boolean }>(
+/**
+ * The stored parts of the page at `slug`, or null when there are none or nothing in them is hidden. Of a day that stands on
+ * several pages, a message that a page before has the same counts once.
+ */
+export async function readSavedText(engine: BrainEngine, sourceId: string, ...slugs: string[]): Promise<SavedText | null> {
+  const rows = await engine.executeRaw<{ id: number; place: number; title: string | null; segmented: boolean; body: string; cron_job: string | null; hides: boolean }>(
     `WITH parts AS (
-       SELECT id, title, body_storage = 'segmented' AS segmented, concat_ws(E'\\n', compiled_truth, timeline) AS body, frontmatter FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND (slug = $2 OR starts_with(slug, $2 || '-p'))),
+       SELECT id, place, title, body_storage = 'segmented' AS segmented, concat_ws(E'\\n', compiled_truth, timeline) AS body, frontmatter
+         FROM pages JOIN unnest($2::text[]) WITH ORDINALITY AS base(base, place)
+           ON slug = base OR (starts_with(slug, base || '-p') AND substr(slug, length(base) + 3) ~ '^[0-9]+$')
+        WHERE source_id = $1 AND deleted_at IS NULL),
      read AS (SELECT *, strpos(concat_ws(' ', title, body, frontmatter::text), $3) > 0 AS hides FROM parts)
-     SELECT id, title, segmented, body, frontmatter->'transcript_archive'->>'cron_job' AS cron_job, hides FROM read
-      WHERE EXISTS (SELECT 1 FROM read WHERE hides OR segmented) ORDER BY id`,
-    [sourceId, slug, HIDDEN]);
+     SELECT id, place, title, segmented, body, frontmatter->'transcript_archive'->>'cron_job' AS cron_job, hides FROM read
+      WHERE EXISTS (SELECT 1 FROM read WHERE hides OR segmented) ORDER BY place, id`,
+    [sourceId, slugs, HIDDEN]);
   for (const row of rows) {
     if (!row.segmented) continue;
     const { compiled_truth, timeline } = await materializeSegmentedBody(engine, Number(row.id), sourceId);
@@ -103,7 +108,12 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
   // Two equal messages stand on either side of a page break only when both don't fit on one page (render.ts); two pairs never do.
   const largest = Math.max(...rows.map(row => Buffer.byteLength(row.body)));
   let previous: SavedBlock[] = [];
-  for (const { body } of rows) {
+  let before = new Map<number, SavedBlock[]>();
+  for (const [n, { body, place }] of rows.entries()) {
+    if (n && place !== rows[n - 1]!.place) {
+      previous = [];
+      before = new Map([...saved.minutes].map(([at, blocks]) => [at, [...blocks]]));
+    }
     const blocks: SavedBlock[] = [];
     for (const line of body.split('\n')) {
       const anchor = ANCHOR.exec(line);
@@ -119,13 +129,15 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
     let repeated = Math.min(previous.length - 1, blocks.length, OVERLAP_MESSAGES);
     while (repeated > 0 && !blocks.slice(0, repeated).every((block, i) => same(block, previous[previous.length - repeated + i]!))) repeated--;
     // Between two pieces of one message, a page repeats the message before the first piece.
-    const [before, last] = previous.slice(-2);
-    const between = !repeated && last && blocks.length > 1 && same(blocks[0]!, before!) && blocks[1]!.at === last.at && blocks[1]!.speaker === last.speaker;
+    const [first, last] = previous.slice(-2);
+    const between = !repeated && last && blocks.length > 1 && same(blocks[0]!, first!) && blocks[1]!.at === last.at && blocks[1]!.speaker === last.speaker;
     for (const [i, block] of blocks.entries()) {
       if (i < repeated || (between && !i)) {
         if (repeated > 1 || (repeated && 2 * Buffer.byteLength(block.text) + PAGE_ROOM < largest)) continue;
         block.of = previous[previous.length - 1]!;
       }
+      const known = before.get(block.at)?.findIndex(other => same(block, other)) ?? -1;
+      if (known >= 0) { before.get(block.at)!.splice(known, 1); continue; }
       const minute = saved.minutes.get(block.at);
       if (minute) minute.push(block);
       else saved.minutes.set(block.at, [block]);
@@ -343,9 +355,10 @@ function asGiven(session: ParsedSession, held: readonly number[]): ParsedSession
 /**
  * `saves` (`session` as this run saves it), with what the stored page hides hidden as it is there. `earlier`: the session
  * as earlier versions saved it, read only where the page hides something. `only`: the messages an archived day's page holds. `added`:
- * whether a message is known to be new to the page; without it, one that matches a stored block is taken for that one.
+ * whether a message is known to be new to the page; without it, one that matches a stored block is taken for that one, and
+ * one that is 'maybe' new only for a block that no message known to be there takes.
  */
-export function keepHidden(session: ParsedSession, saves: RedactedSession, earlier: () => RedactedSession, saved: SavedText, only?: readonly number[], added: (i: number) => boolean = () => false): RedactedSession {
+export function keepHidden(session: ParsedSession, saves: RedactedSession, earlier: () => RedactedSession, saved: SavedText, only?: readonly number[], added: (i: number) => boolean | 'maybe' = () => false): RedactedSession {
   let redactionCount = saves.redactionCount;
   const held = only ?? saves.session.messages.map((_, i) => i);
   const given = asGiven(session, held);
@@ -376,8 +389,11 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
   const missing = new Set<number>();
   const unread = (i: number) => saved.minutes.get(minuteOf.get(i)!) ?? [];
   let follows: SavedBlock | undefined;
-  for (const i of held) {
-    if (added(i)) { follows = undefined; continue; }
+  const places = held.map((_, place) => place);
+  const there = [...places.filter(place => !added(held[place]!)), ...places.filter(place => added(held[place]!) === 'maybe')];
+  for (const [n, place] of there.entries()) {
+    const i = held[place]!;
+    if (n && there[n - 1] !== place - 1) follows = undefined;
     const { text, before } = texts(i);
     const block = takeBlock(unread(i), follows, label(given, i), text, before, saved.original);
     follows = block?.block;
@@ -453,22 +469,23 @@ export async function recordMovedMarkers(engine: BrainEngine, sourceId: string, 
 }
 
 /**
- * One archive day as this run saves it: what its stored page (`slug`, from the ledger) hides stays hidden, in its
+ * One archive day as this run saves it: what its stored pages (`slugs`, from the ledger) hide stays hidden, in its
  * messages, its metadata and its cron job label. `cronHashLabel` is the label a hidden job name gets in the slug; `cronJob`
  * in the result is the name as the page hides it.
  */
 export async function redactedDay(engine: BrainEngine, sourceId: string, save: SaveRedaction, session: ParsedSession, day: {
-  redacted: RedactedSession; indexes: readonly number[]; slug?: string; source: string; cronJob?: string; cronHashLabel?: string; added?: (i: number) => boolean;
+  redacted: RedactedSession; indexes: readonly number[]; slugs: readonly string[]; source: string; cronJob?: string; cronHashLabel?: string; added?: (i: number) => boolean | 'maybe';
 }): Promise<{ redacted: RedactedSession; messages: ParsedSession['messages']; redactionPatterns: ImportRedactionPattern[]; credentials: boolean; cronJob?: string }> {
   let redacted = day.redacted;
-  const saved = day.slug ? await readSavedText(engine, sourceId, day.slug) : null;
+  const saved = day.slugs.length ? await readSavedText(engine, sourceId, ...day.slugs) : null;
   if (saved) redacted = keepHidden(session, redacted, () => save.hidden(session), saved, day.indexes, day.added);
-  const hiddenJob = saved?.cronJob?.includes(HIDDEN) === true || (!!day.cronHashLabel && day.slug?.includes(`/${day.cronHashLabel}-`) === true);
+  const hiddenJob = saved?.cronJob?.includes(HIDDEN) === true || (!!day.cronHashLabel && day.slugs.some(slug => slug.includes(`/${day.cronHashLabel}-`)));
   const cronJob = day.cronJob && saved?.cronJob && storedSpans(day.cronJob, saved.cronJob, () => undefined, saved.original)?.length ? saved.cronJob : day.cronJob;
   if (hiddenJob) redacted = { ...redacted, echoValues: save.hidden(session).echoValues };
   const { raw } = redacted.session.meta;
-  if (raw && day.slug) {
-    const [stored] = await engine.getRawData(day.slug, day.source, { sourceId });
+  if (raw && day.slugs.length) {
+    let stored: Awaited<ReturnType<BrainEngine['getRawData']>>[number] | undefined;
+    for (const slug of day.slugs) stored ??= (await engine.getRawData(slug, day.source, { sourceId }))[0];
     redacted = { ...redacted, session: { ...redacted.session, meta: { ...redacted.session.meta, raw: keepHiddenRaw(session, raw, () => save.hidden(session), stored?.data, await originals(engine, [JSON.stringify(stored?.data ?? '')])) } } };
   }
   return { redacted, messages: day.indexes.map(i => redacted.session.messages[i]!), redactionPatterns: hiddenJob ? save.hiddenPatterns : save.patterns, credentials: save.on || hiddenJob, cronJob };

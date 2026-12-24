@@ -298,3 +298,17 @@ test('whatever is edited at its source, putting the stored originals back gives 
   expect(lost).toEqual([]);
   expect(unmarked).toEqual([]);
 });
+
+test('a day that stands on two pages counts each message once, and one only an unfinished write had takes no block of another', async () => {
+  const say = (second: number, text: string) => ({ role: 'user' as const, timestamp: new Date(Date.UTC(2026, 9, 1, 10, 0, second)).toISOString(), text });
+  const other = ['AKIA', 'QRSTUVWXYZABCDEF'].join('');
+  const session: ParsedSession = { meta: { harness: 'codex', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z' }, messages: [say(1, `use ${other}`), say(2, `use ${KEY}`), say(3, 'fine')] };
+  const line = (text: string) => `**User** (2026-10-01 10:00 AM): ${text}`;
+  const hidden = 'use <REDACTED:aws_access_key>';
+  const body = [line(hidden), line('fine')].join('\n');
+  const stored = [{ place: 1, body }, { place: 2, body }, { place: 2, body: line('only here') }];
+  const read = await readSavedText({ executeRaw: async () => stored.map((page, id) => ({ id, title: 'chat', ...page, segmented: false, cron_job: null, hides: true })) } as unknown as BrainEngine, 'default', 'new', 'old');
+  expect([...read!.minutes.values()].flat().map(block => block.text)).toEqual([hidden, 'fine', 'only here']);
+  const kept = keepHidden(session, redactSession(session, { patterns: [], credentials: false }), () => redactSession(session, { patterns: loadImportRedactionPatterns('/nonexistent'), labeledEcho: true }), read!, [0, 1, 2], i => i === 0 && 'maybe');
+  expect(kept.session.messages.map(m => m.text)).toEqual([`use ${other}`, hidden, 'fine']);
+});

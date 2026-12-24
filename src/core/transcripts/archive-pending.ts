@@ -211,21 +211,21 @@ export async function resolvePendingDay(
 }
 
 /**
- * The page a day's text stands on now, and the messages it may hold. A write that landed only in part left new parts
- * beside old ones; if it also renamed the day, the old page is whole until its delete, which comes after every new part.
+ * The pages a day's text may stand on now, the last written first: a write that landed only in part, or a delete that
+ * failed after it, leaves the day on more than one. `added`: whether a message (by id, of `ids` read now) is new to all of
+ * them, 'maybe' when only an unfinished write had it; undefined when a message they hold isn't there under its id any more.
  */
-export async function storedDay(
-  engine: BrainEngine,
-  sourceId: string,
-  resolved: ResolvedPendingDay,
-  pageExistsFn: (engine: BrainEngine, sourceId: string, slug: string) => Promise<boolean>,
-): Promise<{ slug?: string; ids?: string[] }> {
-  const before = resolved.effectiveBefore;
-  const partial = resolved.pendingState === 'partial_commit' ? resolved.pendingSnap : null;
-  if (!partial?.slug) return { slug: before?.slug, ids: before?.ids };
-  const slug = before?.slug && await pageExistsFn(engine, sourceId, before.slug) ? before.slug : partial.slug;
-  const held = before ? [before.ids, partial.ids] : [partial.ids];
-  return { slug, ids: held.every(ids => ids !== undefined) ? [...new Set(held.flat() as string[])] : undefined };
+export function storedDay(
+  { effectiveBefore, pendingState, pendingSnap }: ResolvedPendingDay,
+  ids: readonly string[],
+): { slugs: string[]; added?: (id: string) => boolean | 'maybe' } {
+  const landed = pendingState === 'partial_commit' ? pendingSnap?.slug : undefined;
+  const stale = pendingState === 'partial_commit' || pendingState === 'failed' ? (pendingSnap?.stale_slugs ?? []).map(slug => slug.replace(/-p\d+$/, '')) : [];
+  const slugs = [...new Set([landed, effectiveBefore?.slug, ...stale].filter(slug => slug !== undefined))];
+  const sure = effectiveBefore ? effectiveBefore.ids : [];
+  const maybe = slugs.some(slug => slug !== effectiveBefore?.slug) || landed ? pendingSnap?.ids : [];
+  if (!sure || !maybe || [...sure, ...maybe].some(id => !ids.includes(id))) return { slugs };
+  return { slugs, added: id => !sure.includes(id) && (!maybe.includes(id) || 'maybe') };
 }
 
 export function isShrunkAgainstLedger(
