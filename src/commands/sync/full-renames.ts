@@ -93,7 +93,7 @@ async function stillRenamed<T extends { from: string; to: string }>(engine: Brai
     if (slug === undefined || existsSync(join(pageRoot, pair.from))) continue;
     const page = await engine.getPage(slug, { sourceId });
     const holder = await engine.getPage(name, { sourceId });
-    if (!page || (holder && holder.id !== page.id) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
+    if (!page || (holder && holder.id !== page.id) || holdsAnotherNote(pageRoot, pair.to, page)) continue;
     kept.push(pair);
   }
   return kept;
@@ -104,6 +104,10 @@ const pageIdentity = (page: { frontmatter?: Record<string, unknown> | null }): s
   const id = page.frontmatter?.id;
   return typeof id === 'string' || typeof id === 'number' ? String(id).trim() || null : null;
 };
+
+/** True when the file on disk names another note by its `id:` than the page does. */
+export const holdsAnotherNote = (pageRoot: string, path: string, page: { frontmatter?: Record<string, unknown> | null }): boolean =>
+  explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, path)).id, pageIdentity(page));
 
 /**
  * The last synced commit is gone, so Git can't say what was renamed. A page whose file is gone moves to the new file that

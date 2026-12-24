@@ -499,7 +499,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 23,
+      "raw": 26,
       "tx": 1
     },
     "updateSlug#noop": {

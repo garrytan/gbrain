@@ -13,6 +13,7 @@ import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncMa
 import { resolveSlugsForRemovedPaths } from '../../core/sync-git.ts';
 import { confirmRenameIdentities } from '../../core/sync-rename-identity.ts';
 import { resolveSlugForPath } from '../../core/sync.ts';
+import { holdsAnotherNote } from './full-renames.ts';
 import { heldRenameInDoubt, importTarget, owedMoves, type LegacyHolds } from './holds.ts';
 import { activeSlugsBySourcePath, slugLivenessOf, type SlugLiveness } from './rename-reconcile.ts';
 
@@ -39,9 +40,12 @@ export async function carryPurgesOfMoves(engine: BrainEngine, input: { sourceId:
     const carried: Array<readonly [string, string]> = [];
     for (const { name, to } of pairs.filter(pair => purged.has(pair.name))) {
       const target = importTarget(root, to);
+      const page = await tx.getPage(name, { sourceId });
+      // A full sync imports the file on disk, and followRenames then leaves the page where it is.
+      if (input.full && page && holdsAnotherNote(root, to, page)) continue;
       // A file this sync will hold imports nothing now, and may be another page by the time it does. An incremental sync's hold
       // keeps the move and carries the purge then; the hold of a full sync does not know the move.
-      if (!target.imports && holds?.active && (input.full || owed.some(move => move.to === to) || await tx.getPage(name, { sourceId }))) continue;
+      if (!target.imports && holds?.active && (input.full || owed.some(move => move.to === to) || page)) continue;
       if (target.slug && target.slug !== name) carried.push([name, target.slug]);
     }
     if (carried.length) await carryPurgeRecords(tx, sourceId, carried);

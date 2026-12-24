@@ -494,6 +494,19 @@ for (const backend of testBackends()) describe(`a rename carries purges and keep
     await stays();
   }), 240_000);
 
+  for (const committed of [true, false]) test(`a full sync carries no purge to another note that took the renamed file's place (${committed ? 'committed' : 'not committed'})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    writeFileSync(join(root, `${PAGE}.md`), file().replace('---\n', '---\nid: alice-example\n'));
+    git(root, 'commit', '-qam', 'an id');
+    await sync();
+    move(PAGE, RENAMED);
+    git(root, 'commit', '-qam', 'move');
+    writeFileSync(join(root, `${RENAMED}.md`), file(true).replace('---\n', '---\nid: carol-example\n').replace('Alice Example', 'Carol Example'));
+    if (committed) git(root, 'commit', '-qam', 'another note at the new name');
+    await sync({ full: true });
+    expect(await guarded(engine)).toEqual([PAGE]);
+    expect(await storedText(engine, RENAMED)).toContain(CLAIM);
+  }), 240_000);
+
   test('a full sync carries no purge to a file it does not import', () => classic(async ({ engine, root, file, sync }) => {
     writeFileSync(join(root, 'people/alice-example.mdx'), file());
     git(root, 'rm', '-q', '--cached', `${PAGE}.md`);

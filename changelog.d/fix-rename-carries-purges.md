@@ -15,7 +15,9 @@ important: data-loss
 
 Pages you renamed before this release aren't changed. A fact purged before such a rename can still be saved again under the new name.
 
-**Different from before:** purging a page no longer removes older facts under its name if a page left that name after they were written, even when they came from the purged page (for example a file that was renamed, deleted, and added again under its first name). `gbrain repair purged-page-facts` lists them, and `--include-ambiguous` retires the ones you approve.
+**Different from before:**
+- Purging a page no longer removes older facts under its name if a page left that name after they were written, even when they came from the purged page (for example a file that was renamed, deleted, and added again under its first name). `gbrain repair purged-page-facts` lists them, and `--include-ambiguous` retires the ones you approve.
+- The same claim was purged with two pages, a page is added again under the first name, and it's then renamed to the second. Undoing both purges with `gbrain pages unpurge` doesn't lift the claim there: GBrain keeps refusing it (#14057).
 
 **Not fixed yet (#14057).** Earlier versions do the same:
 - In a brain with a write owner, `gbrain sync` gives a moved image a new page and deletes the old one. Facts about the image stay on the old page and are deleted with it.
