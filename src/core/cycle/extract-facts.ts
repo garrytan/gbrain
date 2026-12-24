@@ -106,13 +106,7 @@ import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
 import { incrementalFactsFence, segmentedBodyMatchesFile, segmentedFactsFence } from '../page-body/segment-facts.ts';
-import {
-  duplicateActiveFenceRows,
-  extractFactsFromFenceText,
-  rowsAsSaved,
-  FACT_DATE_SOURCES,
-  type FenceExtractedFact,
-} from '../facts/extract-from-fence.ts';
+import { duplicateActiveFenceRows, extractFactsFromFenceText, rowsAsSaved, FACT_DATE_SOURCES, type FenceExtractedFact } from '../facts/extract-from-fence.ts';
 import {
   runPhantomRedirectPass,
   emptyPhantomPassResult,
