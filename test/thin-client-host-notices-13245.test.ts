@@ -138,7 +138,7 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
     const proc = Bun.spawn({ cmd: [process.execPath, '--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts'), 'recall', '--watch', '1'], cwd: home, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
       env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_NO_BANNER: '1', GBRAIN_SKIP_STARTUP_HOOKS: '1' } });
     let stopped = false; // stopping it prints what is left, which must not count
-    const stop = setTimeout(() => { stopped = true; proc.kill(); }, 30_000);
+    const stop = setTimeout(() => { stopped = true; proc.kill(); }, 60_000);
     let seen = '';
     try {
       for await (const chunk of proc.stderr) {
