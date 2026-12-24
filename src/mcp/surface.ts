@@ -724,6 +724,9 @@ export function advertisedOps<T extends OperationMeta>(callable: T[], callableSu
   return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }
 
+/** For a session that already serves the surface it asked for but lists less of it: only {tools} adds to the list a client such as Claude Code calls from. */
+export const LOAD_BY_NAME_NOTE = 'This call added nothing to your tool list. To add the tools you need, name them: request_tools {"tools":["<name>"]}.';
+
 /**
  * A stdio session's tool listing: the advertised surface, plus every tool
  * `request_tools` described in this session (`reveal`), which notifies the

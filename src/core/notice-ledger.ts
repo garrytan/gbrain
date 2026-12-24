@@ -54,8 +54,8 @@ function escalate(prev: EscalationMark | undefined, level: number, now: number):
   return { show: true, mark: { floor: level, at: now } };
 }
 
-/** Notices whose producer already deduped them with `claim` on its own key; admit applies mute only. */
-export const SELF_DEDUPED_NOTICE_CODES: ReadonlySet<string> = new Set(['grant_blocked_operations']);
+/** Notices whose producer already deduped them on its own key (`claim`, or per tool and session for `tool_not_listed`); admit applies mute only. */
+export const SELF_DEDUPED_NOTICE_CODES: ReadonlySet<string> = new Set(['grant_blocked_operations', 'tool_not_listed']);
 
 export interface NoticeAudience {
   transport: Transport;
