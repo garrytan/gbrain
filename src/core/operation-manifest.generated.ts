@@ -7890,7 +7890,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ]
       }
     },
-    "description": "Facts by entity, since or session_id; `query` also searches pages; for a period add since + until. Remote: world facts only. Card: entity; reasoning: synthesize.",
+    "description": "Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. Remote: world facts only. Card: entity; reasoning: synthesize.",
     "params": {
       "entity": {
         "type": "string",
@@ -7898,7 +7898,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "question": {
         "type": "string",
-        "description": "Rank facts and search pages (prose)."
+        "description": "As query, in prose."
       },
       "query": {
         "type": "string",
@@ -7931,11 +7931,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "since": {
         "type": "string",
-        "description": "ISO 8601 or \"8 hours ago\"."
+        "description": "ISO 8601 or 8 hours ago."
       },
       "until": {
         "type": "string",
-        "description": "With query: end of the period; its pages come first."
+        "description": "Period end; its pages come first."
       },
       "include_undated": {
         "type": "boolean",

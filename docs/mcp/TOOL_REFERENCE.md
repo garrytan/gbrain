@@ -512,7 +512,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `source_id` | string | starter | Optional concrete source id for both facts and page results. Narrows the caller’s authorized scope, including an explicit default; a denied, missing, or archived source fails rather than widening. Omit to preserve the existing context/grant scope. |
 | `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
 | `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
-| `until` | string | starter | With query: end of the period; its pages come first. |
+| `until` | string | starter | Period end; its pages come first. |
 | `include_undated` | boolean | full only | With since: also facts with no event date saved inside the window. |
 | `session_id` | string | starter | Source session id (e.g. topic-A). Returns facts captured in that session. |
 | `include_expired` | boolean | full only | When true, include expired_at IS NOT NULL rows. Default false. With `question`, expired, superseded and lapsed facts are ranked alongside active ones (each row keeps its `expired_at` and `valid_until`). |
