@@ -136,7 +136,7 @@ describe('#5163 hook lane: the SessionEnd parser keeps the typed turn', () => {
   });
 
   test('the same words typed again after an interrupted turn stay, whichever shape records them', async () => {
-    const aborted = { type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } };
+    const aborted = JSON.stringify({ type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } });
     for (const [name, first, second] of [['old-new', legacyUser, userMessageItem], ['new-old', userMessageItem, legacyUser], ['old-old', legacyUser, legacyUser], ['new-new', userMessageItem, userMessageItem]] as const) {
       const p = writeRollout(`again-${name}.jsonl`, [meta, first('retry'), aborted, second('retry'), assistant('done')]);
       expect(parseCodexHookTranscript(p).turns.map((t) => t.text)).toEqual(['retry', 'retry', 'done']);
