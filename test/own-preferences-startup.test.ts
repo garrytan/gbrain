@@ -23,6 +23,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer, persistenceConsumerStatus } from '../src/core/persistence/service.ts';
 import { getBrainHotMemoryMeta, __resetHotMemoryCacheForTests, type GetBrainHotMemoryOpts } from '../src/core/facts/meta-hook.ts';
 import { assembleTurnContext } from '../src/core/context/turn-context.ts';
+import { MARKS_SHOWN_FROM } from '../src/core/facts/own-preferences.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 
@@ -151,7 +152,6 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await prefer(no(0), 60, { content_origin: 'inferred' });
     await prefer(no(1), 60, { content_origin: 'tool_output' });
     await save(no(3), 60, { content_origin: 'user_said', kind: 'fact' });
-    await prefer(no(2), 60, { content_origin: undefined });
     const assistant = await prefer(no(4), 60, { content_origin: undefined });
     await edit(`UPDATE facts SET attributed_to='assistant' WHERE id=$1`, [assistant]);
     await prefer('Always answer in bullet points', 60);
@@ -165,6 +165,29 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await news();
     expect(await own()).toEqual(['I like the aisle seat on trains']);
     expect(await listed()).toHaveLength(8);
+  }), 60_000);
+
+  test('a preference saved through remember before agents could mark it comes after the marked ones; a later one gets no place', () => run(async () => {
+    const unmarked = { content_origin: undefined };
+    const save = async (fact: string, at: string, extra: Record<string, unknown> = unmarked) => {
+      const id = await prefer(fact, 0, extra);
+      await edit('UPDATE facts SET created_at=$2::text::timestamptz WHERE id=$1', [id, at]);
+      return id;
+    };
+    const now = new Date(Date.parse(MARKS_SHOWN_FROM) + 30 * 86_400_000);
+    const seen = async () => (await list({ now })).filter(f => f.own_preference).map(f => f.fact);
+    await save('I like cedar colors best', '2026-12-25T23:59:59Z');
+    await save('I like quartz colors best', '2026-12-26T00:00:01Z', { ...unmarked, valid_from: '2019-05-01' });
+    await save('I like maple colors best', '2026-10-01T00:00:00Z', { content_origin: 'inferred' });
+    await save('Always answer in bullet points', '2026-10-01T00:00:00Z');
+    const page = await save('I like falcon colors best', '2026-10-01T00:00:00Z');
+    await edit(`UPDATE facts SET write_origin='{"channel":"mcp:put_page"}'::jsonb WHERE id=$1`, [page]);
+    for (let i = 0; i < 12; i++) await save(`The ${WORDS[i]} build finished on runner ${i}`, `2027-01-2${i % 5}T00:00:00Z`, { ...unmarked, kind: 'fact' });
+    expect(await seen()).toEqual(['I like cedar colors best']);
+    await save('I like ember colors best', '2026-06-01T00:00:00Z', { content_origin: 'user_said' });
+    expect(await seen()).toEqual(['I like ember colors best', 'I like cedar colors best']);
+    await save('I like willow colors best', '2026-05-01T00:00:00Z', { content_origin: 'user_said' });
+    expect(await seen()).toEqual(['I like ember colors best', 'I like willow colors best']);
   }), 60_000);
 
   test('a fact extracted from text gets no place, whoever it names as the speaker, nor does a page naming the user', () => run(async () => {

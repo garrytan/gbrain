@@ -219,7 +219,7 @@ export interface GetBrainHotMemoryOpts {
   keepOwnPreferences?: boolean;
 }
 
-const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['marked'];
+const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['marked', 'unmarked_before_marks'];
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
 type RankedHotRow = CollapsedHotFact<FactRow> & {

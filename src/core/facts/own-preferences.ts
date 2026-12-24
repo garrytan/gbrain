@@ -13,7 +13,13 @@ import { OWNER_MEMBER_KEY, SERVES_KEY } from '../search/private-visibility.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import type { FactRow } from '../engine.ts';
 
-export type OwnPreferenceRead = 'marked';
+export type OwnPreferenceRead = 'marked' | 'unmarked_before_marks';
+/**
+ * Until this moment a default agent setup didn't show `content_origin`, so a missing mark says nothing about a preference
+ * saved through `remember` before it: it counts, after every marked one. Compared with `created_at`, which the database
+ * sets on every insert and no caller can choose; `valid_from` is the caller's and plays no part.
+ */
+export const MARKS_SHOWN_FROM = '2026-12-26T00:00:00Z';
 /** Places the startup list keeps for the user's own preferences. */
 export const OWN_PREFERENCE_PLACES = 2;
 
@@ -23,6 +29,8 @@ const ONLY_THE_OWNER = `NOT EXISTS (SELECT 1 FROM config own_c WHERE own_c.key =
     AND own_m.id IS DISTINCT FROM (SELECT btrim(own_c.value) FROM config own_c WHERE own_c.key = '${OWNER_MEMBER_KEY}'))`;
 const IS_OWN: Record<OwnPreferenceRead, string> = {
   marked: `(facts.trust_tier = 'user_confirmed' OR (${REMEMBERED} AND facts.write_origin->>'content_origin' = 'user_said'))`,
+  unmarked_before_marks: `(${REMEMBERED} AND NOT facts.write_origin ? 'content_origin' AND facts.attributed_to IS NULL
+    AND facts.created_at < '${MARKS_SHOWN_FROM}'::timestamptz)`,
 };
 
 /** SQL condition on `facts`: an own preference of this kind. */
