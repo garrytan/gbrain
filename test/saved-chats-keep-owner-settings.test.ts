@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
@@ -189,16 +189,20 @@ function registerSuite(backend: TestBackend) {
       expect(await next([first, at('long-p2')], [third, fourth])).toEqual(['private', 'private']);
     }, 180_000);
 
-    test('when somebody wrote a header into its file that nobody can read', async () => {
+    test('when somebody wrote a header into its file that nobody can read: the file stays as it is, and the run says why it stopped', async () => {
       const s = await start('repo');
       const [page] = await s.say('My zebrafish note.');
       await s.set(page!.slug, 'visibility', 'private');
       const file = join(s.root, `${page!.slug}.md`);
-      writeFileSync(file, readFileSync(file, 'utf8').replace('---\n', '---js\n'));
-      appendFileSync(file, '\nMy own quokka remark.\n');
-      const [next] = await s.say('Also the axolotl note.');
-      expect(next!.compiled_truth).toContain('axolotl');
-      expect(next!.compiled_truth).toContain('My own quokka remark.');
+      const readable = readFileSync(file, 'utf8');
+      const edited = `${readable.replace('---\n', '---js\n')}\nMy own quokka remark.\n`;
+      writeFileSync(file, edited);
+      await expect(s.say('Also the axolotl note.')).rejects.toThrow('Unsupported frontmatter language');
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+      expect(await s.agentReads(page!.slug, 'zebrafish')).toBe(false);
+      writeFileSync(file, edited.replace('---js\n', '---\n'));
+      const [next] = await s.say('And the walrus note.');
+      for (const text of ['axolotl', 'walrus', 'My own quokka remark.']) expect(next!.compiled_truth).toContain(text);
       expect({ visibility: next!.frontmatter.visibility, read: await s.agentReads(next!.slug, 'zebrafish') }).toEqual({ visibility: 'private', read: false });
     }, 180_000);
   });
