@@ -70,7 +70,7 @@ for (const { backend, databaseUrl, managed, step } of pathologicalArms().flatMap
         expect(beats.size, 'the heartbeat --status reads is refreshed while the cycle works').toBeGreaterThanOrEqual(3);
       } finally {
         daemon.kill('SIGTERM');
-        const killer = setTimeout(() => daemon.kill('SIGKILL'), 45_000);
+        const killer = setTimeout(() => daemon.kill('SIGKILL'), 60_000);
         await daemon.exited; clearTimeout(killer);
       }
     }, 240_000);
