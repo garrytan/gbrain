@@ -112,7 +112,7 @@ for (const kind of testBackends()) {
       try {
         await withEnv({ ...NO_KEYS, GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined }, async () => {
           const vault = new FileVaultBackend();
-          await vault.put({ id: 'anthropic:default', provider: 'anthropic', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-saved-anthropic-key' },
+          await vault.put({ id: 'anthropic:default', provider: 'anthropic', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-saved-key-1' },
             meta: { account: 'default', connected_at: '2026-12-22T00:00:00.000Z', use_allowed_at: '2026-12-22T00:00:00.000Z' } });
           await vault.setProviderKeyUse('anthropic:default', false);
           keyed();

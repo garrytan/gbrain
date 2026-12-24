@@ -509,8 +509,7 @@ async function applyRename(
  * #5431: the stale old row's identity follows the page to the row now live at
  * `newSlug`, in one transaction: `old -> new` is recorded as a slug alias so
  * `[[old]]` keeps resolving, slug-keyed rows (facts, withdrawals, declared
- * aliases) move, and page-id-keyed rows (edges, timeline, versions) move with
- * duplicates on their unique keys dropped from the stale side.
+ * aliases) move, and every other record of the page moves (engine-sql/page-move.ts).
  */
 export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<void> {
   const rows = await engine.executeRaw<{ slug: string; id: number | string }>(

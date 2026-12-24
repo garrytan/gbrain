@@ -22,6 +22,9 @@ run('keyword OR fallback narrowing on Postgres', () => {
     const isolated = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
     engine = isolated.engine;
     close = isolated.close;
+    // Autovacuum may count the rows the tests add before it renews the word shares: 'quasar' then looks like most of
+    // a large table and is left out of the retry. Without it, every test reads the statistics of the ANALYZE below.
+    await engine.executeRaw('ALTER TABLE content_chunks SET (autovacuum_enabled = false)');
     for (let i = 0; i < 40; i++) await seedPage(engine, `notes/quasar-log-${i}`, `Quasar log entry ${i}: the quasar survey, night ${i}.`);
     await seedPage(engine, 'notes/nebulith-field', 'Field notes on the nebulith deposit.');
     await engine.executeRaw('ANALYZE content_chunks');

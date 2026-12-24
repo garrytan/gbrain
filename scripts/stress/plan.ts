@@ -15,6 +15,7 @@ import { postgresArm, postgresLanes } from '../check-postgres-lane-coverage.ts';
 import { defaultWeightsPath } from '../sharding.ts';
 
 export const STRESS_DOCS = 'docs/TESTING.md#stress-gate';
+export const READY_DOCS = 'scripts/stress/README.md#ready-check';
 export const RACE_HUNT_DOCS = 'docs/TESTING.md#race-hunt';
 export const TEST_PATH_RE = /^test\/[\w./-]+\.test\.ts$/;
 export const DEFAULT_ITERATIONS = 10;
@@ -282,10 +283,10 @@ export interface PlanShardsOptions {
  * the budget, `f.maxIterations`, or `opts.maxIterationsPerChunk`) and pack them
  * into the fewest shards whose estimates stay within `budgetMs` while never
  * placing two chunks of the same file on the same shard. No shard-count cap:
- * runners queue.
+ * runners queue. `f.runs` overrides `iterations` for one file.
  */
 export function planShards(
-  files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number }>,
+  files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number; runs?: number }>,
   iterations: number,
   budgetMs: number,
   firstIteration = 1,
@@ -306,11 +307,12 @@ export function planShards(
   for (const f of files) {
     const per = f.perIterationMs + ITERATION_OVERHEAD_MS;
     const setupMs = f.setupMs ?? 0;
-    const fullEstimateMs = setupMs + per * iterations;
-    const optCap = chunkCap !== undefined && fullEstimateMs >= minSplitFileMs ? chunkCap : iterations;
-    const chunk = Math.max(1, Math.min(iterations, f.maxIterations ?? iterations, optCap, Math.floor((budgetMs - setupMs) / per)));
-    for (let first = 0; first < iterations; first += chunk) {
-      const count = Math.min(chunk, iterations - first);
+    const runs = f.runs ?? iterations;
+    const fullEstimateMs = setupMs + per * runs;
+    const optCap = chunkCap !== undefined && fullEstimateMs >= minSplitFileMs ? chunkCap : runs;
+    const chunk = Math.max(1, Math.min(runs, f.maxIterations ?? runs, optCap, Math.floor((budgetMs - setupMs) / per)));
+    for (let first = 0; first < runs; first += chunk) {
+      const count = Math.min(chunk, runs - first);
       items.push({ file: f.file, first: firstIteration + first, count, estimateMs: setupMs + per * count });
     }
   }

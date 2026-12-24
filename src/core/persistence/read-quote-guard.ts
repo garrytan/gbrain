@@ -21,18 +21,22 @@ export async function* decoded(chunks: AsyncIterable<Uint8Array | string>): Asyn
   yield utf8.decode();
 }
 
-/** A stored page's body, with `replacements` (in stored bytes, in order) applied for a segmented one. */
-export async function* storedBodyChunks(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[] = []): AsyncIterable<string> {
-  if (!isSegmentedPage(page)) { yield `${page.compiled_truth ?? ''}\n\n${page.timeline ?? ''}`; return; }
-  yield* decoded(splicedBytes(readSegmentedBody(engine, Number(page.id), page.source_id), replacements));
+/** A stored page's body, `between` its two sections, with `replacements` (in stored bytes, in order) applied for a segmented one. */
+export async function* storedBodyChunks(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[] = [], between = '\n\n'): AsyncIterable<string> {
+  if (!isSegmentedPage(page)) { yield `${page.compiled_truth ?? ''}${between}${page.timeline ?? ''}`; return; }
+  yield* decoded(splicedBytes(readSegmentedBody(engine, Number(page.id), page.source_id), replacements, between));
 }
 
-async function* splicedBytes(body: AsyncIterable<{ region: string; bytes: Uint8Array }>, replacements: readonly BodyReplacement[]): AsyncIterable<Uint8Array | string> {
+async function* splicedBytes(body: AsyncIterable<{ region: string; bytes: Uint8Array }>, replacements: readonly BodyReplacement[], between: string): AsyncIterable<Uint8Array | string> {
   let next = 0;
   let at = 0;
   let region = 'truth';
   for await (const part of body) {
-    if (part.region !== region) { region = part.region; yield '\n\n'; }
+    if (part.region !== region) {
+      region = part.region;
+      for (; next < replacements.length && replacements[next]!.start === at && replacements[next]!.end === at; next++) yield replacements[next]!.bytes;
+      yield between;
+    }
     const start = at;
     const end = start + part.bytes.length;
     for (; next < replacements.length && replacements[next]!.start < end; next++) {
