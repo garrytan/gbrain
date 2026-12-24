@@ -617,7 +617,7 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
 export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: string; slug: string; requestId: string; removed: StoreCount;
-  blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
+  blobsRemaining: string[]; context: PagePurgeContext | null; retention?: boolean }): Promise<Record<string, unknown>> {
   const { sourceId: src, slug, removed, context } = input;
   const deadline = performance.now() + probeLimits.totalMs;
   const needles = context?.needles ?? [];
@@ -631,7 +631,9 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   };
   await keyed('pages', 'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [src, slug]);
   if (context) for (const table of ['content_chunks', 'page_versions', 'takes', 'timeline_entries']) await keyed(table, `SELECT 1 FROM ${table} WHERE page_id=$1`, [context.pageId]);
-  await keyed('facts', 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
+  await keyed('facts', input.retention
+    ? 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND NOT (dimension IS NOT NULL AND row_num IS NULL AND entity_slug IS DISTINCT FROM $2)'
+    : 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
   for (const table of ['take_proposals', 'open_loops']) await keyed(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND page_slug=$2`, [src, slug]);
   await keyed('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND slug=$2', [src, slug]);
   await keyed('page_aliases', 'SELECT 1 FROM page_aliases WHERE source_id=$1 AND slug=$2', [src, slug]);

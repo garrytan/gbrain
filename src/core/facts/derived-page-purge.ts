@@ -143,15 +143,18 @@ export async function readReferencedPageDerivationInputs(
   sourceId: string,
   slug: string,
   pageId: number,
-  opts: { includeUnfencedAbout?: boolean } = {},
+  opts: { includeUnfencedAbout?: boolean; retention?: boolean } = {},
 ): Promise<{ inputs: DerivationRef[]; truncated: boolean }> {
   const includeUnfencedAbout = opts.includeUnfencedAbout === true;
+  const filedFilter = opts.retention === true
+    ? '(f.source_markdown_slug = $2 AND NOT (f.dimension IS NOT NULL AND f.row_num IS NULL AND f.entity_slug IS DISTINCT FROM $2))'
+    : 'f.source_markdown_slug = $2';
   const rows = await engine.executeRaw<{ input_table: string; input_id: string }>(
     `SELECT input_table, input_id FROM (
        SELECT 'facts'::text AS input_table, f.id::text AS input_id
          FROM facts f
         WHERE f.source_id = $1
-          AND (f.source_markdown_slug = $2 OR ($4::boolean AND f.source_markdown_slug IS NULL AND f.entity_slug = $2) OR ${extractedFromPageSql('f', '$2')})
+          AND (${filedFilter} OR ($4::boolean AND f.source_markdown_slug IS NULL AND f.entity_slug = $2) OR ${extractedFromPageSql('f', '$2')})
           AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'facts' AND d.input_id = f.id::text)
        UNION ALL
        SELECT 'takes'::text AS input_table, t.id::text AS input_id

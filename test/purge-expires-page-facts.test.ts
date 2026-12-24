@@ -109,8 +109,7 @@ async function purgedPageScenario(engine: BrainEngine, source: string, purge: ()
     ...(opts.sweepsFiled ? [] : [{ fact: 'Carol Example harbor canarypurgedfact', expired: true }]),
     { fact: 'Carol Example harbor canaryshelvedholder', expired: false },
     { fact: 'Dan Example harbor canaryotherpage', expired: false },
-    // The managed purge also deletes the observations sourced from the page; the other purges keep them.
-    ...(opts.sweepsFiled ? [] : [{ fact: expect.stringContaining('canaryobservation'), expired: false }]),
+    { fact: expect.stringContaining('canaryobservation'), expired: false },
   ];
   expect(await facts()).toEqual(expected);
   // The expiry is attributed to the maintenance principal, like every other fact write.
