@@ -155,6 +155,7 @@ for (const backend of testBackends()) describe(`[${backend}] turning Git on catc
     const { engine, ctx, root } = brain;
     await save(brain, 'default', 'topics/alpha');
     await save(brain, 'work', 'topics/beta');
+    await disposePersistenceConsumer(engine); // archiving refuses while one of the source's effects is running
     expect(await softDeleteSource(engine, 'work')).toBeTruthy();
     expect(await setting(engine, 'default', 'enable')).toMatchObject({ queued_catch_up: 1, catch_up: { planned: 1, sources: ['default'] } });
     expect(await catchUpEnabledWorktrees(engine, localHostId())).toBe(0);
@@ -163,7 +164,6 @@ for (const backend of testBackends()) describe(`[${backend}] turning Git on catc
 
     expect(await restoreSource(engine, 'work')).toBeTruthy();
     expect(await preview(engine, 'work')).toMatchObject({ catch_up: { planned: 1, paths: ['work/topics/beta.md'] } });
-    await disposePersistenceConsumer(engine);
     startPersistenceConsumer(engine, ctx.config);
     await waitFor(() => pushed(root).length === 2, { label: 'the restored source to be pushed', timeoutMs: 60_000, intervalMs: 200 });
   }), 180_000);

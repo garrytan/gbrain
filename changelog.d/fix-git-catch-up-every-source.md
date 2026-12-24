@@ -10,5 +10,6 @@ important: data-loss
 - A `forget`, or another write that changes several pages, made while Git was off is now committed too.
 - If an earlier release left pages behind like this, the running `gbrain serve` commits them after the upgrade, without a command. It does so only in repositories where Git is turned on.
 - The command no longer offers a page again that it has already committed.
+- One page whose file you edited by hand no longer stops the other pages of the same write from being committed. Your edited file stays as it is and isn't committed; `gbrain doctor` names it after a few hours with the command that commits it.
 
 Contributed by @DaCal90
