@@ -588,8 +588,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     serverComposed?: true; documentImport?: true }
 ): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined; precheck?: undefined }
   | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null; precheck?: { snapshot: PageSnapshot | null; binding: WorktreeBinding | null } }> {
-  // A body over the page ceiling can never be admitted: refuse it as a caller error before the journal
-  // reserves intent bytes, so an oversized write never reads as retryable queue_capacity.
+  // Refuse bodies over the page ceiling before the journal reserves intent bytes so they never read as retryable queue_capacity.
   const body = input.params.content;
   const bodyBytes = (input.operation === 'put_page' || input.operation === 'capture') && typeof body === 'string' && body.length > PAGE_MAX_BYTES / 3
     ? Buffer.byteLength(body, 'utf-8') : 0;
@@ -857,9 +856,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // #6609 (D5): a restore that writes no file refuses a page whose recorded file is gone, unless detach.
   if (input.operation === 'restore_page') await assertRestoreOrigin(ctx.engine, { sourceId, slug, snapshot,
     publishesFile: writeThrough && binding !== null, detach: p.detach === true, remote: ctx.remote !== false });
-  // #5032: this host publishes the canonical file, and on Windows a ':' in its
-  // name cannot be stored; refuse before admission. Database-only writes pass,
-  // including read-only mirror sources and pages created while one (#5409).
+  // #5032: canonical file hosts refuse Windows ':' paths before admission; database-only writes (incl. read-only mirrors, #5409) pass.
   if (writeThrough && binding?.owner_host_id === hostIdFor(ctx.engine) && binding.local_path && isWindowsColonTarget(snapshot?.page.source_path ?? `${slug}.md`)
     && !(snapshot && !snapshot.page.source_path && await isUnboundSourcePage(ctx.engine, sourceId, slug))
     && !await sourceMirrorReadOnly(ctx.engine, sourceId)
