@@ -2611,6 +2611,16 @@
         "terminates": true,
         "thinClientCheck": false,
         "unconditionalFor": []
+      },
+      {
+        "commands": [],
+        "condition": "!['serve', 'jobs', 'autopilot', 'mcp', 'hook'].includes(command)",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
+        "thinClientCheck": false,
+        "unconditionalFor": []
       }
     ],
     "thinClientGuard": {

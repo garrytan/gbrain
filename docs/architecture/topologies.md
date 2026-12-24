@@ -988,6 +988,15 @@ elsewhere), and never during a pending recovery or transfer
 (`recovery_required`). The setting is not a backup: the owner still never pulls
 or rebases the checkout.
 
+No `gbrain serve` has to run for this. A command that writes pages commits and
+pushes the Git effects still queued on its host before it exits, for at most 10
+seconds, unless a running `serve`, `jobs` or `autopilot` does it. It names what
+is left on stderr, and the next command tries again. Embeddings and other work
+that calls a provider stay in the queue. `gbrain hook` commands don't wait for
+Git. `--disable`, and `sources mirror-readonly`, also stop commits and pushes that
+are already queued, and return once a push that had begun has ended, or say that
+it is still running (#13794).
+
 <a id="files-that-are-not-pages"></a>**Files that are not pages.** The owner's
 Git effect commits only the page paths it wrote (a `commit-tree` of them) and then
 pushes HEAD. Everything else in the checkout (`MEMORY.md`, daily notes,
