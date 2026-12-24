@@ -2,7 +2,7 @@
 
 ### Changed
 
-- The Claude Code plugin and its `gbrain-coding` and `gbrain-daily` variants start with the short tool list `gbrain setup claude-code` gives instead of about 200 tools (`serve --surface full --advertise verbs --source-guard`). Every tool stays callable, and `request_tools {"tools":["<name>"]}` adds one to the list. The Codex plugin still lists every tool.
+- The Claude Code plugin and its `gbrain-coding` and `gbrain-daily` variants start with the short tool list `gbrain setup claude-code` gives instead of about 200 tools (`serve --surface full --advertise verbs --source-guard`). Every tool stays callable, and `request_tools {"tools":["<name>"]}` adds one to the list. The Codex plugin still lists every tool. To update an installed plugin, run `claude plugin marketplace update gbrain`, then `claude plugin update gbrain@gbrain`, and start a new session.
 - `GBRAIN_SURFACE` on a plugin install now also drops the plugin's `--advertise`, so `GBRAIN_SURFACE=full` lists every tool and any other value lists that surface.
 - On a stdio connection that lists fewer tools than it serves, a result whose own fix, suggestion or notice names an unlisted tool now carries one `tool_not_listed` notice with the `request_tools` call that adds it: at most one per result, once per tool and session, never for a tool name in a page or fact. `gbrain notices mute tool_not_listed` turns it off.
 

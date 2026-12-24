@@ -19,6 +19,7 @@ import { PLUGIN_PROFILE, PLUGIN_SURFACE } from '../src/core/mcp-registration.ts'
 import { operations } from '../src/core/operations.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { advertisedOps } from '../src/mcp/surface.ts';
+import { LOAD_SENTENCE, withoutLoadSentence } from './helpers/plugin-skill-copy.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
@@ -416,13 +417,12 @@ describe('curated tree membership + scanner guard', () => {
   // "Tools outside your MCP surface" note. The Claude Code plugin lists fewer
   // tools than it serves, so a skill that names an unlisted one carries one
   // sentence under its frontmatter; everything else ships byte-identical.
-  const LOAD_SENTENCE = 'If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).';
   test('F6 under the full plugin surface: no starter gaps; every lane skill is byte-identical apart from the load sentence', () => {
     expect(PLUGIN_SURFACE).toBe('full');
     expect(lanes.starter_gaps).toEqual({});
     expect(laneSet.size).toBeGreaterThan(0);
     for (const slug of laneSet) {
-      const generated = withoutWhenToUse(read(`plugin/skills/${slug}/SKILL.md`)).replace(`\n${LOAD_SENTENCE}\n`, '');
+      const generated = withoutLoadSentence(withoutWhenToUse(read(`plugin/skills/${slug}/SKILL.md`)));
       expect({ slug, identical: generated === read(`skills/${slug}/SKILL.md`) }).toEqual({ slug, identical: true });
       expect(generated).not.toContain('## Tools outside your MCP surface');
     }

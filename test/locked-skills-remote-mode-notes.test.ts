@@ -17,6 +17,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withoutLoadSentence } from './helpers/plugin-skill-copy.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SKILLS_DIR = join(ROOT, 'skills');
@@ -215,7 +216,7 @@ describe('locked skills remote / thin-client degradation notes (GST-6068 / Decis
         const dstSkill = join(tree, slug, 'SKILL.md');
         if (existsSync(dstSkill)) {
           const srcText = readFileSync(join(SKILLS_DIR, slug, 'SKILL.md'), 'utf8');
-          const dstText = readFileSync(dstSkill, 'utf8');
+          const dstText = withoutLoadSentence(readFileSync(dstSkill, 'utf8'));
           expect(bodyAfterFrontmatter(dstText)).toBe(bodyAfterFrontmatter(srcText));
         }
         const srcHard = join(SKILLS_DIR, slug, 'hardening.md');

@@ -44,8 +44,9 @@ uses, force-advanced each release): the plugin manifests, launcher, skills and
 persona variants, without the development repo. It needs Claude Code 2.1.71 or
 newer, the first release that reads `owner/repo@ref`. The bare
 `garrytan/gbrain` form downloads the whole development repo and tracks master;
-use it only for from-source installs. Refresh with
-`/plugin marketplace update gbrain`.
+use it only for from-source installs. Update with `claude plugin marketplace
+update gbrain`, then `claude plugin update gbrain@gbrain` (the marketplace
+refresh alone leaves the installed version in place), and start a new session.
 
 Two **persona variants** ship from the same marketplace — curated subsets
 for sessions that don't want all 67 skills in the native manifest:
