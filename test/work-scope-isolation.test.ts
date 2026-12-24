@@ -16,7 +16,7 @@ import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import { mutateClientLifecycle } from '../src/core/grants/lifecycle.ts';
 import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../src/core/grants/service.ts';
 import { deliveryPath } from '../src/core/harness/delivery.ts';
-import { MIGRATIONS } from '../src/core/migrate.ts';
+import { MIGRATIONS, runMigrations } from '../src/core/migrate.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
 import { isCallable } from '../src/core/ops/callable.ts';
@@ -750,6 +750,7 @@ for (const kind of testBackends()) {
       expect(tables).toHaveLength(10);
       await engine.executeRaw(`DROP TABLE ${tables.map(t => t.tablename).join(', ')} CASCADE`);
       await engine.executeRaw(`UPDATE config SET value = $1 WHERE key = 'version'`, [String(version - 1)]);
+      await runMigrations(engine);
       await engine.initSchema();
       expect(await engine.executeRaw(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'work\\_%'`)).toHaveLength(10);
 
