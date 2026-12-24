@@ -953,7 +953,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p, names)) rmSync(p, { force: true });
-      } catch {
+      } catch { // silent-read-ok: a file that can't be checked stays
         /* per-file best effort */
       }
     }
