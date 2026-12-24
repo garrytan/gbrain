@@ -784,27 +784,35 @@ for (const kind of testBackends()) {
       }>('SELECT k.id::int AS id, p.slug FROM takes k JOIN pages p ON p.id=k.page_id WHERE k.claim=$1 ORDER BY 1', [claim]));
       for (const slug of [LOCKER, MOVED]) await call(brain.engine, 'takes_rebuild', { slug });
       await published(brain.engine);
-      const archivedAt = new Date().toISOString(), restored = await brain.copy(), other = await brain.copy();
+      const archivedAt = new Date().toISOString(), restored = await brain.copy(), other = await brain.copy(), deleted = await brain.copy();
       const id = Number((await call(brain.engine, 'remember', { fact: take, entity: LOCKER, provenance: 'test', visibility: 'world', request_id: randomUUID() })).id);
       await purge(brain.engine, id);
       const lines = await intents(id);
-      for (const engine of [restored, other]) {
+      for (const engine of [restored, other, deleted]) {
         await registerLocalWriter(engine, 'cli');
         expect((await replayPurges(engine, { lines, archivedAt, apply: true })).replays).toMatchObject([{ outcome: 'unverified', withheld_takes: [{ slug: LOCKER, row: 7 }] }]);
       }
       // As a sync does it: the file under its new name first, then the old page, which goes for good after the retention time.
       await importFromContent(restored, MOVED, await text(restored, LOCKER), { noEmbed: true, sourcePath: `${MOVED}.md` });
       await carryRenameIdentity(restored, 'default', LOCKER, MOVED);
-      await restored.softDeletePage(LOCKER, { sourceId: 'default' });
-      await restored.executeRaw("UPDATE pages SET deleted_at = now() - interval '30 days' WHERE slug=$1", [LOCKER]);
-      await purgeDeletedPagesCoordinated(restored, 72);
-      await runMigrations(restored);
+      for (const engine of [restored, deleted]) {
+        await engine.softDeletePage(LOCKER, { sourceId: 'default' });
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '30 days' WHERE slug=$1", [LOCKER]);
+        await purgeDeletedPagesCoordinated(engine, 72);
+        await runMigrations(engine);
+      }
       // A later replay with a fuller record knows that the purge finished. It no longer finds the take, and that decides nothing.
       const fuller = (await purgeLinesFromDatabase(brain.engine)).filter(l => l.request === lines[0]!.request);
       expect(fuller.map(l => l.kind)).toContain('committed');
-      const late = await replayPurges(restored, { lines: fuller, archivedAt, apply: true });
-      expect({ exit: purgeReplayExitCode(late), state: late.state, closed: late.closed_sources, listed: (await hiddenReport(restored)).undecided }).toMatchObject({ exit: 19, state: 'partial', closed: ['default'], listed: [{ kind: 'take', slug: LOCKER, row: 7, gone: true }] });
-      expect(await closedNow(restored)).toEqual(['default']);
+      // The rename took the take along, so it is listed under the new name and the command is for its own row. Without a rename it went with its page.
+      const now = await row(restored, take);
+      expect(now).toEqual([{ id: now[0]!.id, slug: MOVED }]);
+      for (const [engine, listed] of [[restored, { slug: MOVED, row: 7, id: now[0]!.id }], [deleted, { slug: LOCKER, row: 7, gone: true }]] as const) {
+        const late = await replayPurges(engine, { lines: fuller, archivedAt, apply: true });
+        expect({ exit: purgeReplayExitCode(late), state: late.state, closed: late.closed_sources, listed: (await hiddenReport(engine)).undecided }).toMatchObject({ exit: 19, state: 'partial', closed: ['default'], listed: [{ kind: 'take', ...listed }] });
+        expect(await closedNow(engine)).toEqual(['default']);
+      }
+      expect(await row(deleted, take)).toEqual([]);
       expect({ closed: (await read(restored, MOVED)).refused, own: (await row(restored, 'Robin likes boats.')).length }).toEqual({ closed: true, own: 1 });
       await call(other, 'takes_remove', { slug: LOCKER, row_num: 7 });
       expect({ takes: await row(other, take), closed: await closedNow(other), refused: (await read(other, LOCKER)).refused }).toEqual({ takes: [], closed: ['default'], refused: true });
