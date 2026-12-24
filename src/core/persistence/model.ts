@@ -50,7 +50,7 @@ export interface WriteAuthority {
   ownerWidened?: boolean;
   /** GST-3058: true when ownerWidened held and the caller had no takesHoldersAllowList restriction at admission. */
   ownerTakesKept?: boolean;
-  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
+  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'connector_page' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;
   sourceId: string;
