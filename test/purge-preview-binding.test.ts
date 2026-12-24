@@ -426,4 +426,23 @@ for (const kind of testBackends()) for (const managed of [true, false]) {
     await at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
     expect(JSON.stringify((await at.copies(SLUG))[0]!.rows.pages)).not.toContain('5ms');
   }), 240_000);
+
+  // A claim is stored escaped in the copy, and PostgreSQL lowercases `İ` differently from JavaScript.
+  for (const [what, claim, same, other] of [
+    ['with a | in it', 'Clock A | B drift was -5ms', 'Clock A \\| B drift was -5ms', 'Clock A \\| B drift was 5ms'],
+    ['with a letter that grows in lowercase', 'The \u0130stanbul clock was -5ms', 'The \u0130stanbul clock was -5ms', 'The \u0130stanbul clock was 5ms'],
+  ] as const) test(`${on}: a claim ${what} is found in a kept copy's text, and the row that goes with it is listed`, () => keptBrain(kind, managed, async at => {
+    await at.put(SLUG, page([same, other]).replace('Prose.', `Prose: ${same}.`));
+    await at.remove(SLUG);
+    await at.raw(() => at.engine.executeRaw('DELETE FROM facts'));
+    await at.night();
+    await at.raw(() => at.engine.executeRaw(`DELETE FROM kept_page_rows WHERE tbl = 'facts'`));
+    const [copy] = await at.copies(SLUG);
+    expect(JSON.stringify(copy!.rows.pages)).toContain('was 5ms');
+    const id = Number((await at.raw(() => at.engine.insertFact({ fact: claim, kind: 'fact', source: 'test', entity_slug: SLUG, visibility: 'world' } as never, { source_id: 'default' }))).id);
+    const dry = await at.call('purge_fact', { id, dry_run: true });
+    expect((dry.would_delete as Array<{ store: string; row?: number }>).filter(s => s.store === 'kept_facts_table').map(s => s.row)).toEqual([1, 2]);
+    await at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    expect(JSON.stringify((await at.copies(SLUG))[0]!.rows.pages)).not.toContain('5ms');
+  }), 240_000);
 }

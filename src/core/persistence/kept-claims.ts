@@ -160,7 +160,8 @@ export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: 
 export interface KeptStatement { store: 'kept_facts' | 'kept_takes' | 'kept_timeline_entries'; id: number; about: string | null; page: string; row: number | null; date: string | null; text: string }
 
 /**
- * Read-only: what redactKeptClaims and dropKeptLinkedEntries delete for one purged claim, for the purge's dry run. `edited`
+ * Read-only: the facts, takes and timeline entries redactKeptClaims and dropKeptLinkedEntries delete for one purged claim, for the
+ * purge's dry run; gbrain's own erased_claims rows go too and are not listed. `edited`
  * names the copies whose fences lose rows as well. A copy is inserted under a share lock on its source's row, so
  * the list holds for a purge that has locked the source.
  */
@@ -174,7 +175,7 @@ export async function listKeptStatements(tx: Sql, sourceId: string, claim: { tex
     ORDER BY r.id`, [sourceId, claim.hash, mirroredFactTimelineDetails(factIds)]);
   const edited = await tx.executeRaw<{ id: number }>(`SELECT k.id FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1
     AND (EXISTS (SELECT 1 FROM kept_page_rows c WHERE c.kept_id = k.id AND c.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(c.data->>'fact', c.data->>'claim')) = $2)
-      OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS n WHERE strpos(lower(r.data::text), n) > 0)) ORDER BY k.id`, [sourceId, claim.hash, [...new Set(needleForms([claim.text]).map(likeJson))]]);
+      OR ${statesSql('r.data::text', '$3')}) ORDER BY k.id`, [sourceId, claim.hash, searched(needleForms([claim.text]).map(likeJson))]);
   return { statements: rows.map(row => ({ ...row, id: Number(row.id), row: row.row === null ? null : Number(row.row) })), edited: edited.map(row => Number(row.id)) };
 }
 
