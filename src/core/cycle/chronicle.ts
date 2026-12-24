@@ -37,6 +37,7 @@ import {
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES } from '../chronicle/eligibility.ts';
 import { claimChronicleRow, executeChronicleRow } from '../chronicle/execute.ts';
 import { retireOrphanedChronicleEvents } from '../chronicle/publish.ts';
+import { takeOverRenamedChronicle } from '../chronicle/rename-takeover.ts';
 import { failExhaustedCampaignRows } from '../chronicle/campaign.ts';
 import { defaultJudge, type ChronicleDropReason, type ChronicleJudge } from '../chronicle/extract-events.ts';
 import {
@@ -162,13 +163,23 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
           WHERE p.id=c.page_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL)`);
   }
   const { withoutGuestSources } = await import('../guests/derived.ts');
-  const sources = await withoutGuestSources(engine, 'chronicle',
+  let sources = await withoutGuestSources(engine, 'chronicle',
     (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE NOT archived ORDER BY id')).map((s) => s.id), id => id);
   details.sources = sources.length;
   for (const sourceId of sources) {
     await discover(engine, sourceId, { managed, enabled, activatedAt, settings, now: now(), dryRun });
   }
+  const sourceErrors: Record<string, string> = {};
   if (!dryRun) {
+    // A page an older release renamed reads as deleted until its events move with it; its source waits when that fails.
+    for (const sourceId of sources) {
+      try { await takeOverRenamedChronicle(engine, sourceId); }
+      catch (error) {
+        sourceErrors[sourceId] = error instanceof Error ? error.message : String(error);
+        console.warn(`[chronicle] ${sourceId}: moving the events of renamed pages failed (${sourceErrors[sourceId]}); this source is skipped and the next run retries.`);
+      }
+    }
+    sources = sources.filter(sourceId => !(sourceId in sourceErrors));
     // C-6: a deleted depth page's events retire through `originGone` (no model call, so no chat provider needed).
     for (const sourceId of sources) {
       try { details.events_retired += await retireOrphanedChronicleEvents(engine, sourceId); }
@@ -187,7 +198,9 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
     if (details.candidates > 0 && !details.next_command) details.next_command = RUN_NOW_COMMAND;
     return result(status, summary, details);
   };
+  if (Object.keys(sourceErrors).length) details.source_errors = sourceErrors;
   if (details.candidates === 0) {
+    if (details.source_errors) return result('warn', `chronicle: ${Object.keys(sourceErrors).length} source(s) skipped, the events of renamed pages could not be moved; the next run retries`, details);
     details.reason = enabled ? 'nothing_pending' : 'auto_chronicle_off';
     return result(enabled ? 'ok' : 'skipped', enabled ? 'chronicle: nothing pending'
       : 'chronicle: auto_chronicle is off and no backfill rows are pending (turn on: gbrain config set auto_chronicle true)', details);
@@ -195,7 +208,6 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
   if (dryRun) return finishResult('ok', `chronicle (dry run): ${details.candidates} item(s) ready across ${queues.size} source(s)`);
 
   const maintenance = new Map<string, MaintenanceAuthority | null>();
-  const sourceErrors: Record<string, string> = {};
   let items = 0;
   let lastYield = Date.now();
   const runRow = async (sourceId: string, next: ChronicleLedgerRow, exec: { judge: ChronicleJudge | null; gate: ExtractAtomsCostGate | null; pricingOverrides?: PricingOverrides; tz: string }) => {

@@ -14,6 +14,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { rowMaxAttempts } from './campaign.ts';
 import { defaultJudge, type ChronicleJudge } from './extract-events.ts';
 import { readChronicleRow, upsertChronicleRow } from './ledger.ts';
+import { takeOverRenamedChronicle } from './rename-takeover.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 
 export interface ChronicleJobResult {
@@ -53,6 +54,7 @@ export async function runChronicleJob(engine: BrainEngine, opts: {
   if (existing?.state === 'pending' || (existing?.campaign_id && existing.state === 'failed' && existing.attempts < rowMaxAttempts(existing))) {
     return { slug, status: 'skipped', reason: 'queued_for_cycle' };
   }
+  await takeOverRenamedChronicle(engine, sourceId);
   await upsertChronicleRow(engine, { ...key, slug, state: 'pending', reason: null, trigger, nextAttemptAt: null });
   const row = await readChronicleRow(engine, key);
   const claimed = row && await claimChronicleRow(engine, row);
