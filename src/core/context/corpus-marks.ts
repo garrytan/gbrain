@@ -113,8 +113,11 @@ export function replaceTranscript(file: string, text: string, lastLook: () => vo
   });
 }
 
-/** #13259: whether a read left a purged claim out of the transcript `file` before (corpusTextKeeper). Retention then keeps the transcript itself too: a later part may not be copied yet. `names`: what its folder holds. */
-export const hasKeptText = (file: string, names: readonly string[] = readdirSync(dirname(file))): boolean => names.some(name => name.startsWith(`${basename(file)}.kept-`));
+/** #13259: whether a read left a purged claim out of the transcript `file` before (corpusTextKeeper). Retention then keeps the transcript itself too: a later part may not be copied yet. True where the folder can't be listed. `names`: what it holds. */
+export function hasKeptText(file: string, names?: readonly string[]): boolean {
+  try { names ??= readdirSync(dirname(file)); } catch { return true; } // silent-read-ok: one more copy loses nothing
+  return names.some(name => name.startsWith(`${basename(file)}.kept-`));
+}
 
 /** Gives `from` the second name `copy`, which works on a full disk too; false when something has that name already, null where there are no such links. */
 function linkToFreeName(from: string, copy: string): boolean | null {

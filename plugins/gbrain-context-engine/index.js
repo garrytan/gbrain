@@ -24269,6 +24269,14 @@ function corpusTextKeeper(file) {
     keep();
   return keep;
 }
+function hasKeptText(file, names) {
+  try {
+    names ??= readdirSync4(dirname9(file));
+  } catch {
+    return true;
+  }
+  return names.some((name) => name.startsWith(`${basename5(file)}.kept-`));
+}
 function linkToFreeName(from, copy) {
   try {
     linkSync(from, copy);
@@ -24336,7 +24344,7 @@ var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stri
   [SPEAKER_SIDECAR_SUFFIX, versioned((mark) => isText(mark.principal))],
   [".ledger.json", json2((mark) => Array.isArray(mark) && mark.every((entry) => isText(entry?.hash) && isText(entry?.ts)))]
 ], corpusLockText = () => `gbrain ${process.pid}
-`, hasKeptText = (file, names = readdirSync4(dirname9(file))) => names.some((name) => name.startsWith(`${basename5(file)}.kept-`));
+`;
 var init_corpus_marks = __esm(() => {
   init_corpus_segments();
 });
