@@ -1301,8 +1301,8 @@ describe('C1 dual-plane config propagation via real CLI (host mirror + DB plane)
     expect(fileConfig().facts?.agent_noise_scrubber).toBeUndefined();
     expect(fileConfig().facts?.extract_cron_jobs).toBeUndefined();
 
-    // Opus Adv #7: unexpected extra positional argument fails loudly without writing
-    expect((await cli(['config', 'set', 'facts.extract_cron_jobs', 'daily', 'digest'])).code).toBe(1);
+    // Opus Adv #7: unexpected extra positional argument fails loudly without writing (exit 2, a usage error, for every key since #13620)
+    expect((await cli(['config', 'set', 'facts.extract_cron_jobs', 'daily', 'digest'])).code).toBe(2);
     expect(fileConfig().facts?.extract_cron_jobs).toBeUndefined();
 
     // Astra #8: malformed host config.json fails loudly and is NEVER clobbered with { engine: 'pglite' }

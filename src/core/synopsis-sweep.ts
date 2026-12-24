@@ -31,6 +31,7 @@ import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { thinkingOffOutputCap } from './ai/gateway.ts';
 import type { CRMode } from './types.ts';
 import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
+import { releaseUnsettledCompletedKeys } from './engine-sql/jobs.ts';
 
 export const SYNOPSIS_SWEEP_JOB = 'contextual_reindex_per_chunk';
 export const SYNOPSIS_SWEEP_ARGV = ['gbrain', 'reindex', '--synopsis'] as const;
@@ -163,6 +164,8 @@ export interface SynopsisSweepPage {
 
 export interface SynopsisSweepPlan {
   config: SynopsisTierConfig;
+  /** Database time when the pages were read (null with none): a job that finished later may already have settled one of them. */
+  read_at: string | null;
   synopsis_model: string;
   pages: SynopsisSweepPage[];
   chunks: number;
@@ -181,8 +184,10 @@ export interface SynopsisSweepPlan {
 
 /**
  * The pages a sweep would queue (eligible, not large-inline, not yet stamped
- * per_chunk_synopsis), oldest id first, with the token and dollar estimate on
- * the configured synopsis model. A page's synopsis document is its chunks joined
+ * per_chunk_synopsis, or a segmented page with a segment a budget stopped part-way or one that fell back before
+ * #13113, when a segment recorded only its first fallback and later windows may have been spend pressure), oldest id
+ * first and stamped pages last (one still over its budget must not use up `limit`), with the token and dollar estimate
+ * on the configured synopsis model. A page's synopsis document is its chunks joined
  * (synopsisDocument) capped at SYNOPSIS_DOC_MAX_CHARS (a segmented page: its lead plus one segment window),
  * sent once per chunk with the chunk and the prompt overhead, at 4 chars per
  * token (estimateSynopsisCallUsd's rate).
@@ -195,15 +200,17 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
   embeddingPricePerMTok?: number | null;
 }): Promise<SynopsisSweepPlan> {
   const config = await readSynopsisTierConfig(engine);
-  const base = { config, synopsis_model: opts.synopsisModel, pages: [], chunks: 0, est_input_tokens: 0, est_output_tokens: 0,
+  const base = { config, read_at: null, synopsis_model: opts.synopsisModel, pages: [], chunks: 0, est_input_tokens: 0, est_output_tokens: 0,
     est_synopsis_usd: 0, est_embedding_usd: 0, est_usd: 0, remaining_pages: 0 };
   if (!config.configured) return base;
   const rows = await engine.executeRaw<{ id: number | string; slug: string; source_id: string; revision: string | null; segmented: boolean | null;
-    chunks: number | string; chunk_chars: number | string }>(
-    `SELECT id, slug, source_id, revision, segmented, chunks, chunk_chars
+    chunks: number | string; chunk_chars: number | string; read_at: string }>(
+    `SELECT id, slug, source_id, revision, segmented, chunks, chunk_chars, now()::text AS read_at
        FROM (${eligiblePagesSql({ sourceParam: opts.sourceId ? '$2' : undefined, withChars: true })}) eligible
-      WHERE NOT large_inline AND stamped IS DISTINCT FROM 'per_chunk_synopsis'
-      ORDER BY id`,
+      WHERE NOT large_inline AND (stamped IS DISTINCT FROM 'per_chunk_synopsis'
+        OR segmented AND EXISTS (SELECT 1 FROM page_segment_derivations d WHERE d.page_id = eligible.id AND d.pipeline = 'synopsis'
+          AND (d.state = 'partial' OR d.pipeline_version = 1 AND d.receipt->>'fallback_kind' IS NOT NULL)))
+      ORDER BY (stamped IS NOT DISTINCT FROM 'per_chunk_synopsis'), id`,
     opts.sourceId ? [config.global_tier, [opts.sourceId]] : [config.global_tier]);
   const selected = opts.limit ? rows.slice(0, opts.limit) : rows;
   const maxTokens = opts.synopsisMaxTokens ?? SYNOPSIS_MAX_TOKENS;
@@ -226,6 +233,7 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
   const embeddingUsd = opts.embeddingPricePerMTok == null ? null : (Math.ceil(embeddedChars / 3.5) / 1_000_000) * opts.embeddingPricePerMTok;
   return {
     ...base,
+    read_at: rows[0]?.read_at ?? null,
     pages: selected.map(r => ({ id: Number(r.id), slug: r.slug, source_id: r.source_id, revision: r.revision ?? null, chunks: Number(r.chunks) })),
     chunks,
     est_input_tokens: inputTokens,
@@ -235,6 +243,23 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
     est_usd: synopsisUsd === null || embeddingUsd === null ? null : synopsisUsd + embeddingUsd,
     remaining_pages: rows.length - selected.length,
   };
+}
+
+/** A sweep job's idempotency key: one attempt per page, source and text revision. */
+export function synopsisSweepKey(page: Pick<SynopsisSweepPage, 'source_id' | 'slug' | 'revision'>): string {
+  return `${SYNOPSIS_SWEEP_JOB}:${page.source_id}:${page.slug}:${page.revision ?? 'unrevised'}`;
+}
+
+/**
+ * #13113: frees the keys of the plan's jobs that completed before it was read and recorded no `fallback_kind`, so the
+ * sweep queues those pages again. A job that finished later may have paid for its page already, so it keeps its key.
+ * Only a recorded kind (the model's answer was refused, empty or malformed) settles a page below the synopsis tier. A
+ * job queued before the kind was recorded (no `expected_page_id`) may have been spend pressure, and a skipped one paid
+ * for nothing. A newer job keeps its key even when an older worker ran it and recorded no kind, so no page is paid for
+ * at every sweep.
+ */
+export async function releaseUnsettledSweepKeys(engine: BrainEngine, plan: Pick<SynopsisSweepPlan, 'pages' | 'read_at'>): Promise<void> {
+  await releaseUnsettledCompletedKeys(engine, SYNOPSIS_SWEEP_JOB, plan.pages.map(synopsisSweepKey), 'fallback_kind', 'expected_page_id', plan.read_at);
 }
 
 /** The newest finished sweep job and how many ever ran (null when the queue table is unreadable). */

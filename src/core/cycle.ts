@@ -49,7 +49,7 @@ import { isAbsolute, join } from 'path';
 import { randomUUID } from 'node:crypto';
 import { gbrainPath, loadConfig } from './config.ts';
 import type { BrainEngine } from './engine.ts'; import { isReadOnlyEngine } from './read-only-state.ts';
-import { createProgress, type ProgressReporter } from './progress.ts';
+import { createProgress, type ProgressReporter } from './progress.ts'; import { cycleSyncProgress } from './cycle/sync-progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { tryAcquireDbLock, reapDeadHolderLocks, inspectLock, LockStolenError, type DbLockHandle } from './db-lock.ts';
 import { timeContainedPhase } from './cycle/phase-containment.ts';
@@ -1309,8 +1309,8 @@ async function runPhaseSync(
   dryRun: boolean,
   pull: boolean,
   willRunExtractPhase: boolean,
-  signal?: AbortSignal,
-  explicitSourceId?: string,
+  signal: AbortSignal | undefined,
+  explicitSourceId: string | undefined, progress: ProgressReporter,
 ): Promise<SyncPhaseResult> {
   try {
     const { performSync } = await import('../commands/sync.ts');
@@ -1335,7 +1335,7 @@ async function runPhaseSync(
                                            // If extract isn't scheduled (e.g. `gbrain dream --phase sync`),
                                            // sync's inline extract still runs to preserve prior behavior.
       drainHolder: { kind: 'cycle', id: null }, // #6712 PR 1: a busy drain lease skips like a busy sync lock
-      ...(signal ? { signal } : {}),
+      onProgress: cycleSyncProgress(progress), ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
     // #3068/#12104/#13100: pull_failed, behind_other_host and unreadable_paths partials do not self-heal on retry;
@@ -2311,7 +2311,7 @@ async function runCycleUnscoped(
         // sync checkpoints its progress, holds its own per-source lock (the
         // successor's sync phase skips with lock-busy), and its stall
         // watchdog bounds the dangling import. The cycle signal stops the import between files (GBRA-438).
-        const { result, duration_ms } = await racedTimePhase(() => runPhaseSync(engine, brainDir, dryRun, pull, phases.includes('extract'), cycleSignal, cycleSourceId), 'sync');
+        const { result, duration_ms } = await racedTimePhase(() => runPhaseSync(engine, brainDir, dryRun, pull, phases.includes('extract'), cycleSignal, cycleSourceId, progress), 'sync');
         result.duration_ms = duration_ms;
         // Capture changed slugs for incremental extract.
         syncPagesAffected = (result as SyncPhaseResult).pagesAffected;

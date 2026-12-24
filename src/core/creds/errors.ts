@@ -63,6 +63,8 @@ export type CredentialErrorCode =
   | 'creds_already_exists'
   | 'creds_internal'
   | 'vault_tracked_by_git'
+  | 'vault_key_unavailable'
+  | 'vault_recovery_unconfirmed'
   // API usage
   | 'api_not_enabled'
   | 'rate_limited'
@@ -357,6 +359,18 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'The GBrain folder is inside a Git checkout, and the file is already tracked or its .gitignore leaves it out. The next commit or push would publish the secret.',
     fix: 'In that folder run `git rm --cached <file>`, make sure a .gitignore covers it, commit, then save again. If Git can\'t say, run `git status` there and fix what it reports. If the file was ever pushed, replace every key in it at its provider.',
     doc_url: `${CREDS_DOC_BASE}#vault_tracked_by_git`,
+  },
+  vault_key_unavailable: {
+    problem: 'The saved keys are encrypted, and GBrain can\'t open them%s. Nothing was changed.',
+    cause: 'The machine key is missing or changed, the encrypted file is damaged, or a restored key hasn\'t been accepted yet.',
+    fix: 'Run `gbrain custody doctor`; it names what is missing. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. On another computer, first restore the backup made with `gbrain custody backup`, then accept `saved-keys` from it.',
+    doc_url: `${CREDS_DOC_BASE}#vault_key_unavailable`,
+  },
+  vault_recovery_unconfirmed: {
+    problem: 'The saved keys were not encrypted%s, because no recovery key is confirmed.',
+    cause: 'Without a saved recovery key, a lost machine key would make every saved key unreadable for good.',
+    fix: 'Run `gbrain custody init --recovery-out <file>`, save that key in two places away from this computer, then run `gbrain custody recovery confirm`. That encrypts the saved keys too.',
+    doc_url: `${CREDS_DOC_BASE}#vault_recovery_unconfirmed`,
   },
   creds_internal: {
     problem: 'Unexpected credential vault error%s.',

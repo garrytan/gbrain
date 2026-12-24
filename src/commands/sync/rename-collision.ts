@@ -13,7 +13,7 @@
  * - any other error propagates: the file fails and the checkpoint stays.
  */
 import type { BrainEngine } from '../../core/engine.ts';
-import { moveSlugBindings } from '../../core/page-state/rename-alias.ts';
+import { moveSlugBindings, purgedSlug } from '../../core/page-state/rename-alias.ts';
 import { withTrustKeep } from '../../core/persistence/context.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import { randomUUID } from 'node:crypto';
@@ -30,10 +30,7 @@ export function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && String((error as { code?: unknown }).code) === UNIQUE_VIOLATION && !classifyOriginUniqueViolation(error);
 }
 
-/** The purge-style slug a merged tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
-export function purgedSlug(slug: string, pageId: number): string {
-  return `${slug}~purged-${pageId}`;
-}
+export { purgedSlug };
 
 export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId: string; oldSlug: string; newSlug: string; to: string }): Promise<RenameOutcome> {
   const { sourceId, oldSlug, newSlug, to } = input;
