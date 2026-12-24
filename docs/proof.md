@@ -20,8 +20,8 @@ After `gbrain setup claude-code` only `recall` is on the agent's list; it has to
 `request_tools`.
 
 We also learned six concrete places where gbrain still loses or where simpler setups beat it. On 24 synthetic
-workplace histories (Bitter Lesson eval, `v0.60.799.0`), gbrain trailed plain `L2-hybrid` by 7.7 points with default
-settings and by 6.2 with opt-in fact extraction, which still lost mostly on renamed entities (35.7% vs 55.5%) and
+workplace histories (Bitter Lesson eval, `v0.60.799.0`), gbrain trailed plain `L2-hybrid` by 7.7 points with fact
+extraction off (the default) and by 6.2 with it on, which still lost mostly on renamed entities (35.7% vs 55.5%) and
 quietly changed facts (29.7% vs 53.6%). On window-sized chats
 (LoCoMo10), `v0.60.835.0` at gbrain's production 12k budget scored 83.5% vs 83.0% for whole-conversation paste
 (+0.5 pp, CI −2.3 to +3.0, `p = 0.809`—neither superiority nor formal equivalence; `gbrain_5k` scored 82.5% and trailed
@@ -61,12 +61,12 @@ with the table above. The numbers in the first column are the section numbers be
 are pinned per row.
 
 **How these runs differ from a new install.** `gbrain setup claude-code` starts without embeddings and without a
-reranker, so it searches by keyword only. In every test below where gbrain searched for an answer, it had paid
-embeddings and a reranker. The setup also lists `recall` but not `query`, `search` or `get_page`; the agent has to ask
-for those with `request_tools`. Tests where the agent saw other tools say so. We haven't measured these results on a
-new install. To list the tools directly, add `--surface starter` to the setup command; embeddings need [a provider
-key](integrations/embedding-providers.md). In LongMemEval-S, LoCoMo10 and BG1-C2 no agent called gbrain: the test
-searched and put the notes into the prompt.
+reranker, so it searches by keyword only. In every test below where gbrain searched for an answer, except the
+standing-question refresh (B1), it had paid embeddings and a reranker. B1 ran without either. The setup also lists
+`recall` but not `query`, `search` or `get_page`; the agent has to ask for those with `request_tools`. Tests where the
+agent saw other tools say so. We haven't measured these results on a new install. To list the tools directly, add
+`--surface starter` to the setup command; embeddings need [a provider key](integrations/embedding-providers.md). In
+LongMemEval-S, LoCoMo10 and BG1-C2 no agent called gbrain: the test searched and put the notes into the prompt.
 
 | # | Capability | Headline verified win | Build and models | Primary / cost & caveat note | Report |
 |---|---|---|---|---|---|
@@ -92,12 +92,13 @@ labels, while people could not agree well enough to check the session-page judge
 ## Where gbrain still loses
 
 1. **Renamed entities & changed facts on 24-world Bitter Lesson eval (`v0.60.799.0`, `d54f60558`, [#737](https://github.com/garrytan/gbrain-evals/pull/737)):**
-   With default settings gbrain trails plain `L2-hybrid` by **−7.7 pp** overall; with opt-in fact extraction
-   (`GBRAIN_F6=1`, `facts.default_visibility=world`) by **−6.2 pp** (`S3`
-   renamed entities **35.7% vs 55.5%**, `S4` changed facts **29.7% vs 53.6%**), even though the
-   compact-index-over-raw-logs `L1+L2-full` architecture beat `L2-hybrid` by +12.0 pp on renamed entities
-   (`p < 0.001`) and +11.3 pp across the full `S4` changed-facts stratum (75.5% vs 53.6% on changed questions alone).
-   Measured with eight gbrain tools listed directly; an install with `gbrain setup claude-code` lists only `recall` and `entity` of those
+   With fact extraction off, as it is by default, gbrain trails plain `L2-hybrid` by **−7.7 pp** overall; with it on
+   (`GBRAIN_F6=1`, `facts.default_visibility=world`) by **−6.2 pp** (`S3` renamed entities **35.7% vs 55.5%**, `S4`
+   changed facts **29.7% vs 53.6%**), even though the compact-index-over-raw-logs `L1+L2-full` architecture beat
+   `L2-hybrid` by +12.0 pp on renamed entities (`p < 0.001`) and +11.3 pp across the full `S4` changed-facts stratum
+   (75.5% vs 53.6% on changed questions alone). Both gbrain runs had paid embeddings and a reranker. Measured with five gbrain
+   tools listed, or eight with fact extraction on; an install with `gbrain setup claude-code` lists only `recall` and
+   `entity` of those
    ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-02-bitter-lesson-memory.md)).
 2. **Window-sized chats (LoCoMo10, 200 Q, 10 chats; retired, so this is its last result):** On `v0.60.835.0` at gbrain's production `balanced` 12k-token
    budget (`gbrain_12k`, 3 active readers, 600 paired Q), accuracy is **83.5% vs 83.0%** for whole-conversation paste
@@ -125,7 +126,7 @@ labels, while people could not agree well enough to check the session-page judge
    Measured with only `query`, `search` and `get_page` listed; an install with `gbrain setup claude-code` doesn't list them
    ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md)).
 5. **Multi-step fact history on sealed worlds (BG1-C2, `v0.60.809.0`, 40 sealed worlds, 2,553 Q, [#781](https://github.com/garrytan/gbrain-evals/pull/781)):**
-   Measured with opt-in fact extraction (`GBRAIN_F6=1`). On the Dec 8 sealed 40-world confirmation, `gbrain v0.60.809.0` eliminated both prior `v0.60.753.0` BG1-C
+   Measured with opt-in fact extraction (`GBRAIN_F6=1`, `facts.default_visibility=world`). On the Dec 8 sealed 40-world confirmation, `gbrain v0.60.809.0` eliminated both prior `v0.60.753.0` BG1-C
    past-question losses (`−4.5 pp` / `−3.0 pp`), holding level within 3 pp vs the memory-bank server (`+1.1 pp`
    current, `−0.2 pp` past) and not behind the extract-first server by >=3 pp (`+1.7 pp` current, `+1.4 pp` past) at
    lower aggregate cost per correct answer (`0.971×` point ratio vs memory-bank, `0.327×` vs extract-first).
