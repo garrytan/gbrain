@@ -6,7 +6,8 @@
  * The file names the GBrain version; another version tries again, because that is how such a freeze gets fixed. It is
  * kept apart from the operator's pause, which no version clears and which job workers obey too.
  */
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { atomicWriteFileSync } from './atomic-write.ts';
 import { autopilotStopsPath } from './autopilot-paths.ts';
 import { VERSION } from '../version.ts';
 
@@ -45,6 +46,6 @@ export function settleAutopilotStops(log: (line: string) => void): string | null
   const last = record.steps.slice(-STOPS_BEFORE_OFF);
   if (last.length < STOPS_BEFORE_OFF || new Set(last).size > 1) return null;
   const off = `autopilot turned itself off at ${new Date().toISOString()} (gbrain ${VERSION}): it froze ${STOPS_BEFORE_OFF} times in a row at the step ${last[0]} and had to be ended each time.`;
-  writeFileSync(autopilotStopsPath(), JSON.stringify({ ...record, off }), { mode: 0o600 });
+  atomicWriteFileSync(autopilotStopsPath(), JSON.stringify({ ...record, off }), { mode: 0o600 });
   return off;
 }
