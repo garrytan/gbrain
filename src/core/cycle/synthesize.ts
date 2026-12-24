@@ -90,6 +90,7 @@ import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewT
 export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
+import { earlierTurnsBlock, synthesisText } from './repeated-turns.ts';
 import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
@@ -796,7 +797,7 @@ async function runPhaseSynthesizeInner(
 
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
-      const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
+      const chunks = splitTranscriptByBudget(synthesisText(t, maxCharsPerChunk), t.contentHash, maxCharsPerChunk);
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -2087,7 +2088,7 @@ export async function judgeSignificance(
   opts: { maxChars?: number; maxTokens?: number; signal?: AbortSignal } = {},
 ): Promise<TriageResult> {
   const maxChars = Math.max(1000, opts.maxChars ?? DEFAULT_TRIAGE_MAX_CHARS);
-  const { text: trimmed, sampledPct } = buildTriageSample(t.content, maxChars);
+  const { text: trimmed, sampledPct } = buildTriageSample(t.unread ?? t.content, maxChars);
 
   // Score bands are NON-OVERLAPPING with no gaps (outside-voice C7). The
   // score is an ordinal salience rating, not a calibrated probability;
@@ -2128,7 +2129,7 @@ Quote verbatim; never paraphrase inside "quote".`;
       model: verdictModel,
       max_tokens: opts.maxTokens ?? DEFAULT_TRIAGE_MAX_TOKENS,
       system: sys,
-      messages: [{ role: 'user', content: `Transcript ${t.basename}:\n\n${trimmed}` }],
+      messages: [{ role: 'user', content: `${earlierTurnsBlock(t)}Transcript ${t.basename}:\n\n${trimmed}` }],
     }, { signal: opts.signal });
   } catch (err) {
     throwIfAborted(opts.signal, '[dream] significance judge');
@@ -2927,7 +2928,7 @@ C. People mentions: ${mode === 'agentic'
 
 D. If nothing in this transcript meets the bar (significance filter already passed but the content is still routine), return without writing anything.
 
-TRANSCRIPT (${transcriptHeader})
+${earlierTurnsBlock(t)}TRANSCRIPT (${transcriptHeader})
 <transcript>
 ${chunkText.replace(/<\/transcript/gi, '<\\/transcript')}
 </transcript>

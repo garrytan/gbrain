@@ -257,7 +257,7 @@ describe('referrer previews carry trust: context_pack newer mentions and entity 
     expect((await entityRows()).rows.find(r => r.slug === HANDOFF)).toMatchObject({ trust_tier: 'agent_written', unconfirmed: true });
   });
 
-  test('a user_said referrer reads "you told your agent this (not yet confirmed)"', async () => {
+  test('a user_said referrer reads "you told your agent this"', async () => {
     await account();
     const r = await dispatchToolCall(engine, 'put_page', { slug: 'inbox/2026-10-05-said', content_origin: 'user_said',
       content: '---\ntitle: "Said (Alice Example)"\ntype: note\ndate: "2026-10-05"\n---\nAlice Example prefers morning calls.\n' }, local as never);
