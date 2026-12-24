@@ -154,7 +154,8 @@ export async function recordFactWithdrawal(
     if (opts.commitMeta) opts.commitMeta.found = true;
     const ledger = affected.length ? await readLedgerSource(tx, sourceId) : null;
     // W1 (docs/designs/BELIEF_LEDGER.md section 10): the pre-withdrawal body stays readable at its revision.
-    if (ledger && coverageActive(ledger.coverage)) {
+    const versionedByLedger = !!ledger && coverageActive(ledger.coverage);
+    if (versionedByLedger) {
       for (const page of affected) {
         const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });
         if (preimage && !(opts.keepOldVersions && isSegmentedPage(preimage.page))) await createPageVersion(tx, page.slug, sourceId, preimage, { keepOld: opts.keepOldVersions });
@@ -194,7 +195,8 @@ export async function recordFactWithdrawal(
       const segmented = affectedRows.filter(r => r.body_storage === 'segmented');
       if (segmented.length) {
         const { rewriteLiveSegmentedFences } = await import('../page-body/segment-rewrite.ts');
-        for (const page of segmented) await rewriteLiveSegmentedFences(tx, Number(page.id), fence => preserveWithdrawnFenceRows(tx, sourceId, fence, page.slug));
+        for (const page of segmented) await rewriteLiveSegmentedFences(tx, Number(page.id),
+          fence => preserveWithdrawnFenceRows(tx, sourceId, fence, page.slug), { createVersion: !versionedByLedger });
       }
       // Logical revision and projection invalidation commit with the withdrawal.
       // The revision trigger queues durable rebuild work even for unmanaged calls.
