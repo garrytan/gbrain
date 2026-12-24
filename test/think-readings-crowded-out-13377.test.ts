@@ -46,10 +46,10 @@ describe.each(testBackends())('the readings think gives the model on %s', backen
     };
     await runThink(engine, { remote, question: `How has the MRR of ${name} changed over time?`, client });
     const blocks = prompt.matchAll(new RegExp(`<trajectory entity="${slug}" \\w+="(\\w+)">([^<]*)</trajectory>`, 'g'));
-    return Object.fromEntries([...blocks].map(([, key, lines]) => [key, lines!.match(/2026-\d\d-\d\d/g)]));
+    return Object.fromEntries([...blocks].map(([, key, lines]) => [key!, [...(lines!.match(/2026-\d\d-\d\d/g) ?? [])]]));
   }
 
-  const all = { mrr: ['2026-01-05', '2026-03-20', '2026-06-12'], offsite: ['2026-02-10'] };
+  const all: Awaited<ReturnType<typeof readings>> = { mrr: ['2026-01-05', '2026-03-20', '2026-06-12'], offsite: ['2026-02-10'] };
 
   test.each([false, true])('stay when 140 newer plain facts follow them (remote %p)', async remote => {
     expect(await readings('companies/nimbus-example', 'Nimbus Example', remote)).toEqual(all);
