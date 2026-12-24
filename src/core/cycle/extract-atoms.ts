@@ -76,6 +76,7 @@ import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
+import { checkoutRefreshWait } from '../persistence/refresh-hold.ts';
 import { connectorAtomExclusionSql } from './connector-atoms.ts';
 import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
 import { resolveExtractAtomsCostGate, resolveEmbedModelForCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
@@ -101,7 +102,7 @@ import type { WriteReceipt } from '../persistence/types.ts';
 import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchKeepsTranscript, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
 import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
-import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
+import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, storedAtomVisibility, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
@@ -1071,6 +1072,7 @@ export async function runPhaseExtractAtoms(
     }
   }
 
+  const refresh = managed && !opts.dryRun ? checkoutRefreshWait(engine, sourceId, 'atom extraction', { signal: opts.signal, onWait: maybeYield }) : null;
   let stoppedEarly = false;
   await withBudgetTracker(budgetTracker, async () => {
   for (let item of work) {
@@ -1081,6 +1083,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
+    const refreshing = await refresh?.(); if (refreshing) { failures.push({ source: item.kind === 'transcript' ? item.filePath : item.slug, error: `stopping phase: ${refreshing.message} [transient — retried next run]` }); break; } // #13967: asked before the page is read
     if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;
@@ -1208,6 +1211,7 @@ export async function runPhaseExtractAtoms(
         const originTrust = atoms.length
           ? (await deriveTrust(engine, item.kind === 'page' ? [{ table: 'pages', sourceId, slug: item.slug }] : [], { channel: 'derive:atoms' })).trust
           : undefined;
+        const storedVisibility = item.kind === 'page' && visibility !== 'private' ? await storedAtomVisibility(engine, sourceId, item) : undefined;
         for (const atom of atoms) {
           const slug =
             item.kind === 'page'
@@ -1262,6 +1266,7 @@ export async function runPhaseExtractAtoms(
           const atomFrontmatter = await buildExtractedAtomFrontmatter(engine, sourceId, slug, {
             atom, originFrontmatter, contentDate, hash16, visibility, managed: Boolean(origin), quoteFields, writeTrust: originTrust,
           });
+          if (storedVisibility?.(slug, atom.title) === 'private') atomFrontmatter.visibility = 'private';
           const md = serializeMarkdown(atomFrontmatter, atom.body, '', { type: 'atom', title: atom.title, tags: [] });
           const heldVis = visibility !== 'private' && atomFrontmatter.visibility === 'private' ? visibility : undefined;
           if (managed) managedAtoms.push({ slug, content: md, links: [], ...(heldVis ? { requestedVisibility: heldVis } : {}) });

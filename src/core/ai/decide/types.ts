@@ -16,7 +16,7 @@ export type DecideSlot = typeof DECIDE_SLOTS[number];
 export type DecideMode = 'off' | 'on' | 'shadow';
 export type DecideLane = 'hot' | 'background';
 
-/** Data classes a provider needs consent for (decide.egress.typesafe.<class>). */
+/** Data classes an owner can turn off for a provider (decide.egress.typesafe.<class>=deny). */
 export const EVIDENCE_CLASSES = ['query', 'candidates', 'facts', 'conversation'] as const;
 export type EvidenceClass = typeof EVIDENCE_CLASSES[number];
 

@@ -216,7 +216,7 @@ describe('write attribution on a managed brain', () => {
         expect(duplicate).toMatchObject({ status: 'duplicate', id: byOauth.id });
         expect(await fact(brain, byOauth.id)).toEqual(oauthFact);
 
-        const superseding = await submitRememberMutation(brain.token, { fact: 'Prefers written updates over calls', provenance: 'test', entity: 'people/alice-example', request_id: randomUUID() }, 30_000);
+        const superseding = await submitRememberMutation(brain.token, { fact: 'Prefers written updates over calls', provenance: 'test', entity: 'people/alice-example', content_origin: 'user_said', request_id: randomUUID() }, 30_000);
         expect(superseding.status).toBe('superseded');
         const supersedingRequest = actor(await requestRow(brain, brain.token, superseding), brain.principals.token);
         const old = await fact(brain, byOauth.id);

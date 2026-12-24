@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { BrainEngine } from '../engine.ts';
 import { markNotAdmitted, OperationError, opError } from '../ops/contract.ts';
 import { getCode, isConnectionLoss, isStalePlanError } from '../retry-matcher.ts';
 
@@ -24,6 +25,9 @@ export function writeOutcomeUnknown(requestId: string, error: unknown): Operatio
   unknown.writeError = 'write_outcome_unknown';
   return unknown;
 }
+
+/** `beforeAdmit` runs in every admission attempt's own transaction, once no earlier attempt turned out to be admitted; its error refuses the write. */
+export interface AdmissionHooks { onReplay?: () => void; beforeAdmit?: (tx: BrainEngine) => Promise<void> }
 
 /**
  * Retry only database-confirmed transaction aborts, retaining the accepted intent and UUID. #6355: a session that drops
@@ -106,6 +110,9 @@ let repairRefreshWaitMs = REPAIR_REFRESH_WAIT_MS;
 export function _setRefreshFenceWaitForTests(ms: number | null): void { refreshFenceWaitMs = ms ?? REFRESH_FENCE_WAIT_MS; }
 /** Test seam: the preview-bound repair wait (withRepairRefreshWait), or null for the default. */
 export function _setRepairRefreshWaitForTests(ms: number | null): void { repairRefreshWaitMs = ms ?? REPAIR_REFRESH_WAIT_MS; }
+
+/** #13989: how long one run of paid work waits in total for checkout refreshes to end (refresh-hold.ts). */
+export function paidWorkRefreshWaitMs(): number { return repairRefreshWaitMs; }
 
 /**
  * One wait budget shared by every admission inside it (a remember batch waits once, not once per item). Its clock starts

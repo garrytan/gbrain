@@ -2,7 +2,7 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { saveKeepsFact, storedTrustTier } from '../trust/tier.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
@@ -44,6 +44,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { startClaimPhase } from './claim-phase.ts';
 
@@ -176,7 +177,9 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   // An inferred link is optional: a canonical file it could not publish (missing,
   // or carrying an uncoordinated edit) falls back to the unattributed save
   // instead of failing the whole remember at preparation.
-  if (inferred && binding && snapshot) {
+  // A fact about a page a connector writes puts no row into its file, so an edit waiting there does not matter to it.
+  const connectorPage = snapshot !== null && !held && await isConnectorPage(ctx.engine, sourceId, slug);
+  if (inferred && binding && snapshot && !connectorPage) {
     const { prepareFileTarget } = await import('./page-prepare.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
     try {
@@ -186,8 +189,8 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
       throw new InferredTargetRejected('ENTITY_LINK_FAILED');
     }
   }
-  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, heldFor: entitySlug }
-    : { slug, authority, snapshot, fence, binding, writeThrough, heldFor: null };
+  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, connectorPage, heldFor: entitySlug }
+    : { slug, authority, snapshot, fence, binding, writeThrough, connectorPage, heldFor: null };
 }
 
 /** The caller's remember parameters and whether it named a visibility (the verb fills the v1 default otherwise). */
@@ -271,9 +274,9 @@ async function resolveRememberCompanionBinding(
   }
   if (!candidate || !isHoldingSlug(candidate.source_markdown_slug) || slug === candidate.source_markdown_slug || candidate.row_num == null) return binding;
   const writerTier = requestChannelTrust({ id: '', operation: 'remember', authority, intent: p })?.tier ?? 'unknown';
-  const keepsUserSaid = p.content_origin === 'inferred'
-    && (candidate.write_origin as { content_origin?: unknown } | null | undefined)?.content_origin === 'user_said';
-  if (supersessionGuarded(writerTier, candidate.trust_tier) || keepsUserSaid) return binding;
+  const { sameClaimText } = await import('../facts/single-prepare.ts');
+  if (supersessionGuarded(writerTier, candidate.trust_tier)
+    || saveKeepsFact({ origin: p.content_origin, named: p.replaces != null, sameClaim: sameClaimText(candidate.fact, factIntent.fact) }, candidate.write_origin)) return binding;
   const companionSnapshot = await ctx.engine.readPageSnapshot(candidate.source_markdown_slug!, { sourceId, includeDeleted: true });
   const companionFileBacked = Boolean(companionSnapshot && !companionSnapshot.page.deleted_at && companionSnapshot.page.source_path?.trim());
   if (!companionFileBacked) return binding;
@@ -372,7 +375,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
+        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said' });
       if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
         replacedCandidate = replaced.candidate;
       }
@@ -389,8 +392,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
     }
   }
-  const { slug, authority, snapshot, fence, binding, writeThrough } = plan;
-  if (writeThrough && binding && snapshot && fence) {
+  const { slug, authority, snapshot, fence, binding, writeThrough, connectorPage } = plan;
+  if (writeThrough && binding && snapshot && fence && !connectorPage) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {
       operation: 'remember',
@@ -493,7 +496,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       }));
     }
   }
-  return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
+  return { ...response, ...(intent?.fence === true && response.database_only !== true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
 }
 
 /**

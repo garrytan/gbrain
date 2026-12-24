@@ -22,7 +22,9 @@ export const v120: Migration = {
   //       load-bearing `auto_enable_rls` event-trigger function (codex #3).
   //       The IF EXISTS loop is engine-agnostic and skips functions a given
   //       brain never created (e.g. auto_enable_rls + the NOTIFY/chunk
-  //       trigger functions are Postgres-only — codex #4).
+  //       trigger functions are Postgres-only — codex #4), and one another
+  //       role owns: on managed Postgres the administrator pre-creates
+  //       auto_enable_rls for v35, and only its owner may ALTER it.
   //
   // Regression guard is a doctor probe (pg_proc.proconfig) + scripts/
   // check-search-path.sh, NOT a migration verify-hook — hooks don't run on
@@ -46,6 +48,7 @@ export const v120: Migration = {
             IF EXISTS (
               SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
               WHERE n.nspname = 'public' AND p.proname = fn
+                AND pg_has_role(current_user, p.proowner, 'USAGE')
             ) THEN
               EXECUTE format('ALTER FUNCTION public.%I() SET search_path = pg_catalog, public', fn);
             END IF;

@@ -9,7 +9,7 @@ remain private.
   machine-specific harness wiring (`.mcp.json`, `.claude/settings.local.json`), and
   anything matching the deny list in `.gitignore`.
 - **How it syncs:** `gbrain sources push` — a secret-scan-gated commit + push that
-  refuses public remotes. On Claude Code it runs automatically per turn
+  warns once if the remote is public. On Claude Code it runs automatically per turn
   (debounced) and at session end via hooks; on Codex or opencode (no wired hook
   system) run it at natural stopping points (the AGENTS.md gate reminds you). If background
   persistence is enabled, a git post-commit hook auto-pushes each commit and a

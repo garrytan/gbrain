@@ -12,8 +12,8 @@
  * cd's into the source repo. The fix:
  *   1. `scripts/build-admin-embedded.ts` walks admin/dist and emits
  *      `src/admin-embedded.ts` with `with { type: 'file' }` imports.
- *   2. `serve-http.ts` two-tier resolution: cwd-relative admin/dist for
- *      dev (Vite hot-rebuild), embedded manifest otherwise.
+ *   2. `serve-http.ts` two-tier resolution: admin/dist on disk when started
+ *      in gbrain's own checkout (Vite hot-rebuild), embedded manifest otherwise.
  *
  * This test deliberately runs the server from a tmpdir so the cwd-relative
  * branch CANNOT fire — the embedded path is the one under test. If the
@@ -25,7 +25,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import type { Subprocess } from 'bun';
 import { freePort } from './helpers/serve-http.ts';
@@ -41,8 +41,12 @@ interface ServeProc {
   cleanup: () => Promise<void>;
 }
 
-async function spawnServer(): Promise<ServeProc> {
+async function spawnServer(files: Record<string, string> = {}): Promise<ServeProc> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-admin-embed-'));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(home, name)), { recursive: true });
+    writeFileSync(join(home, name), text);
+  }
   // serve never creates a configured PGLite brain that is missing (status-only `missing_brain`); the data dir exists, empty.
   mkdirSync(join(home, '.gbrain', 'brain.pglite'), { recursive: true });
   writeFileSync(
@@ -218,5 +222,24 @@ describe('admin embed E2E — /admin served from embedded manifest (v0.36.1.x #1
     expect(res.status).not.toBe(200);
     const body = await res.text().catch(() => '');
     expect(body).not.toContain('<div id="root">');
+  }, 90_000);
+});
+
+describe('/admin in any start folder', () => {
+  test('the page and assets are gbrain\'s own', async () => {
+    const server = await spawnServer({
+      'admin/dist/index.html': '<!doctype html><title>Another project</title>',
+      'admin/dist/assets/other.js': 'another project',
+    });
+    try {
+      for (const path of ['/admin/', '/admin/index.html', '/admin/agents', '/admin/assets/other.js']) {
+        const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { signal: AbortSignal.timeout(5000) });
+        const body = await res.text();
+        expect({ path, status: res.status, own: body.includes('<title>GBrain Admin</title>'), other: /another project/i.test(body) })
+          .toEqual({ path, status: 200, own: true, other: false });
+      }
+    } finally {
+      await server.cleanup();
+    }
   }, 90_000);
 });

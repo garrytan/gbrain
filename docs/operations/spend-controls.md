@@ -367,8 +367,10 @@ Behavior above the floor:
 Output format splits on the explicit `--json` flag: `--json` emits a structured
 envelope; otherwise human text. Every gate message carries paste-ready knobs.
 
-`--full` re-embeds the stale backlog inline (full sync sweeps it), so a `--full`
-estimate is `delta + stale backlog`, labeled as such.
+`--full` re-embeds the source's stale backlog inline (full sync sweeps it), so a `--full`
+estimate is `delta + stale backlog`, labeled as such. A sync never embeds what other
+sources wait for; `gbrain embed --stale` does. `--no-embed` embeds nothing and queues no
+backfill job, with `--all` too: the result names the command that embeds each source later.
 
 ### Estimate labels
 
@@ -425,12 +427,12 @@ once up to the cap: its head atoms are kept, the phase reports it under
 `input_truncated` with a stderr line, and the page is not marked complete; it
 is skipped (not re-spent) until you raise the cap or the page changes.
 
-To keep a whole source out of atom extraction (a retrieval-only mirror, or a
-source whose owner has not agreed to send its text to a model), turn it off
-per source. Its pages stay synced, indexed and searchable; nothing from it, page
-or transcript, is sent to the model for atoms; the routine cycle, `gbrain dream
---drain` and the auto-drain skip it; and `gbrain doctor`'s
-`extract_atoms_backlog` counts its pages apart (`policy_excluded`) instead of
+To keep a whole source out of atom extraction (a retrieval-only mirror, for
+example), turn it off per source. Its pages stay synced, indexed and
+searchable; nothing from it, page or transcript, is sent to the model for
+atoms; the routine cycle, `gbrain dream --drain` and the auto-drain skip it;
+and `gbrain doctor`'s `extract_atoms_backlog` counts its pages apart
+(`policy_excluded`) instead of
 asking you to drain them:
 
 ```bash
@@ -441,6 +443,14 @@ gbrain sources set-extract-atoms <id> on              # include it again
 
 Inside an included source, a single page stays out with `extract_atoms: false`
 in its frontmatter.
+
+### Conversation facts: repeated failures
+
+When the same section of a whole-page conversation fails on three full
+runs, automatic extraction stops spending on that page. There is no timed
+probe. The page stays unfinished and keeps its earlier facts. A change to
+the input or effective settings can resume extraction. To preview an
+operator retry without model calls, see [retry-paused pages](conversation-backfill-outcomes.md#retry-paused-pages).
 
 ### Life Chronicle: automatic event extraction
 
@@ -679,6 +689,9 @@ cent of daily headroom.
   ago but retried and charged today still counts. Unsettled reservations on
   non-terminal rows count across the 24-hour cutoff, and an interrupted worker
   leaves a bounded unknown-cost hold windowed by interruption time.
+- **Free models are never capped.** When the configured embedding model costs
+  $0 (local inference, or a $0 rate you registered), a daily or per-job cap that
+  is already used up neither refuses the submission nor stops the worker.
 - **Worker enforcement.** Submit persists `maxCostUsd = min(jobCap, remaining24hHeadroom)`
   on the job row, and the worker rechecks live headroom under the source lock
   before making any provider call. Setting `embed.backfill_max_usd_per_source_24h`
@@ -708,6 +721,20 @@ cached tokens twice.
 - **Unknown usage.** When a provider response omits token counts,
   `BudgetTracker` charges the held reservation ceiling so caps stay real while
   `chat_usage_log` records `cost_usd = NULL` rather than fabricating `$0`.
+
+### Refused chat calls under a cap
+
+Under a dollar cap the SDK's own retries are off, because they also repeat
+attempts that may have billed. `gateway.chat()` still sends a request again when
+the provider refused it (429, 503 or 529), which bills nothing: as often as
+without a cap, by default up to two more times, after the provider's
+`retry-after` or else 2 s and then 4 s. The call keeps the one reservation it was
+admitted with, and the wait ends with the call's own timeout.
+
+Any other failure (a 500, a 504, a timeout, a lost connection) may have billed
+and is not sent again. A model without a known price has no reservation and is
+sent once. Automatic event extraction under its page cap makes one request per
+daily slot, and a page tried again later takes a slot of its own.
 
 ### Multimodal image and OCR embed consent (`--no-images`)
 

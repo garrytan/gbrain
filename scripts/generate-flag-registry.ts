@@ -107,11 +107,11 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * `gbrain serve --watch` pass validation. grants/shared-exposure.ts (GST-363)
  * names other commands' flags (auth rescope, mcp grant, doctor) in warning
  * text that setup, mcp, connect, skillpack and auth print. shadow/replay-spawn.ts builds the replay child's argv
- * (`--no-env-file` is a Bun runtime flag for that child, not a flag `engine` parses).
+ * and bun-start-flags.ts every other child's: Bun's runtime flags, not flags a command parses.
  * upgrade-binary-hints.ts prints scripts/install.sh recovery commands (`--no-init`,
  * `--prefix`, `--version`) for another executable, not flags parsed by upgrade or post-upgrade.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'bun-start-flags.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in
@@ -439,7 +439,7 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
   // standalone literal (`includes('--dry-run')`, `has('--dry-run')`,
   // `=== '--dry-run'`). Prose bleed embeds the flag inside a longer string, so
   // it never has quotes on both sides of the bare flag.
-  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root']);
+  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root', '--retry-paused']);
   // Reindex scope/mode flags can bleed through upgrade's imported modules even
   // though upgrade does not forward them. Require direct consumption on the
   // affected dispatch surfaces so callers never get silently ignored selectors.

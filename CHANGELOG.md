@@ -10,6 +10,1286 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.886.0] - 2026-12-24
+
+**`gbrain serve --http` takes its admin page from GBrain's own files.**
+
+**The admin page now has a menu on phones.** On a screen of 768 px or narrower the sidebar was hidden, so you could only reach other pages by typing their address.
+
+**An agent on another machine can read one iMessage attachment from your Mac, once you allow that machine.**
+
+**Another Mac app can include GBrain Helper's code under its own name.**
+
+**GBrain Helper can search the text of your iMessages on the Mac.**
+
+**`gbrain autopilot` now writes to its log what it is doing, and says so when it is stuck.**
+
+**A backup to a public repository, or to one GBrain can't check, now goes through with one warning.**
+
+<!-- readme-edit: the benchmark table is split into the newest result and results on earlier models -->
+**The README and proof page drop three benchmark results that didn't measure a normal install, and keep the newest result apart from older ones.**
+
+**The nightly E2E run splits its two longest jobs six ways instead of four, so the growing test suite fits its time limit again.**
+
+**A page read now says which facts on the page aren't your own notes, and agents are told that pasted text isn't your own words.**
+
+<!-- behavior-change: page_read_names_saved_claims -->
+
+**A web page can now connect a Google account with the owner's own Google client.**
+
+**`remember` lists `content_origin` after its other fields.**
+
+<!-- behavior-change: context_pack_entity_text_11552 -->
+
+**The dashboard's Keys page is now called Credentials, and it saves website logins too.** You also stay signed in for 24 hours.
+
+**On a default install, your agent can now say where a fact came from when it saves one.**
+
+<!-- behavior-change: default_list_shows_content_origin -->
+
+**Your agent can now open a whole page from the short tool list that Claude Code and opencode get.**
+
+<!-- behavior-change: default_list_shows_get_page -->
+
+**Add a contributor guide for reporting and fixing GBrain bugs with a coding agent, and document how small outside fixes are handled.**
+
+**A new guide covers running a pinned gbrain inside your own app.**
+
+**The personal-brain tutorial installs OpenClaw straight from its own Render blueprint and no longer needs AlphaClaw.**
+
+**Documented the review of 17 opt-in features kept off and the live-trial rule for future feature evaluations.**
+
+**Review instructions now treat a leak of what GBrain wrote from a private page as a bug.**
+
+**Contributor and review instructions now ask whether a change should exist before asking whether it's correct.**
+
+**`gbrain doctor` no longer says "ok" while deleted pages are still unchecked, and `run_onboard` refuses a mode it doesn't know.**
+
+**Pages the nightly steps write keep the private mark of the page they were made from.** Pages saved earlier don't change. If a nightly run is still going, let it finish before you upgrade.
+
+<!-- behavior-change: dream_keeps_private_mark -->
+
+**Your saved keys and sign-ins are encrypted once you've confirmed a recovery key.** The file `~/.gbrain/credentials.json` was readable text until now, so any copy of the `.gbrain` folder held every key in it.
+
+**Choosing another model for reading facts no longer makes GBrain read old text again.**
+
+**Keep SSH keys and secret files encrypted, and restore them on another machine with one recovery key.**
+
+**You can get back the text an older version of gbrain changed in your notes.**
+
+Before v0.60.883.0, `gbrain sync` and `gbrain import` rewrote each note they read (#13398). The brain still holds the text from before.
+
+**Private pages can be kept in a Git repository of their own.**
+
+<!-- behavior-change: private_source_commits_295631 -->
+<!-- behavior-change: private_page_second_copy_refused_295631 -->
+
+**Add an opt-in Rust record store in which a save writes only what it changes.**
+
+**Add the opt-in `gbrain-search` crate: keyword and vector indexes for the native Rust engine whose edits and purges cost the same however large the brain is.**
+
+**The first piece of GBrain Connect: one saved service, used by two agents that never see its key.**
+
+**Four new access scopes for tokens that coordinate work and must never reach memory.**
+
+**Importing a document again no longer overwrites what you wrote in its note.**
+
+<!-- behavior-change: document_reimport_keeps_edits_13341 -->
+
+**Importing a notes folder again no longer deletes what was added or edited on its pages in the brain.**
+
+<!-- behavior-change: folder_reimport_keeps_edits_13720 -->
+
+**Text you typed into the brain's own copy of a note is no longer lost when you import a folder over it.**
+
+<!-- behavior-change: folder_import_keeps_unread_file_13720 -->
+
+**Prevent the managed conversation archive from silently deleting archived messages when a pending coordinator write publishes late and the harness drops earlier turns (#13028).**
+
+**`gbrain doctor` tells you when the conversation archive couldn't save a whole session.**
+
+**An atom with `visibility: private` stays that way until you or your agent open it.**
+
+<!-- behavior-change: spend_cap_refusals_and_free_models_13159 -->
+**Spend caps no longer stop work that costs nothing. A capped model call survives a passing 429 or 503, and a free embedding model keeps embedding after restarts.**
+
+**Renaming a page keeps its Life Chronicle events and timeline.**
+
+**A pull request's checks no longer fail because master moved while they waited to start.**
+
+**`gbrain claims check` no longer accepts a profit where the approved fact says a loss.**
+
+**Preserve Claude Code mid-turn queued prompts, tool-rejection reasons, and AskUserQuestion answers across the Dream corpus, transcripts ingest, and conversation archive (#13066, #12395, #12638).**
+
+**A running `gbrain serve --cli-socket` keeps answering command-line reads after a settings change that cannot affect them, and refuses after one that can.**
+
+**`sync.exclude` keeps a folder out however you write it, and `gbrain config set` no longer drops the rest of a list.**
+
+<!-- behavior-change: sync_exclude_spellings_13603 -->
+
+**An agent connected through `gbrain serve` can save facts again when you typed a line of your own into the Facts table.**
+
+**A fact about a page a connector writes is kept in the database, not in the page's file.**
+
+**Retry Slack and iMessage days whose first import failed instead of dropping them once outside the lookback window (#13499).**
+
+<!-- behavior-change: dedupe_decision_follows_rename_13325 -->
+**A decision that two pages are the same person, or different people, now survives a rename.**
+
+**Local execution history now turns on for a personal brain that also has group chats or shared assistants as members.**
+
+**gbrain no longer damages or replaces your crontab, your agent's startup script or your own instruction files.**
+
+**A `gbrain import` that could not read everything it was given now says so.**
+
+**Saved facts reach the agent again on Postgres brains with tens of thousands of recent facts and few withdrawn ones.**
+
+**Two tests no longer fail on a slow machine.**
+
+**`gbrain jobs submit --follow` runs only the job you submitted.**
+
+**A full sync no longer deletes the page of a renamed note.**
+
+**`gbrain setup hermes` no longer deletes hooks you added to Hermes's `config.yaml`.**
+
+`config.yaml` has room for one `hooks:` key, and gbrain's marked block carries it, so your own hooks have to go inside that block or right under it. Setup rebuilt the block from its own commands, or removed it whole, and kept no copy.
+
+<!-- behavior-change: hermes_keeps_your_hooks_13784 -->
+
+**Household records with titles in any alphabet, or with a dot, are saved under their own name.**
+
+**Importing into a large Postgres brain stays fast past about 17,000 pages.**
+
+**`gbrain integrations install <recipe> --refresh` keeps your edits to copied files on every refresh, not just the first one.**
+
+**Keyword search on a local PGLite brain is as fast as it was before v0.60.867.0, and a sync running at the same time no longer waits as long.**
+
+**A Postgres brain stays on the same database until GBrain stops (#13736).**
+
+**Lint no longer blocks a clone's pulls, and page writes from the command line reach Git without a running `gbrain serve`.**
+
+<!-- behavior-change: cli_writes_reach_git_13794 -->
+
+**Commands run while `gbrain serve` holds a local PGLite brain now say what happened to them, wait their turn, and no longer tell you to stop your agent's server.**
+
+**Fix silent page-data loss when managed sync renames a live Markdown file onto a soft-deleted tombstone slug.**
+
+**After an agent's workspace folder is renamed or moved, the next session start and `gbrain doctor` say that its notes are no longer pushed, and name the command to run.**
+
+**`gbrain sync` no longer pays for embeddings you told it not to make.**
+
+`--no-embed` lets you import now and decide about the cost later. In two cases gbrain paid anyway.
+
+**OpenClaw keeps core memory when the lookup of the people your message names is slow, and that lookup is faster.**
+
+**Dream no longer reads the same OpenClaw turns twice when compactions of one session overlap.**
+
+**`gbrain sync` beside an open agent session now finishes the job: all links are made, and facts gbrain promised to save are saved.**
+
+**A page keeps its records when a rename moves it to another page's place.**
+
+Takes with their outcomes and decisions, attached raw data, relationship answers, ratings, identity and version history now move along with the page. This applies to `gbrain repair rename-identity` and to sync on sources whose Git checkout GBrain doesn't manage.
+
+**Writes go through on a remote Postgres database while other clients keep reading, and one slow query no longer holds up the fast ones around it (#12122, #12134).**
+
+**A pinned question now reads the correction you add at the end of a long page, instead of publishing its old answer again as `fresh`.**
+
+<!-- behavior-change: pinned_question_long_pages_13516 -->
+
+**Published-works pages say who is speaking, and keep every word of a post.**
+
+**A lower spending limit now ends the higher one, and setting a rule for one merchant no longer deletes a deny for another.**
+
+<!-- behavior-change: policy_rule_replaces_13485 -->
+
+**Each test file in the Postgres test jobs gets its own database.**
+
+**A remote agent that reads a page and writes it back no longer deletes text its read left out.**
+
+**Held pages in `dream` take extraction after three repeated truncated or unparseable replies so broken pages stop re-billing on every cycle.**
+
+**A password-protected page no longer shows its first heading to people without the password.**
+
+**Two purge tests no longer fail on a slow machine.**
+
+**Keep multi-byte UTF-8 characters intact when model or IPC replies split across stream reads.**
+
+**`gbrain sources reclone` no longer deletes work that exists only in the old checkout.**
+
+<!-- behavior-change: relay_session_keeps_worktree_13578 -->
+**Handing a Relay session back to a machine it was on before no longer deletes the work it left there.**
+
+**A relay session passes on what an agent says, also when it looks like a key.**
+
+**Saving several facts at once now says when a correction is waiting for the owner or a secret was taken out.**
+
+**After a failed repair, the backup you restore opens again, and every repair keeps a copy of the log it removes.**
+
+**Two notes sent on the same day no longer end up on one page.**
+
+**A push or pull no longer drops your edit when another computer made the same edit elsewhere in the file.**
+
+**A schema pack file is read whole or refused with the line number, so `gbrain schema` no longer deletes the types below a line it could not read.**
+
+<!-- behavior-change: schema_pack_read_whole_13510 -->
+
+**`gbrain serve` keeps running when its log file can't be written or rotated.**
+
+**Connecting gbrain to an agent no longer damages a CLAUDE.md or AGENTS.md that is not saved as UTF-8.**
+
+**Skills no longer hold your own text back from the models you set up, and they ask before audio, shared imports and webhooks.**
+
+**The stable channel stops when its promotion record is out of date.**
+
+**On Windows too, gbrain now starts the same way in every folder.**
+
+**Another agent's report that arrives while Claude Code works is no longer saved as your own words.**
+
+**System One no longer holds your own private pages, facts and conversations back from the decision provider you configured.**
+
+**Each test file starts with an empty list of sync failures.**
+
+**Three tests no longer depend on which test ran before them.**
+
+**Stop 5+ provider-refused meetings or locally edited connector files from stalling the coverage window as a false source outage (#13267, #13499).**
+
+**`gbrain calibration --undo-wave` works on brains with managed writes.**
+
+**On Postgres, asking what was true on a date no longer leaves memory behind, and a day you name starts at midnight UTC whatever time zone the database has.**
+
+**The example questions that `gbrain eval whoknows` ships with now use made-up people.**
+
+**Stopping `gbrain jobs work` no longer waits out an extra 5-second poll when the stop arrives while the worker is checking an empty queue.**
+
+**Four hints that named the wrong command now name one that works.**
+
+**The connection test for a Google account now really reads each service.**
+
+**`gbrain backup create` now saves your source folders and local attachments too, so a restore brings back the whole brain.**
+
+**What you told your agent stays saved when the agent later guesses something else.**
+
+<!-- behavior-change: guess_never_ends_user_fact -->
+
+**A note that `POST /ingest` can't store is reported instead of lost.**
+
+**`gbrain init` now finishes on a managed Postgres whose role isn't a superuser.**
+
+**A queued rebuild of a page's search text now happens even when something else updates the page first (#13556).**
+
+**Deleted pages are erased from the brain for good, with their history, after 72 hours wherever autopilot or the full nightly `gbrain dream` runs.** This isn't new, and there are other known issues below.
+
+**Changing only the header of a large page no longer rewrites the whole page in the database.**
+
+**Very large pages now get their queued search-text rebuilds too (#13556).**
+
+**The test for CLI reads beside a running `gbrain serve` waits until the server holds the brain.**
+
+**A database connection that drops mid-command no longer makes gbrain queue a job twice, pay a model twice, lose a paid answer or leave an import's links out.**
+
+**All macOS tests run every night on `master` instead of before every merge.**
+
+<!-- behavior-change: meeting_entries_follow_meeting -->
+**A timeline entry that GBrain copied from a meeting now follows that meeting's settings.**
+
+**A pull request that only clashes with `master` in generated files no longer waits for its owner.**
+
+**When a job, city or plan changes and both facts are saved, recall now answers with the newer one first.**
+
+**Your agent no longer asks for permission when you never wrote an agent policy.**
+
+**GBrain no longer puts a page in front of your agent when a last name is the only thing that matches.**
+
+<!-- behavior-change: surname_push_off_gst7076 -->
+
+**GBrain's skill suggestions in OpenClaw now follow the agent's current skill list.**
+
+**An OpenClaw plugin that gives an agent GBrain without Bun, an API key, a server or a login.**
+
+**OpenClaw chats that pass their size limit get a real summary again, instead of being sent and paid for in full on every message.**
+
+<!-- behavior-change: openclaw_size_limit_summary_297000 -->
+
+**GBrain now tells an agent which value is your own correction and which page came from outside.**
+
+<!-- behavior-change: outside_pages_and_own_words -->
+
+**`gbrain post-upgrade` finishes on older PGLite brains again.**
+
+**You can set up encryption on the dashboard's Credentials page, and keep private key files there.**
+
+**gbrain now says so when it ignores a GitHub, Exa, Deepgram or X key, or a recipe's setting, in a project's `.env`.**
+
+**`dream` no longer pays again for a page whose take extraction came back cut off or unreadable.**
+
+**`gbrain forget --purge` now removes the claim from the page's file too when the claim is also a take or has a line break in it.**
+
+**A takes table or private facts that a page quotes as an example stay an example, whatever code fence a remote write adds.**
+
+<!-- readme-edit: benchmark rows name the search setup, tools and settings they were measured with -->
+**Benchmark numbers in the README and proof page say how the test differed from a new install.**
+
+<!-- readme-edit: new results for planted claims and standing questions, and a corrected startup-memory count -->
+**The README has new results for planted false claims and pinned questions, measured with the newest models.**
+
+**A finished change now runs the tests most related to it before it joins a merge group.**
+
+**An agent you run through Agent Relay is no longer stopped ten minutes into a long task, and a cancelled task no longer reads as finished.** The ACP, Claude and Codex drivers counted ten minutes from the start of every turn and then interrupted the agent, also while it was working and reporting progress. With Claude Code the session ended there and read as `completed` with exit code 0, so an unfinished job looked done. If you gave a Relay session a task that ran longer than ten minutes, check what it finished: `gbrain relay session tail <session_id>` shows a `turn_timeout` or `prompt_timeout` error where it was cut off. The command prints 200 events at a time; `--from min_retained` starts at the oldest one that is still kept.
+
+**You can ask GBrain to save an answer or idea as private, and a page or loop you closed stays closed when GBrain writes it again.**
+
+<!-- behavior-change: save_pages_as_private -->
+
+**The owner dashboard has a Keys page.** You can save an API key or a password there without pasting it into a chat, and look at it again later.
+
+**Every pull request's three small required checks start sooner.**
+
+<!-- behavior-change: starter_remember_user_said -->
+**On a default Claude Code or Codex setup, your agent can now save a fact as something you said.**
+
+`gbrain setup claude-code` and `gbrain setup codex` show the agent `remember` with a `content_origin` to set, `user_said` among its values. The connection then refused exactly that value and saved nothing, so the agent had to save the fact again without saying where it came from.
+
+**When someone edits a page's file while GBrain is saving it, GBrain's own text is no longer lost.**
+
+**Seven optional System One steps will be removed on or after January 12, 2027. Nothing changes if you never switched one on.**
+
+<!-- behavior-change: system_one_slots_ending -->
+
+**44 test files that repeated other tests are gone, so the same checks take less CI time.**
+
+**The tests for memory, facts and the doctor now fail when those parts break.**
+
+**The tests for sync and access tokens now fail when those parts break.**
+
+**No serial test file comes near its 300-second limit anymore.**
+
+**The upgrade tests run on GitHub's own machines again.**
+
+**A save that was interrupted by sleep no longer brings back an old or removed key.**
+
+**`bun run verify` stops a change only for problems that can't be undone, and lists the rest with their fix.**
+
+**Ten more `bun run verify` checks stop a change only for the part that can't be undone.**
+
+**Browser calls with the voice recipe connect again, on OpenAI's `gpt-realtime-2.1`.** Before this version, browser calls with the default settings didn't work: OpenAI shut the default model down on May 7, 2026.
+
+**After a large move, sync no longer deletes the old pages it couldn't join, and it says how to join them.**
+
+### Fixed
+- The admin page no longer depends on how the server is started. Contributors who start it in the GBrain checkout still get the files in `admin/dist` from disk.
+
+- A Menu button at the top opens and closes the list of pages and "Sign out everywhere".
+- You can reach the page links with the keyboard, on phones and on wide screens. Escape closes the menu.
+
+- After an update, GBrain Helper no longer stops answering when you have send keys saved. macOS asks for your login password before a new build may read them, and the helper used to wait for that before it started. Now only sending waits. `install.sh` brings up the question: type your login password and click **Always Allow**. If you missed it, run `gbrain-apple-helper send-key allow` at the Mac. No send key is lost.
+
+Everything else in GBrain Helper works as before, with the same signature, permissions, files and send keys.
+
+- While autopilot works through your notes on a PGLite brain (or with `--inline`), `autopilot.log` gets a line about once a minute with the step, how many files are done and how long the run has taken. Before, those lines went only to `autopilot.err`, so a first import of many files looked like a program that did nothing.
+- `gbrain dream` and autopilot also count the files of a sync on a brain with managed writes, which is what `gbrain init` sets up. Before, such a sync showed only its start and its end.
+- When a step finishes nothing for five minutes, the log says that. When the whole process is frozen and can't write or react, a separate thread still writes that it no longer answers, what it was last doing and how to end it.
+- `gbrain autopilot --status` no longer calls a long cycle stale while it is still finishing files.
+
+Part of #14386
+
+- `context_pack` and `delta` now read an entity list that arrives as JSON text, such as `'["people/alice-example", "companies/acme-example"]'`, the same way as a real list. They used to split it at every comma, brackets and quotes included, and answer with the wrong cards or none, without an error. Text that starts like a JSON list but isn't a list of strings is now refused with `invalid_params` and an example of both forms. Comma-separated names work as before, including names like `[Draft] Q1`.
+
+- The tool lists that `gbrain setup claude-code` and `gbrain setup codex` register, and the one gbrain prints for opencode, now show `content_origin` on `remember`, for one fact and for each entry in `items`. The server already accepted the field, but these short lists left it out, so an agent had no way to know that text you pasted should be saved as `tool_output` and your own words as `user_said`. Each list grows by 96 tokens.
+
+- When `recall` cuts a long result, it says `get_page(…) for full text`. The list `gbrain setup claude-code` registers didn't offer `get_page`, so an agent had to ask for the tool first or answer from the cut text. The list now has it, next to the seven memory verbs, `correct` and `request_tools`. Codex's list had it already. The tool reads the same pages as before.
+
+- The OpenClaw guide says to add `--no-probe` to `openclaw mcp add` while the gateway is running. OpenClaw refuses the command without it.
+- The Supabase step saves `GBRAIN_DIRECT_DATABASE_URL` in `~/.gbrain/.env`. OpenClaw starts GBrain without your shell's variables, so the old `export` never reached it.
+
+- `gbrain doctor` checks up to 2,000 deleted pages per run for pages that a sync deleted although Git never held their file. When there were more, it said "ok" although one could be among the rest, and purging your deleted pages would then remove its only copy. It now warns, says how many it checked, and gives the exact preview command for the next part. Contributed by @Masashi-Ono0611
+- The MCP tool `run_onboard` treated a mistyped mode as an automatic run: it asked for a spending limit and, once it had one, started the repairs. It now refuses and names `check`, `auto` and `auto-with-prompt`. Contributed by @Masashi-Ono0611
+
+<!-- behavior-change: doctor_unchecked_deletions_11541 -->
+<!-- behavior-change: run_onboard_unknown_mode_11540 -->
+
+- Over MCP, an agent could read a private page in one source and save it back without naming the source. That made a second, open page with the same name in the shared source. `put_page`, `put_pages`, `capture` and `begin_page_upload` now refuse and name the source, also when the page was renamed and is saved under its old name, but only when the caller can read the private page itself.
+
+- `gbrain import <file>` and `gbrain import <dir> --convert-documents` keep a note that was edited since its document was imported. Before, the note was replaced with a fresh conversion and counted as imported, even when the document had not changed. Reported by @DaCal90 (#13341).
+- When both the note and the document have changed, the note is kept and the document is reported as not imported. The message says how to import it into a second note, or how to replace the edited note.
+- A note nobody edited still follows its document, with no question asked.
+
+Text that an earlier import replaced may still be in the note's history. Run `gbrain history <slug>` to look for it.
+
+- `gbrain import <folder>` run a second time keeps what agents and commands wrote on the pages since the last import. Before, every page that differed from its file was replaced, even when the file had not changed, so timeline entries, facts, takes, links and text edits were removed and the run said "imported". Reported by @DaCal90 (#13720).
+- When only the file changed, its new text is imported and the timeline entries, facts, takes and links added in the brain stay. Frontmatter is compared key by key, so a key taken out of the file goes from the page and a key added in the brain stays.
+- When the file and the page changed in the same part, that file is refused by name (`file_drift`), the page stays as it is and the rest of the folder imports. The message says how to keep the page or, with `--fresh`, the file. A first import does the same with a page whose text was written in the brain.
+- A page deleted in the brain is no longer brought back by its file, also with `--fresh`. If the file changed, it is refused by name until you restore the page (`gbrain restore <slug> --force`) or take the file out of the folder.
+- When a second folder has a file with the same path as a page the brain added to, the message says to rename one of them or to import that folder into its own source (`--source`).
+- Folders imported by an earlier version are covered too. If that version's records no longer say which file a page came from, a changed file is refused once and you choose. Importing one file by name still replaces its page.
+
+Documents imported with `--convert-documents` have their own fix (#13341).
+
+Two cases still lose text, as before this release:
+- **Managed writes turned off:** a second folder import still replaces every page that differs from its file, so what was added in the brain goes.
+- **A second folder with a file at the same path:** when nobody changed the page in the brain, that file still replaces it. The first folder's file still has its text.
+
+Pages an earlier import overwrote are not restored by this fix. Run `gbrain history <slug>` to look for the lost version, and `gbrain revert <slug> <version> --force` to bring it back.
+
+- `gbrain import` no longer replaces a file in the brain's folder that holds text gbrain has not read yet. That text was on no page and in no history, so it was gone for good. Such a file is now refused by name, also with `--fresh` and when you import one file, and the rest of the folder imports. Reported by @DaCal90 (#13720).
+- The message names the command that reads the file first: `gbrain import <the brain's file> --source <id>`. After that, import your folder again. `gbrain sync` does not read such an edit while it is uncommitted, or in a folder without Git.
+- A `trust_tier` or `embed_skip` line you add to the brain's own copy of a note stays when you import the folder again. Before, the next import took it off the page, even when the folder had not changed.
+- A page that keeps something an agent wrote also keeps its trust label when a folder import brings the rest from your file.
+- An `embed_skip` or a lower `trust_tier` you set in the folder's file counts even when the page keeps text that was edited in the brain.
+- A note with more than 200 timeline entries keeps new entries from both sides. If one was also taken out, gbrain can't tell which side did it, so that file is refused and you choose (`--fresh` takes the file's timeline).
+
+**Still open:** a YAML comment (`# …`) typed into the frontmatter doesn't count as unread text, so the next import of a changed folder still removes it, as before. Put such a note in the body or in a key of its own, for example `note: call on Friday`.
+
+Text an earlier import overwrote this way is not restored by this fix. Look for it in your own backups or in Git.
+
+- Preserve the last confirmed ledger hash, message ids, and metadata alongside pending coordinator receipts in `src/core/transcripts/archive.ts`, so a source reset or compaction after a late-published or in-flight write keeps the archived day page intact instead of overwriting it.
+- Guard empty `pending.requests` arrays against vacuous commit promotion, evaluate the read-only shrink guard ahead of dry-run planning, avoid comparing failed or cancelled receipts against uncommitted message ids, protect multi-part partial commits, and release `archive_open_day` embedding holds when promoting a committed pending receipt in the kept branch.
+- Maintain backwards compatibility with legacy persisted archive ledger entries that recorded `pending` without a top-level `hash`.
+
+<!-- behavior-change: archive_pending_receipt_shrink_guard_13028 -->
+
+- The conversation archive doesn't save a Claude Code session whose file is over 50 MiB, and saves a Codex one that large without its middle. Until now the run reported no error and `gbrain doctor` said the archive was up to date. Both now say how many sessions are missing or incomplete, and so does `gbrain transcripts archive status`. The count is there after the first archive run on this version.
+- Claude Code deletes its session files after 30 days by default. Set `cleanupPeriodDays` higher in its `settings.json` to keep the long ones until gbrain can read them. This version doesn't save them yet.
+
+- A chat call under a spend cap is sent again after a 429, a 503 or a 529, as often as without a cap. Providers do not bill a request they refuse, so the call keeps its one reservation. Before, one refusal failed the call, and three refusals in a row ended the nightly atoms phase with most transcripts unread. Reported by @DaCal90 (#13159).
+- A free embedding model (local inference or a registered $0 rate) is never refused or stopped by a used-up backfill cap. Before, a restarted backfill embedded nothing more, and three restarts turned off automatic embedding for that source for 24 hours.
+
+- When sync carries a page across a rename, the events and timeline entries extracted from it stay. Before, the next nightly run read the rename as a deletion and removed them, and the page was not extracted again until its text changed. This covers managed and unmanaged brains on PGLite and Postgres (#13022, contributed by @DaCal90).
+- The fix applies to renames synced after you upgrade. It does not bring back events an earlier release removed, and a page renamed just before the upgrade can still lose them on the next nightly run. To get them back, change the page's text and sync, and gbrain extracts it again (usually one paid chat call). A page older than `chronicle.auto_recent_days` (default 30 days) also needs `gbrain chronicle-backfill`.
+- Events stay hidden from remote callers when the page they came from is private, including after that page is renamed or another page takes its old name.
+- A held Life Chronicle result does not follow a rename. The rename drops it, and the page is judged again after its text next changes.
+- The experimental Rust engine, off by default, does not have this fix. There, Life Chronicle records still point to a page's old name after a rename. On that engine, an event from a private page may not stay hidden after the page is renamed.
+
+- `gbrain claims check` and `check_claims` ignored a minus sign, so a draft saying "margin was 8%" was marked supported by an approved line saying -8%. A minus right before a number or its currency symbol (`-8%`, `−8%`, `-$2.1M`, `$-2.1M`) now counts, and the opposite sign is a conflict. Ranges such as `10-12` and `10%-12%`, names such as `B-8` and list bullets are read as before.
+- Not covered yet: "minus 8%", "($2,100,000)" and "an operating loss of 8%" are still read as positive numbers (#13177). Contributed by @Barack-zero-to-one, reported by @DaCal90.
+
+<!-- behavior-change: claims_check_number_sign_13177 -->
+
+- Preserved mid-turn Claude Code `queued_command` attachments (`commandMode` set to `prompt`, human or absent origin, non-wrapper, non-meta) across both `parseTranscript` and `parseClaudeSessionFile` while keeping `interactive` ownership intact when attachment lines omit `entrypoint` and tracking accepted and excluded lines accurately in `messageRecords`, `turnShapedLines`, and `excludedUserLines` (#12395, #13066).
+- Preserved genuine user tool-rejection reasons only when `tool_result.is_error === true`, the entry carries trusted host-side user-rejection provenance (per-block `tool_result_meta`, or single-block `toolDenialKind`, `permissionDecision`, exact `toolUseResult`, or `userFeedback` with no `mcpMeta` or contradictory decision), and the text matches Claude Code's anchored rejection-with-reason prefix at offset zero, stripping trailing boilerplate notes and failing closed to `[tool result]` when provenance is absent (#12638, #13066).
+- Preserved `AskUserQuestion` answers only when `tool_result.is_error !== true` and `tool_use_id` joins to a preceding non-skipped assistant `AskUserQuestion` `tool_use` block (consumed once), reading structured `toolUseResult.answers` and `toolUseResult.annotations[q].notes` first while omitting assistant-authored option previews, falling back to longest-anchor `tool_use.input.questions` prose parsing across legacy and Claude Code 2.1.355 prefixes, endings, and `(no option selected)` notes, emitting numbered multi-pair assistant-question and user-answer turns so duplicate answers survive archive deduplication, preserving unmatched or structurally ambiguous answers verbatim under the assistant role without marking them as genuine user speech, and keeping the original `[tool result]` turn intact with block chronology on mixed `[tool_result, text]` lines so upgrades remain strictly additive and never drop saved archive IDs (#12638, #13066).
+- Blocked untrusted tool outputs, MCP or unverified tool errors matching the rejection prefix without trusted host-side provenance, non-`AskUserQuestion` or unjoined/replayed `tool_result` payloads, subagent sidechain records, standalone non-human-origin queued `<cross-session-message>`, `<teammate-message>`, `<agent-message>`, and `<task-notification>` wrappers, and non-`queued_command` attachments from spoofing `[user]` turns in either parser while preserving plain-user text and any human-origin or quoted-tag messages (#13066).
+
+- Changing a `config.json` setting no read uses, such as the skill resolver's, no longer makes a running serve refuse every `gbrain search`, `query`, `get` and `recall` until it restarts. Any other change, including a setting this release does not know, still refuses, and so does an edit made while the serve is starting.
+- After `gbrain config set` changed a model or provider URL, a running serve kept sending query text to the old one. It now refuses the call, the CLI answers it with the new settings, and `gbrain doctor` says to restart the serve. The same goes for three vector search settings a serve keeps from its first use.
+- A CLI is refused when its provider key, `GOOGLE_GENERATIVE_AI_BASE_URL`, `claude` executable or login (when a model runs through it) or guardrail module differs from the serve's. Keys are compared as SHA-256 and never sent or logged.
+- A refused CLI answers with its own provider key instead of the serve's. If the provider rejects that key, such as an outdated one in a cron job, a search returns keyword matches only, still exits 0, and prints `Error [embedding_auth_failed]: The OpenAI embedding provider rejected its key (HTTP 401)` with the variable's name on stderr. Set the current key in that job's environment.
+- A CLI is refused when its database URL names another `search_path` or its `PGPORT`, `PGDATABASE`, `PGUSER` or `PGHOST` points a shorter or multi-host URL at another database.
+- OpenAI model discovery during a read changes only the default models. A model setting edited at that moment no longer moves the call to another provider, and neither does an MCP call that switches the serve to other models while the read runs.
+- `gbrain doctor --only cli_socket_refusals` counts only the running serve's refusals and says whether to restart the serve or align the caller.
+
+- `sync.exclude` patterns that start with `/` or `./` (`/private/**`), and a list saved as JSON, were answered with "Set" and excluded nothing, so sync imported the folder. They now work like `private/`, in sync, lint, extract and every other step that reads the list. A list you already saved works after the upgrade. Pages imported earlier stay in the brain (#13603).
+- `gbrain config set <key> a b` saved only `a` and said "Set"; it now writes nothing, prints the command with the whole list and exits 2, the code for wrong usage. (`facts.agent_noise_scrubber` and `facts.extract_cron_jobs` already refused extra words, with exit code 1; they now exit 2 too.) `gbrain config unset <key> a` deleted the whole value; it now deletes nothing. A list that was cut this way earlier is still cut: check it with `gbrain config get sync.exclude` (part of #13620).
+
+Contributed by @DaCal90
+
+- Since v0.60.883.0, a line you typed inside the Facts table of `memory/unattributed` made every `remember` without an entity from a connected agent fail with "Fence unparseable", while the same command worked in a terminal. Linking a fact that was saved there to its entity failed the same way, and so did `remember` and `forget` for someone with no page yet when Git keeps the record (`canonical: git`). They work again, and your line and every other row stay as they are. A refused save changed nothing, so the fact it held is not in your brain: ask your agent to save it again. (#14179)
+- When an agent sends a page with a line inside its Facts table that is not a fact, gbrain now says to move that line outside the table. Before, it only named `gbrain repair fences`, which finds nothing there. The refusal of a `remember` for a page whose own table holds such a line, which a terminal gets too, now adds the same advice.
+
+Contributed by @DaCal90.
+
+- Kept per-channel and per-chat `retry_days` in `src/core/slack/slack-source.ts` and `src/core/imessage/imessage-source.ts` for days that failed before any page existed and are not yet held, so later runs re-read them without deleting restored out-of-window pages or overwriting/deleting uncommitted working-tree files on public or private channels during retries (#13499).
+- Known problem, not fixed here: if a public Slack channel becomes private after its day page was already imported, uncommitted edits in that already-imported day file are still deleted on sync (commit them first).
+
+- `gbrain dedupe reject`, `confirm` and `decide` keep counting after a page is renamed. Before, two people you had marked as different were merged or linked again, and a page you had confirmed dropped out of its group. (#13325)
+- A new page that takes the freed name is judged on its own, also after the renamed page was purged. Deciding about it keeps the older decision, which used to be written over because both had the same id, and the two people don't end up in one identity. (#13325)
+- A contact renamed in Google Contacts or Apple Contacts keeps the decision you made about it. (#13325)
+- Two decisions recorded at the same moment are both kept. (#13325)
+- Decisions made before this version count again after the upgrade. When you decided twice about the same pages under different names, your newest decision counts, and it always beats an automatic link: the next sync, or `gbrain dedupe reconcile`, takes such links back. Pages that were merged again stay merged until you take that back: `gbrain dedupe sample --class C7 --since 90d` lists them, each with its `gbrain dedupe reject` command.
+
+Contributed by @DaCal90.
+
+- An audience member with no token or OAuth client of its own no longer counts as another person, so failed commands and corrections are recorded by default on such a brain. A second person, a credential bound to an audience member, or `access.serves=several` still keeps it off. Only the owner can read the history.
+
+<!-- behavior-change: personal_episodes_audience_members -->
+
+- `gbrain autopilot --install` and `gbrain sources harden` no longer replace your whole crontab with their own line when `crontab -l` fails or reports an error beside its list. They leave it unchanged and show the error. `gbrain maintain --schedule` now does the same. A comment that is not saved as UTF-8 is no longer damaged, by these two, by `gbrain autopilot --uninstall` or by `gbrain maintain --schedule` and `--unschedule`. `gbrain sources harden` also keeps your blank lines.
+- These commands read your crontab again right before they write it. If you added a job meanwhile, they change nothing and ask you to run them again.
+- `gbrain autopilot --uninstall` only removes a crontab line whose one command is `gbrain autopilot` or gbrain's start script. That still includes a line you wrote yourself, such as `gbrain autopilot pause`, so look at your list afterwards (#12798 is open for this). Before, it also removed a line of yours that named gbrain autopilot in a comment, in quotes or beside another command. Such a line now stays, and it names the line and tells you to remove it yourself if it starts autopilot. `gbrain upgrade`, `--status` and `--install` still count a line that starts gbrain through `nice`, `flock` or a pipe. It exits with an error when it could not read or change the crontab; before, it reported success. When OpenClaw's bootstrap script can't be changed and still runs gbrain's start script, that start script and the script it runs stay, so your agent keeps starting and a second uninstall can finish.
+- `gbrain skillpack migrate-fence` no longer deletes your skill rows after a broken `Installed by gbrain` line.
+- `gbrain skillpack migrate-fence`, `gbrain skillpack scrub-legacy-fence-rows`, `gbrain skillify scaffold`, `gbrain sources harden` and the OpenClaw part of `gbrain autopilot` leave a file that is not UTF-8 as it is, before they write anything else. Before, they replaced each letter they could not read, for good. They also leave a file alone that someone saved while they were working on it. When you run gbrain as root, the files it rewrites keep their owner.
+- `gbrain sources harden` refuses an `AGENTS.md` whose durability markers are damaged. Before, a second run could delete your own text between a stray marker and the real block. It also no longer replaces a sentence of yours that names both markers. The other blocks gbrain keeps in your files are now refused as well when a marker has extra spaces or words beside it.
+- `gbrain compile-context` with `--target claude-code`, `openclaw` or `hermes` refuses to replace a file it did not write. Before, `--out CLAUDE.md` replaced a `CLAUDE.md` you had written yourself. It also refuses when you changed its own file since it wrote it. After you pull a newer copy of that file from Git, or change its line ends, delete it once and run the command again. When gbrain has no record of what it last wrote, it keeps the old text in `~/.gbrain/replaced-files` and names the copy. `--remove-core` refuses a file with damaged markers, where it could delete your text between them.
+- An older gbrain on the same computer still does all this, so update every copy. gbrain cannot restore letters or lines an earlier version already replaced. Look for them in your own backup.
+
+Fixes #13523
+Contributed by @DaCal90
+Co-Authored-By: Daniele Caliò <305854994+DaCal90@users.noreply.github.com>
+
+<!-- behavior-change: user_files_read_exactly_13632 -->
+
+- `gbrain import` refuses a `gbrain export` directory whose `.gbrain-export-status` is not complete, before it reads a page, and names the fix (export again into a fresh directory). It used to import the pages a failed export had managed to write, report success and exit 0. A plain-directory source that has never synced refuses it too, and so does its dry run. One that has synced before still takes its new notes, but the run fails and names the unfinished export until you replace or delete it. A status file that cannot be read is refused as well. A complete export, a folder without the status file and a single-file import are unchanged. Contributed by @DaCal90. (#12504)
+- A folder or path `gbrain import` cannot read is now a failed path of the run. The command (`--calls` included) exits 1 with `status: "partial"` and lists it in `failures`, a Git import leaves `sync.last_commit` where it was, and a plain-directory source is not stamped synced. It used to exit 0 with no errors, and the skipped files were never imported once the permission was back. Folders the import leaves out anyway (`node_modules`, dot folders, a sync's `--exclude`) do not count. Neither does the system's own `lost+found` at the root of a mounted disk, which is named in a note; a `lost+found` you own does count. Contributed by @DaCal90. (#12813)
+
+- The prompt hook, `context_pack` and `delta` read the newest or oldest facts in index order and check the read policy on each one until the limit is met. Before, Postgres checked the policy on every fact in the window, so a brain with 16,000 to 64,000 facts saved in the last 90 days missed the hook's 300 ms and the agent got no saved facts. A brain with thousands of withdrawn facts can still miss it, because each check scans the withdrawals; the index for that check follows separately (#13172).
+- `query` and `recall` rank facts by words or by vector first and check the read policy best match first. A remote caller's nearest-facts read uses the vector index, and runs the query from before this change again when the index walk returns fewer facts than asked. That query is approximate too, so it can still return fewer.
+- A caller with a trust floor (`min_trust`, `gbrain auth create --min-trust`, `trust.read_policy=filter`) has the read policy checked only on facts at or above the floor.
+- Every read still returns only the facts the caller's read policy admits.
+
+- The test that gives extra keyword results only what is left of the search time budget now controls the clock, so a short pause on a busy machine no longer spends the budget. (#13329)
+- The test of private reads on the Rust engine copies one prepared database instead of building the schema again for each of its brains, and each brain has its own setup step. Four of them shared one 60-second limit and ran out of time on a slow Mac.
+
+- `gbrain jobs submit <name> --follow` and `gbrain doctor --remediate` ran everything already waiting in the queue first, including paid work such as facts extraction that was held back for later. They now run only the job they submitted and its children, and leave the rest waiting. (#12400)
+
+<!-- behavior-change: follow_runs_own_job_12400 -->
+
+- On a brain without managed writes, `gbrain sync --full` imported a renamed note as a new page and deleted the old one. The purge then removed its takes, grades, raw data, tags and identity record 72 hours later. A full sync now moves the page with everything saved on it, as an ordinary sync does. This includes `--include-gitignored` syncs and renames you haven't committed yet. (#13399)
+- When a history rewrite removed the last synced commit, sync now moves a page to the one new file that has its text unchanged. If several new files have that text, it keeps the page, doesn't import those files and names them. Put the right file back at the page's old path, commit and sync again. (#13399)
+
+On a full sync, a renamed file still gets a new page without the old one's records, as before, in four cases: it was edited too and a history rewrite removed the last synced commit; it's a code file and such a rewrite happened; it has no `id` and was moved without `git mv` or a commit; or Git couldn't read its index during that sync. The old page can be restored for 72 hours after sync deletes it. (#13399)
+
+- Your hooks, comments and settings inside gbrain's block, or right under it, stay when you run `gbrain setup hermes` again, with `--no-instructions`, `--remove` or `--skill-loading`, and while setup calls Hermes's own commands, also when such a run is cut short. gbrain changes only entries whose command it wrote itself. (#13784, reported by @DaCal90)
+- A hook under the block no longer ends up in the section above it, and `config.yaml` no longer stops parsing, when gbrain's own hook is taken out. The `hooks:` key stays while a hook of yours needs it.
+- When gbrain can't change its own entry without changing something of yours, it leaves the file as it is and names the entry to add or delete.
+- A timeout you changed on gbrain's entry, and your notes on its lines, stay.
+- A rule or a skill-resolver command you extended, reworded or wrapped is yours: gbrain keeps it and its approval, and tells you it keeps running when you turn gbrain's own off.
+- Turning gbrain's hook off withdraws its approval also when you pasted the entry yourself or its markers are damaged, and tells you what to delete.
+
+- `household_add` and `gbrain household add` cut a record's page name down to the letters a to z. Every bill with a Russian, Hebrew or Japanese title got the name `record`, so the second one was refused as already recorded (`household_exists`). The letters of every script now stay, as in other page names (#13955).
+- A title such as "Dr. Patel checkup" or "U.S. passport" was refused (`slug_hyphen_run`), because its page name got two hyphens in a row. It is now saved as `dr-patel-checkup` or `u-s-passport`.
+- A record already saved as `record` keeps that name, so adding the same title again makes a second record. Contributed by @DaCal90.
+
+<!-- behavior-change: household_record_names_13955 -->
+
+- The write worker checks for new work many times a minute. Once tens of thousands of follow-up jobs waited, Postgres compiled that check for 5 to 6 seconds each time and then ran it in 8 ms, so the check never finished inside its 5-second limit and imports slowed down. It now runs without that compile step, and so does the search for the next follow-up job (#13704).
+
+- The first refresh kept an edited file, and the next one replaced it with gbrain's copy and counted it as a routine update. An edit now stays until you pass `--auto take-theirs`, and every refresh lists it. Installs that an older release already refreshed are repaired on the next refresh, before anything is copied. (#13403)
+- On that first refresh, the files about to be updated are also copied to `.gbrain-source.backup/`, because an edit that an older release kept can't always be told from an old copy. (#13403)
+- Refresh no longer overwrites a file you save while it runs, writes to a file outside the repository through a link, or removes a path that leads out of the repository. (#13403)
+- A file that a release adds to a recipe is now installed. If you already have your own file at that path, it is kept instead of overwritten. (#13403)
+
+Contributed by @DaCal90
+
+- Since v0.60.867.0, every `search` with `match: "keyword"` also looked for pages whose title starts with the words, and that nearly doubled its time on a PGLite brain with 10,000 pages (from about 90 to about 150 ms). GBrain now does that only when such a title exists, and after a big import it merges the new index entries that every lookup had to read one by one. Results stay the same. This changes PGLite brains only; Postgres brains didn't get slower (#7338).
+
+- A brain's Postgres address can leave out its host, port, database or user name, and GBrain then reads them from `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`. If one of these changed while GBrain was running, a brain that was closed and opened again could save pages to another database. Now an open brain keeps its host, port, database and user until GBrain stops, also when it reconnects, opens its direct connection later, or GBrain reads a new variable from its own `.env` file.
+- A first connection that fails or is closed before it's open decides nothing, so you can correct the variable and try again. The same goes for a direct connection that GBrain refuses because it leads to another database.
+- A new `PGPASSWORD` still counts for the next connection.
+- To move to another database, change the variable or the address and restart GBrain. Pages that already went to another database stay there.
+- If a brain is closed and its address then leads somewhere else, because a program or GBrain's own `.env` file changed `PGDATABASE`, `PGHOST`, `PGPORT` or `PGUSER`, opening it again fails with `database_url_mismatch` until you restart GBrain. The error names both databases.
+- If you use GBrain as a library and change `PGDATABASE` (or `PGHOST`, `PGPORT`, `PGUSER`) to pick a brain, you get the same error, because GBrain can't tell which of the two you mean. Put the host, port, database and user in the address of each brain.
+- In a library program, an engine object now belongs to the first database it connects to. Connecting the same object to another one is refused with `database_url_mismatch`, because work still running on it could reach the wrong database. Create a new engine for each brain. A first connection that failed doesn't count, unless the program already used the engine meanwhile. An engine that couldn't connect answers `No database connection` instead of using the main connection.
+- With managed writes on, `gbrain import` counted files whose save was accepted but not finished as `unchanged`, and exited 0. It now counts them separately (`pending` in `--json`, with `status: partial`) and exits 10. Run the same import again to confirm them. A plain folder source in the same state now reports a partial sync instead of a finished one.
+
+<!-- behavior-change: postgres_address_stays_13736 -->
+<!-- behavior-change: import_pending_exit_13736 -->
+
+- `gbrain lint --fix` and the dream cycle changed files in checkouts gbrain only pulls into: clones added with `gbrain sources add --url` on an unmanaged brain, and read-only mirrors. The next upstream change to such a file then blocked every pull. Lint now only reports there and says why. If `gbrain lint --fix` can't read the brain, it leaves gbrain's own `clones` folder alone. While another gbrain holds the brain, it also says elsewhere that it couldn't check. (#13794, reported by @DaCal90)
+- On a managed brain with Git durability on, only a running `gbrain serve`, `jobs` or `autopilot` committed and pushed saved pages. Used from the command line alone, the last pages stayed uncommitted and unpushed, with no word about it. Now each command that saves pages commits and pushes them before it exits, also those earlier commands left behind. It waits at most 10 seconds and says when something hasn't reached Git yet. It never starts embedding or other work that calls a provider for this. (#13794)
+- A commit or push that a stopping gbrain process interrupts is tried again at once by the next one, instead of after 30 seconds.
+- Making a source a read-only mirror, or turning its Git durability off, now also stops commits and pushes that were already waiting. Before, a page saved earlier was still pushed. The command first lets a push that has already begun finish, for up to 15 seconds, and says so if it's still running. When several sources share one checkout, a push for one of them still takes along pages of the others that were already committed.
+- When a commit by gbrain fails while someone else stages an edit of the same file, that staged edit stays. An edit that was already staged, and that differs from the page on disk, is kept too: gbrain commits the page, says so, and names the command that shows the staged version (`git show refs/gbrain/replaced-staged/<id>`). gbrain never pushes that copy; a `git push --mirror` of your own includes it, like every other ref. Left over, as before: in the instant between that check and gbrain's own `git add`, an edit that is staged, or a staged version whose file changes on disk, is replaced in the index without a copy.
+- `gbrain lint` on a PGLite brain now reads the settings and schema pack stored in the brain. It opened an empty database instead.
+
+- **Writes through a running server keep their notices.** `gbrain put`, `remember`, `capture`, `append`, `takes`, `forget` and `call` print the notices the same command prints with no server running, such as "saved but hidden from search" and the question to ask before creating a page. The suggested command names the right source. `capture`, `append` and `call` now print these notices without a server too (#12387).
+- **Many commands at once no longer lose their answer.** A command past the server's eight running requests waits for a turn instead of being cut off with "Submission state is unknown". One that never gets a turn ends with `queue_capacity` and `not_admitted: true`, so nothing was written; a refused retry says its earlier attempt may already be saved (#12507).
+- **A provider key set in only one environment no longer blocks plain reads.** `list`, `tags`, `links`, `backlinks`, `timeline`, `history`, `graph`, `find`, `whois`, `entity`, `search-exact`, `waiting` and `search --match keyword` run through the server. `search` and `query` still refuse, and now name the variable that differs and how to run the command without stopping the server (#12508).
+- **One long call no longer blocks every other client.** Between the statements of a long call such as `run_doctor`, the server answers other clients and `/health`. A single long statement still blocks them until it ends (#12377).
+
+<!-- behavior-change: live_serve_cli_answers_12387 -->
+
+- Prioritized live Git renames (including inexact edited renames, working-tree moves, held renames, user-deleted tombstones, and claim-routed tombstones) over soft-deleted tombstone revival in managed sync discovery (`src/core/persistence/sync-discovery.ts`) and pass execution (`src/core/persistence/sync-pass-run.ts`, `src/core/persistence/sync-pass-apply.ts`, `src/core/persistence/sync-run.ts`) while deferring rename-origin deletes whose destination is still in-flight and excluding code and image paths (#13015, contributed by @DaCal90).
+- Added `src/core/persistence/sync-rename-tombstone.ts` to vacate a soft-deleted destination tombstone onto its purge-style slug (`<slug>~purged-<id>`) with `source_path = NULL`, a saved preimage version, rename lineage in `slug_rename_history` and `slug_aliases`, moved slug bindings and purge-tracked stores (`take_proposals`, `open_loops`, `core_edit_notices`), and fail-closed refusal/hold (`tombstone_access_rule`) when an exact page access rule or exact pending coverage protects the tombstone across inline sync (`sync-prepare.ts`), streamed sync (`sync-streamed.ts`), and managed frontmatter repair (`file-repair.ts`, `frontmatter.ts`) (#13015, contributed by @DaCal90).
+- Fixed resumed F6 incremental sync attribution in `sync-pass-run.ts` (`awaitInFlight`) and `sync-pass-carried.ts` (`settleCarried`) to record the moved live page id instead of the vacated tombstone id on Markdown renames (#13015, contributed by @DaCal90).
+- Undoing a rename brings the deleted page back with everything saved on it. A page is left deleted at its old name while its file lives on at another page after an older gbrain synced a rename onto a deleted name, and after a rename that replaced another note (`git mv -f`). Renaming the file back to the old name now revives that page and deletes the one at the newer name, instead of moving the newer page over it and leaving the older one to the purge; `gbrain sync --dry-run` counts it the same way (#13015).
+- Marked live pages referencing a vacated destination tombstone stale (`links_extracted_at = NULL`, plus `page_mention_state.mention_revision = NULL` for mention links) inside `vacateTombstoneForRename` so managed sync's link tail and `gbrain extract --stale --catch-up` immediately repoint backlinks onto the renamed live page and preserve them across retention purges (#13015, reported by @DaCal90).
+
+- GBrain pushes only the folder it set the workspace up in. After a rename or a move nothing was pushed any more, the session start said nothing, and `bootstrap_push_health` in `gbrain doctor` answered ok. Both now warn and name `gbrain bootstrap attach`. GBrain still doesn't push the new folder by itself: a folder can't name itself as the one to push (#14045).
+- `gbrain bootstrap attach` in the moved folder keeps the record of what bootstrap created, so `gbrain bootstrap uninstall` still removes it, and it prints `gbrain sources set-path` for the source instead of a `sources add` that fails. If the folder has no Git remote `origin`, it stops and says what to add, so the warning stays until the pushes can work.
+
+Contributed by @DaCal90
+
+- `gbrain sync --all --no-embed` on a Postgres brain queued a paid embedding job for every source. It now queues none, and prints the command that embeds each source later (#14120).
+- The first sync of a source, and `gbrain sync --full`, also embedded the text every other source was still waiting with, on a brain without managed writes. A sync now embeds only the source it synced, and its estimate counts only that source.
+
+**When you upgrade:** if a scheduled `gbrain sync --all --no-embed` was how your new pages got embedded, remove `--no-embed`. The sync then still leaves embedding to capped background jobs.
+
+<!-- behavior-change: sync_no_embed_pays_nothing_14120 -->
+
+Contributed by @DaCal90
+
+- In the OpenClaw plugin, a lookup that reaches its 1.5-second limit is now ended by Postgres. It used to keep running and hold one of the plugin's four connections, so core memory waited for a free one, missed its own limit and was left out of the turn ("core memory fetch timed out" in the log). OpenClaw sessions that start at the same moment and name people no longer lose core memory for that turn.
+- Looking up the people and pages your message names costs less on a large Postgres brain and returns the same pages. In our test brain with 27,000 person pages and a message with 12 names, one lookup went from about 45 ms to 8 ms. If you turned the search by last name alone back on (`retrieval_reflex_surname_push`), it went from about 800 ms to 15 ms with 16 sessions at once: that search used to load every person page to check who may read it, and only then looked at the name. `gbrain serve` uses the same lookup.
+
+- When OpenClaw compacts turns that an earlier compaction already saved, for example after a failed one, Dream now reads only the turns that are new. Before, it read and paid for the repeated turns again and could write a second set of pages about them. A few new turns come with up to 1,500 characters of the turns before them, marked as already processed. (#10883, contributed by @PropFunderBrett and @Masashi-Ono0611)
+- Every compaction is still saved whole, and Dream reads the whole file whenever it isn't certain that it reads the turns from an earlier one. If Dream gives up on an earlier file, a later one no longer brings its turns back: they stay saved, and `gbrain dream --input <file>` reads them.
+- This works for compactions saved after the upgrade. Pages written twice before it stay, and fact extraction and the transcript list still see the repeated turns.
+
+<!-- behavior-change: dream_reads_openclaw_turns_once_10883 -->
+
+- The first sync of a large folder while `gbrain serve` was open left most notes without links (3 made of 600 in one run) and named only a few of them. It now makes them all. A sync that runs out of time says how many pages are left, and the next `gbrain sync` goes on with them.
+- The same sync skipped its last steps. A fact refused with `pending_import` ("do not save it again") stayed out for up to a day, as did repairs of a stray `slug:` line and duplicate decisions made on another machine. They now happen at the end of the sync, with or without an open session.
+- `gbrain sources refresh` could forget links that were left to make when another refresh was running or the step failed. The next sync now makes them.
+- A paused sync keeps to its setting. With `sync.admission` set to `imports_only`, a sync could still delete a page that was an exact duplicate of another (kept 72 hours, `gbrain restore` brings it back). With `classify_only`, it still saved refused facts and applied duplicate decisions. Neither happens now until you set it back to `normal`.
+
+- Every record of a page moves along when the page takes another page's place. If both pages hold the same record it stays one record, and if they differ both are kept.
+
+- `gbrain serve --http` on a database a few milliseconds away could not start a write transaction while clients kept reading, so `put_page` answered `write_pending` for as long as the reads went on. A waiting transaction now has one connection finish what it was sent and then gets it.
+- A fast statement could be queued behind one that had already run for seconds while other connections sat almost free. New statements now go to the connection with the shortest queue and avoid one that has stalled. The few already sent behind a slow statement still wait for it.
+- Nothing to configure. PGLite brains, transaction-mode poolers (port 6543) and pools of one connection behave as before.
+- Still open: with around 200 clients reading over a 20 ms link, most `put_page` calls still answer `write_pending`, because one call waits for about 70 round trips (#12301). More of those writes are saved while the reads go on than before.
+- Still open, as often as before: a transaction can get stuck when it waits for another query of the same pool while others wait for a lock it holds. It ends when the statement timeout does.
+
+Contributed by @DaCal90.
+
+- `gbrain questions refresh` gave the model only the first 1,500 characters of each page. When the note that contradicted the answer stood further down, the paid refresh published the old answer and marked it `fresh`. A refresh now always reads what contradicts the current answer, and of a long page the parts that bear on the question. The amount of text per page stays the same. (#13516)
+- A contradicting note or fact is also read when many newer notes or facts name the same entity.
+- **Not repaired for you:** an answer already published this way stays wrong and `fresh` until its page changes again or you run `gbrain questions refresh <id> --full`, which is one paid model call.
+
+- A WebVTT transcript that names its speakers is saved as one `Name: words` paragraph per turn, whether the feed links it or you attach it. The names used to be dropped, so a guest's words read as yours on your page. In such a file, words with no name are saved under "Unknown speaker" (#13206).
+- Transcripts a feed links in the podcast JSON format are saved the same way instead of as raw JSON, and SubRip files served as `application/x-subrip` are no longer skipped. When a feed offers several formats, the first that can name speakers is used, and one other if it cannot be read, a SubRip or plain-text one first. Automatic captions are read once instead of two or three times.
+- A `<` that a post shows as text (`< 10 ms`, `Map<string, User>`) no longer deletes everything up to the next `>`, and Atom posts written as XHTML keep their text.
+- Posts still in a feed get their missing words back on the next sync. Transcripts already saved change only when you ask: run `gbrain sync --source <id> --full` to read them again, and attach a local transcript file again. `gbrain works list --source <id> --json` shows which works have a transcript.
+
+<!-- behavior-change: published_works_speakers_13206 -->
+
+- `gbrain policy allow spend --amount 50 --currency USD` after a 200 USD rule left both in the policy, and 150 USD was still allowed while the reply said the new rule was in force. A new rule now replaces the one with the same verb, merchant, recipient, currency and window, and the reply and the terminal prompt name what it replaced. (#13485)
+- Two merchants whose names shorten to the same rule id, such as names without Latin letters, no longer overwrite each other's rule.
+- The reply and the prompt list every rule that still answers beside the new one, such as `allow send --to known` after `deny send`, a rule that allows more than a new limit, or a limit the new rule goes past. Before, the reply only said the new rule was in force.
+- **Not repaired for you:** a policy that already holds two limits keeps both, and the higher one keeps answering. `gbrain policy show` and `gbrain doctor` point it out; set the rule you want again and it replaces the other.
+- `gbrain policy allow`, `ask` and `deny` refuse while the policy's approval no longer verifies. Before, the change dropped every rule already in the policy.
+
+- Remote reads leave out private rows of a facts example quoted in code, a facts table too large for one read window, and everything after a facts or takes marker that has no partner (often one mentioned in code). Writing that partial text back used to delete the rest, world-visible facts included. `put_page`, `put_pages`, `capture`, `commit_page_upload` and `revert_version` now save a page only when the new text still holds what a read can leave out. Text sent back as it was read keeps what was left out. Any other write is refused with `invalid_params`, and the error points to `edit_page` and `append_page`, which keep the rest of the page. The brain owner's remote writes follow the same rule. Sync is unchanged, so a synced file can still drop text its author removed (#13053).
+- `edit_page` can now change the text above a facts marker that is only mentioned in code. It used to refuse every edit of such a page.
+- A local `edit_page` can no longer change a private fact row that sits below an end marker quoted inside the same facts table.
+- On a page stored in segments, `edit_page` now refuses an edit that would turn a quoted facts example with private rows into live facts, or a live takes fence into an example. Smaller pages already refused most of these.
+- Write checks also run in the same order on every route for queued writes. Together with the fix for #13054 this closes a privacy gap of medium severity for brains shared with remote connections that have limited access. No page text was exposed through it. Upgrade to this release to get both fixes.
+- Known limit: a facts or takes table that a page quotes as an example can still become a real one, and a real one an example, when a write adds or removes a code fence without its partner. No text is lost, and a row stored this way can be removed.
+- Known limit, as before: when the brain owner's own agent reads a page with `view: "read"` and saves that text back, a line typed inside the page's facts table is dropped, because it looks the same as the owner cleaning up the table. Reading with `view: "markdown"` shows the line and keeps it.
+
+- Hold pages whose `propose_takes` reply repeatedly fails with double-truncated output or unparseable prose-only output after 3 counted runs (releasable with `gbrain takes propose --retry-failed`, or automatically retried when the page body or prompt version changes).
+- Keep the 5-page failure-streak halt and combined systemic breaker active across single-code and mixed `output_truncated`/`malformed` dead extractor lanes so a broken model lane halts instead of mass-holding pages. With four pages or fewer left in a run, an outage can still mark good pages as failed (this also happens at the default budget), with no page text lost and full recovery via `gbrain takes propose --retry-failed`.
+
+- `gbrain publish <page> --password` without `--title` took the page title from the page's first heading, and the title stays readable outside the encryption, in the browser tab and above the password box. Such a page is now titled "Document". A title you pass with `--title` is used as before and stays readable without the password, and the command's help says so (#13870). A page you already shared keeps its old title until you publish it again. Contributed by @balax-24.
+
+<!-- behavior-change: publish_password_neutral_title_13870 -->
+
+- A test helper that waits for Git commits gave a purge of many pages 30 seconds in total. It now allows 30 seconds without progress, so an effect that is stuck still fails.
+- The test for a purge that would rewrite too many pages now waits up to 60 seconds for the refusal, instead of the 5-second default after which the answer is "still pending".
+
+- Use stateful UTF-8 decoding in the `claude-cli` provider and `gbrain serve` IPC client reads so multi-byte characters split across chunks arrive whole instead of turning into replacement characters (#13394).
+
+- `gbrain sources reclone` replaces the checkout of a source with a fresh clone. It deleted everything in the old folder that wasn't in the pushed files, without asking: pages gbrain had written but nobody had committed, other files not in Git, staged content, stashes, branches and tags the remote doesn't have, and the history of linked working copies. It now refuses and names them, and `--dry-run` does the same. Something saved while the clone runs is kept too. (#13737)
+- When gbrain offers this command after the remote history was rewritten, the question now says what the command deletes and when it refuses. (#13737)
+
+**What to do:** commit and push what should stay, or move it out of the folder, then run the command again. Files that Git ignores, such as `.env`, are still deleted, so copy them first. A folder an earlier version replaced can't be brought back by gbrain. If one of its pages is still in the brain (`gbrain get <slug>`), `gbrain repair file-drift --source <id> --slug <slug> --prefer database` previews writing its file again.
+
+**Not fixed yet:** commits that only `git reflog` still shows, or that this branch has but whose files are the same as the remote's, are deleted with the old checkout, and so is a file saved there in the instant it is deleted. Neither is worse than before. Close editors on that folder first.
+
+<!-- behavior-change: reclone_keeps_local_work_13737 -->
+
+Contributed by @DaCal90
+
+- `session_handoff` deleted the worktree an earlier visit had left on the destination (`relay-worktrees/<session_id>`), with any change, commit, tag or stash that had never left that machine. It now stays, and the new worktree is made beside it as `<session_id>.epoch-<n>`. GBrain doesn't delete these folders, so remove the old ones when you no longer need them.
+- After a refused handoff, a session that had come from another machine went on in your registered checkout, without its own changes, and a second try handed over that checkout. Both now use the session's own worktree. If that worktree or its record is gone, they are refused and only `transcript_only` still works.
+- A message sent more than 30 seconds after a refused handoff never reached the session. It now starts the session again.
+- A handoff that was aborted or replaced while its files were still being fetched could write over the worktree that replaced it.
+- `transcript_only` to a machine without the registered repo took the session over and then could not start it. It is now refused first, and the session stays where it was.
+- `session_start` answered `ok` to `branch`, `rel_subdir` and `worktree` on a worker and then ignored them, so the agent edited your own checkout. It now refuses the options the target can't apply, names them, and says how to register the folder you want. (`gbrain relay session start --branch` and `--rel-subdir` go the same way.)
+
+- `remember` with `items` answered only `inserted` for an item whose `replaces` names a fact the user confirmed. The old fact stays active until the owner decides, and a single `remember` says so with `contested`. Each item now carries `contested`, and also `held`, `gate` and `secrets_redacted`, whenever a single `remember` would (#13627).
+- `gbrain remember` prints that the older fact stays until the owner decides, for one fact and for several. What is stored does not change. Contributed by @DaCal90.
+
+<!-- behavior-change: remember_items_contested_13627 -->
+
+- **A failed PGLite repair no longer blocks the folder that replaces the damaged one.** When the automatic repair failed, gbrain also refused the backup you put in its place and the new brain you created there. The record is now inside the damaged folder: that folder stays refused, also after you move or copy it, and the folder that replaces it opens. If the repair failed on an older version, delete `<brain>.repair-failed.json` when you put the backup in place. Reported by @DaCal90. (#13387)
+- **`gbrain pglite-repair` no longer deletes a write-ahead log without a copy.** Within a day of an earlier repair, gbrain could take that repair's backup for the current one. A backup you had restored at the same path then lost its own log. Every repair now takes its own backup, and cleaning up old ones keeps those of a folder that hasn't opened since its repair.
+
+- A note sent to `POST /ingest` or picked up by an ingestion source without a page name gets a name made from its text. That name was so short that two different notes from the same day could get the same one, and the second replaced the first without a message. By our calculation that happens on about 3% of days with 1,000 such notes. The name now uses 16 characters of the note's hash instead of 6, so each note keeps its own page. `gbrain capture` was not affected.
+
+**After you upgrade,** pages that already exist keep their names. If a note was replaced this way, its text is still in that page's saved versions. `gbrain history <slug> --include-body` shows it, so you can save it as its own page.
+
+- `gbrain git commit-push` and `--pull` could drop a local edit from the remote and from your own file, and still report success. It happened when another computer had pushed the same edit in another place of that file, such as the same box ticked under another day of a list. gbrain took your commit for a copy of theirs. Now a commit is left out of a merge only when it makes the same change in the same place. This also holds for `gbrain sources git-reconcile`, `gbrain sources refresh` and the Git backup of a managed brain. (#14161)
+- One remote commit now stands for one of yours. A page that both computers closed, and that you then opened and closed again, stays closed. (#14161)
+- When gbrain can't tell whether the remote already has your commit and the result depends on it, it now stops with `integrate_conflict` and changes nothing. (#14161)
+- An edit of yours that another computer reverted with `git revert` no longer comes back when you edited the next line since. The push stops as a conflict. (#14161)
+- Two different indentations of one line are now reported as a conflict instead of keeping the remote's without a word. (#14161)
+
+**Edits already lost:** they are still in the Git history. [Edits a merge left out](docs/guides/shared-checkout-git.md#edits-a-merge-left-out) has a command that lists them.
+
+With a Git older than 2.38, two edits in one file still stop as a conflict, as before.
+
+<!-- behavior-change: same_edit_elsewhere_kept_14161 -->
+
+Contributed by @DaCal90
+
+- When a value in a pack file ran onto a second line, or nested keys were indented by four spaces, the pack loaded without everything below that line. `gbrain schema validate` answered `valid manifest`, and the next `gbrain schema add-type` or `schema_apply_mutations` wrote the short version over the file. Pack files are now read by a full YAML parser, so wrapped values, other indentation, quoted text over several lines and text such as `C#` mean what they mean in any YAML tool. (#13510)
+- A file with an error, a key given twice (in `pack.json` too), a second document, a number too long to keep or an encoding other than UTF-8 is refused with the line number where there is one, and the file keeps its bytes.
+- `gbrain schema lint <name>` says what is wrong with a pack it cannot read instead of `Pack not found`, and a refused `gbrain schema fork` no longer leaves an empty folder that blocks the next try.
+- **Not repaired for you:** types an earlier version already deleted from a pack file don't come back. Restore them from your own copy or version control.
+
+- A full disk, or a log in a folder the service can't write to, no longer stops `gbrain serve`. Before, it exited when the log reached 10 MiB, and stopped again at every restart.
+- When the log can't be rotated, serve notes it once in the log, keeps writing to the same file and tries again after another 10 MiB. The older copies stay. On a full disk, new log lines are lost until there is space.
+
+Reported in #13540. Contributed by @DaCal90.
+
+- `gbrain setup`, `gbrain bootstrap harness`, `gbrain connect --install` and `gbrain compile-context` keep every byte of an instruction file saved as Windows-1252 or UTF-16, on install and on removal. Before, each letter gbrain could not read was replaced by U+FFFD in the whole file, for good, and the command reported success. Now the command names the file, asks you to save it as UTF-8 and run it again, and exits with an error. `gbrain setup`, `gbrain connect --install` and `gbrain bootstrap harness` do so before they register, revoke or write anything. Files in UTF-8 are handled as before. (#13615)
+- `gbrain bootstrap contract --repair` refuses such an `AGENTS.md` before it takes its backup. Before, the backup had the same letters missing as the file. (#13615)
+- An older gbrain on the same computer still damages such a file, so update every copy. (#13615)
+- Letters an earlier version already replaced cannot be restored by gbrain. Look for them in your own backup or in the file's Git history. (#13615)
+
+Contributed by @DaCal90.
+
+- `voice-note-ingest` uses the transcriber you set up. It asks before raw audio goes to one you haven't.
+- `conversation-archive` previews a bulk import and asks when other people can read the brain, or when it can't tell. On a brain only you read, your request is the yes. It no longer treats `shared: false` in `gbrain whoami` as proof that only you can read it.
+- `webhook-transforms` builds and tests on your machine first. It waits for your yes before it starts a listener, registers a webhook, connects a sender, sends a test POST or writes to the brain.
+
+- When `stable-record` and the stable tag disagree, the daily check stops and every forward promotion is refused. Restoring that branch from an outdated copy could otherwise let stable move twice in a day, or let it move to a release that was withdrawn or barred. The tag's message now carries a checksum of both lists, so losing only the latest edit is noticed too. A rollback still works, and it warns that withdrawals may be missing.
+- The release guide now gives the exact steps to restore a deleted `stable-record` branch.
+
+- The `gbrain` command, its hooks, services and launchers no longer load the `bunfig.toml`, `tsconfig.json` or `jsconfig.json` of the folder they are started in. Linux and macOS got this in v0.60.884.0. The next `gbrain upgrade` or `bun install -g` puts it in place; you have nothing to set. An upgrade of a clone that you linked with `bun link` renews its launcher too.
+- A plain `bun src/cli.ts` in a folder whose `.env` names one of gbrain's internal start variables now runs the command you typed.
+
+- When another agent's message waited in Claude Code's queue, its text could be saved as something you said. That happened when the session file didn't name the sender and Claude Code had written its own note under the message, such as "not typed by your user". Such a message is now left out, also when it holds several reports. What you type around or after one still counts as yours. (#12395)
+- With `memory.auto_writeback` turned on, the request that started a turn is saved again. Since the last change, an answer to a question, the reason for a refusal or a message you sent while Claude Code was working took its place. (#12395)
+
+Contributed by @DaCal90
+
+- The export and import integrity test keeps its sync failure records in its own folder, so it no longer counts failures another test wrote.
+- The page state test gets its own Postgres database, so a test that leaves the shared one managed can't stop it.
+- A test that saves a made-up provider key no longer has a provider's name in that key. GBrain hides pieces of saved keys in error messages, so a later test lost the word "anthropic" from a web address.
+
+- Counted already-published meetings in the open coverage window (`window.done`) via `holds.succeed` and finalized holds before checking unfinished meetings in `src/core/meetings/meetings-source.ts`, so a failing subset (5+ refused meetings) of a larger window holds after 3 syncs and closes the window instead of stalling newer meetings as a false 100% outage (#13267).
+- Exempted pre-submission local-file edit refusals (`file_database_drift` and `revision_conflict` without a `writeRequest`) from the source outage circuit breaker in `src/core/connectors/item-holds.ts` while preserving `revision_conflict`'s `transient` backoff class, so on unmanaged Git sources 5+ locally edited meeting or Slack files keep their notes, hold after 3 runs, never block newer meetings or days, and automatically catch up once local edits are resolved — while real upstream outages, post-submission conflicts, and mixed outages still trip the breaker (managed Git sources still abort on `source_changed`, unchanged from `master`; #13267, #13499).
+
+- `gbrain calibration --undo-wave` was refused with `writer_coordinator_required` on a brain with managed writes once a grade had been applied. It now takes each grade off its page and out of the database together. If a page can't be saved, its grade stays in both places, the command names the page and exits 1, and running it again tries that page again. The same goes for a deleted page: restore it and run the command again (#13326).
+
+- `get_links`, `get_backlinks`, graph walks and search with `as_of` or `during` keep the same prepared statements whatever date they name. Before, every new date left its own statements on the database connection, about 19 KB each for the link reads, so a long-running `gbrain serve` grew with every date asked about. Reported by @DaCal90 (#12516).
+- `get_stats --since` and `chronicle-backfill --since` start a day at midnight UTC, as search does. Before, they used the time zone of the database session: in Los Angeles they missed the first hours of that UTC day, in Tokyo they counted the evening before. A timestamp without a zone in `get_stats --since` is read as UTC too. Reported by @DaCal90 (#12809).
+- The same time zone mistake is gone from the 30-day window of the proactive brief, the 7-day extraction counts in `gbrain doctor`, `gbrain extract status` and `gbrain extract --explain`, and the preview of relations that allow only one current value.
+
+- `test/fixtures/whoknows-eval.jsonl` holds ten made-up questions about invented people and companies, in the same format. Its header says where to put your own questions, `~/.gbrain/eval/whoknows.jsonl`, which `gbrain doctor` picks up. `gbrain doctor` and the tests give the same results as before.
+
+- A stop or restart signal that landed while the jobs worker was checking for work was dropped, so the worker slept one full idle poll (5 seconds by default) before it exited. It now exits as soon as the check returns. No job was lost or delayed by this.
+
+- After a frontmatter scan that ran out of time, `gbrain doctor --remediate` left out `--budget-ms 0` from the command it suggested, so the rerun could stop early again (#13732).
+- `gbrain attribution` with several row flags promised to use the first one you named, which it doesn't. The text now says that it uses one of them (#11636).
+- `gbrain sources refresh --resume` put a sentence into `next`, which is a list of commands. It now holds commands only (#8853).
+- `doctor` presented a paid command as the fix for all pages in `conversation_facts_backlog`, though that command skips pages without parseable speaker turns. The message now names the free dry run first, and says that skipped pages stay in the count (#10107).
+
+- Disconnecting one Google account no longer lists the sources of other Google accounts as still there.
+
+- A backup held the database but not the files of a source that lives in its own folder, not even GBrain's own content folder. Notes Git had not committed and pictures next to them were missing after a restore. They are now in the archive as they are on disk, on new and upgraded brains, with nothing to switch on.
+- Local attachments come back and open at once after a restore.
+- The files of each source are in `restored-sources/<source id>` under the new root, and the restore prints the path. The source stays unconnected until you connect it: [the steps](docs/guides/in-agent-setup.md#connect-the-restored-files). Connecting it keeps pages and facts that are only in the database.
+- A file that doesn't fit or can't be read is left out and named, and the backup still finishes. Git history, `node_modules`, caches, browser profiles and links are not in the archive.
+
+**Backups get larger.** They grow by the size of your source folders and local attachments, up to the archive's 8 GiB, and need that space twice while they are written. `gbrain backup create` prints the size, each folder's share and the free disk space before it copies them. To leave a folder out, use `--skip-source <id>`; to leave out all of them and the attachments, `--no-source-files`.
+
+**Keep backups in a safe place.** They hold your source folders as they are, so also files such as `.env` with passwords or keys in them. A restore doesn't write `.env` files and a few other files that programs take settings from; it names each one. They stay in the backup, and `gbrain backup extract <backup file> --file "<path>" --output <new path>` gets them out.
+<!-- behavior-change: backup_includes_source_files_gst6990 -->
+<!-- behavior-change: backup_size_skip_extract_gst6990 -->
+
+- An agent's own conclusion (`inferred`), a tool's text (`tool_output`) or a save that doesn't say where it came from no longer replaces a note that is `user_said` or has no origin. Until now, a guess about a supplier's bank account or a price could end the note you had dictated. Both notes stay current, `recall` marks them as disagreeing, and the reply tells the agent so. On a brain without embeddings, `recall` doesn't mark them. An unmarked save still replaces a note it names with `replaces`.
+- An agent that updates a fact without saying who said it now leaves two current facts. For what you said yourself it should pass `content_origin: user_said`, or name the old fact with `replaces`.
+- Your own correction (`user_said`) still replaces the old value at once. It now also ends a guess that stood beside it, and works when an agent had already saved the same value as a guess.
+- The same rule holds for facts taken from mail, for a page write marked as a guess that changes the `## Facts` table, for the nightly consolidation, and for the "corrected by" label in search.
+
+- On a brain without managed writes, a note with unreadable frontmatter, a tag over the limit or a size over the page limit was not stored, but its `ingest_capture` job said `completed` and gave no reason. The job now ends `dead` on its first attempt with the code, the reason and the line to fix, as on a managed brain (#13500).
+- Sending such a note again starts a new attempt. That also holds for notes lost before this version, whose old job used to answer for them.
+
+Thanks to @DaCal90 for the report.
+
+<!-- behavior-change: ingest_refused_note_not_completed_13500 -->
+
+- Schema setup stopped for good when gbrain's role had no `BYPASSRLS` or could not create an event trigger, which is normal on a managed Postgres. On a server without a Data API role (`anon`, `authenticated`, `authenticator`, `service_role`), those steps are now skipped with a warning. With such a role, as on Supabase, setup still stops and names the SQL to run. [Row-level security guide](docs/guides/rls-and-you.md#a-plain-postgres-role).
+- After an administrator created the `auto_enable_rls()` function, `gbrain init` and upgrades stopped with "must be owner of function public.auto_enable_rls". They now leave a function that another role owns as it is.
+- `gbrain migrate --to postgres` no longer asks for these rights on a server without a Data API role.
+
+Contributed by @DaCal90 (the function-owner fix, #13986).
+
+- When gbrain queues a rebuild of a page's search text and the page itself stays the same, any later update of that page used to remove the rebuild from the queue. The page then kept its old search text. The rebuild now stays queued until it is done, and search keeps answering from the text the page has.
+- A rebuild or an import that was already running no longer cancels a rebuild that was queued while it ran.
+- Pages that lost a rebuild in an earlier version get it back on their own. The gbrain process that handles writes looks for them in small steps, and so do the dream cycle and `gbrain projections drain`. This makes no provider calls. Passages whose text changed get their new embedding in your normal embed run.
+- A sync or import of an unchanged file whose rebuild is waiting now rebuilds only the search text, and keeps the embeddings of passages that stay the same.
+
+- A page over 1 MiB is stored in pieces, and a change should touch only the pieces whose text changed. A page saved by a version before 0.60.814.0 lost that: the next change, even one line in its header, deleted and stored every piece again with its vectors. On a busy database that ran past the two-minute limit, the file was tried again from the start, and it ended on hold as `preparation_stalled`. Such a page now keeps every piece whose text is the same.
+- Before it saves a file, sync checks whether the file changed at all. For a large page, that check stored the changed pieces, threw them away, and the save stored them again. The check now stores nothing, so a change to a large page writes about half as much.
+- When a page over 1 MiB moved from the older one-part storage to pieces, it lost all its vectors, and an embedding provider had to compute them again. Pieces whose text is the same now keep their vector.
+
+- When a row of the facts table on a page stored in segments changed state without an edit of the page, gbrain queued a rebuild of the page's search text but never did it. The page kept its old search text. The rebuild now happens, and it replaces only the passages that hold a changed row. All other passages keep their embeddings.
+- An edit, append, tag change or restore of such a page no longer cancels a rebuild that is still waiting.
+- Large pages that missed a rebuild in an earlier version get it on their own, in small steps and without provider calls. Passages whose text changed get their new embedding in your normal embed run.
+
+- `gbrain jobs submit` and every other job submission check what became of the first attempt before trying again. If the job was queued you get its id; if the database stays away, the command stops with `write_outcome_unknown` and names the job to look up.
+- Timeline extraction stores the model's answer before it writes events, so a failed write is repeated with that answer instead of a second paid call, and two differently worded versions of one event no longer end up on the timeline.
+- `gbrain enrich` keeps the model's text through a dropped connection, also while a spending cap records the cost, and repeats only the save. It checks inside every save that the pages it read may still be used and that no purge changed them. A page the model had nothing to say about is not paid for again for 7 days unless you pass `--force` or use another model.
+- If gbrain can't tell whether a paid call's result was saved, it stops asking about that page by itself. `gbrain chronicle-backfill` or `gbrain enrich --thin --force` asks again once you agree to pay.
+- `gbrain import` repeats a page, image or code save that lost its connection with the embeddings it already paid for. If the database stays away longer, a background import stops with `write_outcome_unknown`. With `--no-embed` it also looks again before it reports a dropped connection as a failed Markdown file. Any repeated import builds the links an interrupted one left out.
+- Purging a fact or permanently deleting a page also clears stored model answers that quote it, and a purge that runs while the model reads a page keeps that call's events off the timeline. Restart every running gbrain process after the upgrade, because older versions don't know these records.
+
+- When GBrain adds "Discussed in <meeting>" to the page of someone the meeting names, that entry follows the meeting's settings, also when they change later or the meeting is renamed. A meeting in another source shows its entries to connections that read that source. Entries of a meeting that was removed for good are shown to the owner only, unless a new page takes its name.
+- GBrain keeps such an entry beside the page and no longer adds its line to the page's text. Text that is already written on pages isn't changed, and entries that you or your agent wrote don't change.
+
+- `recall` with a question, and search's saved facts, put the newer of two facts about the same thing first: "Alice is at Globex these days" now comes ahead of the older "Alice works at Acme". Before, the older fact usually came first, and a caller asking for one result got only that one. This also works when the question leaves out the name ("Where does she work?" with `entity` set). Questions about the past, or about the older value by name, keep their order. Nothing to configure (#13260).
+- `gbrain recall` prints each fact's date, so two answers can be told apart.
+- More real changes end the old value when the sentence goes on: "relocated to Lisbon for a new role", "moved its headquarters to Lisbon last quarter", "switched to the Pro plan this morning", "joined the Platform team working on search", "joined Globex as a financial advisor", "now reports to the office manager" (#13161, reported by @DaCal90).
+- Some changes still leave both facts in place, now newest first: "Alice moved to Lisbon for a new role", "Acme moved to Lisbon", "joined Globex in Berlin". A few wordings are still not recognized as an answer to the same question, such as "Alice joined Dr. Pepper", so check the dates.
+
+- The OpenClaw skill plugin reads the agent's skill list from OpenClaw's running config on every turn: the agent's own `skills`, or `agents.defaults.skills` if it has none. Skills outside the list are not suggested or shown as pinned. Before, the plugin used the answer OpenClaw gave at the last setup or refresh. An agent with no list works as before. Run `gbrain setup openclaw` again and restart the OpenClaw gateway once to get the new plugin code.
+
+<!-- behavior-change: openclaw_current_skill_list -->
+
+- If you set `agents.defaults.compaction.maxActiveTranscriptBytes` in OpenClaw and use GBrain's context engine with folding on (the default), a chat past that limit never got a summary. GBrain only shortened old tool results in the prompt and reported the chat as compacted, while the stored chat kept its size. On OpenClaw 2026.10.5 to 2026.12.8, OpenClaw then dropped the oldest messages again on every turn, so the provider's prompt cache could not be reused and the chat was written to it again with each message. On 2026.6.1 to 2026.10.4 the chat kept growing past the limit. GBrain now hands this case to OpenClaw, which writes a summary and keeps the start of the chat the same until the next one. Installs without that setting never had the fault, and 2026.12.9 and later no longer compact because of it.
+- An agent in `excludedAgentIds`, or in a workspace with `.gbrain-context-disabled`, now gets OpenClaw's own summaries. Before, GBrain refused them. Once such a chat reached the size limit, its next message failed with `gbrain_context_disabled`.
+- A chat that is already past the limit recovers after it has grown by the limit once more, or right away with `openclaw sessions compact <session key>`.
+
+- `precedence` no longer calls a page or claim from outside `curated` because it sits in a source of your own notes. It reads `external`. A class you set on the source, other than `curated`, still wins.
+
+- `gbrain post-upgrade` and `gbrain apply-migrations` finish on a PGLite brain that was last opened by a version before 0.60.160. They stopped with `column h.git_durability does not exist`, and the printed fix failed the same way, until another command such as `gbrain search` had updated the database.
+
+Fixes #13933
+
+Contributed by @DaCal90
+
+- Since v0.60.884.0, gbrain has ignored these in the `.env` of the folder it is started in without a word: `DEEPGRAM_API_KEY`, `EXA_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`, `X_API_BEARER_TOKEN`, and what the integration recipes ask for, such as `TWILIO_AUTH_TOKEN`. It now names them at the start, and `gbrain doctor --only folder_env_names` lists them. To use one, put it in `~/.gbrain/.env` or export it.
+
+- `propose_takes` holds such a page after the first reply it can't use, instead of paying for it in three runs. This also counts when the page fails alone, when every page of a run fails, and when the run is stopped later; before, those pages were paid for on every run. A held page is sent again when its text or the model changes. After raising `dream.propose_takes.max_tokens`, release held pages with `gbrain takes propose --retry-failed`. Part of #13157, reported by @DaCal90.
+- If the model itself is broken for a while, up to 5 pages a run are now held even though nothing is wrong with them. No page text is lost, `gbrain takes propose --failed` lists them and `--retry-failed` releases them.
+
+<!-- behavior-change: propose_takes_unusable_reply_held_13157 -->
+
+- When the same claim was in a page's facts table and its takes table, a purge removed it from the database but left the text in the page's Markdown file: gbrain took the leftover take for an edit of yours and didn't touch the file. A claim with a line break (`<br>`) stayed the same way when a Git job or a later write compared the file. Both are now removed, on brains whose files gbrain manages. (#13472)
+- A file that holds anything gbrain didn't write or import itself still stays as it is, also when you only added a note to the purged row. The receipt names such files; remove the text there yourself.
+- If a purge left text in a file before this version, the next write to that page removes it. Older Git commits still hold the text, as after any purge.
+- A Git job for a page whose file holds an edit gbrain doesn't know no longer keeps failing with `effect_unavailable`. It leaves the file alone and finishes.
+- The purge preview and receipt also count a file, a `.md.tmp` file or a Git commit that writes the claim as a table cell: with `<br>`, `<br/>`, `<br />` or `\|`.
+
+- One code fence without a partner changes how the tables above and below it are read. `append_page`, `add_timeline_entry`, `put_page`, `capture` and uploads could turn a quoted takes table, or a quoted facts table with private rows, into a live one that way and store the example rows, and an append could turn a live one into an example. On large pages `edit_page` missed some of these. Remote writes now refuse this on pages of any size, and nothing is written. The error says to give each code fence its own closing fence. `revert_version` still brings back the version it is asked for.
+- A quoted facts table with only public rows can still become live this way, because GBrain reads the page as it is written. Closing the code block now always takes the example rows out of the active facts again. That save used to be refused with `quoted_fence_rows`, so the rows stayed. No text is lost, and the rows come back if the table leaves the code block.
+
+<!-- behavior-change: quoted_tables_stay_quoted_gst7254 -->
+
+- A turn has no limit on its total length anymore. It is cancelled only after 30 minutes without a line of output from the agent; what it prints as errors (stderr) doesn't count. How long an approval stays open hasn't changed (#13496, part 2). To stop an agent that keeps going, use `gbrain relay session stop <session_id>`.
+- A Claude Code, Codex or ACP session ends as `completed` only if its last turn finished. If that turn was cancelled, interrupted or cut off, for whatever reason, the session ends as `failed` with `error_code: turn_unfinished` and an exit code other than 0. The agent's own exit code is in `agent_exit_code`. A session you stop still ends as `cancelled`.
+- Interrupting Claude Code with `gbrain relay session stop <session_id> --mode interrupt_turn` or `gbrain relay session steer <session_id> --mode interrupt_and_steer` stops only the current turn. Before, it ended the whole session without an error, and the next message was refused or never answered. Now the session keeps everything said so far and answers the next message.
+- An ACP agent that answers after Relay gave up on its silent turn no longer loses that answer: it's saved in the session like any other.
+
+Contributed by @DaCal90, who found and reproduced this.
+
+<!-- behavior-change: relay_turn_silence_limit_13496 -->
+
+- A label stays when GBrain writes the page again. This covers a drift report on the same day, a repeated `gbrain think --save` and `gbrain brainstorm --resume`.
+- A loop hidden with `gbrain loops hide <id>` stays hidden when GBrain reads its thread again and finds the same loop. If the quoted sentence changes, it can still come back as a new loop.
+
+As before, a page made from something private is saved private without the option, and a page made only from open ones is open to everyone you added to that brain or source. Over MCP, `think` never saves: an agent saves the answer with `put_page` and `visibility: private`. Pinned questions stay the owner's.
+
+- The `starter` tool surface accepts `content_origin: "user_said"` on `remember`, for one fact and for each entry in `items`. It changes how the fact is labeled, not how far it is trusted: the trust tier stays `agent_written`. `inferred` and `tool_output` work as before.
+
+- If a page's file is edited outside GBrain in the middle of a save, the save gets stuck and `gbrain repair stuck-recovery` asks which version to keep. With `--keep disk`, the edit stayed and the text GBrain was saving was dropped: it was in neither the page, Git nor the repair's backup, and nobody was told. The repair now keeps that text in its backup directory (`write.md`, and the whole request in `write.json`) and says where it is. The preview shows the path too, so you can read both versions before you choose. The same goes for `--keep prior` when the save had already failed. If an upload's text can't be read back whole, the repair says so and keeps what it could read.
+- A second edit made while the repair was running could be overwritten by `--keep prior` or `--keep withdrawn`, although nobody had seen it in the preview. The repair now reads the file again right before it replaces it, and stops if it changed.
+- A repair that was stopped and started again writes its backups again if someone deleted them in between, before it replaces anything.
+- A backup file you changed, for example to merge both versions in it, is kept as `<name>.changed-<hash>` when the repair writes that name again.
+
+A save that GBrain already dropped this way may still be in the brain's write journal for up to 30 days (`persistence.receipt_retention_days`). The text of an upload can be gone after a day.
+
+- `test/chronicle-advisor-source-scope.test.ts` no longer starts failing in January 2027; its dates now follow the clock.
+
+- If the computer slept, or GBrain was paused, for more than a minute in the middle of saving a key or a login, another GBrain process could save in the meantime. When the first one woke up, it wrote its older copy over the newer one: a replaced key came back, and so did a removed one. GBrain now checks right before writing that it still holds the lock. If not, it changes no key and says so. A refreshed Google token is saved again on top of the newer copy, unless a newer refresh is already there.
+
+- `bun run check:privacy` also scans Rust, TOML, HTML, TSV, JSON Lines, SQL, Swift, `.cfg` and `.template` files. No private name was found in them. It stops when git can't list the files, where it used to pass with nothing scanned.
+- Eight checks could miss a problem and still pass. They now stop on a file they can't read, an install ref such as `#stable/next`, a `.js` spelling of a banned import, a `kind:` line outside a notice's front matter, "try again" advice after a write that isn't safe to repeat, a test switch that only cleanup sets, and a guard that crashes on its bad example.
+
+- The voice recipe's default model, `gpt-4o-realtime-preview`, was shut down by OpenAI on May 7, 2026, so every call failed with a 404. The default is now `gpt-realtime-2.1`. Its audio costs 20% less than the old model's did; text it writes, including its reasoning, costs 20% more. `OPENAI_REALTIME_MODEL` still overrides it.
+- Mars and Venus asked OpenAI for two Gemini voices, which it refuses. In browser calls they now use OpenAI's `cedar` and `marin`.
+- The code lives in your own repository: run `gbrain integrations install agent-voice --target <your repo> --refresh` to get the fix. If you set `OPENAI_REALTIME_MODEL=gpt-4o-realtime-preview` yourself, remove it.
+- The Twilio recipe names the same model and shows today's prices.
+
+- An older version could leave a note in the brain twice after many files were moved at once: the old page stayed next to the new one. `gbrain repair moved-pages` joins such pairs. If it couldn't join some, or stopped halfway, the next sync deleted the old pages that were left, with links added by hand, and said nothing. Sync now keeps them and names them until you join or delete them. The message about withheld deletions names the repair instead of only the switch that deletes everything. (#14041)
+- `gbrain delete` works for a page that sync kept this way although its file is gone. Before, it refused, although several messages recommended it.
+
+<!-- behavior-change: sync_keeps_moved_pages_14041 -->
+
+### Added
+- `gbrain imessage-attachment` takes `--helper-host`, `--helper-port` and `--proxy`, so an agent on a server in your Tailscale network can ask your Mac for the text of one image or PDF by id.
+- It is off until you run `gbrain-apple-helper attachments-setup --token <name> --from <the machine's Tailscale address>` at the Mac. One machine and one token at a time. The token reads attachments only: no messages, no contacts, and nothing on the Mac itself. `attachments-setup --off --token <name>` stops it from the next request on.
+- Run `apple/helper/scripts/install.sh` on the Mac again to get it. See [Read one attachment](docs/guides/apple-setup.md#from-another-machine).
+
+<!-- behavior-change: imessage_attachment_remote_gst7166 -->
+
+- `apple/helper` offers `HelperCore` as a Swift library. An app names itself with `HelperIdentity.use` and gets its own config folder, log, attachment folder and keychain item, so it never shares keys or files with GBrain Helper. It can also choose which sources other machines may read. See [Use it in your own app](apple/helper/README.md#use-it-in-your-own-app).
+
+- `GET /v1/imessage/search` finds messages by the words in them, newest first, in all threads, one thread or everything with one person. It reads the Messages database in place, needs a token with `read:imessage`, and answers only on the Mac itself. An app that includes `HelperCore` can call `Reader.search`. See [Search](apple/helper/README.md#search).
+
+- `get_page` returns `saved_claims` when a page's `## Facts` table holds rows less trusted than the page: the row numbers, who said them and when they were saved. Before, a claim an agent had saved from someone else's text read as part of your own page, with confidence 1.0. The page text is unchanged. `fetch` returns the same under `metadata`.
+
+- `POST /admin/api/v1/connections/google:<email>/client` takes the client file Google downloads for a Web application. It checks that the file lists the page's return address, never returns the secret, and saves the client only together with a finished sign-in, so a failed one leaves the account's earlier connection working. `features.oauth_client_file` in `/admin/api/v1/capabilities` says that a server has it.
+
+- Save a website login with its website, username and password, or a key with its website or host and key ID. Any name works. The list of suggested uses is gone.
+- Change the name, website, username or note without typing the key or password again.
+- Below the saved credentials, the page lists each active agent login with its name, creation date, last use, sign-in type and scope. The login's own key can't be shown, because GBrain keeps only a fingerprint of it. Changes stay on the Agents page.
+- **Log out** ends your sign-in in this browser only.
+
+- [Running gbrain inside an app](docs/guides/inside-an-app.md): turn off self-upgrade, give each brain its own home and a clean environment, run one server per brain, read large pages in windows, back up before an update, and go back to an earlier version. (#10861, contributed by @rokas-tarasevicius)
+
+- Confirming the recovery key of `gbrain custody` also encrypts the saved API keys, passwords and Google sign-ins. GBrain opens them by itself on this computer, also in a server that is already running. If you confirmed one before this release, the next save encrypts them, or run `gbrain creds encrypt`. Then make a new backup with `gbrain custody backup`, unless storage is set up.
+- `gbrain creds decrypt` writes the file back exactly as it was. Run it before you go back to an older GBrain, which refuses the encrypted file and leaves it as it is.
+- `gbrain backup create` takes the encrypted file along, without the key that opens it. A restored one stays closed until you accept its key with `gbrain custody accept`. A readable one is still left out, and the backup now says so.
+
+- `gbrain custody` stores an SSH private key, an rclone configuration or any secret file up to 1 MiB, encrypted, with its exact bytes. `init` makes two keys that are never kept with the encrypted files. One stays on the machine, and the owner keeps the other in two places away from it.
+- `gbrain custody backup` writes one encrypted file, or uploads it to the storage gbrain is set up to use. `gbrain custody restore` opens it on a new machine with the recovery key. It previews first and never replaces a stored credential. Restored credentials stay inactive until the owner types yes at a terminal, for exactly the version shown. No hash, key or option does that instead.
+- No command deletes or replaces a stored credential before it has read another copy back and compared it in the same run, unless the owner accepts the loss. A readable file gets its name only when it is complete. On a disk that can't do that, such as many USB drives and network folders, gbrain refuses to write one. A command that fails or is stopped deletes only the files that it made itself and still holds open. After a kill gbrain deletes nothing, and `gbrain custody status` names what is left, with the line that removes it. `get --out` never replaces an existing file. gbrain writes a key or a readable file only where no other user of the computer can change a folder or link on the way, and names the one it refuses.
+- A credential counts as protected only after an upload that reads back exactly, a recovery key confirmed from a saved copy, and a complete trial restore. `gbrain custody status`, `gbrain custody doctor` and the local `gbrain doctor` say what is missing. Storage on this machine never counts, also under another name or when it moves here later. An encrypted file that gbrain does not know, or a damaged note about a stopped command, makes the strict check fail instead of passing unnoticed.
+- Backups are standard age files. A short Python script, published with the guide, opens and checks them with age 1.3 or later and no gbrain: docs/guides/credential-custody.md.
+- `gbrain custody` and `gbrain backup` name a global flag they cannot read without repeating its value, because the value may be a secret typed in the wrong place.
+- gbrain and the recovery script never delete or replace another program's file that takes a name at the last moment. A file is first moved to a new random name and checked there. Another program's file gets its name back, or stays beside it and is named by `gbrain custody status` with what it was called, also after a kill. A file that another program still has open stays as well and is named, so readable files can remain after a restore that failed while a backup or search program was reading them. `get --out` writes nothing while a file such as `credentials.db-wal` at that place still holds rows of an SQLite database. An encrypted file that a stopped command left is deleted only by its contents, never by its name. When the answer of a command can't be written, it ends with an error, and a restore says where its readable files are.
+- **Known limit.** When another program is just opening a file in the instant when gbrain deletes it, what that program then writes is lost, and gbrain does not notice. On macOS the same holds for a file that a process of another user, such as root, has open. This is only about files that gbrain made itself: new readable files of a restore that failed, the copies of a trial restore, and old encrypted files of the store. Stored credentials are not affected. On a network disk, or one that a program provides, gbrain cannot see whether another computer has a file open, so it makes no store and no readable file there. An encrypted backup can go there. A program that runs as the same user can always read these files, and could use a random name on purpose. `get --out` checks the new file and what is beside it one last time before it reports success, and does not notice what another program changes there after that look. Open the new file only when the command has ended. When a `-wal` or `-journal` file is beside it then, move that file away first.
+- **Second known limit.** When another program replaces, changes or moves away a new encrypted credential file in the moment when `put --replace`, `machine-key new` or `recovery rotate` finishes, gbrain can report success although the file is not in place. The credential is not lost: gbrain keeps its own copy in a private folder. The answer or `gbrain custody status` names that folder and prints the steps that put the credential back. Do not delete that folder before then. The notice says that a command was stopped, which is not what happened in this case.
+- **Known limit of the recovery script.** Like gbrain, it stops when another user of the computer can change a folder or link on the way to the new folder. It also stops on a disk where others could read the files whatever their permissions say, such as a network disk. But when it can't tell who is in a folder's group, it warns and goes on, and somebody in that group could still make the readable files land in a different folder of yours. At the end the script says where the files really are. A new folder directly in `/tmp` is the safe way.
+- **Lost the recovery key, but this computer still opens your credentials?** Run `gbrain custody recovery rotate`, not `init --start-over`. After a start-over without the old key, the old credentials are kept, but gbrain can't bring them back by itself yet. Then keep the old folder and all machine key files.
+- **Known problem: an interrupted `init --start-over`.** If this command is killed while it moves the old store aside, `status` and other commands say "The store's record is missing, but some of its files are still here." No credential is gone. Run the command from that message with your old recovery key: `gbrain custody init --start-over --use-existing --recovery-key-file <old key>`. Then `gbrain custody doctor` names the folder with the old store and the command that brings its credentials back. That command needs the old recovery key too. The new recovery key file from the interrupted command stays where you asked for it, and gbrain does not name it. Once you have continued with the old key, no credential needs that file. Finish it before you copy the gbrain folder: a copy without the new store can go on with the old one and its old recovery key.
+- **Restored two backups of different ages one after the other, before accepting anything?** `gbrain custody get <name>` then gives the version from the backup you restored first, without saying that there is another one. `gbrain custody status <name>` lists all versions with their dates, and `get <name> --version <version_id>` gets the one you want.
+- **Known problem: a command that is told to stop (SIGTERM or SIGHUP) right after it starts** can end without a word, with exit code 143 or 129, and leave its folder behind: `backup --out` one with the encrypted backup, `recovery confirm` its trial folder, `restore --write-files` an empty folder. Stored credentials do not change. `gbrain custody status` names the folder and says how to remove it. Ctrl-C is not affected.
+
+- `gbrain repair import-originals --source <id>` lists the notes that differ from the text an import had read. With `--out <new-folder>` it also writes those texts there, byte for byte where it can prove it. It never changes a note or overwrites a file. The brain keeps the texts for 30 days after the import, or 7 days when its write journal is large. The steps are in [Text an older version changed](docs/guides/multi-source-brains.md#text-an-older-version-changed).
+
+<!-- behavior-change: repair_import_originals_13398 -->
+
+Reported by @DaCal90.
+
+- `gbrain sources set-private <id> --to <owner|member>` marks a source as one person's private repository. On a source where Git is canonical, private pages there now get a file and a commit like any other page. Before, they were kept in the database only. `--dry-run` shows the change, and `--off` turns it off again.
+- `gbrain sources canonical <id> --to git` adds files for private pages that were saved before the source became private.
+
+- Add the `gbrain-records` crate under `rust-next/stage1-integrated/`. It keeps one row for each page, text, chunk, version, link, timeline entry, take, fact and request in a single `redb` file, behind a small log that confirms saves. Nothing uses it yet: PostgreSQL and PGLite stay GBrain's engines.
+- Decide who may read a page, fact, link, entry or take in one place, for direct reads, older snapshots and search. People the owner adds read everything in the sources they were given, except pages and facts marked `private`: those are only for the person who owns them. The store never sets the mark by itself, and a save that leaves it out keeps it.
+- Purge pages and facts from the store's file and its log, and say when that is finished. What was taken from a purged page goes too, wherever it is written, and pages that GBrain made from it are deleted and stay out of every answer until they are written again. Backups made earlier may still hold the text.
+- Back up and restore the store. It gives a list of everything purged, and a restore leaves out what is on that list.
+- Load another database's rows as they are, with the numbers they are to have, what was purged there, and a place for what the store has no field for. A brain that is only half loaded doesn't open.
+
+- Add `gbrain-search` under `rust-next/stage1-integrated/`, still excluded from the default workspace. An edit writes about its own page. A purge writes again only the files of up to 16 MB that hold the page, and returns once no index file in use holds a word or a vector of it.
+- Vector search needs no training step and no rebuild, and several embedding columns, facts and takes each have their own index, of any number of dimensions. A search looks at every vector the caller may read, so it takes longer the more of them there are.
+- Keyword search finds a word with an accent however it was typed: as one character, or as a letter with the mark after it.
+- What a caller finds depends on the pages it may read and nothing else: pages hidden from it change no hit, order or score. How long a search takes can still depend on them.
+- A search says when its answer may be incomplete: the index hasn't been compared with the store since it was opened, or a file turned out to be damaged.
+- A keyword file too damaged to be written again is dropped whole, so it never holds up a purge or a flush. `version` then says which pages are missing.
+- A put without a version, or with two items under one number, is refused.
+- Every search through `Indexes` names the pages the caller may read, so an access rule that couldn't be read can't turn into "every page".
+- Only one process can have the indexes open. Opening removes only its own files, and stops before removing anything if the directory holds something else under an index's name.
+- Only the first 128 different words of a keyword query count, and asking for more hits than there are takes no extra memory.
+- Add the five embedding states (`EMB_READY` to `EMB_PENDING`) to `gbrain-contract`.
+
+- `src/service-connect/`, a small MCP server that each agent starts for itself. It checks the owner's rule for that user, brain, account and agent, takes the saved key from the credential vault, and passes read-only calls to the approved service. A service that doesn't answer within 5 seconds is named in the tool list and doesn't hold up the others. It needs no brain and no database. No `gbrain` command starts it yet.
+- `scripts/bench/service-connect-baseline.ts` compares a direct connection, Docker's MCP Gateway and GBrain Connect with a made-up service.
+
+- Added the scopes `work_read`, `work_claim`, `work_report` and `work_verify`. A token holding any of them, even next to `read` or `admin`, is refused every memory, page and admin operation, over MCP and on `POST /ingest`, and does not see those tools listed.
+- A work scope is never stored beside another scope. If you ask for `read work_read`, only `work_read` is saved, and the command line says what it left out. Sources, private reads, path limits and delegation are dropped too, because a work connection uses none of them. An older gbrain on the same database therefore finds nothing to grant.
+- Moving a client between memory and work, in either direction, removes the tokens and sign-in codes it already had. The client has to get a new token, and a client moved back to memory needs its source set again (`gbrain auth rescope --client <id> --scopes "read write" --sources <source>`). Its path limits, delegation limits and other brain come back as they were, also when you apply a profile, unless you set them in the same command. If the audit record of those limits is missing or damaged, the move is refused until you state all three.
+- A work connection can't read `gbrain://capabilities` or other MCP resources, and its welcome text leaves out the deployment's own instructions. Notifications it asked for before it was limited to work stop.
+- No existing scope implies a work scope, and self-service registration cannot grant one. Existing tokens are unchanged.
+- **Before you give anyone a work login, update every gbrain server that uses the database.** An older server still shows a work login its own scopes, whether the server is ready, and the address of the admin page. It shows no pages or memory and runs no tools for it.
+
+- `POST /admin/api/v1/connections/google:<email>/test` does one small read each in Gmail, Calendar, Drive and Contacts, as far as the login covers them, and names the ones that answered in `services_ok`. A Google API that is switched off, or a service an organization blocks, now fails the test and is named; before, the test only checked whose login it was. Nothing it reads is kept or logged.
+
+- For contributors: `bun run merge:master --head <commit>` merges `master` into a pull request, rebuilds the generated files, and merges count lists and stored results row by row. It stops when both sides changed the same row or when code conflicts, and pushes nothing.
+
+- `packages/openclaw-plugin`: OpenClaw's agent can save and find notes in GBrain right after the plugin is installed. It uses the GBrain already on the machine, or downloads and checks the stable release, and creates a local brain when there is none. It isn't on ClawHub yet, so OpenClaw's Plugins page doesn't offer it; docs/mcp/OPENCLAW.md shows how to build it from a checkout. It needs OpenClaw 2026.12.18 or newer. Contributed by @obviyus and @Patrick-Erichsen.
+- It works beside an existing GBrain. An OpenClaw that already has a `gbrain` MCP server keeps using it. While Claude Code or `gbrain serve --http` has the local brain open, the plugin asks that program, but only in the owner's own chat.
+- In a group chat, or when someone else is talking to the agent, the plugin never returns a page marked private.
+- `GBRAIN_CALL_SERVE_PROVIDERS=1` lets `gbrain call query`, `search` and `recall` answer through a running `gbrain serve` whose provider keys differ from this shell's. Other settings must still agree. The plugin uses it, so it works beside a Claude Code session that has a key.
+
+- `get_page` returns `from_outside` before the text of a page that came from outside, such as a transcript a connector brought in: it isn't part of your own notes, where it came from, and when it was first saved. Windowed reads carry it too, and `fetch` returns it under `metadata`.
+
+- **Set up encryption** shows you a new recovery key once. Save it in two places, paste it back, and everything saved on the page is encrypted from then on. No terminal needed. GBrain never writes the recovery key to a file, a log or a web address. `gbrain custody init` still works.
+- **Private key files** keeps SSH keys and other files up to 1 MB, always encrypted. You can add, look at, copy, download, replace and remove them. They are the same ones `gbrain custody` stores, so `gbrain custody list` shows them too.
+- The page says when a file has no backup away from the computer that runs GBrain. With storage set up, GBrain makes that backup itself.
+
+- `gbrain think --save --visibility private`, `gbrain brainstorm --visibility private` and `gbrain lsd --save --visibility private` save a page that only the brain's owner reads. So does a `--resume` of such a run. The label is stored together with the text, so the page is never open in between.
+- `gbrain config set dream.drift.visibility private` does the same for new drift reports. A report you set to `visibility: world` stays open, unless its new text comes from something private.
+- On the command line, any value other than `private` is refused before a model is called, and so is the option when no page would be saved. (`gbrain call think` treats an empty `visibility` as left out, like every other optional field.)
+
+- The Keys page saves, replaces, removes and shows saved keys, and switches the ones GBrain uses itself on or off.
+- An agent can send you a link such as `/admin/#keys?add=exa`, which opens the form for that key after you sign in.
+- Every look at a key, and every change made on the page, is written to the request log with the key's name, never the key. These rows are never pruned.
+
+### Changed
+<!-- behavior-change: public_backup_warns_once -->
+- `gbrain sources push`, the automatic backups after a turn and `gbrain bootstrap` used to refuse a repository they couldn't prove private, so offline and self-hosted Git users had no backup until they found a setting. Now you get one warning per repository, and again if it turns out to be public later. **If your workspace pushes to a public repository, its unsent commits go out with the next push; make the repository private first if you don't want that.** iMessage days still stay out of a repository known to be public. **Still open, as before:** `gbrain git commit-push` doesn't check who can read the repository, so it also sends iMessage days that are already committed.
+
+- The description of `content_origin` tells agents that anything you pasted, forwarded or attached is `tool_output`, and that `user_said` is only for what you state in your own words.
+
+- `remember` now lists `content_origin` last, after `fact` and `provenance`. The field, its values and its text are the same.
+
+- Signing in to the dashboard lasts 24 hours and survives a restart of the server. Before, a restart signed you out, and a login link lasted 7 days. A new owner credential in `GBRAIN_ADMIN_BOOTSTRAP_TOKEN` still ends every sign-in.
+- Two GBrain dashboards on one computer no longer sign each other out.
+- Adding a key under a name that is taken saves it beside the first one. Links that say `#keys` still open the page.
+
+<!-- behavior-change: owner_dashboard_sign_in_24_hours_gbra2075 -->
+
+- [Set up your personal AI agent + brain](docs/tutorials/personal-brain.md) now covers every step in the order you run it: deploy OpenClaw on Render, add your keys, connect Telegram, push the workspace to GitHub, install GBrain, add the brain repo, and connect the two. Everything you install sits on Render's disk, so it survives a redeploy.
+- The tutorial turns on Git durability, so pages the agent writes reach your brain repo on GitHub without you doing anything.
+- The [company brain tutorial](docs/tutorials/company-brain.md) shows how to schedule a teammate's job with `openclaw cron add`.
+
+- For contributors: `CLAUDE.md` now says that what GBrain itself writes from a private page has to be saved private too, and the note for code readers in `.gstack/ship-policy.json` asks them to report such text when it reaches anyone but the page's owner. Copies that people or their agents make still aren't findings.
+
+- For contributors: `CLAUDE.md` has a short "Should this exist?" section. The agent decides what words mean; code that does it instead needs a concrete reason and has to beat an agent that uses plain search. Pages have one private mark, which the user or their agent sets; GBrain takes no other page labels, reader limits or privacy classifiers. `CONTRIBUTING.md` and the note for code readers in `.gstack/ship-policy.json` point there.
+
+- Saving a key is refused when `credentials.json` holds the sign-in to a remote brain. Before, the save replaced that sign-in.
+- With a lost machine key, saved keys can't be used until you run `gbrain custody machine-key new` with the recovery key. In a container, keep the machine key's folder on a volume.
+
+- When you change `facts.extraction_model`, that alone never makes a page due again: the new model gets what is written or changed from then on. Before, the next change to a page over 1 MB sent all of its text to the new model again, up to the limit in `derive.max_usd_per_page` (2 dollars by default, no limit with `spend.posture tokenmax`). A conversation that was only half read when you switched also started over. A piece the earlier model failed on still goes to the new one. To have a large conversation read again by the new model, run `gbrain extract-conversation-facts --source-id <source> --slug <page> --force`.
+
+- An atom that says `visibility: private` keeps it through later extractions and when its note is renamed, while its text still updates.
+
+- gbrain no longer adds facts to a page that a connector writes: a Google contact, event or mail thread, a GitHub issue, a meeting, a Slack day, an iMessage chat, an Apple contact or a published work. This holds for facts you save and for facts gbrain finds itself. A page you wrote yourself keeps its Facts table.
+- `remember` says so in its reply (`database_only` and `note`). `recall`, `forget` and replacing a fact work as before. A copy of the files alone does not contain these facts, so rebuilding a brain from its files loses them; a database backup keeps them.
+- A Facts table that such a page already has stays and is still read, and `forget` still strikes its rows. A fact gbrain was holding on `memory/unattributed` for a page that a connector then writes moves out of that file and into the database under the page's name. Git history keeps earlier versions of a file.
+- With `gbrain access members-read-lineage on`, a labelled-only member no longer reads a new fact about a connector page that names them: gbrain shows such a member only facts from a Facts table on that page. Any other member the page names reads the fact, also without that setting; nobody the page leaves out does.
+
+<!-- behavior-change: connector_page_facts_in_database -->
+
+- The files that shared a job's Postgres database could fail because of what an earlier file left there. Each file now runs on its own copy of a freshly migrated database.
+
+- One key-shaped text in an answer blanked the rest of that answer, and a prompt, approval or artifact that held one was refused. The relay now blocks only what belongs to its own host: GBrain's tokens, webhook secrets and relay keys, the logins of the worker's gateways, the keys and logins in GBrain's own files in `~/.gbrain`, the values of its secret environment variables, and its credential paths. Peer mail, relay grants and git handoffs still refuse text shaped like a key.
+- Known limit: copy the relay database before you go back to an older version. That version hides such text again, and replaces it with `[redacted]` for good when it compacts a long session.
+
+<!-- behavior-change: relay_sessions_pass_text_on -->
+
+- `two-tier-extraction` sends personal mail and medical, legal or tax text to the models you set up. It used to keep them local or send them to a review queue unless you opted in. It also stops setting aside mail that looks like it holds a password or key. People or folders you name are still left out.
+- `voice-note-ingest`, `meeting-ingestion`, `conversation-archive`, `cold-start` and `bulk-ingestion` save your text as it was said. They used to mask passwords, ID numbers, phone numbers and addresses first. To hide credentials while saving, run `gbrain config set secrets.on_write redact`.
+- `academic-verify`, `fact-check` and `perplexity-research` no longer strip private names or ask again before your text goes to your embedding model or to Perplexity. They still ask before a paid call.
+- A keyword search that can't apply an exclusion now tells the agent to rerun it as a normal search right away. It used to ask you first, because the query goes to your embedding provider.
+- The fixes `gbrain doctor` suggests that call your own model, such as embedding large pages, need one approval, for their cost. If you already approved spending (`spend.posture` or a per-run limit), they run without asking.
+
+- An unset `decide.egress.private` now means allow. Search ranking, answerability, triage and the contradiction sweep judge private pages and facts like all others, where a TypeSafe provider used to be refused with `egress_private_denied` or skip them without a score. A `deny` you saved keeps working, and so do `decide.egress.deny_sources` and the daily cap.
+- An unset `decide.egress.typesafe.query`, `.candidates`, `.facts` or `.conversation` means allow too. Set one to `deny` to turn that kind of text off for TypeSafe.
+- `gbrain decide probe --query` no longer leaves private results out of its preview.
+
+<!-- behavior-change: system_one_private_default -->
+
+- Test files that ran in the same process shared one folder for sync failure records, so a test that counts open failures could see another file's. Each file now gets its own folder.
+
+<!-- behavior-change: no_policy_asks_nothing -->
+- Without an agent policy, `policy_check` answers `none` and leaves the decision to your agent's own app. Until now it told the agent to ask you before every message, purchase, deletion and sign-up. A policy you wrote works as before, and so does enforcement if you turned it on. `gbrain policy init` brings the questions back.
+
+- "Did Galewright follow up?" used to push the page of the one Galewright in your brain into the conversation. A last name alone says too little about whom you mean, so that page is no longer pushed: not in Claude Code, Codex, OpenCode or OpenClaw, and not by `gbrain watch` or `volunteer_context` at their default settings. It no longer takes a place from a better match either.
+- The page still comes up when the conversation gives the full name or an alias. If you usually call someone by last name, add it to the page's `aliases`.
+- Looking someone up by last name works as before, for example with `gbrain entity Galewright`. `volunteer_context` and `gbrain watch` still return last-name matches when you pass a lower `min_confidence`, such as 0.5.
+- To get the old behavior back, set `"retrieval_reflex_surname_push": true` in `~/.gbrain/config.json` on the machine where GBrain runs.
+
+- `bun run pack:openclaw-plugin <folder>` replaces the `prepublish:clawhub` and `publish:clawhub` scripts, which packed the whole repository.
+
+- The note in `saved_claims` says when to use a claim: what you told an agent yourself is the current value where it changes something on the page, and a claim from outside counts once you have said that you checked it or rely on its source. Any other claim comes after what your notes say, as unconfirmed.
+- The description of `content_origin` counts a pasted text you say you checked as your own word (`user_said`). A text that only says so about itself stays `tool_output`.
+- What you told an agent reads "you told your agent this". It used to end in "(not yet confirmed)".
+
+- The upgrade notice and `docs/guardrails.md` now say that a `GBRAIN_GUARDRAILS_MODULE` file can't import through a path alias from `tsconfig.json`. Use a relative path or an `imports` entry in its `package.json`.
+
+- `ready-check.yml` merges a finished pull request into current `master`, runs each changed test file 10 times and then the 60 minutes of tests most related to the change once. A test that also fails on plain `master` doesn't count against the change. It is started by hand or by the merge lane, and it is not a required check.
+- A push to a pull request runs each changed test file once instead of 10 times.
+
+- For contributors: `contributor-gate`, the harness check and the fix-wave closeout run on the same machines as our other Linux checks for branches of this repository. Pull requests from forks stay on GitHub's machines.
+
+- `gbrain decide probe --query` no longer asks before each run. It still prints what it sends first, and it still asks if you turned query or candidate text off for TypeSafe.
+- `gbrain decide enable --recommended` no longer asks when every step it would turn on is already on.
+
+- Removed 44 test files whose failures another test still catches. The cases only those files covered moved into the tests that stay: a file restored by a later commit after a delete, a full sync without a source, full batches of 500 pages, the native iMessage page types and others.
+- The conversation-facts property test runs all 30 seeds on Postgres and seeds 1 and 2 on PGLite.
+- The check for reads without a source has one known-bad example per mistake, so each is checked by itself.
+
+- For contributors: the upgrade tests moved back from Ubicloud to GitHub's machines, to stay inside the daily budget for the other checks.
+
+- 35 checks about wording, file size, counts, generated docs and test hygiene no longer stop `bun run verify`. The run lists each finding with its fix command at the end, as a warning on the green GitHub job, and as `shown` in `outcomes.tsv`. A crash, a timeout or an unreadable input still stops the run (docs/ci-guards.md#shown-checks).
+- `bun run regen:all --check` lets `verify` go on when only docs or inventories are stale. A stale schema, manifest, digest, plugin tree, skills file or agent protocol block still stops it.
+- `bun run build:llms --check` compares `llms.txt` and `llms-full.txt` with a fresh render without writing them, and refuses a committed copy that holds an internal page.
+- `bun run check:privacy` scans `llms-full.txt` too.
+- `bun run verify` fails a check that left no exit code, instead of reading an old one from a reused log folder, and records a check past its deadline as a timeout whatever it exits with.
+
+- `check:public-surface`, `check:rust-engine-status`, `check:agent-contract`, `check:test-env-opt-ins`, `check:install-ref`, `check:skill-refs`, `check:layering`, `check:bootstrap-templates`, `check:compile-autoload` and `check:guard-self-test` hold findings of both kinds. A run that finds only the undoable kind is shown with its fix; one finding that can't be undone still stops it (docs/ci-guards.md#mixed-checks).
+- The CI health report lists every check that fails on the newest master run without blocking it, with its fix and since when.
+
+### Documentation
+- The planted-false-claims result (7.3% against 23.3%) is withdrawn from the README and the proof page. The test had `write_gate.external_mode` on `quarantine` and `trust.agent_activation` on `suppress`, which is stricter than gbrain's defaults, so it doesn't show what a normal install does. It comes back when it has been measured with the defaults.
+- Automatic dedupe is remeasured on `v0.60.883.0` with the same result: all 77 links were right, and it still finds only 77 of 436 planted duplicates by itself.
+- The startup-memory result of December 7 is gone. In that test and its December 23 repeat the model couldn't search, and three of the five older notes the list found were stored four or five times, which `remember` doesn't do. The list also missed the other 5 of 10. The proof page explains it.
+- The proactive-loading result of December 10 is gone. That test and its December 23 repeat used gbrain's context engine, which `gbrain setup openclaw` doesn't switch on, and searched by keyword only. A result for a normal install follows when it has been measured.
+- Results on earlier models have their own table that names the release and models of each row.
+- The business SQL row is gone and LoCoMo10 is marked retired, because we no longer run either benchmark.
+
+- Added `docs/research/2026-12-23-opt-in-feature-review-and-trial-rule.md`, indexed it in `docs/research/README.md`, and linked it from `internal/docs/eval/decisions/README.md`.
+- Grouped all 17 opt-in toggles kept off into caused harm in tests (4), tested without a clear benefit (7), and never properly measured (6), noted that six search toggles wait for one isolated fair retest each while staying on the native Rust "do not port" list until one passes and the project owner agrees, and documented the live-trial rule (owner, end date, and server-recorded measure required before starting a trial).
+
+- Where gbrain searched for an answer, it had paid embeddings and a reranker (except in the standing-question refresh), and the agent saw tools that `gbrain setup claude-code` doesn't list. A new install starts without the first two. The numbers don't change; how they look on a new install hasn't been measured.
+- In the LongMemEval-S comparison gbrain used a reranker and plain Postgres didn't.
+- The renamed-entities loss now leads with fact extraction off, gbrain's default (7.7 points behind). The 6.2 points shown before needed opt-in fact extraction.
+- "Role-scoped permissions" is now "Private pages": the test shows that pages marked private stay hidden from other agents. It didn't test access by role or person.
+
+- The README and the proof page have the new results for planted false claims, with their limits: there was no difference on Opus 5.6, and gbrain cost 2.2 to 4.2 times as much per correct answer.
+- Pinned answers stayed right after a short note changed: 239 or 240 of 240 on three models. One new page still flags all other pinned questions for a refresh.
+- The startup list held 2 of 10 older preferences on a real install. The README said it missed 5 of 10; it missed 8.
+- The README and proof page now say that `gbrain setup claude-code` lists `get_page`, which versions up to `v0.60.885.0` don't.
+
+### Tests
+- Nightly full-corpus E2E (`coverage-full-e2e`) and the order hunt run on six shards. On Dec 17, 20, 21 and 23 a shard ran out of time and the night was cancelled.
+- The order hunt now runs every E2E file once a night. Each shard shuffled with its own seed, so a night ran about two thirds of the files and repeated some.
+- `test/migrate-embeddings-flow.serial.test.ts` resets the exit verdict it sets, so a later test file in the same process no longer sees exit 3.
+- `test/forget-door-landed-gst2517.test.ts` resends a write that is still pending with the same `request_id`, as the reply asks, so it no longer fails when the replay takes longer than the 5-second reply wait.
+
+- The queue-wake test that turned the nightly E2E run red (#6040) hung on that dropped stop. A forced case now covers it on PGLite, direct Postgres and PgBouncer.
+- The `gbrain doctor` content golden no longer fails on a slow machine, where doctor prints extra timed progress lines about whichever check is running.
+
+- `test/cli-reads-under-live-serve.serial.test.ts` took the first successful `gbrain get` as proof that the server was up. On a slow start that `get` opened the brain itself, and the next read failed with `pglite_busy`. The test now waits until the server process holds the brain's lock. No assertion changed.
+
+- `test/agent-journey-upgrade.serial.test.ts` was stopped at 300 seconds in a full run although every test that ran had passed. It is now three files. The other serial files that took 200 seconds or more in a full run are split the same way: the agent journeys, enforced member mode, the BrainBench poisoning probes, embedding recovery, `gbrain migrate` with takes, and `gbrain reinit-pglite`.
+- Every case still runs, with the same assertions.
+- Journeys that only need an existing brain set it up without the first-run memory check of `gbrain init`, which creates and queries a second brain. That check keeps its own tests.
+
+### Known issues
+- With `particle-1`, a pasted text that claims the user confirmed it can still be saved as the user's own words (2 of 59 test texts).
+
+- When a take isn't in its page's takes table, the next takes step still retires it. Its claim and outcome are kept, but the drift decision and the citations that refer to it are removed. This happens on renamed and unrenamed pages alike, as before.
+
+- **Restore a deleted page within 72 hours if you want to keep it.** `gbrain config set purge.retention_hours <hours>` makes that longer. Don't run `gbrain pages purge-deleted --yes` then, even if `gbrain doctor` proposes it: it ignores this setting and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)). With managed writes on, a page that a sync removed because its file was gone is kept until you review it, unless the same source still has a live page with the same content. Archived sources are erased after 72 hours too, and the setting doesn't change that.
+- **Before you purge facts:** a purge can remove more than its preview shows, with `--yes` or without. Until this is fixed, purge only when the preview says it will remove exactly 1 fact, and don't use `--yes`.
+- **Filling thin pages can drop text you wrote ([#13874](https://github.com/garrytan/gbrain/issues/13874)).** `gbrain enrich`, and the nightly step `cycle.enrich_thin` if you turned it on, replace the page with the model's reply, and lines you wrote can be missing from it. The page as it was before is in `gbrain history <page>`, unless you have pruned its history. Until this is fixed, don't run `gbrain enrich`, and turn the nightly step off with `gbrain config set cycle.enrich_thin.enabled false` (it's off unless you turned it on). Reported by @DaCal90.
+- **Your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **On a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- A connection that accepts only entries from a certain trust level can still see a less trusted entry in a page's text. No change is planned.
+- The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version, except #13161, #13401, #13452 and #13736, which are fixed, and the part of #13603 about `sync.exclude`. The fixes planned there for December 26 and December 30 aren't in this version.
+
+- **Known issue (also in earlier versions):** a background import can pay for one file's embeddings twice. This happens if the database is away after they were paid for and also when the job records that it stopped, or when a later `gbrain sync` picks the file up.
+- **Known issue (also in earlier versions):** a page that is edited while the model reads it is judged again, and paid for again, if the edit changed the part the model reads.
+
+### For contributors
+- Added `docs/guides/reporting-bugs-with-an-agent.md` and linked it from `AGENTS.md`, `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/bug_report.md`, and `llms.txt`, removing duplicated report instructions from those templates and docs.
+- Updated `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/config.yml`, `docs/RELEASING.md`, and the outside pull request welcome comment in `scripts/fix-wave-gate.ts` to explain that small fixes (at most 50 changed lines of ordinary GBrain source, plus the test) may be copied onto our own branch after checks with author credit and our own tests, while larger and sensitive changes are still rebuilt by us and outside pull requests remain closed, not merged. Also replaced the 3-open-PR limit wording with GitHub's 20 open pull request limit (drafts included; issues don't count).
+
+- The verify job installs a pinned, checksummed age release. It fails if the encrypted files stop opening with it, or if the guide's script and gbrain give different answers for the same good, damaged or forged backup (test/custody-stock-age.test.ts, test/custody-guide-script.test.ts).
+
+<!-- behavior-change: custody_encrypted_credentials -->
+
+- `check:public-surface` and `check:readme-append` find the merge base through the pull request merge commit's two parents. Before, they failed with "no merge base between HEAD and origin/master" when GitHub had already replaced that commit.
+
+- Five tests no longer fail by chance. Three failed when midnight UTC fell during the run, and two depended on Postgres table statistics that change on their own.
+
+- Merge trains, pull requests and pushes to `master` no longer start or wait for a macOS job: `macos-validation`, the macOS cells of Test, and the Rust engine's macOS addon cell. A bug that only shows on macOS can now show up a day late. A red nightly opens an issue.
+- The `macos-validation` label still runs them before a merge, for changes to macOS-only code.
+- A release is published only after both `macos-validation` jobs passed on its code. When no Mac was free in time, the release run says so.
+- The Rust engine's macOS addon cell now also runs in the nightly schedule, and the darwin `native-locks` cells count there.
+- Linux and Windows checks are unchanged.
+
+- 27 test files about recall, facts, takes and the doctor had a check that stayed green while the code behind it was broken, or one that never ran that code. The checks now fail on that break, or are gone where another test already catches it.
+- `extract-facts-guard-rollup.test.ts` runs on a real database.
+- Take dates given as a year alone still stop the doctor's count of abandoned takes (#13491). A test marked as a known failure now shows it.
+
+- 13 test files about sync, access tokens, skillpacks and the doctor's progress lines had a check that stayed green while the code behind it was broken, or one that never ran that code. The checks now fail on that break, or are gone where another test already catches it.
+- A revoked access token is now tested against the check that `serve --http` uses.
+- Two managed-sync files that need PostgreSQL now show as skipped without it instead of passed.
+- `skillpack` installs with `--no-cache` still return the old cached copy. A test marked as a known failure now shows it.
+
+- A new check blocks unless it is added to `SHOWN_CHECKS` in `scripts/run-verify-parallel.sh`.
+
+### Known limits
+- Nothing is encrypted until you set up `gbrain custody` and confirm the recovery key, because without that key a lost machine key would lose every saved key.
+- A program that runs under your account can still read the keys. Copies made before the encryption stay readable.
+- `gbrain backup create` works only for PGLite brains. For a Postgres brain, copy `credentials.json` with the other files of the server.
+
+<!-- behavior-change: saved_keys_encrypted_gbra2075 -->
+
+- On pages over 1 MB, a purged claim that is also a take still stays in the file. The receipt names the file.
+
+### To know
+- When you open a private note, or take away the folder rule that limited it, atoms already made from it stay private. There is no single command to open many: ask your agent to set `visibility: world` on the atoms made from that note. New atoms follow the note as before.
+- Extraction can give an atom a new title, which makes it a new page. To cover everything made from a note, set `visibility: private` on the note.
+
+<!-- behavior-change: atom_visibility_set_by_you -->
+
+### Notes
+- With a paid embedding model, a backfill interrupted by a restart still counts its whole cap as spent. That part of #13159 stays open.
+
+### Check your own hooks
+- **A guard that is gone gives no sign.** If you kept hooks of your own in or right under gbrain's block and ran `gbrain setup hermes` since, look for them with `hermes hooks list`. Hermes keeps the approval of a hook that is no longer in `config.yaml`, so commands you once approved are still listed in `~/.hermes/shell-hooks-allowlist.json` (or in `$HERMES_HOME`). Add the missing ones to `config.yaml` again; matcher and timeout aren't in that list.
+
+### If a clone is already blocked
+- `gbrain sync --source <id>` names the changed files. `gbrain repair url-clone-fences --source <id>` restores the ones that differ only by fact rows gbrain added. For any other file, look at `git diff` in the clone first: the change can come from an older `gbrain lint --fix` or from you. gbrain never restores such a file on its own.
+
+### Maintenance
+
+- Keep `preparePageAdmission` under the 300-line function-size limit after combining #14308 and #13416 on `master`.
+
+### To take advantage
+- To take grades back that gbrain wrote to your pages, run `gbrain calibration --undo-wave v0.36.1.0`. Add `--dry-run` first to see how many.
+
+<!-- behavior-change: undo_wave_managed_13326 -->
+
+- Nothing to do after upgrading.
+
+Contributed by @Masashi-Ono0611 (#13732, #11636) and @exGeni (#10107).
+
+### Security
+- Anyone signed in to the dashboard as the owner can read these files. An MCP login can't. Files and the recovery key are shown only on a private address, as saved keys are, and every look is written to the request log with the file's name.
+
+- Before, a saved key could never be read back through the dashboard. Now anyone signed in to the dashboard as the owner can read every API key and password saved in GBrain. Google and chat sign-ins are not shown, and an MCP login can't use the page.
+- Until you confirm a recovery key, GBrain keeps saved keys as plain text in a file on the computer that runs it, which only the user account GBrain runs under can open. The page says so, and links to the steps that encrypt them.
+- Keys are shown only when the server is reached over a private address. `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1` allows it on a public one.
+
+<!-- behavior-change: owner_dashboard_shows_saved_keys_gbra2075 -->
+
+### Announced
+- **These go, with every `decide.slots.<name>` setting under them:** search reranking (`rerank`), query routing (`intent`), the evidence gate (`evidence`), abstention (`answerable`), the injection signal (`injection`), know-to-ask (`recall_needed`) and claim support (`grounding`). Each is off by default and keeps working until then.
+- **These stay:** dream triage, the contradiction sweep, and TypeSafe Jev as your search reranker through `search.reranker.model`.
+- `gbrain decide enable`, `gbrain config set decide.slots.…` and `gbrain decide status` print a warning for a step that goes. `gbrain decide status --json` gives its date as `remove_after`.
+
+## [0.60.885.0] - 2026-12-23
+
+**This version also has the security fix from [v0.60.884.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.884.0). Please update.** On Windows this isn't fixed yet. Until the next update, don't open or trust folders from people you don't know.
+
+### Before you update from v0.60.883.0 or earlier
+- **On Alpine Linux, run `apk add coreutils` before you upgrade a gbrain that was installed with Bun.** Without it, the command won't start and only says `/usr/bin/env: unrecognized option: S`.
+- If your own scripts or scheduled jobs start GBrain with `bun …/src/cli.ts`, change them to the `gbrain` command.
+- Provider keys and most other settings no longer come from a project's `.env`. Put them in `~/.gbrain/.env`, or export them in your shell. The [notes of v0.60.884.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.884.0) list them by name.
+- If you use `GBRAIN_GUARDRAILS_MODULE` and that file imports through a path alias from `tsconfig.json`, change it to a relative path or an `imports` entry in its `package.json`. Otherwise gbrain stops at startup.
+- If you use Hermes and installed GBrain before 0.60.883.0, run `gbrain setup hermes --instructions-only` once after the upgrade. Until then the old hook stays broken; `gbrain doctor` tells you so.
+
+**Ending a Claude Code or Codex session no longer deletes files from a transcript folder you chose.**
+
+### Fixed
+- If `dream.synthesize.session_corpus_dir` in `config.json` names your own folder, the end of a session deleted old files at its top level and in its `sourced/` subfolder without a message or a copy. That hit `.txt` files after 90 days, or 30 days once a sweep had read them, and files with endings such as `.receipt.json`, `.source.json` and `.ledger.json`. gbrain now deletes nothing there because of its age. Contributed by @DaCal90 (#13401).
+- With `facts.extraction_enabled` off, a sweep in v0.60.883.0 also deleted transcripts older than 90 days from that folder if it had begun to read them. It now deletes none there, and `gbrain doctor` no longer prints a command to delete them.
+- When a session is resumed, gbrain writes its transcript again. If you had edited the earlier version in your own folder, your text now stays beside it in a file with `.replaced-` in its name.
+- A sweep no longer writes over a file of yours that has the name of one of its own marks, such as `notes.txt.progress`. It leaves that transcript alone and reports `corpus_mark_not_ours`. The session hooks don't write over such a file either, for example `sourced/<session>.seat.json`.
+- `gbrain doctor` no longer says that unread files in your folder will be deleted.
+
+**If you set this key to a folder of your own,** check it for missing older files and restore them from a backup. gbrain kept no copy. Brains where the key was only set with `gbrain config set`, or not set, were not affected.
+
+**The transcripts gbrain saves in your folder now stay too,** because nothing proves for certain which files gbrain wrote. Delete them yourself when you no longer want them. In gbrain's default folder, `~/.gbrain/transcripts/corpus`, old transcripts are still deleted as before.
+
+### Known issues
+- **Don't run `gbrain pages purge-deleted --yes`, even if `gbrain doctor` proposes it.** It ignores `purge.retention_hours` and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
+- **Known issue ([#14179](https://github.com/garrytan/gbrain/issues/14179)):** if you typed a line of your own into the table in `memory/unattributed.md`, a connected agent can't save facts that aren't about a person or company. Move the line below the table and run `gbrain sync`.
+- **Known issue: your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **Known issue: on a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- The other known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version, except #13401, which is fixed here.
+
+## [0.60.884.0] - 2026-12-23
+
+**Includes a security fix. Please update.** On Windows this isn't fixed yet. Until the next update, don't open or trust folders from people you don't know.
+
+**On Alpine Linux, run `apk add coreutils` before you upgrade a gbrain that was installed with Bun. Without it, the command won't start and only says `/usr/bin/env: unrecognized option: S`.**
+
+If your own scripts or scheduled jobs start GBrain with `bun …/src/cli.ts`, change them to the `gbrain` command.
+
+**Two pull requests that both change the OpenClaw plugin bundle no longer conflict on every line.**
+
+### Changed
+- From the `.env` of the folder it is started in, gbrain now takes only `GBRAIN_SOURCE`, `GBRAIN_BRAIN_ID` and settings for output, time limits and sizes. A provider key such as `OPENAI_API_KEY` has to come from `~/.gbrain/.env` or your shell, and those always win. If your key is only in a project's `.env`, move it, or search there runs without that provider. gbrain names most settings it ignores, and `gbrain doctor --only folder_env_names` lists them, also for the folders cron starts gbrain in.
+- These settings no longer come from a project's `.env`. Put the ones you need in `~/.gbrain/.env`, or export them in your shell:
+  - **Provider keys and Google sign-in:** `ANTHROPIC_API_KEY`, `AZURE_OPENAI_API_KEY`, `DASHSCOPE_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GROQ_API_KEY`, `JEV_TYPESAFE_API_KEY`, `LITELLM_API_KEY`, `LLAMA_SERVER_API_KEY`, `LLAMA_SERVER_RERANKER_API_KEY`, `LMSTUDIO_API_KEY`, `MINIMAX_API_KEY`, `MISTRAL_API_KEY`, `MOONSHOT_API_KEY`, `NAN_API_KEY`, `NVIDIA_API_KEY`, `OLLAMA_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `PARTICLE_API_KEY`, `PERPLEXITY_API_KEY`, `TOGETHER_API_KEY`, `TYPESAFE_API_KEY`, `VOYAGE_API_KEY`, `WAKESHIFT_API_KEY`, `ZHIPUAI_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+  - **Every other `GBRAIN_` setting that isn't about output, time limits or sizes,** for example `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`, `GBRAIN_HTTP_CORS_ORIGIN`, `GBRAIN_HTTP_TRUST_PROXY`, `GBRAIN_GITHUB_PAT`, `GBRAIN_SKILLS_DIR` and `GBRAIN_RECIPES_DIR`.
+  - **These too, but gbrain doesn't tell you when it ignores them:** `DEEPGRAM_API_KEY`, `EXA_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN` and `X_API_BEARER_TOKEN`. Put them in `~/.gbrain/.env`, or export them in your shell. The same goes for the keys of integration recipes, such as `TWILIO_AUTH_TOKEN`, `NGROK_AUTHTOKEN`, `CIRCLEBACK_TOKEN` and `CLAWVISOR_AGENT_TOKEN`.
+- If you use `GBRAIN_GUARDRAILS_MODULE` and that file imports through a path alias from `tsconfig.json`, change it to a relative path or an `imports` entry in its `package.json`. Otherwise gbrain stops at startup.
+- To load the `.env` of gbrain's own checkout in full while working on gbrain, run `bun --env-file=.env src/cli.ts`.
+
+### Known issues
+- **Don't run `gbrain pages purge-deleted --yes`, even if `gbrain doctor` proposes it.** It ignores `purge.retention_hours` and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
+- **Known issue: your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **Known issue: on a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- The known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version.
+
+<!-- behavior-change: startup_settings_files -->
+
+### For contributors
+- `plugins/gbrain-context-engine/index.js` is no longer minified, so Git merges it line by line. It grows from 0.79 MB to 1.4 MB, and the plugin's size cap goes from 1 MB to 2 MB.
+- `check:openclaw-plugin` still fails when the bundle doesn't match its source. After a conflict in that file, run `bun run build:openclaw-plugin`.
+
 ## [0.60.883.0] - 2026-12-23
 
 **Calls to GBrain Helper go straight to the Mac app.**
@@ -174,7 +1454,7 @@ If you use an agent policy, upgrade to this release: the problem it fixes is ser
 
 **GBrain now uses the OpenAI, Anthropic, Gemini and Voyage keys you save.** A key saved on the Connections page or with `gbrain creds set` was stored and never used, so calls failed as if you had no key.
 
-**Changes to saved rules now go through one shared check.**
+**Only the owner can change a saved send rule while enforcement is on.**
 
 **Saved send rules understand more everyday wording.**
 
@@ -225,7 +1505,7 @@ If only you read your brain, nothing was exposed.
 
 - When a conversation page is edited and the new extraction returns only claims that were forgotten, purged or replaced, the page keeps its other facts. Before, they were all retired and nothing took their place. An answer with at least one new fact still replaces the earlier ones.
 - Renaming or moving a conversation page no longer makes GBrain send it to the model again. Pages renamed before this release count as done too, and `gbrain doctor` no longer lists them as waiting.
-- Extracting a conversation page again follows `forget` and `purge` more strictly, and so does remembering a purged claim. The [memory guide](../docs/guides/memory-boundaries.md#purge) says what each one covers. A fact extracted without a person is left out if the same words were forgotten or purged for anyone; you can save it by hand if it is true of someone else.
+- Extracting a conversation page again follows `forget` and `purge` more strictly, and so does remembering a purged claim. The [memory guide](docs/guides/memory-boundaries.md#purge) says what each one covers. A fact extracted without a person is left out if the same words were forgotten or purged for anyone; you can save it by hand if it is true of someone else.
 
 - Moving a file from one classic source's folder into another's now gives it a new page in the second source. Before, an unchanged page there whose source path matched the file's old Git path was renamed and given the moved file's text. Moves inside one source still keep their page. If an earlier sync replaced a page this way, `gbrain sync --full` brings its file back as a page. The replaced page's timeline, links and other saved records stay with the moved file. (#12406)
 - Undoing a rename that sync had put on hold now frees the held name. Before, the next file saved under that name could take over the original file's page, or delete it, even though the original file was back. This covers plain sync and `gbrain sync --full`, once the original file is committed again unchanged. (#12406)
@@ -369,7 +1649,7 @@ If an earlier rebuild left your brain empty, add your folders again with `gbrain
 
 - After a restore, a note saved without naming a source could land in the skills source, among your skills. It happened on a brain with no pages in `default`, once the skills source was set up again (#13602). A restore now keeps the settings that prevent this.
 - **If you restored a brain with v0.60.882.0 or older,** run `gbrain doctor --fix --only shared_skills_sources`. It puts the settings back from the record the restore kept. `gbrain post-upgrade` and `gbrain skills personal-source --enable --yes` do the same, but on a freshly restored brain they can stop before that step.
-- Notes already saved in the wrong place stay there. `gbrain doctor` shows how many there are and how to move them (it doesn't count them on the Rust engine). To move one from `personal-skills`, check first who can read `default`. Then run `gbrain get <slug> --source personal-skills > note.md` and `gbrain put <slug> --source default < note.md`. Compare it with `gbrain get <slug> --source default`, and then remove the old one with `gbrain delete <slug> --source personal-skills --force`.
+- Notes already saved in the wrong place stay there. `gbrain doctor` shows how many there are (it doesn't count them on the Rust engine). To copy one from `personal-skills`, check first who can read `default`. Then read it with `gbrain get <slug> --source personal-skills` and save that text with `gbrain put <slug> --source default`. The copy doesn't have the old note's history or the links other pages make to it, so keep the old one unless you don't need those. **In this version, `gbrain doctor` still tells you to delete the old note. Leave that step out.**
 
 Reported by @DaCal90, whose test and proposed change this fix builds on.
 
@@ -546,11 +1826,9 @@ A claim made with `gbrain sources writer claim` still stops sync until managed w
 - Audio transcription also accepts an OpenAI key from `config.json`.
 - Saved Exa and GitHub keys are stored but not used yet.
 
-- Changes to saved rules now go through one shared check.
 
 <!-- behavior-change: saved_rule_shared_check -->
 
-- Saved send rules understand more everyday wording. A rule that names a person, company or topic still applies only to that.
 
 - Saved `gbrain think` answers, automatic answers, drift reports and brainstorm pages are now `visibility: private` when they were made from something other readers can't see. So some new ones won't be visible to other people or agents. Set `visibility: world` on a page you want to share.
 - An open loop from a page that a reader can't open, or that no longer exists under that name, no longer shows in that reader's `open_loops` or learned list.
@@ -595,11 +1873,35 @@ A claim made with `gbrain sources writer claim` still stops sync until managed w
 - **How serious the fix for facts and checkout refreshes is:** high for brains with a managed checkout, because facts that were already paid for could be lost. Upgrade to this release. (#13262)
 - `gbrain migrate` no longer deletes facts in the target database when it can't check whether there are any. Before, a failed check counted as "no facts", and they were deleted. (#13564)
 
+### Saved send rules
+This is a high-severity fix. If you use `policy.enforcement = enforced`, upgrade to this release.
+
+#### Fixed
+- While `policy.enforcement` is `enforced`, an agent on your machine could stop a saved send rule from applying without your code. It could forget, purge or correct the rule, edit or delete the page that held it, retire it, or change whom the brain serves. Now a saved rule that denies, asks before or drafts a send keeps applying until you release it.
+- A `forget` from a connected agent could also end a copy of the same claim that you had confirmed, whether or not enforcement was on. It now asks you first. When the copy is one the caller can't read, the answer says only that the claim is saved elsewhere.
+- A saved rule such as "Always save a draft first before sending" now applies whatever the send is about and whoever gets it. A rule that names a person, company or topic still applies only to that. Saved rules still count only in your own local sessions and in direct chats that GBrain can verify as yours.
+
+#### Added
+- `gbrain policy release` lists the saved send rules gbrain holds, and `gbrain policy release <number>` lets one go. Both need your own terminal.
+
+#### Changed
+- `gbrain rules retire` and `gbrain access member rm --yes` ask you for a short code while enforcement is on. `advisory` and `host` mode are unchanged.
+- After you upgrade, restart `gbrain serve`. Until then, `gbrain forget` and a purge may be refused while enforcement is on.
+
+Two limits:
+- Saved rules count in your own local sessions and in direct chats that GBrain can verify as yours. In groups, channels, relays, scheduled OpenClaw runs and other direct messages they don't stop a send, as before. To block sends there too, run `gbrain policy deny send`.
+- This doesn't protect against a program that runs as your own operating system user and edits the database or the harness's settings directly.
+
 ### Known issues
 - **Before you purge facts:** a purge can remove more than its preview shows, with `--yes` or without. Until this is fixed, purge only when the preview says it will remove exactly 1 fact, and don't use `--yes`.
 - **Known issue (also in v0.60.875.0):** On a managed brain, a note that still contains a sentence you purged can lose its new facts. If that sentence is about a person or company, GBrain saves none of the new facts from that note about them, although the model call was paid. The note itself and facts saved earlier stay. The facts aren't read again on their own: remove the purged sentence from the note and save it, and GBrain reads the note again. We plan to fix this by December 26.
 - The nightly cleanup permanently deletes a page and its history once the page has been deleted for 72 hours. It does the same with a source 72 hours after it was archived. Restore what you want to keep before then. A change to automatic deletion is planned for the next version.
-- **Known issue ([#13501](https://github.com/garrytan/gbrain/issues/13501), in v0.60.742.0 up to and including this release, and possibly in earlier versions): deleting a note can hide other pages 72 hours later.** On a brain with managed writes, the automatic purge of a deleted note also hides pages made from it, such as a person's page or a dream pattern page, even if you've added to them or they have other sources. To prevent it for now, run `gbrain config set purge.retention_hours 2160`, which keeps deleted pages for 90 days. Skip this if you've already set a higher number. While this is set, people who could read a deleted page may still be able to ask for it. Give new pages a new name instead of reusing a deleted page's name. Also, don't run `gbrain pages purge-deleted` without `--dry-run`.
+- **Known issue ([#13401](https://github.com/garrytan/gbrain/issues/13401)): gbrain can delete your own files from a transcript folder you chose.** This affects you if `dream.synthesize.session_corpus_dir` in `~/.gbrain/config.json` names a folder of your own. When a Claude Code or Codex session ends, old transcripts and some small files there are deleted for good. New in this version: with `facts.extraction_enabled` off, a sweep also deletes transcripts older than 90 days that it had begun to read. **Until the fix is released,** remove that setting from `~/.gbrain/config.json` and run `gbrain config unset dream.synthesize.session_corpus_dir`. gbrain then leaves your folder alone, and it also stops reading it. If older files are already missing, restore them from a backup; gbrain kept no copy.
+- **Known issue (also in v0.60.875.0): facts can move to the wrong person's page.** This affects a note at the top level of your notes folder, such as `alex.md`, that has only a heading and perhaps a Facts table. If exactly one page in `people/`, `companies/`, `projects/` or `hosts/` starts with the same name, such as `people/alex-example.md`, GBrain's upkeep treats the two as the same. It moves the facts there and deletes your note, even if it's a different Alex. There is no setting that turns off only this step. To protect a note, add a sentence of your own below its heading. Bring a deleted note back within 72 hours with `gbrain restore <page> --source-id <source> --force`, then correct the facts on the other page.
+- **Known issue ([#13897](https://github.com/garrytan/gbrain/issues/13897), also in earlier versions): a correct value can disappear after you take back a wrong one.** This affects brains with an embedding key. The nightly `consolidate` step marks an older value as ended when a similar, newer one is saved. If you then forget the newer one, `gbrain recall` shows no value at all. To prevent it, run `gbrain config set cycle.consolidate.enabled false`. That doesn't bring back values that have already ended: save the right one again with `gbrain remember`.
+- **Known issue: your agent can't read a page after marking it private.** This happens on a normal install for one person. You can still read the page with the `gbrain` command.
+- **Known issue: on a shared brain, someone who marks a page private can't read it any more, not even in their own source.** Until this is fixed, only the brain's owner should use the mark.
+- **Known issue ([#13501](https://github.com/garrytan/gbrain/issues/13501), in v0.60.742.0 up to and including this release, and possibly in earlier versions): deleting a note can hide other pages 72 hours later.** On a brain with managed writes, the automatic purge of a deleted note also hides pages made from it, such as a person's page or a dream pattern page, even if you've added to them or they have other sources. To prevent it for now, run `gbrain config set purge.retention_hours 2160`, which keeps deleted pages for 90 days. Skip this if you've already set a higher number. While this is set, people who could read a deleted page may still be able to ask for it. Give new pages a new name instead of reusing a deleted page's name. Also, don't run `gbrain pages purge-deleted` without `--dry-run`. Don't run `gbrain pages purge-deleted --yes`, even if `gbrain doctor` proposes it: it ignores this setting and always uses 72 hours ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
 - **Known issue (#13495, also in earlier versions):** When two pages record the same file and have the same text, `gbrain sync` merges them by itself and can lose facts, takes, hand-made links and other records that only the deleted page holds, 72 hours later. Until the fix is out, turn it off with `gbrain config set sync.origin_twins.auto_resolve false`, and bring back a page merged in the last 72 hours with `gbrain restore <page> --source-id <source> --force`.
 - **Known issue (#13450):** Gmail sync can delete a saved email page even though the email is still in Gmail. This affects v0.60.857.0 and later. If you sync Gmail into GBrain, turn that sync off for now. #13450 has the steps, and shows how to get deleted pages back.
 - **Known issue (#13468, also in earlier versions):** `gbrain files clean <dir> --yes` deletes every file whose name ends in `.redirect` or `.redirect.yaml`, including your own notes. Don't run `gbrain files clean --yes` until this is fixed. #13468 has a check for files you would lose.
