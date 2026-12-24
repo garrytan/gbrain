@@ -88,10 +88,12 @@ function textFromBlocks(content: unknown, blockType: string): string {
 /**
  * #5163: a rollout written across the 0.152 -> 0.153 change can record one
  * typed turn as both `user_message` and `item_completed` UserMessage. The
- * second copy is the same text with no assistant turn between them.
+ * second copy is the same text in the other shape, with no assistant turn
+ * between them (`previous` is null after one, and after a copy). The same text
+ * in the same shape was typed twice.
  */
-export function isRepeatedCodexUserTurn(previous: { role: string; text: string } | undefined, text: string): boolean {
-  return previous?.role === 'user' && previous.text === text;
+export function isRepeatedCodexUserTurn(previous: CodexUserLine | null, line: CodexUserLine): boolean {
+  return previous !== null && previous.shape !== line.shape && previous.message.text === line.message.text;
 }
 
 /**
@@ -191,9 +193,11 @@ export function isCodexGuardianReviewPayload(payload: Record<string, unknown>): 
   return false;
 }
 
+export type CodexUserLine = Extract<CodexLineResult, { kind: 'user' }>;
+
 export type CodexLineResult =
   | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; guardianReview?: true; source?: string }
-  | { kind: 'user'; message: TranscriptMessage }
+  | { kind: 'user'; message: TranscriptMessage; shape: 'user_message' | 'item_completed' }
   | { kind: 'assistant'; message: TranscriptMessage }
   | { kind: 'tool_call'; name: string; input: unknown }
   | { kind: 'boundary' }
@@ -243,7 +247,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
   if (e.type === 'compacted') return { kind: 'boundary' };
   if (e.type === 'event_msg' && payload.type === 'user_message') {
     const text = typeof payload.message === 'string' ? payload.message.trim() : '';
-    return text ? { kind: 'user', message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
+    return text ? { kind: 'user', shape: payload.type, message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
   }
   if (e.type === 'event_msg' && payload.type === 'item_completed') {
     // #5163: codex >= 0.153 records the typed turn only as an item_completed
@@ -252,7 +256,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
     const item = (typeof payload.item === 'object' && payload.item !== null ? payload.item : {}) as Record<string, unknown>;
     if (item.type !== 'UserMessage') return { kind: 'skip' };
     const text = textFromBlocks(item.content, 'text');
-    return text ? { kind: 'user', message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
+    return text ? { kind: 'user', shape: payload.type, message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
   }
   if (e.type === 'response_item' && payload.type === 'message' && payload.role === 'assistant') {
     const text = textFromBlocks(payload.content, 'output_text');
@@ -329,6 +333,7 @@ export const codexAdapter: TranscriptAdapter = {
     let interactive = false;
     const messages: TranscriptMessage[] = [];
     const repeatedIds: string[] = [];
+    let previousUser: CodexUserLine | null = null;
     let rawMeta: Record<string, unknown> | undefined;
 
     for (const line of lines) {
@@ -373,12 +378,14 @@ export const codexAdapter: TranscriptAdapter = {
         };
         continue;
       }
-      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(messages.at(-1), mapped.message.text)) {
+      if (mapped.kind === 'user' && isRepeatedCodexUserTurn(previousUser, mapped)) {
         // A bounded read whose cut lay between the two copies saved this one. The archive has to know that it is still here.
         repeatedIds.push(archiveMessageId(mapped.message));
+        previousUser = null;
         continue;
       }
       if (mapped.kind === 'user' || mapped.kind === 'assistant') {
+        previousUser = mapped.kind === 'user' ? mapped : null;
         messages.push(library.keep(mapped.message));
         continue;
       }

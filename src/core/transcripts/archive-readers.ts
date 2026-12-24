@@ -34,7 +34,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
       if (longFilesOnly && !isReadInPieces(root.format)) return;
-      const files = discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) });
+      const files = discoverTranscriptFiles([root], { includeArchived: true, onUnreadable: () => onUnread?.('skipped'), ...(includeGuardian ? { includeGuardian: true } : {}) });
       // A session moved between folders keeps its file name, so a shorter file of the same name can hold more of it.
       const long = new Set(files.filter(f => f.bytes > TRANSCRIPT_JSONL_HARD_CAP).map(f => basename(f.path)));
       for (const file of files) {

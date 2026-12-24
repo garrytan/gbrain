@@ -197,7 +197,7 @@ interface ArchiveReadRecord {
   mode?: 'run' | 'backfill';
   conversations?: number;
   newest?: string;
-  unread?: UnreadSessions; waiting?: boolean; // waiting: the last run reached its deadline before this reader
+  unread?: UnreadSessions; waiting?: { run?: string; backfill?: string }; // since when runs or backfills reach their deadline before this reader
   error?: { at: string; code: string; message: string; fix?: Action };
 }
 
@@ -658,16 +658,17 @@ interface DayWrite {
   hasProgress?: boolean;
 }
 
-/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. A reader the last run had no time for goes first, so one with very much to read never keeps the others out for good. */
+/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. The reader that has waited longest for a run with time left goes first, so one with very much to read never keeps the others out for good. */
 async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOpts: ArchiveScanOpts,
   ctx: { sourceId: string; mode: 'run' | 'backfill'; dryRun: boolean; at: string; result: ArchiveRunResult; pastDeadline: () => boolean }): Promise<ArchiveScanEntry[]> {
   const entries: ArchiveScanEntry[] = [];
   const { result, pastDeadline, at } = ctx;
   const record = await readArchiveReads(engine, ctx.sourceId);
   const reads = new Map<string, { harness: string; conversations: number; newest?: string; unread?: UnreadSessions; error?: ArchiveReaderError }>();
-  for (const reader of [...readers].sort((a, b) => Number(record[b.name]?.waiting ?? false) - Number(record[a.name]?.waiting ?? false))) {
+  const waitingSince = (r: ArchiveReader) => Date.parse(record[r.name]?.waiting?.[ctx.mode] ?? '') || Date.parse(at);
+  for (const reader of [...readers].sort((a, b) => waitingSince(a) - waitingSince(b))) {
     if (reader.unavailable) { result.info.push(reader.unavailable); continue; }
-    if (entries.length && pastDeadline()) { record[reader.name] = { ...record[reader.name], harness: reader.harness, waiting: true }; continue; }
+    if (entries.length && pastDeadline()) { record[reader.name] = { ...record[reader.name], harness: reader.harness, waiting: { [ctx.mode]: at, ...record[reader.name]?.waiting } }; continue; }
     try {
       let found = 0;
       let newest: string | undefined;
@@ -691,14 +692,15 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
   }
   if (ctx.dryRun || !reads.size) return entries;
   for (const [name, read] of reads) {
-    const prior = record[name];
-    if (scanOpts.longFilesOnly) { if (prior && read.unread) prior.unread = largerUnread(prior.unread, read.unread); continue; }
+    const waiting = { ...record[name]?.waiting, [ctx.mode]: undefined };
+    const prior = record[name] && { ...record[name], waiting };
+    if (scanOpts.longFilesOnly) { if (prior) record[name] = { ...prior, ...(read.unread ? { unread: largerUnread(prior.unread, read.unread) } : {}) }; continue; }
     if (read.error) {
-      record[name] = { ...prior, waiting: undefined, harness: read.harness, error: { at, code: read.error.code, message: read.error.message, ...(read.error.fix ? { fix: read.error.fix } : {}) } };
+      record[name] = { ...prior, harness: read.harness, error: { at, code: read.error.code, message: read.error.message, ...(read.error.fix ? { fix: read.error.fix } : {}) } };
       continue;
     }
     const newest = [prior?.newest, read.newest].filter((v): v is string => !!v).sort().pop();
-    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(read.unread ? { unread: read.unread } : {}) };
+    record[name] = { harness: read.harness, waiting, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(read.unread ? { unread: read.unread } : {}) };
   }
   await engine.setConfig(LAST_READ_PREFIX + ctx.sourceId, JSON.stringify(record));
   return entries;
