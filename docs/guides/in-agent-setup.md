@@ -282,6 +282,13 @@ archive into a third root. Archives over 8 GiB are not supported yet; this
 runbook (and the Rust one below) is the recovery route until a streaming format ships
 ([#6649](https://github.com/garrytan/gbrain/issues/6649)).
 
+### Put a copy back
+
+Close all agent sessions, and stop `gbrain serve`, autopilot and jobs workers, before you copy a brain folder back.
+If a process still has the brain open, it notices the other folder, stops using it, writes nothing more to it and
+answers `brain_folder_replaced`; start a new session to use the brain you put back. Do not save while the copy is
+still running: the copy can overwrite that save. This covers local PGLite brains.
+
 ### Large brains on the Rust engine
 
 A Rust brain is a directory, `<root>/.gbrain/brain.rust`, that holds two files you copy, `FORMAT` and `records.redb`. Beside

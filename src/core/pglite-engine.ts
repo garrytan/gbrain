@@ -97,7 +97,7 @@ import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-cap
 import { writerStamp } from './persistence/writer-versions.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
-import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock, markPgliteClosing, registerPgliteClosingMarker, getPgliteClosingWaitCapMs, withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
+import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock, markPgliteClosing, registerPgliteClosingMarker, getPgliteClosingWaitCapMs, withPgliteClosingWaitCap, watchBrainFolder } from './pglite-lifecycle.ts';
 import { mutatePageTag } from './page-state/tags.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
@@ -116,7 +116,7 @@ import type { PageReadScope } from './types.ts';
 import type { PageReadPolicy } from './types.ts';
 import { readRelationalFanout, readChainHop, readAliases, readBacklinkCounts, readAdjacencyBoosts, readContentFlags, readExtractionStates, readEffectiveDates, readSalienceScores } from './search/read-enrichment.ts';
 import { PGlite } from '@electric-sql/pglite';
-import type { Transaction } from '@electric-sql/pglite';
+import type { PGliteOptions, Transaction } from '@electric-sql/pglite';
 // Engine-live path: static top-level imports (scratch probe, #2674) — the
 // engine-dynamic-import guard forbids lazy `import()` here.
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -186,6 +186,7 @@ import { assertEmbeddedEmbedding, embeddedSchemaEmbedding, isEmbeddedEngine } fr
 import { DELETE_BATCH_SIZE, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from './engine-constants.ts';
 import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
+import { PgliteFolderGuard } from './pglite-folder-guard.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
@@ -919,6 +920,8 @@ export class PGLiteEngine implements BrainEngine {
   /** Graduation custody: a kernel lock this process already holds, adopted by the next open instead of acquired. */
   private _adoptedLock: LockHandle | null = null;
   private _dbWork: ReturnType<typeof trackPgliteDatabase<PGLiteDB>> | null = null;
+  /** Persistent datastores only: stops every write once the brain folder is no longer the one this engine opened. */
+  private _folder: PgliteFolderGuard | null = null;
   private _connectPromise: Promise<void> | null = null;
   private _closingWork: Promise<void> | null = null;
   private _disconnectCall: Promise<void> | null = null;
@@ -932,9 +935,22 @@ export class PGLiteEngine implements BrainEngine {
   }
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
     this._statements = new PgliteStatementCache(database, undefined, this);
-    this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
+    this._dbWork = trackPgliteDatabase(this._statements.attach(database, false), this._folder);
     this._checkpointGuard = undefined;
     return this._dbWork.database;
+  }
+  private _createDatabase(folder: string | undefined, named: string | undefined, options: PGliteOptions): Promise<PGLiteDB> {
+    this._folder?.release();
+    this._folder = folder === undefined ? null : new PgliteFolderGuard(folder, named ?? folder, error => {
+      warnOncePerProcess(`pglite-folder-replaced:${folder}`, `[pglite] ${error.message}`);
+      // Nothing reaches the folder through this engine any more, so another gbrain process may open the brain that is there now.
+      const lock = this._lock;
+      if (lock?.acquired) void releaseLock(lock).catch(() => { /* the process still ends with it */ });
+    });
+    const target = { dataDir: folder, ...options }, guard = this._folder;
+    if (guard) watchBrainFolder(this, guard);
+    return preservingProcessExitCode(() => PGlite.create(guard?.apply(target) ?? target))
+      .catch(error => { throw guard?.replaced ?? error; });
   }
   private _statements: PgliteStatementCache | null = null;
   // #2034: captured at connect() so reconnect() can restore the same data dir
@@ -955,7 +971,7 @@ export class PGLiteEngine implements BrainEngine {
     return this._db !== null && this._lock?.acquired === true;
   }
   get db(): PGLiteDB {
-    if (!this._db) throw new Error('PGLite not connected. Call connect() first.');
+    if (!this._db) throw this._folder?.replaced ?? new Error('PGLite not connected. Call connect() first.');
     return this._db;
   }
   /**
@@ -975,6 +991,7 @@ export class PGLiteEngine implements BrainEngine {
     return this._connectWithRootRegistration(config, false, opts?.keepRepairEpisode === true);
   }
   private async _connectWithRootRegistration(config: EngineConfig, registerRoots: boolean, keepRepairEpisode = false): Promise<void> {
+    if (this._folder?.replaced) throw this._folder.replaced;
     if (this._disconnectRequested || this._closingWork || this._closePoison) throw this._closePoison ?? new PgliteClosingError();
     const normalizedPath = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined;
     const normalizedConfig = normalizedPath !== undefined ? { ...config, database_path: normalizedPath } : config;
@@ -1052,6 +1069,7 @@ export class PGLiteEngine implements BrainEngine {
       throw this._closePoison;
     }
     finally { this._closingWork = null; this._disconnectRequested = false; }
+    if (this._folder?.replaced) throw this._folder.replaced;
     return lock;
   }
   private async _connectInternal(config: EngineConfig, keepRepairEpisode = false): Promise<void> {
@@ -1100,7 +1118,7 @@ export class PGLiteEngine implements BrainEngine {
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
-      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
+      this._db = this._attachDatabase(await this._createDatabase(canonicalDir, dataDir, { loadDataDir, ...embedded }));
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
@@ -1125,6 +1143,7 @@ export class PGLiteEngine implements BrainEngine {
       // pglite.data WASM payload). Route the hint by failure shape so
       // users get the right next step.
       const original = stringifyPgliteInitError(err); // #2674
+      if (this._folder?.replaced && !this._db) return this._refuseReplacedFolder(this._folder.replaced);
       const verdict = classifyPgliteInitError(original);
       let ctx: PgliteInitRepairContext = { repair: 'not-attempted' };
       let retryError: string | undefined;
@@ -1153,7 +1172,7 @@ export class PGLiteEngine implements BrainEngine {
         } else {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
-            () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
+            () => this._createDatabase(canonicalDir ?? dataDir, dataDir, embedded),
             { reaped: this._lock?.reaped },
           );
           if (attempt.status === 'repaired') {
@@ -1163,6 +1182,7 @@ export class PGLiteEngine implements BrainEngine {
             console.warn(buildWalRepairNotice(attempt.receipt));
             return; // success: lock stays held, normal connect contract
           }
+          if (this._folder?.replaced) return this._refuseReplacedFolder(this._folder.replaced);
           if (attempt.status === 'skipped') {
             const reasonToCtx = {
               'disabled': 'disabled',
@@ -1197,6 +1217,11 @@ export class PGLiteEngine implements BrainEngine {
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
       throw wrapped;
     }
+  }
+  private async _refuseReplacedFolder(error: Error): Promise<never> {
+    if (this._lock && this._lock !== this._adoptedLock) await releaseLock(this._lock);
+    this._lock = null;
+    throw error;
   }
   async disconnect(): Promise<void> {
     this.vectorIterativeScan = undefined;
@@ -1239,7 +1264,10 @@ export class PGLiteEngine implements BrainEngine {
     const db = this._db;
     const lock = this._lock;
     const work = this._dbWork;
-    if (lock?.acquired && !opts.retainLock) markPgliteClosing(lock);
+    const folder = this._folder;
+    // A replaced folder gets no checkpoint, no close and no marker: each of them writes the old brain into the new one.
+    const replaced = (): boolean => { try { folder?.check(); return false; } catch { return true; } };
+    if (lock?.acquired && !opts.retainLock && !replaced()) markPgliteClosing(lock);
     let watchdog: { dispose(): void } | null = null;
     if (db) {
       const { deadlineMs, graceMs } = pgliteCloseWatchdogMs();
@@ -1252,17 +1280,21 @@ export class PGLiteEngine implements BrainEngine {
     try {
       // Persistence consumers are a mandatory barrier. Best-effort telemetry
       // deadlines never authorize releasing datastore ownership.
-      for (const stop of this._beforeDisconnect) await stop();
+      for (const stop of this._beforeDisconnect) {
+        try { await stop(); } catch (error) { if (!replaced()) throw error; }
+      }
       this._db = null;
       await work?.stopAndDrain();
       await drainBackgroundWorkBeforeDisconnect();
-      if (db) {
+      if (db && !replaced()) {
         // Do not abandon a CHECKPOINT and start close concurrently. A failed
         // settled checkpoint can still be recovered by a successful close.
         try { await work?.checkpoint(); }
         catch (error) { warnOncePerProcess('pglite-checkpoint-failed', `[pglite] checkpoint failed; retaining ownership through close: ${String(error)}`); }
-        await db.close();
+        try { await db.close(); } catch (error) { if (!replaced()) throw error; }
       }
+      folder?.release();
+      if (!folder?.replaced) this._folder = null;
       if (lock?.acquired && !opts.retainLock) await releaseLock(lock);
       this._lock = null;
       this._dbWork = null;
@@ -1287,6 +1319,7 @@ export class PGLiteEngine implements BrainEngine {
    * engine genuinely re-opens the same data dir (state persists on disk).
    */
   async reconnect(_ctx?: { error?: unknown }): Promise<void> {
+    if (this._folder?.replaced) throw this._folder.replaced;
     if (!this._savedConfig?.database_path) return; // never connected or in-memory — preserve state
     const config = this._savedConfig, rState = pgliteReconnectState(this);
     if (rState.reconnectWork) return rState.reconnectWork;

@@ -82,6 +82,7 @@ import { budgetMcpRecallResult } from './recall-inline-budget.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
+import { brainFolderReplaced } from '../core/pglite-lifecycle.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -1022,6 +1023,20 @@ export async function dispatchToolCall(
   name: string,
   params: Record<string, unknown> | undefined,
   opts: DispatchOpts = {},
+): Promise<ToolResult> {
+  // Asked before and after: handlers answer some failed reads with less instead of an error, and no answer may pass off
+  // a brain folder that is no longer there as an empty brain or a finished save.
+  const replaced = (): ToolResult | null => { const e = brainFolderReplaced(engine); return e && errorResult(e, opts, { op: name }); };
+  const refusal = replaced(); if (refusal) return refusal;
+  try { const result = await dispatchInFolder(engine, name, params, opts); return replaced() ?? result; }
+  catch (error) { const late = replaced(); if (late) return late; throw error; }
+}
+
+async function dispatchInFolder(
+  engine: BrainEngine,
+  name: string,
+  params: Record<string, unknown> | undefined,
+  opts: DispatchOpts,
 ): Promise<ToolResult> {
   // #6721: a read op answers every config read from one snapshot of the table
   // (config-snapshot.ts); a write reads config live, so it sees its own writes.

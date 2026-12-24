@@ -100,6 +100,7 @@
     "bootstrap_cleanup_pending",
     "bootstrap_empty",
     "bootstrap_pending_review",
+    "brain_folder_replaced",
     "brain_missing",
     "bridge_ownership_conflict",
     "broker_args_refused",

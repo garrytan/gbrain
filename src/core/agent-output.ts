@@ -609,6 +609,13 @@ function trustRaiseRefusalMessage(error: unknown): string | null {
 
 const ROWS: Row[] = [
   {
+    match: named('BrainFolderReplacedError'),
+    map: (e: Error, ctx) => ({ error: 'brain_folder_replaced', code: 'brain_folder_replaced', message: redactForTransport(e.message, ctx.transport),
+      fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, why: codeEntry('brain_folder_replaced')!.why!,
+        user_message: 'The brain folder was replaced while this session had it open. Close this session and start a new one; it opens the brain that is there now.',
+        verify: { argv: ['gbrain', 'stats', '--json'] } } }),
+  },
+  {
     match: e => e instanceof OperationError,
     map: (e: OperationError, ctx) => {
       const j = e.toJSON() as Record<string, unknown>;

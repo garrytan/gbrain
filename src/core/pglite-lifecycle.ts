@@ -61,8 +61,11 @@ export function notifyPgliteOpened(engine: object, databasePath: string | undefi
   for (const listener of [...reopenListeners.get(engine) ?? []]) listener(sameDatastore);
 }
 
-/** Track datastore work so close never overlaps an admitted statement/transaction. */
-export function trackPgliteDatabase<T extends object>(database: T): {
+/**
+ * Track datastore work so close never overlaps an admitted statement/transaction.
+ * With `folder`, no call runs on, or reports success from, a brain folder that is no longer the one that was opened.
+ */
+export function trackPgliteDatabase<T extends object>(database: T, folder: { check(): void } | null = null): {
   database: T;
   stopAndDrain(): Promise<void>;
   checkpoint(): Promise<void>;
@@ -72,6 +75,10 @@ export function trackPgliteDatabase<T extends object>(database: T): {
   const tracked = new Set(['query', 'exec', 'transaction', 'runExclusive']);
   const originals = new WeakMap<Function, Function>();
   let accepting = true;
+  const inFolder = !folder ? <R>(run: () => R) => run() : async <R>(run: () => R): Promise<Awaited<R>> => {
+    folder.check();
+    try { return await run(); } finally { folder.check(); }
+  };
   const proxy = new Proxy(database, {
     get(target, property) {
       const value = Reflect.get(target, property, target);
@@ -80,7 +87,7 @@ export function trackPgliteDatabase<T extends object>(database: T): {
       const invoke = (...args: unknown[]) => {
         if (!accepting) return Promise.reject(new Error('PGLite not connected: datastore is closing'));
         let result: Promise<unknown>;
-        try { result = Promise.resolve(Reflect.apply(value, target, args)); }
+        try { result = Promise.resolve(inFolder(() => Reflect.apply(value, target, args))); }
         catch (error) { return Promise.reject(error); }
         pending.add(result);
         void result.then(() => pending.delete(result), () => pending.delete(result));
@@ -104,7 +111,7 @@ export function trackPgliteDatabase<T extends object>(database: T): {
     /** Admit a multi-step operation once; it runs on the raw database and shutdown drains it. */
     admit<R>(run: (raw: T) => Promise<R>): Promise<R> {
       if (!accepting) return Promise.reject(new Error('PGLite not connected: datastore is closing'));
-      const result = Promise.resolve().then(() => run(database));
+      const result = Promise.resolve().then(() => inFolder(() => run(database)));
       pending.add(result);
       void result.then(() => pending.delete(result), () => pending.delete(result));
       return result;
@@ -123,6 +130,30 @@ export class PgliteClosingError extends Error {
   constructor(message = 'PGLite datastore is still closing; its kernel lock remains held until close completes or the process exits.') {
     super(message); this.name = 'PgliteClosingError';
   }
+}
+
+/** Final for the engine that raised it (src/core/pglite-folder-guard.ts): it writes nothing more and cannot be reopened. */
+export class BrainFolderReplacedError extends Error {
+  readonly code = 'brain_folder_replaced';
+  readonly retryable = false;
+  constructor(folder: string, seen: string) {
+    super(`The brain folder ${folder} was replaced while this gbrain process had it open (${seen}). This process has stopped using it and writes nothing more to it, so the brain that is there now stays as it is. Nothing asked for here was saved. Start a new session, or run the command again, to use the brain that is there now.`);
+    this.name = 'BrainFolderReplacedError';
+  }
+}
+
+const FOLDER_SYM: unique symbol = Symbol.for('gbrain.pglite-folder');
+
+/** Give `engine` the check of its brain folder that `brainFolderReplaced` asks. */
+export function watchBrainFolder(engine: object, folder: { check(): void }): void {
+  (engine as Record<symbol, unknown>)[FOLDER_SYM] = folder;
+}
+
+/** The final error once the brain folder `engine` opened is no longer in its place; null while it is, and for a brain in Postgres or memory. */
+export function brainFolderReplaced(engine: object): BrainFolderReplacedError | null {
+  const host = (engine as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? engine;
+  try { ((host as Record<symbol, unknown>)[FOLDER_SYM] as { check(): void } | undefined)?.check(); return null; }
+  catch (error) { if (error instanceof BrainFolderReplacedError) return error; throw error; }
 }
 
 interface PreOpenLockHost {

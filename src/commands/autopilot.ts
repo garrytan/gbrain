@@ -130,6 +130,8 @@ export function classifyReconnectError(err: unknown): 'recoverable' | 'unrecover
   // daemon permanently. That is exactly how a 71-day outage started: an engine
   // migration rewrote config.json, the running daemon crashed on a stale object,
   // and the crash was reported as "database_url not set".
+  // Another brain is in the folder now; only a new process can open it.
+  if ((err as { code?: unknown } | null)?.code === 'brain_folder_replaced') return 'unrecoverable';
   const earlyMsg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
   // Invalid-URL errors ARE TypeErrors in JS (`new URL('garbage')`), but they
   // are an operator-config verdict, not a code defect — test the message

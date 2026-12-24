@@ -27,6 +27,7 @@
  */
 import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { BrainFolderReplacedError } from './pglite-lifecycle.ts';
 import { releaseLock, type LockHandle } from './pglite-lock.ts';
 import { shellQuote } from './shell-quote.ts';
 
@@ -149,7 +150,8 @@ export async function stampLegacyMigrationReceiptAfterClose(
       let lock: LockHandle | null = null;
       try {
         lock = await sourceEngine.closeRetainingLock();
-      } catch { // silent-read-ok: unlocked/in-memory PGLite engines fall back to ordinary disconnect
+      } catch (error) { // silent-read-ok: unlocked/in-memory PGLite engines fall back to ordinary disconnect
+        if (error instanceof BrainFolderReplacedError) throw error;
         await sourceEngine.disconnect();
         maybeWriteLegacyMigrationReceipt(sourceKind, targetEngine, dataDir);
         return;

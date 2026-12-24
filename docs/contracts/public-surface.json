@@ -3089,6 +3089,7 @@
     "bootstrap_cleanup_pending": 14,
     "bootstrap_empty": 1,
     "bootstrap_pending_review": 1,
+    "brain_folder_replaced": 1,
     "brain_missing": 1,
     "bridge_ownership_conflict": 1,
     "broker_args_refused": 1,

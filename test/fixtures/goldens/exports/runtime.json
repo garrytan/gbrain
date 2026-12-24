@@ -6,6 +6,8 @@
         "_closeInternal",
         "_connectInternal",
         "_connectWithRootRegistration",
+        "_createDatabase",
+        "_refuseReplacedFolder",
         "_searchKeywordCJK",
         "_upsertChunksOnce",
         "abortPurgedStagings",

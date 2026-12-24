@@ -40,6 +40,7 @@ import {
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
+import { BrainFolderReplacedError } from './pglite-lifecycle.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
 // A recent reap on this data dir — by ANY process — means a holder that may
@@ -857,6 +858,8 @@ export async function attemptWalRepairAndRetry<T>(
       recordRepairAttempt(dataDir, 'repaired', receipt.backupPath);
       return { status: 'repaired', db, receipt };
     } catch (retryErr) {
+      // The backup belongs to the brain that was here; another one is in its place now.
+      if (retryErr instanceof BrainFolderReplacedError) return { status: 'failed', receipt, restored: false, repairError: retryErr.message };
       const restore = await restoreWalBackup(receipt);
       recordRepairAttempt(dataDir, 'failed', receipt.backupPath);
       return {
