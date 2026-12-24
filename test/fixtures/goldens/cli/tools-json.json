@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366418,
-    "stdoutSha256": "7bed8d4b5ec6a9ee49601811cd14d79253716e472f9ec471994ea6b922fe2698",
+    "stdoutBytes": 366433,
+    "stdoutSha256": "fd6af57f885fcf7a6921d39aa84ac479cfad206ea3631ac8a3f38460d556e8e0",
     "toolNames": [
       "remember",
       "entity",
@@ -327,7 +327,7 @@
               "type": "boolean"
             },
             "items": {
-              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility}",
+              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}",
               "items": {
                 "type": "object"
               },

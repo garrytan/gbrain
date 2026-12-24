@@ -540,9 +540,9 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `expected_revision` | string | full only | Revision returned by the page read. Required when replacing an existing page unless force is true. Omit both for create-only writes. |
 | `force` | boolean | full only | Explicitly overwrite the current revision. Mutually exclusive with expected_revision; does not bypass authorization or the empty-content guard. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
-| `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter (callable) | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
+| `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 | `fact` | string | starter | The fact to remember, one claim per call. |
-| `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility} |
+| `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin} |
 | `provenance` | string | starter | Where this fact came from (REQUIRED, free text, max 500 chars). Examples: "conversation 2026-06-12", "user said in chat", "import: meeting-notes.md". |
 | `ttl` | string | starter | Optional expiry: duration shorthand ("30d", "12h", "45m") or absolute ISO 8601 timestamp ("2026-07-12T00:00:00Z"). NOT ISO-8601 durations ("P30D" is rejected). Omit = never expires. |
 | `valid_from` | string | starter (callable) | When true (ISO). |
