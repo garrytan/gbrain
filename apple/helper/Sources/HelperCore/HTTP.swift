@@ -5,7 +5,15 @@ public struct HTTPRequest {
     public let path: String
     public let query: [String: String]
     public let headers: [String: String]
-    public var body: [UInt8] = []
+    public var body: [UInt8]
+
+    public init(method: String, path: String, query: [String: String] = [:], headers: [String: String] = [:], body: [UInt8] = []) {
+        self.method = method
+        self.path = path
+        self.query = query
+        self.headers = headers
+        self.body = body
+    }
 }
 
 public enum HTTPParse {

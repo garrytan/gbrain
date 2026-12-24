@@ -56,6 +56,7 @@ import {
   type PageSnapshotBatch,
 } from '../../src/core/page-snapshot-batch.ts';
 import { readPageSnapshot as readPageSnapshotSql } from '../../src/core/page-state/snapshot.ts';
+import { keepAddress } from '../../src/core/pg-address.ts';
 import { withPgTls } from '../../src/core/pg-tls.ts';
 import { runDeadlineRead } from '../../src/core/postgres-engine/bounded-statement.ts';
 import { rlsScopeBindingEnabled } from '../../src/core/postgres-engine/rls-scope-binding.ts';
@@ -341,6 +342,7 @@ export class SlimPostgresContextEngine {
     const sql = postgres(url, opts as postgres.Options<Record<string, postgres.PostgresType>>);
     try {
       await sql.unsafe('SELECT 1');
+      keepAddress(url, sql);
     } catch (err) {
       await sql.end({ timeout: 1 }).catch(() => {});
       throw err;

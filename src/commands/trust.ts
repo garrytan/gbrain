@@ -169,7 +169,7 @@ export async function runOwnerAction(backend: TrustBackend, input: OwnerActionIn
 
 function resultLine(r: OwnerActionResult): string {
   const tier = r.tier ? ` (now "${trustLabel(r.tier)}"${r.prior_tier && r.prior_tier !== r.tier ? `, was "${trustLabel(r.prior_tier)}"` : ''})` : '';
-  return `${r.ref}: ${r.status}${tier}`;
+  return `${r.ref}: ${r.status}${tier}${typeof r.detail?.note === 'string' ? `\n  ${r.detail.note}` : ''}`;
 }
 
 /**
