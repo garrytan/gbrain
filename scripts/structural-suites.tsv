@@ -306,7 +306,7 @@ test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSy
 test/openclaw-plugin.test.ts	setup	2	readFileSync
 test/openclaw-plugin.test.ts	the package	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	119	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	121	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
