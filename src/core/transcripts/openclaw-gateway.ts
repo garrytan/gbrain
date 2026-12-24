@@ -310,7 +310,8 @@ async function historyPage(transport: GatewayTransport, budget: HistoryBudget, s
       return asRecord(await transport.call('chat.history', { sessionKey, limit: HISTORY_PAGE, ...(offset ? { offset } : {}), ...asked }));
     } catch (err) {
       const e = err as { code?: string; message?: string };
-      const refused = (['maxBytes', 'maxChars'] as const).filter(name => asked[name] !== undefined && new RegExp("unexpected property '?" + name).test(String(e.message)));
+      const properties = [...String(e.message).matchAll(/unexpected property '?(\w+)/g)].map(m => m[1]);
+      const refused = (['maxBytes', 'maxChars'] as const).filter(name => asked[name] !== undefined && properties.includes(name));
       if (e.code !== 'archive_gateway_failed' || !refused.length) throw err;
       for (const name of refused) delete budget[name];
     }

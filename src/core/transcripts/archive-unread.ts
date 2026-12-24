@@ -35,7 +35,7 @@ export function unreadMessage(harness: string, unread: UnreadSessions | undefine
   return harness + ': ' + count + (count === 1 ? ' session is' : ' sessions are') + ' missing or incomplete in the archive (' + parts.join(', ')
     + (isReadInPieces(harness)
       ? '; if transcripts.archive.max_bytes is set below ' + TRANSCRIPT_JSONL_HARD_CAP / 1024 / 1024 + ' MiB, it also limits these files)'
-      : '; a session file over ' + TRANSCRIPT_JSONL_HARD_CAP / 1024 / 1024 + ' MiB' + (harness === 'openclaw' ? ', or a message the Gateway returns only in part,' : '') + ' is not read completely)')
+      : '; a session file over ' + TRANSCRIPT_JSONL_HARD_CAP / 1024 / 1024 + ' MiB is not read completely' + (harness === 'openclaw' ? ', and the Gateway can return a message only in part)' : ')'))
     + (harness === 'claude-code'
       ? '. Claude Code deletes its session files after 30 days by default, so set cleanupPeriodDays higher in its settings.json to keep them until gbrain can read them'
       : '. Keep the session files until gbrain can read them');
