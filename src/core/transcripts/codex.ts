@@ -273,12 +273,12 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
 }
 
 /** The lines of the head window, then of everything from tailStart on. What lies between is only checked for library text. */
-function* headAndTailLines(path: string, head: number, tailStart: number, library: LibraryMarkTracker): Generator<string, void> {
+export function* headAndTailLines(path: string, head: number, tailStart: number, library?: LibraryMarkTracker): Generator<string, void> {
   let line = '';
   for (line of jsonlLines(path, 0, head)) yield line;
   // The join is a line boundary neither side owns; both partials fail
   // JSON.parse and land in skippedLines, which is the honest accounting.
-  observeSkippedRange(path, Math.max(0, head - Buffer.byteLength(line)), tailStart, library); // from the line the head window cut
+  if (library) observeSkippedRange(path, Math.max(0, head - Buffer.byteLength(line)), tailStart, library); // from the line the head window cut
   yield* jsonlLines(path, tailStart);
 }
 

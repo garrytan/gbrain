@@ -45,6 +45,38 @@ export function* jsonlLines(path: string, from = 0, to = Infinity): Generator<st
   }
 }
 
+/** Where the last line that contains `word` and passes `accept` starts, or 0 when none does. Reads backwards from `size`, so what lies before it is not read. */
+export function lastLineWith(path: string, size: number, word: string, accept: (line: string) => boolean): number {
+  const fd = openSync(path, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(CHUNK_BYTES + word.length - 1);
+    for (let end = size; end > 0;) {
+      const start = Math.max(0, end - CHUNK_BYTES);
+      const read = chunk.subarray(0, readSync(fd, chunk, 0, Math.min(end + word.length - 1, size) - start, start)); // a word can lie across two pieces
+      for (let at = read.lastIndexOf(word); at !== -1; at = at > 0 ? read.lastIndexOf(word, at - 1) : -1) {
+        const lineStart = lastNewline(fd, start + at) + 1;
+        const [line] = jsonlLines(path, lineStart, size);
+        if (accept(line!)) return lineStart;
+      }
+      end = start;
+    }
+    return 0;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Where the last newline before `before` is, or -1. */
+function lastNewline(fd: number, before: number): number {
+  const chunk = Buffer.allocUnsafe(BULKY_LINE_BYTES);
+  for (let end = before; end > 0; end = Math.max(0, end - chunk.length)) {
+    const start = Math.max(0, end - chunk.length);
+    const at = chunk.subarray(0, readSync(fd, chunk, 0, end - start, start)).lastIndexOf(NEWLINE);
+    if (at !== -1) return start + at;
+  }
+  return -1;
+}
+
 /** Reads a side file only inside the session's own folder (`<transcript without .jsonl>/`). */
 export function sessionSideFileReader(transcriptPath: string): (path: string) => string | null {
   return (path) => readInside(join(dirname(transcriptPath), basename(transcriptPath, '.jsonl')), path);

@@ -37,7 +37,7 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isPathContained } from '../path-confine.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
@@ -58,7 +58,7 @@ import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
-import { jsonlLines, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, lastLineWith, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -366,10 +366,11 @@ export interface TranscriptWriteMeta {
 }
 
 /**
- * Parse a transcript file. When the file exceeds `maxBytes`, the NEWEST tail
- * is read (recent turns are the valuable ones for both the per-turn window
- * and the corpus) and the partial first line is dropped as skipped. Throws
- * only on filesystem errors — callers confine + fail-open.
+ * Parse a transcript file, in pieces, so `maxBytes: Infinity` reads one of any
+ * size. When the file exceeds `maxBytes`, the NEWEST tail is read (recent
+ * turns are the valuable ones for the per-turn window) and the partial first
+ * line is dropped as skipped. Throws only on filesystem errors — callers
+ * confine + fail-open.
  */
 export function parseTranscript(
   path: string,
@@ -394,28 +395,12 @@ export function parseTranscript(
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
 
-  let raw: string;
-  let bytesRead: number;
-  if (size <= maxBytes) {
-    raw = readFileSync(path, 'utf8');
-    bytesRead = size;
-  } else {
-    // Tail read: the newest turns are the valuable ones. The partial first
-    // line lands in skippedLines below.
-    const fd = openSync(path, 'r');
-    try {
-      const buf = Buffer.alloc(maxBytes);
-      const n = readSync(fd, buf, 0, maxBytes, size - maxBytes);
-      raw = buf.subarray(0, n).toString('utf8');
-      bytesRead = n;
-    } finally {
-      closeSync(fd);
-    }
-  }
+  // Tail read: the newest turns are the valuable ones. The partial first
+  // line lands in skippedLines below.
+  const bytesRead = Math.min(size, maxBytes);
 
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
-  const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
   const openingUserTurnIndexes: number[] = [];
@@ -445,8 +430,10 @@ export function parseTranscript(
   const candidateWriteToolUseIds = new Set<string>();
   const writeResultPayloads = new Map<string, { isError: boolean; oversize?: boolean; resultText?: string }>();
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const t = lines[lineIdx]!.trim();
+  let lineIdx = -1;
+  for (const line of jsonlLines(path, size - bytesRead)) {
+    lineIdx++;
+    const t = line.trim();
     if (!t) continue;
     let entry: unknown;
     try {
@@ -486,7 +473,8 @@ export function parseTranscript(
     if (collectToolCalls) {
       for (const c of entryToToolCalls(entry)) {
         const callIndex = toolCalls.length;
-        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput({ ...c, input: capToolCallInput(c.input) }) : c);
+        const capped = { ...c, input: capToolCallInput(c.input) };
+        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput(capped) : capped);
         toolCallTurnIndexes.push(turns.length);
         if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
           candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });
@@ -517,7 +505,7 @@ export function parseTranscript(
   // stays free of transcript-internal identifiers.
   const joinedToolCalls: ToolCallRecord[] = toolCalls.map((c) => {
     const ok = c.id !== undefined ? toolResults.get(c.id) : undefined;
-    return carryWithheld(c, { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) });
+    return carryWithheld(c, { name: c.name, input: c.input, ...(ok !== undefined ? { result: { ok } } : {}) });
   });
   const recognizedOnly = size <= maxBytes && parsedLines > 0 && skippedLines === 0 && turns.length === 0 && messageRecords === 0 && scaffoldRecords > 0;
   const writeMeta: TranscriptWriteMeta | undefined = collectWriteResultMeta
@@ -562,6 +550,17 @@ export function parseTranscript(
     ...(recognizedOnly ? { recognizedOnly } : {}),
     ...(writeMeta ? { writeMeta } : {}),
   };
+}
+
+/**
+ * How many bytes at the end of the file `parseTranscript` needs to see everything since the last compaction: from that
+ * boundary's record on, or the whole file without one.
+ */
+export function bytesSinceCompaction(path: string): number {
+  const size = statSync(path).size;
+  return size - lastLineWith(path, size, 'compact_boundary', (line) => {
+    try { return isCompactBoundary(JSON.parse(line)); } catch { return false; }
+  });
 }
 
 /**

@@ -23,13 +23,15 @@
  * lock file: a commit lands only when the generation, the last recorded turn
  * hash and the lease owner still match and the progress grows. The lease stops
  * a second sweep (whose claim the hook deleted on rewrite) from extracting a
- * window the first sweep is still working on. Callers keep the existing
+ * window the first sweep is still working on. Turns another file of the same
+ * session already had extracted (a compaction segment beside the session's full
+ * text) are recorded as done, not extracted again. Callers keep the existing
  * `.in-progress` claim discipline; this module never touches claims.
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
@@ -39,7 +41,7 @@ import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-st
 import { VERSION } from '../../version.ts';
 import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
-  corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
+  corpusFileCompletion, corpusFileFinished, corpusFileSessionId, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
 import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
@@ -175,7 +177,7 @@ export function planCorpusWindows(
   from: { turn: number; offset: number },
   maxChars: number = MAX_TURN_TEXT_CHARS,
   skip: ReadonlySet<string> = new Set(),
-  opts?: { scrubberMode?: AgentNoiseScrubberMode },
+  opts?: { scrubberMode?: AgentNoiseScrubberMode; done?: ReadonlySet<number> },
 ): CorpusWindow[] {
   const mode = opts?.scrubberMode ?? 'on';
   const scrubOn = mode === 'on';
@@ -204,7 +206,7 @@ export function planCorpusWindows(
   for (let t = from.turn; t < turns.length; t++) {
     const { header, body, role } = turns[t];
     let offset = t === from.turn ? Math.min(from.offset, body.length) : 0;
-    if (offset >= body.length || skip.has(turns[t].sha256)) {
+    if (offset >= body.length || skip.has(turns[t].sha256) || opts?.done?.has(t)) {
       last = { turn: t, offset: null };
       continue;
     }
@@ -281,6 +283,36 @@ export function resumePoint(turns: CorpusTurn[], progress: CorpusProgress | null
     ? Math.min(cont.stripped_offset, turns[turn].body.length)
     : 0;
   return { turn, offset };
+}
+
+/**
+ * The turns that were extracted before, by index: from an earlier version of this file, or from another file of the
+ * same session and source. A turn counts only next to one it was extracted with, so the "ok" to one question is never
+ * taken for the "ok" to another; a turn extracted alone counts where nothing else says the same.
+ */
+export function extractedTurns(turns: CorpusTurn[], recorded: ReadonlyArray<CorpusProgress['turns']>): Set<number> {
+  const done = new Set<number>();
+  for (const seq of recorded) {
+    const pairs = new Set(seq.slice(1).map((t, i) => seq[i].sha256 + t.sha256));
+    for (let i = 1; i < turns.length; i++) if (pairs.has(turns[i - 1].sha256 + turns[i].sha256)) done.add(i - 1).add(i);
+    const alone = seq.length === 1 ? turns.flatMap((t, i) => (t.sha256 === seq[0].sha256 ? [i] : [])) : [];
+    if (alone.length === 1) done.add(alone[0]);
+  }
+  return done;
+}
+
+/** What the other corpus files of this file's session had extracted into the same source. */
+async function siblingTurns(full: string, source: CorpusProgressSource | undefined): Promise<Array<CorpusProgress['turns']>> {
+  const name = basename(full);
+  const session = corpusFileSessionId(name);
+  const out: Array<CorpusProgress['turns']> = [];
+  for (const other of await readdir(dirname(full))) {
+    if (!other.endsWith('.txt') || other === name || corpusFileSessionId(other) !== session) continue;
+    const progress = await readCorpusProgress(join(dirname(full), other));
+    if (!progress || progress.source?.id !== source?.id || progress.source?.incarnation !== source?.incarnation) continue;
+    if (!CORPUS_NON_TERMINAL_SKIPS.includes(progress.skipped_reason ?? '')) out.push(progress.turns);
+  }
+  return out;
 }
 
 /** The progress sidecar, or null when absent or unparseable (replayed safely). I/O errors throw. */
@@ -750,6 +782,7 @@ export async function runCorpusWindows(opts: {
   const clock = opts.failures?.now ?? Date.now;
   const owner = `${process.pid}:${randomUUID()}`;
   const now = Date.now();
+  const siblings = await siblingTurns(full, source);
   let sourceChanged = false;
   let state = await updateProgress(full, (cur) => {
     if (source && cur?.source && (cur.source.id !== source.id || cur.source.incarnation !== source.incarnation)) {
@@ -768,7 +801,8 @@ export async function runCorpusWindows(opts: {
   }
 
   let cursor = resumePoint(turns, state);
-  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
+  const planOpts = { ...scrubOpts, done: extractedTurns(turns, [state.turns, ...siblings]) };
+  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), planOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
   let shadowWouldSkip = 0;
@@ -860,7 +894,7 @@ export async function runCorpusWindows(opts: {
       if (released) state = released;
     }
   }
-  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts).filter((w) => w.text).length;
+  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), planOpts).filter((w) => w.text).length;
   // Rewritten while extracting: the snapshot's progress stands, but the file
   // is not done; its new turns wait for the next run.
   if (status === 'complete' && !sameCorpusFileStat(fileStat, corpusFileStat(await stat(full)))) status = 'changed';

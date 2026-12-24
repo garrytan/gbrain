@@ -60,6 +60,7 @@ import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sess
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 import {
+  bytesSinceCompaction,
   confineTranscriptPath,
   parseTranscript,
   toCorpusText,
@@ -1415,15 +1416,13 @@ async function hookCompact(io: HookIo): Promise<number> {
     if (j.transcript_path !== undefined && j.transcript_path !== null) {
       const conf = confineTranscriptPath(j.transcript_path, {
         ...(io.transcriptRoot ? { root: io.transcriptRoot } : {}),
-        // #5701: bounded tail read below — the 50MiB whole-file gate must not
-        // reject a long session before it runs (full rationale in
-        // claude-code-jsonl.ts's confinement).
-        allowOversize: true,
+        allowOversize: true, // #5701: the read below takes a session of any size
       });
       if (!conf.ok) { outcome = 'degraded'; reason = `transcript_${conf.reason}`; return; }
       transcriptPath = conf.path;
       try {
-        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true });
+        // #13871: everything since the last compaction, as session-end reads that stretch, so the hashes match.
+        const parsed = parseTranscript(conf.path, { maxBytes: Math.max(USER_PROMPT_TRANSCRIPT_MAX_BYTES, bytesSinceCompaction(conf.path)), checkSkippedForLibraries: true });
         allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
         turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
@@ -1777,7 +1776,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
     // (today's behavior, pinned by the capture-spec golden test).
     const spec = captureSpecFor(io.harness);
     const rootOpt = io.transcriptRoot ? { root: io.transcriptRoot } : {};
-    // #5701: every spec parser reads a bounded window (claude tail, codex head+tail).
+    // #5701, #13754: the parsers read in pieces, so a session of any size is read whole.
     let conf = spec.confine(j?.transcript_path, { ...rootOpt, allowOversize: true });
     // A newest-mtime discovery with NO session-id match is a guess: on a
     // machine with concurrent sessions it can be a different, still-RUNNING
@@ -1793,7 +1792,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       if (found) {
         deferredReasons.push(found.degrade);
         discoveryWasGuess = found.degrade === 'transcript_discovered_newest';
-        conf = spec.confine(found.path, { ...rootOpt });
+        conf = spec.confine(found.path, { ...rootOpt, allowOversize: true });
       }
     }
     if (!conf.ok) {
@@ -1811,7 +1810,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       // "conversations", and synthesize mints duplicate idea pages.
       segmentMode = 'self_transcript';
     } else {
-      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
+      const parsed = spec.parse(conf.path, { maxBytes: Infinity, collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
       if (sessionId === 'unknown') {
         // Stdin payload carried no session_id (observed on codex): adopt the
         // transcript's own id so successive such sessions don't collapse onto
@@ -1842,9 +1841,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // E-N4: assistant turns with not one user turn is how #5163 (a host
         // renamed its user-turn record) banked half-sessions silently. The
         // corpus is still written; the heartbeat says the human side is gone.
-        // Whole-file reads only: a bounded tail of a long agentic run can
-        // legitimately hold assistant turns alone.
-        if (parsed.genuineUserTurnIndexes.length === 0 && bytesN >= conf.size) degrade('no_user_turns');
+        if (parsed.genuineUserTurnIndexes.length === 0) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
         const ownFolder = isOwnCorpusFolder(root, await resolveHome()); // #13401: a folder the user chose holds their files too
         const speaker = hookSpeaker(io, dir, sessionId);

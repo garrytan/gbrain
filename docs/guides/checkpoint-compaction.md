@@ -21,8 +21,9 @@ after; links at the next boundary**:
 
 - `gbrain hook compact` (PreCompact, bootstrap-installed) writes the
   since-last-boundary window to `<corpus>/<session>.seg-<hash24>.txt` INSIDE
-  its 3s deadline — before any IPC. The window is read from the newest 2 MiB
-  of the transcript, and a too-tight deadline degrades to a typed skip
+  its 3s deadline — before any IPC. The window is everything since the last
+  compaction, whatever its size (the file is read in pieces, backwards from
+  its end to that compaction), and a too-tight deadline degrades to a typed skip
   (`deadline_scan`/`deadline_write` below) rather than an unscanned write —
   in both cases the session-end/sweep lane still covers the text. A hook
   crash after the write loses nothing: the maintenance sweep's corpus pass
@@ -70,9 +71,11 @@ Coverage is decided by **exact-set hashes**, not counts: session-end
 recomputes every boundary window's redacted hash from its own full parse and
 requires each in the per-session ledger (`<session>.ledger.json`). A missed
 compaction, a deadline'd segment write, or an unreadable ledger all fall back
-to the full-transcript write (bounded by the 10 MiB transcript parse budget —
-beyond it only the newest tail is read); fact-level dedup absorbs the
-overlap. A session where the harness never fires SessionEnd (e.g. `/exit`)
+to the full-transcript write. Session-end reads the whole session file at any
+size, so a resumed session never replaces its saved text with less. Turns that
+were already extracted, from a segment or from an earlier version of the saved
+text, are recognized by their hashes and not sent to the model again.
+A session where the harness never fires SessionEnd (e.g. `/exit`)
 keeps its banked segments; the post-last-boundary remainder waits for the
 next boundary or a manual `gbrain transcripts ingest`. Degraded
 configs with a chat key but no embedding provider may insert duplicate fence
