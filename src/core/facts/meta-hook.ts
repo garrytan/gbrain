@@ -459,7 +459,8 @@ async function selectRankedHotFacts(
     const rawRep = admittedById.get(rep.id)!;
     // A user's own preference is shown in its own words: the fingerprint folds symbols, so a copy can read otherwise.
     const ownMember = pickOwnPreference(scopeMembers, ownRank);
-    const own = ownMember && ownRank.get(ownMember.item.id);
+    const ownSource = ownMember ?? pickOwnPreference(members, ownRank);
+    const own = ownSource && ownRank.get(ownSource.item.id);
     const repMember = ownMember ?? (ownerBacked
       ? (ownerMembers.some((m) => m.item.id === rawRep.item.id) ? rawRep : pickNewestAdmitted(ownerMembers))
       : (cleanMembers.length > 0 && (rawRep.unconfirmed || rawRep.tier === 'external_untrusted')

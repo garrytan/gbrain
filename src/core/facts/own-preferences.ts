@@ -5,11 +5,11 @@
  * `write_origin` (trust/schema.ts), so the mark never outlives the words it was given for. `attributed_to: user` does
  * not count: `extract_facts` takes page bodies too, and an edit of a page's facts table can set it.
  *
- * On a brain that serves people besides its owner, or ever did, a mark does not say whose preference it is, so none
- * counts there.
+ * On a brain that has or had a member besides its owner (a group chat too), or was ever set to serve several people, a
+ * mark does not say whose preference it is, so none counts there.
  */
 import { ACTIVATION_REASON_FAMILIES } from '../eligibility/sql.ts';
-import { OWNER_MEMBER_KEY, SERVES_KEY } from '../search/private-visibility.ts';
+import { OWNER_MEMBER_KEY, SERVES_SINCE_KEY } from '../search/private-visibility.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import type { FactRow } from '../engine.ts';
 
@@ -24,9 +24,9 @@ export const MARKS_SHOWN_FROM = '2026-12-26T00:00:00Z';
 export const OWN_PREFERENCE_PLACES = 2;
 
 const REMEMBERED = `facts.write_origin->>'channel' IN ('mcp:remember','cli:remember')`;
-const ONLY_THE_OWNER = `NOT EXISTS (SELECT 1 FROM config own_c WHERE own_c.key = '${SERVES_KEY}' AND lower(btrim(own_c.value)) = 'several')
-  AND NOT EXISTS (SELECT 1 FROM access_members own_m WHERE own_m.kind = 'person'
-    AND own_m.id IS DISTINCT FROM (SELECT btrim(own_c.value) FROM config own_c WHERE own_c.key = '${OWNER_MEMBER_KEY}'))`;
+const ONLY_THE_OWNER = `NOT EXISTS (SELECT 1 FROM config own_c WHERE own_c.key = '${SERVES_SINCE_KEY}')
+  AND NOT EXISTS (SELECT 1 FROM access_members own_m
+    WHERE own_m.id IS DISTINCT FROM (SELECT btrim(own_c.value) FROM config own_c WHERE own_c.key = '${OWNER_MEMBER_KEY}'))`;
 const IS_OWN: Record<OwnPreferenceRead, string> = {
   marked: `(facts.trust_tier = 'user_confirmed' OR (${REMEMBERED} AND facts.write_origin->>'content_origin' = 'user_said'))`,
   unmarked_before_marks: `(${REMEMBERED} AND NOT facts.write_origin ? 'content_origin' AND facts.attributed_to IS NULL

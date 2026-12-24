@@ -199,6 +199,14 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     expect(await own()).toEqual([]);
   }), 60_000);
 
+  test('a copy in a file the owner trusts does not cost the preference its place', () => run(async () => {
+    await prefer(PREF, 200);
+    await news();
+    await edit(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source,trust_tier,created_at)
+      VALUES($1,$2,$3,'fact','world','fence:sync','operator_curated',now()-interval '60 days')`, [sourceId, PROJECT, PREF]);
+    expect(await own()).toEqual([PREF]);
+  }), 60_000);
+
   test('a newer copy that differs only in its symbols never speaks for the user', () => run(async () => {
     await prefer('I like answers in < 50 words and budgets in $', 200);
     await news();
@@ -255,16 +263,24 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     try {
       await engine.executeRaw(`INSERT INTO access_members(id) VALUES('alice-example')`);
       expect(await own()).toEqual([PREF]);
-      await engine.setConfig('access.serves', 'several');
+      await engine.executeRaw(`INSERT INTO access_members(id, kind) VALUES('family-chat-example', 'audience')`);
       expect(await own()).toEqual([]);
-      await engine.unsetConfig('access.serves');
+      await engine.executeRaw(`DELETE FROM access_members WHERE id='family-chat-example'`);
+      await engine.unsetConfig('access.serves_since');
       expect(await own()).toEqual([PREF]);
       await engine.executeRaw(`INSERT INTO access_members(id) VALUES('charlie-example')`);
+      await engine.unsetConfig('access.serves_since');
       expect(await own()).toEqual([]);
       // What they saved stays after they leave.
       await engine.executeRaw(`UPDATE access_members SET disabled_at=now() WHERE id='charlie-example'`);
       expect(await own()).toEqual([]);
-    } finally { await engine.unsetConfig('access.owner_member'); await engine.unsetConfig('access.serves'); }
+      await engine.executeRaw(`DELETE FROM access_members WHERE id='charlie-example'`);
+      expect(await own()).toEqual([PREF]);
+      // Nor does it matter that the setting went back.
+      await engine.setConfig('access.serves', 'several');
+      await engine.setConfig('access.serves', 'one');
+      expect(await own()).toEqual([]);
+    } finally { for (const key of ['access.owner_member', 'access.serves', 'access.serves_since']) await engine.unsetConfig(key); }
   }), 60_000);
 });
 });
