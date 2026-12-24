@@ -23,7 +23,7 @@ export async function discoverSynthesisCandidates(engine: BrainEngine, opts: Syn
       excludeDirs: bypassDreamGuard || brainDir === null ? [] : [
         config.reflectionsPrefix, config.originalsPrefix, await loadPatternsOutputSlugPrefix(engine, config.outputRoot), summaryDir,
       ].map(prefix => join(brainDir, prefix)),
-      selfCaptureSessionIds: claudeCliSelfSessionIds(),
+      selfCaptureSessionIds: claudeCliSelfSessionIds(), skipRepeatedTurns: true,
     });
   }
   return keepSessionSourceTranscripts(engine, await withConversationPages(engine, { ...opts, sinceMs }, config, corpus),

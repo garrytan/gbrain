@@ -179,6 +179,16 @@ describe('Claude keeps its thinking', () => {
     expect(textOf(chat.last.messages).indexOf('5000 crowns')).toBeGreaterThan(textOf(chat.last.messages).indexOf('4200 crowns'));
   }));
 
+  test('a person shown by full name stays when a later question uses only the last name', inBrains(async (brain) => {
+    const chat = chatWith(brain);
+    await chat.ask('What is the budget of Alice Example?');
+    await chat.ask('Does Example pay on time?');
+    await chat.ask('Thanks, what next?');
+    expect(chat.lost).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(chat.pointers(ALICE)).toHaveLength(1);
+    expect(chat.warnings).toEqual([]);
+  }));
+
   test('other models get the same requests as before', inBrains(async (brain) => {
     for (const model of ['gemini-4-neon', 'gpt-6.3-astra']) {
       const chat = chatWith(brain, {});

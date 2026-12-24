@@ -925,10 +925,10 @@ for (const backend of testBackends()) {
       expect(fmUpper.visibility).toBe('private');
       expect(fmUpper.access).toBe('private');
 
-      // Plain inherited visibility: private with no atom-level ACL/curation markers follows source declassification (GST-4020)
-      const fmDeclassified: Record<string, unknown> = { visibility: 'world' };
-      expect(preserveAtomFrontmatter(fmDeclassified, { visibility: 'private' })).toBe(false);
-      expect(fmDeclassified.visibility).toBe('world');
+      // A plain visibility: private stays: only a person or their agent opens an atom
+      const fmStored: Record<string, unknown> = { visibility: 'world' };
+      expect(preserveAtomFrontmatter(fmStored, { visibility: 'private' })).toBe(true);
+      expect(fmStored.visibility).toBe('private');
 
       // Monotonic readable_by
       const fmWiden: Record<string, unknown> = { visibility: 'world', readable_by: [OWNER, OTHER] };
