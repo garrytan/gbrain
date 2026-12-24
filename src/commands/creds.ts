@@ -58,6 +58,7 @@ import {
   type GitHubSourceYes,
 } from '../core/creds/vault.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 import { readStdinPayload, type StdinPayload } from '../core/stdin-read.ts';
 import { readLineSafe } from './init.ts';
 
@@ -393,6 +394,9 @@ Input rules (fail-closed):
   - Unset, empty, whitespace-only, or multi-line values exit 2 with nothing stored.
   - Overwriting an existing <provider>:<account> requires --replace.`;
 
+/** The arguments that name the same entry again: without --account a command means `<provider>:default`. */
+const setTarget = (p: ParsedSetArgs): string => p.account === 'default' ? p.provider : `${p.provider} --account ${shellQuote(p.account)}`;
+
 async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
   const json = args.includes('--json');
   const sensitiveValues: string[] = [];
@@ -417,7 +421,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       if (rt.stdinIsTTY) {
         throw new CredentialError('creds_stdin_tty', '');
       }
-      const payload = await rt.readStdin(`printf '%s' "$VAR" | gbrain creds set ${parsed.provider} --stdin`);
+      const payload = await rt.readStdin(`printf '%s' "$VAR" | gbrain creds set ${setTarget(parsed)} --stdin`);
       if (!payload.ok) {
         throw new CredentialError('creds_input_invalid', ` (${payload.message})`);
       }
@@ -448,7 +452,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       );
     }
     if (existing !== null && !parsed.replace) {
-      throw new CredentialError('creds_already_exists', ` (${id})`);
+      throw new CredentialError('creds_already_exists', ` (${id})`, undefined, setTarget(parsed));
     }
 
     const replaced = existing !== null;
