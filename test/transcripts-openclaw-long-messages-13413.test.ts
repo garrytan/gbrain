@@ -141,6 +141,17 @@ for (const backend of testBackends()) describe(`the archive (${backend})`, () =>
     expect(await archivedPages(engine)).toEqual(before);
   });
 
+  test('leaves another long message of the same minute alone that OpenClaw no longer has', async () => {
+    const draft = (start: string, name: string): Said => ({ role: 'user', at: `2026-11-10T08:00:${name === 'first' ? 10 : 30}.000Z`, content: `${start} ${'line of the plan. '.repeat(600)}${name} draft ends here.` });
+    const gateway = new Gateway([draft('It is now here.', 'first'), { role: 'assistant', at: '2026-11-10T08:00:20.000Z', content: 'Which one do you mean?' }, draft('It is no where.', 'second')]).shortened();
+    await run(gateway);
+    gateway.said.shift();
+    gateway.refuses.clear();
+    await run(gateway);
+    const text = await archived();
+    for (const part of ['It is now here.', 'It is no where.', 'second draft ends here.', '(truncated)']) expect([part, count(text, part)]).toEqual([part, 1]);
+  });
+
   test('keeps the whole text when the Gateway only returns a shortened one later', async () => {
     const gateway = new Gateway(said('2026-11-10'));
     await run(gateway);
