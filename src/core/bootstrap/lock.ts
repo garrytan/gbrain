@@ -63,6 +63,8 @@ export type BootstrapErrorCode =
   | 'CLOUD_SANDBOX_REPO'
   /** No agent.json — not an agent workspace. */
   | 'NOT_A_WORKSPACE'
+  /** The moved workspace has no `origin`, so attaching it would end the pushes for good (#14045). */
+  | 'MOVED_WORKSPACE_NO_ORIGIN'
   /** agent.json says `initialized: false` — an unrendered template clone [CX2-1]. */
   | 'TEMPLATE_UNINITIALIZED'
   /** agent.json unreadable / conflict markers / bad JSON. */
