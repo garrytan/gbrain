@@ -943,7 +943,8 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
-    for (const name of readdirSync(dir)) {
+    const names = readdirSync(dir);
+    for (const name of names) {
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
@@ -951,7 +952,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p)) rmSync(p, { force: true });
+        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p, names)) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

@@ -24308,7 +24308,7 @@ var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stri
   [SPEAKER_SIDECAR_SUFFIX, versioned((mark) => isText(mark.principal))],
   [".ledger.json", json2((mark) => Array.isArray(mark) && mark.every((entry) => isText(entry?.hash) && isText(entry?.ts)))]
 ], corpusLockText = () => `gbrain ${process.pid}
-`, hasKeptText = (file) => readdirSync4(dirname9(file)).some((name) => name.startsWith(`${basename5(file)}.kept-`));
+`, hasKeptText = (file, names = readdirSync4(dirname9(file))) => names.some((name) => name.startsWith(`${basename5(file)}.kept-`));
 var init_corpus_marks = __esm(() => {
   init_corpus_segments();
 });
@@ -25962,7 +25962,8 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
 }
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
-    for (const name of readdirSync5(dir)) {
+    const names = readdirSync5(dir);
+    for (const name of names) {
       if (!name.endsWith(".txt"))
         continue;
       const p = join20(dir, name);
@@ -25972,7 +25973,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p))
+        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p, names))
           rmSync5(p, { force: true });
       } catch {}
     }
