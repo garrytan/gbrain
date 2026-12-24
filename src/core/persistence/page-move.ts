@@ -263,7 +263,7 @@ interface MoveIntent extends Record<string, unknown> {
 }
 
 /** Moves the planned pages one after the other. A page that fails leaves the others alone. */
-export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promise<MoveOutcome[]> {
+export async function applyPageMove(engine: BrainEngine, plan: MovePlan, onPage: (slug: string) => void = () => {}): Promise<MoveOutcome[]> {
   const [from, to] = [await readSource(engine, plan.from), await readSource(engine, plan.to)];
   const outcomes: MoveOutcome[] = [];
   const failed = (page: MovePlanPage, error: unknown, requestId: string | null = null): MoveOutcome => ({ slug: page.slug, status: 'failed', request_id: requestId, new_path: null, git_state: null,
@@ -275,6 +275,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
       const receipt = source && await ifSettled(submitMaintenanceIntent(engine, source, file.slug, cleanupIntent(file, plan.to), requestId));
       outcomes.push({ ...done, status: receipt?.state === 'committed' ? 'moved' : 'moved_old_file_pending' });
     } catch (error) { outcomes.push({ ...done, status: 'moved_old_file_kept', code: (error as OperationError).code, why: (error as Error).message }); }
+    onPage(file.slug);
   }
   const batch = `page-move:${plan.hash.slice(0, 16)}`;
   const lost = new Set<string>();
@@ -303,7 +304,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
     } catch (error) {
       lost.add(page.slug);
       outcomes.push(failed(page, error, requestId));
-    }
+    } finally { onPage(page.slug); }
   }
   return outcomes;
 }
@@ -397,6 +398,7 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
       const links = await touchedLinks(tx, from.page_id);
       const [sealed] = await tx.executeRaw<{ sealed: boolean }>('SELECT text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed FROM pages WHERE id=$1', [from.page_id]);
       const { facts } = await rehomeRows(tx, moveKeys(row, intent));
+      await (await import('../chronicle/execute.ts')).rebindJudgedInput(tx, { id: from.page_id, slug: row.slug }, row.source_id, from.incarnation);
       if (file) await bindOrigin(tx, { sourceId: row.source_id, pageId: from.page_id, sourcePath: scannerSourcePath(file.root, file.path, await scannerSlugRootMode(tx, row.source_id, file.root)) });
       await refreshRelationships(tx, links);
       await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_IMPORT_PROVENANCE_OP, `${from.source_id}:${from.incarnation}:${from.page_id}`]);

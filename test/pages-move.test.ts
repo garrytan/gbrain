@@ -10,7 +10,8 @@ import { dirname, join } from 'node:path';
 import { runPages } from '../src/commands/pages.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
-import { runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
+import { chronicleSettings } from '../src/core/chronicle/config.ts';
+import { chronicleEventCutoff, chronicleJudgeContext, chronicleJudgedInput, cutoffInputHash, runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
 import { retireOrphanedChronicleEvents } from '../src/core/chronicle/publish.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
@@ -120,6 +121,26 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect(await where(engine, 'notes/plan')).toEqual([before!]);
     expect(await state()).toEqual(had);
     expect([atHead(root, 'notes/plan.md'), atHead(other, 'notes/plan.md')]).toEqual([bytes, null]);
+  }), 240_000);
+
+  test('what the life event judge already read is not judged and paid again in the new source', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await put('default', 'notes/standup', page('Standup', 'Alice Example and Bob Example agreed on the launch.'));
+    await settleManagedGitEffects(engine, 'default');
+    const read = async (sourceId: string) => {
+      const snapshot = (await engine.readPageSnapshot('notes/standup', { sourceId }))!, context = chronicleJudgeContext(snapshot.page);
+      const { inputHash } = chronicleJudgedInput(context.input, { visibility: 'world', incarnation: snapshot.sourceIncarnation, tz: 'UTC', maxEvents: (await chronicleSettings(engine)).maxEventsPerPage });
+      return { id: Number(snapshot.page.id), hashes: [inputHash, cutoffInputHash(inputHash, chronicleEventCutoff(context, 'UTC', new Date())), 'other-input'] };
+    };
+    const before = await read('default');
+    for (const [i, hash] of before.hashes.entries()) await engine.executeRaw(`INSERT INTO chronicle_page_state(source_id, page_id, content_hash, extractor_version, slug, state, trigger, judge_input_hash)
+      VALUES ('default', $1, $2, 1, 'notes/standup', 'extracted', 'auto', $3)`, [before.id, `revision-${i}`, hash]);
+    const recorded = async () => (await engine.executeRaw<{ source_id: string; hash: string }>("SELECT source_id, judge_input_hash AS hash FROM chronicle_page_state WHERE page_id=$1 AND content_hash LIKE 'revision-%' ORDER BY content_hash", [before.id]));
+    await move(engine, ['notes/standup'], 'default', 'private');
+    const after = await read('private');
+    expect(after.hashes[0]).not.toBe(before.hashes[0]);
+    expect(await recorded()).toEqual(after.hashes.map(hash => ({ source_id: 'private', hash })));
+    await move(engine, ['notes/standup'], 'private', 'default', '--open');
+    expect(await recorded()).toEqual(before.hashes.map(hash => ({ source_id: 'default', hash })));
   }), 240_000);
 
   test('facts, withdrawals, links set by hand, takes and what was made from the page go along; a withdrawn fact stays withdrawn', () => twoSources(databaseUrl, async ({ engine, ctx, root, other, put }) => {

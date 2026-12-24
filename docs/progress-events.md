@@ -166,6 +166,7 @@ Stable phase names:
   stale-chunk backlog at the start of the pass, so it can grow slightly if a
   writer adds chunks mid-run)
 - `repair_jsonb.run`, `repair_jsonb.<table>.<column>`
+- `pages.move`
 - `backlinks.scan`
 - `backlinks.fix` — heartbeat-only (no total): the fix loop runs per-file
   locking + parse-validation + atomic writes, so agents see forward progress

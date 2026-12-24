@@ -6,7 +6,9 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { cliRenderContext, shellQuote, toAgentError } from '../core/agent-output.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { cliOptsToProgressOptions, getCliOptions } from '../core/cli-options.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
+import { createProgress } from '../core/progress.ts';
 import { applyPageMove, planPageMove, type MoveOutcome, type MovePlan } from '../core/persistence/page-move.ts';
 
 const USAGE = 'gbrain pages move <slug...> --from <source> --to <source> [--open] [--apply --expect <hash>] [--json]';
@@ -79,7 +81,9 @@ export async function runPagesMove(engine: BrainEngine, args: string[]): Promise
       return;
     }
     if (parsed.expect !== plan.hash) throw opError('preview_changed', 'The pages changed since that preview.', `Look at a new one: ${shellQuote(command(parsed))}. Nothing was moved.`);
-    const outcomes = await applyPageMove(engine, plan);
+    const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
+    progress.start('pages.move', plan.pages.length + plan.old_files.length);
+    const outcomes = await applyPageMove(engine, plan, slug => progress.tick(1, slug)).finally(() => progress.finish());
     const moved = plan.pages.filter(page => outcomes.some(o => o.slug === page.slug && o.status.startsWith('moved')));
     // A page that was open goes back open; one that was private carries its own mark by now. A run that only removed old files has nothing to undo.
     const undo = moved.length ? ['gbrain', 'pages', 'move', ...moved.map(page => page.slug), '--from', plan.to, '--to', plan.from, ...(moved.some(page => !page.private) ? ['--open'] : [])] : null;
