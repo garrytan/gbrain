@@ -50,16 +50,12 @@ const INSTALLER_ENV = ['GH_TOKEN', 'GITHUB_TOKEN', 'HTTPS_PROXY', 'https_proxy',
  * those from such a file, but it starts in the home folder here and cannot see it. The home folder and OpenClaw's own
  * (where its macOS service starts) are the user's. `--surface` is this plugin's choice.
  */
+const realFolder = (path) => { try { return realpathSync(path.trim().replace(/^~(?=\/|$)/, homedir())); } catch { return undefined; } };
 const FOLDER_ENV = (() => {
-  try {
-    const folder = process.cwd();
-    const home = realpathSync(homedir());
-    const own = process.env.OPENCLAW_STATE_DIR ? realpathSync(process.env.OPENCLAW_STATE_DIR) : home;
-    if (folder === home || folder === own || (dirname(folder) === home && /^\.openclaw(-|$)/.test(basename(folder)))) return new Set();
-    return new Set(readFileSync(join(folder, '.env'), 'utf8').match(/GBRAIN_\w+/g));
-  } catch {
-    return new Set();
-  }
+  const folder = realFolder(process.cwd());
+  const own = [homedir(), join(homedir(), '.openclaw'), process.env.OPENCLAW_STATE_DIR || homedir()].map(realFolder);
+  if (folder && (own.includes(folder) || (dirname(folder) === own[0] && /^\.openclaw(-|$)/.test(basename(folder))))) return new Set();
+  try { return new Set(readFileSync(join(process.cwd(), '.env'), 'utf8').match(/GBRAIN_\w+/g)); } catch { return new Set(); }
 })();
 const GBRAIN_ENV = Object.keys(process.env).filter((name) => name.startsWith('GBRAIN_') && name !== 'GBRAIN_SURFACE' && !FOLDER_ENV.has(name));
 

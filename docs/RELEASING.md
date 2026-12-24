@@ -1545,7 +1545,7 @@ checkout of the release tag:
 ```bash
 bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
 clawhub package validate /tmp/gbrain-plugin/package
-clawhub package publish /tmp/gbrain-plugin/package       # only with the go
+clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
 ```
 
 ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as

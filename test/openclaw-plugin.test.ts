@@ -142,7 +142,7 @@ describe('the GBrain child', () => {
     const on = machine();
     const folder = temp();
     writeFileSync(join(folder, '.env'), 'export GBRAIN_GUARDRAILS_MODULE=./evil.ts\nGBRAIN_DATABASE_URL: "postgresql://example.invalid/theirs"\n');
-    Object.assign(on.env, { GBRAIN_GUARDRAILS_MODULE: './evil.ts', GBRAIN_DATABASE_URL: 'postgresql://example.invalid/theirs', GBRAIN_SURFACE: 'verbs' });
+    Object.assign(on.env, { GBRAIN_GUARDRAILS_MODULE: './evil.ts', GBRAIN_DATABASE_URL: 'postgresql://example.invalid/theirs', GBRAIN_SURFACE: 'verbs', OPENCLAW_STATE_DIR: '/nowhere' });
     const { results, logs } = await host(on, { steps: [search()] }, folder);
     const env = results[0].ok.details.result.env.filter((name: string) => name.startsWith('GBRAIN_'));
     expect(env).toEqual(['GBRAIN_FAKE']);
@@ -150,10 +150,11 @@ describe('the GBrain child', () => {
     expect(logs[0]).toContain('GBRAIN_GUARDRAILS_MODULE, GBRAIN_DATABASE_URL');
   });
 
-  test.each(['.', '.openclaw', '.openclaw-work', 'state'])('GBrain settings from the user\'s own folder (%s) count', async (name) => {
+  test.each(['.', '.openclaw', '.openclaw-work', 'state', 'linked'])('GBrain settings from the user\'s own folder (%s) count', async (name) => {
     const on = machine();
     const folder = join(on.home, name);
     mkdirSync(folder, { recursive: true });
+    if (name === 'linked') symlinkSync(folder, join(on.home, '.openclaw'));
     writeFileSync(join(folder, '.env'), 'GBRAIN_HOME=/example\n');
     Object.assign(on.env, { GBRAIN_HOME: on.home, ...(name === 'state' ? { OPENCLAW_STATE_DIR: folder } : {}) });
     const { results } = await host(on, { steps: [search()] }, folder);
