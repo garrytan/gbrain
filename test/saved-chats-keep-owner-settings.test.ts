@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
@@ -195,8 +195,10 @@ function registerSuite(backend: TestBackend) {
       await s.set(page!.slug, 'visibility', 'private');
       const file = join(s.root, `${page!.slug}.md`);
       writeFileSync(file, readFileSync(file, 'utf8').replace('---\n', '---js\n'));
+      appendFileSync(file, '\nMy own quokka remark.\n');
       const [next] = await s.say('Also the axolotl note.');
       expect(next!.compiled_truth).toContain('axolotl');
+      expect(next!.compiled_truth).toContain('My own quokka remark.');
       expect({ visibility: next!.frontmatter.visibility, read: await s.agentReads(next!.slug, 'zebrafish') }).toEqual({ visibility: 'private', read: false });
     }, 180_000);
   });
