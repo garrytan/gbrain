@@ -264,7 +264,7 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect([await where(engine, 'notes/made').then(rows => rows.map(row => row.source_id)), await reads()]).toEqual([['default'], false]);
   }, { private: { private_to: null } }), 240_000);
 
-  test('the life events GBrain wrote from a page move with it, also when they are named, and are read by whoever reads the page', () => twoSources(databaseUrl, async ({ engine, put }) => {
+  test('the life events GBrain wrote from a page move with it, also when they are named or the page was renamed, and are read by whoever reads the page', () => twoSources(databaseUrl, async ({ engine, root, put }) => {
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
     await setOwner(engine, 'owner-example');
     const colleague = await mintMemberToken(engine, 'colleague', 'alice-example', ['default', 'private']);
@@ -277,16 +277,21 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
       slugs.push(`meetings/${name}`, event!.slug);
     }
     await settleManagedGitEffects(engine);
+    await sync(engine);
+    git(root, 'mv', 'meetings/two.md', 'meetings/renamed.md'); git(root, 'commit', '-qm', 'rename');
+    await sync(engine);
+    slugs[2] = 'meetings/renamed';
+    expect(await engine.executeRaw("SELECT frontmatter->'event'->>'depth' AS names FROM pages WHERE slug=$1", [slugs[3]])).toEqual([{ names: 'meetings/two' }]);
     const seen = () => Promise.all(slugs.map(reads)), open = [true, true, true, true, false, false];
     const homes = async () => (await Promise.all(slugs.map(slug => where(engine, slug)))).map(rows => rows.map(row => row.source_id));
     expect(await seen()).toEqual(open);
     await move(engine, ['meetings/one'], 'default', 'private');
-    await move(engine, ['meetings/two', slugs[3]!, 'meetings/hidden'], 'default', 'private');
+    await move(engine, ['meetings/renamed', slugs[3]!, 'meetings/hidden'], 'default', 'private');
     expect([await homes(), await seen()]).toEqual([slugs.map(() => ['private']), open]);
     const { doc } = await cli(engine, 'meetings/one', '--from', 'default', '--to', 'private');
     expect(doc).toMatchObject({ pages: [], already_moved: ['meetings/one'], old_files: [] });
     await retireOrphanedChronicleEvents(engine, 'default');
-    await move(engine, ['meetings/one', 'meetings/two', 'meetings/hidden'], 'private', 'default');
+    await move(engine, ['meetings/one', 'meetings/renamed', 'meetings/hidden'], 'private', 'default');
     expect([await homes(), await seen()]).toEqual([slugs.map(() => ['default']), open]);
   }, { private: { private_to: null } }), 300_000);
 

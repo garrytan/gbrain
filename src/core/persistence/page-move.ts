@@ -119,13 +119,26 @@ function assertMovable(source: MoveSource, side: 'from' | 'to'): void {
     `Claim it on the host that has the checkout: gbrain sources writer claim ${source.id} --path <folder>. Nothing was moved.`);
 }
 
-const DERIVED_SQL = `SELECT p.slug, 'x' AS origin FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.slug<>$2 AND (
-  (p.type='atom' AND p.frontmatter->>'source_slug'=$2 AND COALESCE(p.frontmatter->'derived_from', jsonb_build_array($2::text)) IN (jsonb_build_array($2::text), to_jsonb($2::text)))
-  OR (p.type='event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' AND (p.frontmatter->'event'->>'depth'=$2 OR p.frontmatter->'derived_from' IN (jsonb_build_array($2::text), to_jsonb($2::text))))) ORDER BY p.slug`;
+/** The slugs that still name each of these pages of `from`: its own, and the ones it was renamed from that no page of `from` holds now. */
+const NAMES_SQL = `SELECT named.slug AS page, named.slug AS name FROM unnest($3::text[]) AS named(slug)
+  UNION SELECT a.canonical_slug, a.alias_slug FROM slug_aliases a WHERE a.source_id IN ($1, $2) AND a.canonical_slug = ANY($3::text[]) AND a.notes='rename'
+    AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=a.alias_slug)`;
+
+async function namesOf(engine: BrainEngine, from: string, to: string, slugs: readonly string[]): Promise<Array<{ page: string; name: string }>> {
+  return engine.executeRaw<{ page: string; name: string }>(NAMES_SQL, [from, to, slugs]);
+}
+
+/** `p` declares no other origin than the names in $2. */
+const ONLY_FROM_SQL = `CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from' ELSE jsonb_build_array(p.frontmatter->'derived_from') END <@ to_jsonb($2::text[])`;
+const DERIVED_SQL = `SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.slug<>ALL($2::text[]) AND (
+  (p.type='atom' AND p.frontmatter->>'source_slug'=ANY($2::text[]) AND (p.frontmatter->'derived_from' IS NULL OR ${ONLY_FROM_SQL}))
+  OR (p.type='event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' AND (p.frontmatter->'event'->>'depth'=ANY($2::text[])
+    OR (p.frontmatter->'derived_from'<>'[]'::jsonb AND ${ONLY_FROM_SQL})))) ORDER BY p.slug`;
 
 /** Atoms and life events GBrain made from this page alone; they follow it. */
-async function madeOnlyFrom(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
-  return (await engine.executeRaw<{ slug: string }>(DERIVED_SQL, [sourceId, slug])).map(row => row.slug);
+async function madeOnlyFrom(engine: BrainEngine, from: string, to: string, slug: string): Promise<string[]> {
+  const names = (await namesOf(engine, from, to, [slug])).map(row => row.name);
+  return (await engine.executeRaw<{ slug: string }>(DERIVED_SQL, [from, names])).map(row => row.slug);
 }
 
 const keysOf = (from: MoveSource, to: MoveSource, page: { slug: string; page_id: number }, open: boolean): MoveKeys =>
@@ -233,10 +246,10 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
   for (const slug of slugs) {
     // A run that stopped after the page left what was made from it behind, so those are looked for again.
     if (!await add(slug, null) && !plan.already_moved.includes(slug)) continue;
-    for (const child of await madeOnlyFrom(engine, from.id, slug)) if (!slugs.includes(child)) await add(child, slug);
+    for (const child of await madeOnlyFrom(engine, from.id, to.id, slug)) if (!slugs.includes(child)) await add(child, slug);
   }
-  const moving = new Set(plan.pages.map(page => page.slug));
-  for (const page of plan.pages) page.origins = page.origins.filter(slug => slug !== page.slug && moving.has(slug));
+  const pageNamed = new Map((await namesOf(engine, from.id, to.id, plan.pages.map(page => page.slug))).map(row => [row.name, row.page]));
+  for (const page of plan.pages) page.origins = [...new Set(page.origins.flatMap(name => pageNamed.get(name) ?? []))].filter(slug => slug !== page.slug);
   return { ...plan, hash: digest(['page-move-v1', from.incarnation, to.incarnation, plan]) };
 }
 
