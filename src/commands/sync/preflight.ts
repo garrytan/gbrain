@@ -65,6 +65,7 @@ import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
+import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
@@ -119,7 +120,10 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   });
   // GBRA-218 (A2): the source's folder rules at the synced commit apply before any page of it is imported, including
   // when .gbrain/access.yml is the only changed path (the delta below skips dot paths).
-  if (!opts.dryRun) await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
+  if (!opts.dryRun) {
+    await syncAccessPolicyAt(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, repoPath, headCommit, serr);
+    await syncWithdrawalFiles(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, anchorPath, { rev: headCommit, required: true, log: serr });
+  }
 
   opts = await applyPersistedScopeConfig(engine, opts);
 
