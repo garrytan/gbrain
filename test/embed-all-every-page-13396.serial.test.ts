@@ -29,6 +29,7 @@ const engines: Array<{ kind: string; engine: BrainEngine }> = [];
 let closePostgres: (() => Promise<void>) | undefined;
 let sent: string[] = [];
 let onText: ((text: string) => void | Promise<void>) | undefined;
+let width = 1536;
 
 const useModel = (model: string) => configureGateway({ embedding_model: model, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test-fake' } });
 
@@ -37,7 +38,7 @@ beforeAll(async () => {
   __setEmbedTransportForTests(async ({ values }: { values: string[] }) => {
     for (const text of values) await onText?.(text);
     sent.push(...values);
-    const vector = Array.from({ length: 1536 }, () => 0.1);
+    const vector = Array.from({ length: width }, () => 0.1);
     return { embeddings: values.map(() => vector), usage: { tokens: 0 } } as never;
   });
   const lite = new PGLiteEngine();
@@ -103,6 +104,7 @@ for (const kind of ['pglite', 'postgres']) {
       engine = engines.find(e => e.kind === kind)!.engine;
       useModel(SMALL);
       onText = undefined;
+      width = 1536;
       await engine.executeRaw('DELETE FROM pages');
       await engine.executeRaw("DELETE FROM op_checkpoints WHERE op = 'embed-all'");
       for (let n = 0; n < PAGES; n++) await write(engine, n, `body of ${note(n)}`);
@@ -120,6 +122,21 @@ for (const kind of ['pglite', 'postgres']) {
         .toEqual({ embedded: PAGES, failures: 0, sent: PAGES, pages: PAGES });
       expect(result.all_run).toEqual({ pages_done: PAGES, pages_left: 0, pages_left_out: {} });
       expect(await missing(engine)).toBe(0);
+    });
+
+    test('vectors of the wrong width stop the run after one request, and it goes on with every page once the provider is repaired', async () => {
+      width = 768;
+      const stopped = await embedAll(engine);
+      expect({ sent: sent.length, reason: stopped.reason, left: stopped.all_run?.pages_left, missing: await missing(engine) })
+        .toEqual({ sent: 1, reason: 'wrong_width', left: PAGES, missing: PAGES });
+      useModel(SMALL);
+      await expect((async () => makeEmbedHandler(engine)(await queued({ all: true })))()).rejects.toBeInstanceOf(UnrecoverableError);
+      expect(sent.length).toBe(2);
+      width = 1536;
+      useModel(SMALL);
+      reset();
+      const continued = await embedAll(engine, { allAsk: { continueRun: stopped.all_run!.continue_command!.split(' ').at(-1)! } });
+      expect({ sent: sent.length, all_run: continued.all_run }).toEqual({ sent: PAGES, all_run: { pages_done: PAGES, pages_left: 0, pages_left_out: {} } });
     });
 
     test('a finished run is not continued: the next one embeds every page again', async () => {

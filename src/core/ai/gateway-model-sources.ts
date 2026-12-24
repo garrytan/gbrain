@@ -9,6 +9,8 @@
  * different model reads as unknown instead of inheriting stale provenance.
  */
 
+import { loadConfig, type GBrainConfig } from '../config.ts';
+import { snapshotConfigReader, type BulkConfigReader, type ConfigReader } from '../config-snapshot.ts';
 import { describeResolveOrigin, type EffectiveModelSource, type ResolvedModel, type ResolveSource } from '../model-config.ts';
 
 export type GatewayModelSourceKind = ResolveSource | 'file_config';
@@ -64,4 +66,29 @@ export function getGatewayModelSource(touchpoint: GatewayTouchpoint, model: stri
 
 export function clearGatewayModelSources(): void {
   records.clear();
+}
+
+/** The settings one resolution of the gateway's models reads: brain rows (`getConfig`) and the config file, each kept from its first read. */
+export interface GatewaySettings extends ConfigReader { file(): GBrainConfig | null }
+
+/**
+ * Settings of `engine` for one resolution. OpenAI discovery resolves again from the same object, so a newer model list
+ * changes only the default tiers: a setting edited meanwhile never moves a call that is already on its way to another
+ * provider.
+ */
+export function gatewaySettings(engine: BulkConfigReader): GatewaySettings {
+  const reader = snapshotConfigReader(engine);
+  const kept = new Map<string, Promise<string | null | undefined>>();
+  let file: GBrainConfig | null | undefined;
+  return {
+    getConfig(key) {
+      let value = kept.get(key);
+      if (!value) kept.set(key, value = reader.then(r => r?.getConfig(key)));
+      return value;
+    },
+    file() {
+      if (file === undefined) try { file = loadConfig(); } catch { file = null; }
+      return file;
+    },
+  };
 }

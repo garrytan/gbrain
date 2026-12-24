@@ -28,7 +28,7 @@
 import { recordFunnelEvent, recordRememberOutcome } from './funnel.ts';
 import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import type { Operation } from './operations.ts';
-import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, AGENT_CONTENT_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
+import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, PAGE_MUTATION_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
 import { ENTITY_INCLUDE_META_PARAM, includeFullMeta, leanEntityCard } from './lean-meta.ts';
@@ -72,11 +72,11 @@ const remember: Operation = {
   description: 'Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.',
   callShape: REMEMBER_CALL_SHAPE,
   params: {
-    ...AGENT_CONTENT_PARAMS,
+    ...PAGE_MUTATION_PARAMS,
     fact: { type: 'string', description: 'One claim.' },
     items: {
       type: 'array',
-      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility}',
+      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}',
       items: { type: 'object' },
     },
     provenance: {
@@ -123,6 +123,8 @@ const remember: Operation = {
     claim_period: { type: 'string', description: 'Typed claim period, e.g. monthly.', fullSurfaceOnly: true },
     facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.', fullSurfaceOnly: true },
     promote_from_library: { type: 'boolean', description: 'Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).', fullSurfaceOnly: true },
+    // Listed last: before `fact` and `provenance`, a small model made up names for the fields after it.
+    content_origin: { ...CONTENT_ORIGIN_PARAM, fullSurfaceOnly: false },
   },
   mutating: true,
   scope: 'write',

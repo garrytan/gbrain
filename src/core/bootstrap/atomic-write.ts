@@ -21,10 +21,13 @@
 
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
+  closeSync,
   existsSync,
+  fchmodSync,
+  fchownSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -71,12 +74,15 @@ function resolveWriteTarget(path: string): string {
 export function atomicWriteTextFile(
   path: string,
   text: string,
-  opts?: { freshMode?: number; forceMode?: number },
+  /** `beforeReplace` runs once the new text is staged, right before it replaces the file; a throw leaves the file as it is. */
+  opts?: { freshMode?: number; forceMode?: number; beforeReplace?: () => void },
 ): void {
   const target = resolveWriteTarget(path);
   assertNotLossyRewrite(target, text);
   mkdirSync(dirname(target), { recursive: true });
   let mode: number | undefined;
+  // Root rewriting someone's file must not take it from them.
+  const owner = process.getuid?.() === 0 ? statSync(target, { throwIfNoEntry: false }) : undefined;
   if (opts?.forceMode !== undefined) {
     mode = opts.forceMode;
   } else {
@@ -91,8 +97,14 @@ export function atomicWriteTextFile(
   // turned into a directory, …) must not leak the tmp file next to the
   // user's config — unlink it best-effort and rethrow the original error.
   try {
-    writeFileSync(tmp, text, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
-    if (mode !== undefined) chmodSync(tmp, mode);
+    // Everything goes through the one handle that created the file, never through its name again.
+    const fd = openSync(tmp, 'wx', mode ?? 0o666);
+    try {
+      writeFileSync(fd, text, { encoding: 'utf8' });
+      if (owner && owner.uid !== 0) fchownSync(fd, owner.uid, owner.gid);
+      if (mode !== undefined) fchmodSync(fd, mode);
+    } finally { closeSync(fd); }
+    opts?.beforeReplace?.();
     renameSync(tmp, target);
   } catch (e) {
     try {

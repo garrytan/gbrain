@@ -34,6 +34,7 @@ import { existingHostIdFor } from '../persistence/identity.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { admissionAllows, readSyncAdmission } from '../persistence/sync-admission.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { decideOriginTwins, ORIGIN_TWIN_REASON, readOriginClaimants, slugPathOccupied, type OriginClaimant, type OriginConflictReason, type OriginTwinVerdict } from '../persistence/origin-twins.ts';
 import { mergeTwinInto, twinMergeConflicts } from '../persistence/twin-merge.ts';
@@ -307,17 +308,18 @@ export async function originPairNow(engine: BrainEngine, pair: OriginTwinPair, o
   return verdict.survivor.id === pair.survivor.page_id ? null : 'another page is now canonical';
 }
 
-/** Resolves one pair; a managed brain submits it under `requestId()`. Returns the receipt fields on success. */
-export async function resolveOriginTwin(ctx: OperationContext, pair: OriginTwinPair, owner: GhostOwner | null, requestId: () => Promise<string>): Promise<RepairItemOutcome> {
+/** Resolves one pair; a managed brain submits it under `requestId()`. Returns the receipt fields on success. `bySync`: no person asked for it, so `sync.admission` can stop it until it publishes. */
+export async function resolveOriginTwin(ctx: OperationContext, pair: OriginTwinPair, owner: GhostOwner | null, requestId: () => Promise<string>, bySync = false): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
   const moved = await originPairNow(engine, pair, owner);
   if (moved) return changed(moved);
   if (await managedPersistenceEnabled(engine)) {
     const authority = (await maintenancePreflight(engine, pair.source_id))!;
     try {
-      const receipt = await submitDatabaseMaintenanceIntent(engine, authority, pair.twin.slug, { kind: ORIGIN_TWINS_INTENT, expected_revision: pair.twin.revision, pair, owner }, await requestId());
+      const receipt = await submitDatabaseMaintenanceIntent(engine, authority, pair.twin.slug, { kind: ORIGIN_TWINS_INTENT, expected_revision: pair.twin.revision, pair, owner, ...(bySync ? { bySync } : {}) }, await requestId());
       return { applied: true, outcome: pair.mode === 'merge' ? 'merged' : 'detached', detail: receipt };
     } catch (error) {
+      if (error instanceof OperationError && error.code === 'admission_paused') return { applied: false, outcome: 'deletes_paused' };
       if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'source_changed'].includes(error.code)) return changed(error.message);
       throw error;
     }
@@ -392,6 +394,8 @@ export async function prepareOriginTwinResolve(engine: BrainEngine, row: WriteRe
       await authorizeWrite(tx, row.authority, 'submit_job', row.slug);
       const locked = await pairLocked(tx, pair);
       if (locked) throw refuse(locked);
+      if (row.intent!.bySync && !admissionAllows(await readSyncAdmission(tx), 'destructive')) throw opError('admission_paused', 'sync.admission paused destructive sync writes before this merge published.',
+        `sync.admission is not normal, so ${row.slug} in source ${row.source_id} was not merged and stays live; a sync merges it once deletes are allowed again.`, { fix: previewFix(row.source_id) });
       prepared.databaseOnlyWarning = pair.mode === 'merge'
         ? `Twin ${row.slug} is hidden; ${pair.source_path} is untouched and stays ${pair.survivor.slug}'s, which takes its inbound references; ${row.slug} resolves to it as an alias.`
         : `${row.slug} no longer records ${pair.source_path}, which stays ${pair.survivor.slug}'s; ${row.slug} stays live as a database-only page.`;

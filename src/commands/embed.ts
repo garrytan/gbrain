@@ -7,7 +7,8 @@ import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedP
 import { embedStaleFacts, refusedFactsLine, type EmbedFactsResult } from '../core/embed-facts.ts';
 import { embedTakesForStaleDrain, type EmbedTakesResult } from '../core/embed-takes.ts';
 import { parseFactEmbedArgs } from './embed-facts-delegate.ts';
-import { embeddingWriteTarget, readProjectionSnapshot, installPageProjection, installPageEmbeddings, PageProjectionConflictError, retryProjectionConflict } from '../core/page-state/projections.ts';
+import { embeddingWriteTarget, readProjectionSnapshot, installPageProjection, installPageEmbeddings, PageProjectionConflictError, resealSafeChunks, retryProjectionConflict } from '../core/page-state/projections.ts';
+import { rebuildDue } from '../core/search/safe-chunks.ts';
 import { projectionConflictLine } from '../core/agent-output.ts';
 import { withChunkStatisticsRefresh } from '../core/search/projection-statistics.ts';
 import { PageRevisionConflictError } from '../core/page-state/types.ts';
@@ -20,7 +21,7 @@ import type { StaleImageSweepResult } from '../core/embed-stale-images.ts';
 import { resolveMaxChunkTokens } from '../core/embedding-input-limit.ts';
 import { healOversizedPageChunks, healedChunksToStaleRows } from '../core/embed-oversize-heal.ts';
 import { acquirePageEmbeddingLease, stillPendingChunks } from '../core/page-embedding-lease.ts';
-import { healAndReportOverLength, isSingleInputOverLengthError, statusFromCause } from '../core/embed-overlength-heal.ts';
+import { healAndReportOverLength } from '../core/embed-overlength-heal.ts';
 import {
   createEmbedStallWatchdog,
   resolveEmbedStallAbortSeconds,
@@ -36,9 +37,9 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
-import { embedCostCap, embedCostStopVerdict, isCostCapAbort, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
+import { embedCostCap, embedCostStopVerdict, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
-import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
+import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted, anySignal, AbortError } from '../core/abort-check.ts';
@@ -52,7 +53,8 @@ import {
 import type { DbLockHandle } from '../core/db-lock.ts';
 import { takeBackfillLocks } from '../core/embed-single-flight.ts';
 import { EmbedAllRun, embedAllContinueArgs, embedAllLeftMessage, embedAllOutcomeLines, type EmbedAllAsk, type EmbedAllOutcome } from '../core/embed-all-run.ts';
-import { AITransientError } from '../core/ai/errors.ts';
+import { stopAtWrongWidth } from '../core/ai/embedding-answer-faults.ts';
+import { embedPageTexts } from '../core/embed-page-texts.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { resolveEmbedConcurrency } from '../core/embed-concurrency.ts';
 export { resolveEmbedConcurrency, _resetEmbedConcurrencyClampWarningForTest } from '../core/embed-concurrency.ts';
@@ -64,10 +66,6 @@ import { countSegmentedEmbedRows, embedSegmentedPage, readSealedSegmentedEmbedPa
 import {
   restampIfDemotedToTitleTier,
   embedBatchWithBackoff,
-  embedBatchKeepingUsable,
-  isEmbedRetriableError,
-  isTransientNetworkEmbedError,
-  type EmbedBatchWithBackoffOpts,
 } from '../core/embed-retry.ts';
 
 // Peeled to src/core/embed-retry.ts (core→commands layering fix: core modules
@@ -104,14 +102,15 @@ const EMBED_UNAVAILABLE_MESSAGE = 'Page or source is unavailable or changed; no 
 /**
  * #3037: record embed failures on the run result. `chunkCount` is the number
  * of chunks left un-embedded by this failure (1 for page-level errors where
- * the chunk count isn't known at the catch site).
+ * the chunk count isn't known at the catch site). Returns true when the failure ends the whole run (#12110: a wrong width).
  */
-function recordFailure(result: EmbedResult, chunkCount: number, slug: string, e: unknown): void {
+function recordFailure(result: EmbedResult, chunkCount: number, slug: string, e: unknown): boolean {
   result.failures += chunkCount;
   if (result.failure_samples.length < FAILURE_SAMPLE_CAP) {
     const fix = isEmbeddingZeroNormError(e) ? ` ${e.suggestionFor(slug)}` : '';
     result.failure_samples.push(`${slug}: ${projectionConflictLine(e, 'embed') ?? `${e instanceof Error ? e.message : String(e)}${fix}`}`);
   }
+  return stopAtWrongWidth(result, e, serr);
 }
 
 /**
@@ -378,7 +377,8 @@ export interface EmbedResult {
    * `failures`/`failure_samples` also carry a stall entry so existing
    * failures>0 consumers surface it unchanged.
    */
-  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap';
+  /** `wrong_width` (#12110): the provider's vectors don't fit the brain's column, so the run stopped at the first one. */
+  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap' | 'wrong_width';
   /** With `reason: 'time_budget'` (src/core/embed-budget-stop.ts): stale chunks left and the command that finishes them. */
   remaining_stale?: number;
   resume_command?: string;
@@ -496,7 +496,7 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
 
   if (opts.slugs && opts.slugs.length > 0) {
     for (const s of opts.slugs) {
-      if (isAborted(opts.signal)) break; // #1737: stop the per-slug loop on abort
+      if (isAborted(opts.signal) || result.reason === 'wrong_width') break; // #1737: stop the per-slug loop on abort
       try {
         await embedPage(engine, s, !!opts.dryRun, result, opts.sourceId, opts.signal, opts.quiet, opts.approvedPageCapUsd);
       } catch (e: unknown) {
@@ -730,7 +730,7 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           assertOwned: opts.assertOwned,
           allAsk: opts.allAsk,
         }, drainSignal));
-        if (opts.stale && !isAborted(drainSignal)) await embedTakesForStaleDrain(engine, {
+        if (opts.stale && !isAborted(drainSignal) && result.reason !== 'wrong_width') await embedTakesForStaleDrain(engine, {
           dryRun: !!opts.dryRun, signal: drainSignal, sourceId: opts.sourceId, assertOwned: opts.assertOwned, quiet: opts.quiet,
           takes: opts.takes, onProgress: (_done, _total, embedded) => { takesEmbedded = embedded; },
         }, result);
@@ -1083,6 +1083,7 @@ async function embedSegmented(engine: BrainEngine, page: SegmentedEmbedPage, res
     result.embedded += done.embedded;
     const stamp = done.complete ? await resolveProvenanceStamp(engine, opts.signature) : undefined;
     if (stamp) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, stamp);
+    if (done.failure !== undefined) throw done.failure;
     if (done.stopped === 'page_moved') recordFailure(result, 1, page.slug, EMBED_UNAVAILABLE_MESSAGE);
   } catch (e: unknown) {
     if (isAborted(opts.signal) || isAIInvocationPolicyError(e)) throw e;
@@ -1112,6 +1113,8 @@ async function embedPage(
     await embedSegmented(engine, segmented, result, { dryRun, signal, signature: currentEmbeddingSignature() ?? undefined, approvedCapUsd: approvedPageCapUsd });
     return;
   }
+  // #13556: a page whose rebuild is due is rebuilt from its unchanged body first; the vectors of unchanged chunks are kept.
+  if (!dryRun && rebuildDue(initial.page)) await resealSafeChunks(engine, slug, initial.page.source_id).catch(error => { if (!(error instanceof PageRevisionConflictError)) throw error; });
   const origin = await readProjectionSnapshot(engine, slug, initial.page.source_id, { allowUnsealed: true, requireLiveSource: !dryRun });
   if (!origin || origin.snapshot.revision !== initial.revision || origin.snapshot.page.id !== initial.page.id
     || origin.snapshot.sourceIncarnation !== initial.sourceIncarnation) {
@@ -1125,7 +1128,7 @@ async function embedPage(
   // Get existing chunks or create new ones.
   // In dryRun, we still chunk the text locally to count what WOULD be
   // embedded — but we never write chunks or call the embedding model.
-  let chunks = page.text_projection_revision === snapshot.revision ? origin.chunks : [];
+  let chunks = page.text_projection_revision === snapshot.revision || rebuildDue(page) ? origin.chunks : [];
   if (chunks.length === 0) {
     // #4530: the active embedding model's per-input token limit; #5575 ENG-1: the page's fence overlay.
     const inputs = await prepareProseChunks(page, origin.maxChunkTokens, origin.fenceOverlay);
@@ -1146,7 +1149,7 @@ async function embedPage(
           const prepared = attempt++ === 0 ? origin : await readProjectionSnapshot(engine, slug, page.source_id, { allowUnsealed: true, requireLiveSource: true });
           if (!prepared || prepared.snapshot.revision !== snapshot.revision || prepared.snapshot.page.id !== page.id
             || prepared.snapshot.sourceIncarnation !== snapshot.sourceIncarnation) throw new PageRevisionConflictError(snapshot.revision, prepared?.snapshot.revision ?? null);
-          if (prepared.snapshot.page.text_projection_revision !== snapshot.revision || !prepared.chunks.length) await installPageProjection(engine, prepared, inputs, { seal: true });
+          if (prepared.snapshot.page.text_projection_revision !== snapshot.revision || !prepared.chunks.length) await installPageProjection(engine, prepared, prepared === origin ? inputs : await prepareProseChunks(prepared.snapshot.page, prepared.maxChunkTokens, prepared.fenceOverlay), { seal: true });
         });
       } catch (error) {
         if (!(error instanceof PageRevisionConflictError)) throw error;
@@ -1217,8 +1220,9 @@ async function embedPage(
     )));
   } catch (e: unknown) {
     if (isAborted(signal) || isAIInvocationPolicyError(e)) throw e;
-    recordFailure(result, toEmbed.length, slug, e);
+    const stop = recordFailure(result, toEmbed.length, slug, e);
     result.pages_processed++;
+    if (stop) return;
     serr(`  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
     await healAndReportOverLength(engine, slug, page.source_id, e, toEmbed.map(c => c.chunk_text), serr);
     return;
@@ -1357,7 +1361,7 @@ async function embedAll(
 
   async function embedOnePage(page: Page) {
     // #1737: bail before doing any work for this page if the run was aborted.
-    if (isAborted(signal)) return;
+    if (isAborted(signal) || result.reason === 'wrong_width') return;
     // v0.31.12: thread source_id from the page row so getChunks/upsertChunks
     // target the correct (source_id, slug) row, not the 'default' source.
     const pageSourceId = page.source_id;
@@ -1455,8 +1459,7 @@ async function embedAll(
       if (isAIInvocationPolicyError(e)) throw e;
       // #3037: count the darkened page so the run can't exit 0 (abort is a
       // shutdown, not a failure).
-      if (!isAborted(signal)) recordFailure(result, toEmbed.length, page.slug, e);
-      serr(`\n  Error embedding ${page.slug}: ${e instanceof Error ? e.message : e}`);
+      if (isAborted(signal) || !recordFailure(result, toEmbed.length, page.slug, e)) serr(`\n  Error embedding ${page.slug}: ${e instanceof Error ? e.message : e}`);
       if (!isAborted(signal)) await healAndReportOverLength(engine, page.slug, pageSourceId, e, toEmbed.map(c => c.chunk_text), serr);
     }
 
@@ -1473,8 +1476,9 @@ async function embedAll(
 
   // Sliding worker pool (src/core/worker-pool.ts). #3037: embedOnePage reads the snapshot before its own
   // try, so a failed read lands here as a page that never embedded; count it unless the run is aborting.
+  const stopped = () => isAborted(signal) || result.reason === 'wrong_width';
   for await (const batch of run.batches()) {
-    if (isAborted(signal)) break;
+    if (stopped()) break;
     // Honor `frontmatter.embed_skip` as the SQL side of `--stale` does.
     const pages = filterOutEmbedSkipped(batch);
     skippedByEmbedSkip += batch.length - pages.length;
@@ -1493,11 +1497,11 @@ async function embedAll(
         return 'continue';
       },
     });
-    if (isAborted(signal)) break;
+    if (stopped()) break;
   }
   if (skippedByEmbedSkip > 0) serr(`[embed] skipped ${skippedByEmbedSkip} page(s) with frontmatter.embed_skip set`);
   if (!dryRun && !isAborted(signal)) {
-    result.all_run = await run.finish();
+    result.all_run = await run.finish(stopped());
     for (const line of embedAllOutcomeLines(result.all_run)) serr(line);
     if (result.all_run.pages_left > 0 && result.failures === 0) recordFailure(result, result.all_run.pages_left, '<embed --all>', new Error(embedAllLeftMessage(result.all_run)));
   }
@@ -2083,6 +2087,7 @@ async function embedAllStale(
       result.total_chunks += batch.length;
 
       async function embedOneKey(key: string) {
+        if (result.reason === 'wrong_width') return;
         let stale = byKey.get(key)!;
         const census = stale.length;
         const keySourceId = stale[0]?.source_id ?? 'default';
@@ -2179,7 +2184,7 @@ async function embedAllStale(
           // spam per-page "Error embedding" lines when we're shutting down.
           if (effectiveSignal.aborted) return;
           if (isAIInvocationPolicyError(e)) throw e;
-          recordFailure(result, stale.length, slug, e);
+          if (recordFailure(result, stale.length, slug, e)) return;
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
           noteEmbedQuarantineFailure(key, slug); await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
         } finally {
@@ -2212,6 +2217,7 @@ async function embedAllStale(
         onError: (e) => { if (isAIInvocationPolicyError(e)) throw e; return 'continue'; },
       });
 
+      if (result.reason === 'wrong_width') break;
       // E-4: extend the work budget by any paced-sleep time accrued this batch.
       rearmBudgetForPacing();
 
@@ -2238,7 +2244,7 @@ async function embedAllStale(
   // chunks unembedded means those chunks are stuck (a non-transient embed
   // failure), not that we ran out of time. Surface it loudly so it doesn't read
   // as a clean run — re-running won't help until the underlying failure is fixed.
-  if (staleOpts?.catchUp && !effectiveSignal.aborted && result.failures > 0) {
+  if (staleOpts?.catchUp && !effectiveSignal.aborted && result.reason !== 'wrong_width' && result.failures > 0) {
     const remaining = await engine.countStaleChunks(
       signature
         ? { signature, ...(sourceId ? { sourceId } : {}), ...(includeNullSig && { includeNullSignature: true }) }
@@ -2247,64 +2253,5 @@ async function embedAllStale(
     if (remaining > 0) {
       serr(`\n  [embed] catch-up finished but ${remaining} chunk(s) remain stale after ${result.failures} embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.`);
     }
-  }
-}
-
-/**
- * #3037: embed one page's chunk texts with per-chunk failure isolation.
- *
- * All three embed paths used to send a page's chunks in ONE
- * embedBatch call, so one bad chunk (e.g. an oversized chunk the provider
- * 400s) left EVERY sibling chunk NULL — an ~8.6x blast radius. This wrapper
- * tries the batch first (the cheap, common path), and only on a
- * PERMANENT-looking batch failure retries once per chunk so one bad chunk
- * costs one chunk.
- *
- * Cost bounding — when we do NOT fan out (rethrow instead):
- *   - 429 / rate limit: embedBatchWithBackoff already retried with backoff;
- *     fanning out N single-chunk calls would hammer the same limiter N-fold.
- *   - AITransientError (5xx / network / unknown, per normalizeAIError): the
- *     batch CONTENT isn't the problem, so isolation can't help — during an
- *     outage it would just multiply failing calls per page.
- *   - 401/403 (auth): nothing chunk-specific; every call would fail.
- * Permanent 4xx fan-out runs once per page; throws on total failure, returns `null` per failed chunk otherwise.
- */
-async function embedPageTexts(
-  texts: string[],
-  opts: EmbedBatchWithBackoffOpts = {},
-): Promise<{ embeddings: (Float32Array | null)[]; failed: number; firstError?: unknown; partial?: import('../core/ai/embed-batch-plan.ts').PartialEmbedProgress }> {
-  try {
-    const { vectors, refused, partial } = await embedBatchKeepingUsable(texts, opts);
-    return { embeddings: vectors, failed: refused?.failures.length ?? 0, firstError: refused, ...(partial ? { partial } : {}) };
-  } catch (e: unknown) {
-    if (opts.abortSignal?.aborted || isAIInvocationPolicyError(e) || e instanceof BudgetExhausted) throw e;
-    if (isEmbeddingZeroNormError(e) || texts.length <= 1) throw e;
-    if (!isSingleInputOverLengthError(e) && (isEmbedRetriableError(e) || isTransientNetworkEmbedError(e) || e instanceof AITransientError)) throw e;
-    const status = statusFromCause(e);
-    if (status === 401 || status === 403) throw e;
-    const embeddings: (Float32Array | null)[] = [];
-    let failed = 0;
-    let firstError: unknown;
-    for (const t of texts) {
-      try {
-        const single = await embedBatchWithBackoff([t], opts);
-        embeddings.push(single[0] ?? null);
-        if (single[0] === undefined) { failed++; firstError ??= e; }
-      } catch (chunkErr: unknown) {
-        if (chunkErr instanceof BudgetExhausted || opts.abortSignal?.aborted || isAIInvocationPolicyError(chunkErr)) {
-          const completed = embeddings.filter(Boolean).length;
-          if (completed > 0 && (chunkErr instanceof BudgetExhausted || isCostCapAbort(opts.abortSignal))) {
-            while (embeddings.length < texts.length) embeddings.push(null);
-            return { embeddings, failed, firstError, partial: { vectors: embeddings, completed } };
-          }
-          throw chunkErr;
-        }
-        embeddings.push(null);
-        failed++;
-        firstError ??= chunkErr;
-      }
-    }
-    if (failed === texts.length) throw firstError ?? e;
-    return { embeddings, failed, firstError };
   }
 }

@@ -160,7 +160,63 @@ export const TIMINGS_CLAIMING_COMMANDS = new Set(['query', 'search', 'ask']);
  */
 export const WAIT_OWNING_ROUTES: readonly (readonly string[])[] = [['sources', 'writer', 'movement']];
 
+/**
+ * Commands that take a key. A global flag is read before the command runs, so for these a value it cannot use is refused
+ * by the flag's name alone: the text may be a secret typed in the wrong place.
+ */
+const KEY_TAKING_COMMANDS: ReadonlySet<string> = new Set(['custody', 'backup']);
+const GLOBAL_VALUE_FLAGS: Readonly<Record<string, (value: string) => boolean>> = {
+  '--progress-interval': value => parseInterval(value) !== null,
+  '--timeout': value => parseTimeout(value) !== null,
+  '--wait': value => { try { parseWaitSeconds(value); return true; } catch { return false; } },
+  '--brain': value => BRAIN_ID_RE.test(value),
+  '--as': value => value.length > 0 && !value.startsWith('-'),
+  '--room': () => true,
+};
+const GLOBAL_SWITCHES: ReadonlySet<string> = new Set(['--quiet', '--progress-json', '--explain', '--timings', '--accept-pending', '--no-accept-pending']);
+/**
+ * Each global flag written with a value, and the first word that is neither a flag nor such a value. After an unknown
+ * option in front, a command that takes a key counts wherever it stands: no other reading runs, and the words before it
+ * may be a secret. `before` is how many words come before the command, and `unknown` says that one of them is unknown.
+ */
+function readGlobalValues(argv: readonly string[]): { command: string | undefined; values: Array<[flag: string, value: string]>; before: number; unknown: boolean } {
+  const values: Array<[string, string]> = [];
+  let command: string | undefined, before = argv.length, unknown = false;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    const at = token.indexOf('=');
+    const flag = at < 0 ? token : token.slice(0, at);
+    if (Object.hasOwn(GLOBAL_VALUE_FLAGS, flag)) {
+      if (at >= 0) values.push([flag, token.slice(at + 1)]);
+      else if (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('-')) values.push([flag, argv[++i]!]);
+      else if (flag !== '--room') values.push([flag, '']);
+    } else if (command === undefined && token.startsWith('-')) unknown ||= !GLOBAL_SWITCHES.has(token);
+    else if (command === undefined && (!unknown || KEY_TAKING_COMMANDS.has(token))) { command = token; before = i; }
+  }
+  return { command, values, before, unknown };
+}
+const keyTakingCommandNamed = (argv: readonly string[]): boolean => KEY_TAKING_COMMANDS.has(readGlobalValues(argv).command ?? '');
+const unreadableGlobalFlag = (argv: readonly string[]): string | null => readGlobalValues(argv).values.find(([flag, value]) => !GLOBAL_VALUE_FLAGS[flag]!(value))?.[0] ?? null;
+
+/** `custody` checks its own words and answers in its own shape, so only what is read here is checked for it. */
+function refuseKeysIn(argv: readonly string[]): void {
+  const { command, values, before, unknown } = readGlobalValues(argv);
+  const { refuseTypedKeys } = require('./custody/typed-key.ts') as typeof import('./custody/typed-key.ts');
+  refuseTypedKeys(command === 'custody' ? [...argv.slice(0, before), ...values.flat()] : argv);
+  if (unknown) throw opError('invalid_params', `An option before ${command} is not one that gbrain has. It is not shown, because this command handles keys.`, `Put the options of ${command} after it. Keys are only read from a file or from standard input. If what you typed was a secret, it is now in your shell history: treat it as exposed.`);
+}
+
+/** A command word as it may be shown and recorded. Anything that isn't a plain word may be a secret in the wrong place. */
+export function shownCommand(word: string): string {
+  const plain = /^(-{0,2}[a-z][a-z0-9_-]{0,47})(?:=|$)/i.exec(word)?.[1];
+  const { looksLikeKey } = require('./custody/typed-key.ts') as typeof import('./custody/typed-key.ts');
+  return plain && !looksLikeKey(word) ? plain : '(not shown: it could be a secret)';
+}
+
 export function parseGlobalFlags(argv: string[]): { cliOpts: CliOptions; rest: string[] } {
+  if (keyTakingCommandNamed(argv)) refuseKeysIn(argv);
+  const unread = keyTakingCommandNamed(argv) ? unreadableGlobalFlag(argv) : null;
+  if (unread) throw opError('invalid_params', `${unread} was given a value it does not take. The value is not shown, because this command handles keys.`, `Correct ${unread}, or leave it out. Keys are only read from a file or from standard input. If what you typed was a secret, it is now in your shell history: treat it as exposed.`);
   const cliOpts: CliOptions = { ...DEFAULT_CLI_OPTIONS };
   // #3013: --timeout can't be resolved inline — whether the GLOBAL parser
   // claims it depends on which command is running, and the command token is

@@ -518,7 +518,7 @@ mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.
-DB-only facts and pages (extract receipts included), revision history, the belief ledger (what the brain
+DB-only facts and pages (extract receipts included, and [facts about pages a connector writes](entity-scoped-facts.md#facts-about-connector-pages)), revision history, the belief ledger (what the brain
 had recorded, and when; `gbrain beliefs`), withdrawal state, jobs, settings,
 and authentication records may not be recoverable from Markdown. On a brain with
 several sources or members, an import of an export puts every page in one source
@@ -528,7 +528,8 @@ and verify a restore into a separate location:
 
 - **PGLite:** `gbrain backup create --output <absolute path>`, restored with
   `gbrain backup restore` ([isolated local backup guide](in-agent-setup.md#6-back-up-the-complete-local-database)).
-  The archive also holds each source's folder as it is on disk and a local attachment store.
+  The archive also holds each source's folder as it is on disk and a local attachment store;
+  `--skip-source <id>` and `--no-source-files` leave them out.
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
@@ -564,11 +565,13 @@ published in one write (one Git commit on a source that commits through
 gbrain), and the withdrawal commits with it. A forget waits for the source's
 writer like any other write, so while that writer is unavailable the forget is
 accepted and pending, and the fact is still recalled. The withdrawal itself is
-a database row, and only `forget` records one: a page write or sync of a struck
-row imports an expired fact and withdraws nothing, so a brain rebuilt from Git
-can save that claim again until it is forgotten there. A fact saved without an
-entity is a row of the `memory/unattributed` page, so its withdrawal has a file
-too.
+a database row, and it gets a small file of its own in the source's repository
+(`.gbrain/withdrawals/`) with a fingerprint of the claim, never its text. A brain
+rebuilt from Git reads those files and still refuses the claim. Some withdrawals
+have no such file, for example those on private pages that aren't in Git:
+[which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
+Only the database backup has them. A page write or sync of a struck row imports
+an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that

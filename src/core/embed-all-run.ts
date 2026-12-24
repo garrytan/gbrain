@@ -174,11 +174,11 @@ export class EmbedAllRun {
     return this.movedTo !== undefined;
   }
 
-  /** After the walk. A run with nothing left is finished; one that met an archived source goes on once that is restored or archived pages are gone. */
-  async finish(): Promise<EmbedAllOutcome> {
-    if (this.movedTo) this.counted = await countEmbedAllPages(this.engine, this.mark!, this.sourceId);
+  /** After the walk; `early` when it stopped before the last page. A run with nothing left is finished; one that met an archived source goes on once that is restored or archived pages are gone. */
+  async finish(early = false): Promise<EmbedAllOutcome> {
+    if (this.mark && (early || this.movedTo)) this.counted = await countEmbedAllPages(this.engine, this.mark, this.sourceId);
     const { done = 0, left = 0, ...leftOut } = this.counted;
-    if (this.mark && !this.mark.finishedAt && left === 0 && !leftOut.archived) await finishEmbedAllMark(this.engine, scopeOf(this.sourceId), this.mark.startedAt);
+    if (this.mark && !this.mark.finishedAt && !early && left === 0 && !leftOut.archived) await finishEmbedAllMark(this.engine, scopeOf(this.sourceId), this.mark.startedAt);
     const source = this.sourceId ? ['--source', this.sourceId] : [];
     const command = (args: string[]): string => ['gbrain', 'embed', ...args, ...source].map(shellQuote).join(' ');
     return {

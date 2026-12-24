@@ -70,9 +70,15 @@ Interactive startup prints it; captured/non-TTY startup hides it. Starting
 `gbrain serve --http --print-admin-token` separately does **not** reveal the
 credential of the already running process. If that process's generated value is
 unavailable, use the host's normal maintenance procedure to restart the existing
-service with a protected configured credential. Existing login sessions, links,
-and pending OAuth approvals do not survive a restart; restart the connection
-from the native client afterward.
+service with a protected configured credential. Login links and pending OAuth
+approvals do not survive a restart; restart the connection from the native
+client afterward.
+
+Signing in to the dashboard lasts 24 hours and survives a restart. **Log out**
+ends it in this browser, and **Sign out everywhere** ends it in all of them. A
+new `GBRAIN_ADMIN_BOOTSTRAP_TOKEN` also ends every sign-in made with the old
+one. The server keeps only a hash of each sign-in, in
+`~/.gbrain/serve/admin-sessions-<port>.json`.
 
 ## Open the owner dashboard
 
@@ -353,7 +359,7 @@ the request log. Removing a member stays a brain-host command
 (`gbrain access member rm`).
 
 New `memory-reader`, `memory-writer` and `coding-agent` grants are callable on
-the full surface and list the seven memory verbs, `correct` (when the grant
+the full surface and list the seven memory verbs, `get_page`, `correct` (when the grant
 can write) and `request_tools`, which
 returns any other tool's schema (`gbrain auth clients` shows the surface as
 `full (set by install)`); `gbrain agent register` daily-driver and coding-agent
@@ -564,6 +570,46 @@ Fix it by binding first:
   [above](#inspect-clients-and-edit-access)); a call that names none reads the
   credential's full grant. Never bind a shared agent's credential to one
   person: it then reads as that person for everyone who talks to it.
+
+## Credentials on the dashboard
+
+**Say to your agent:** *"I want to give you my Exa key without pasting it here."* The agent sends you a link such as
+`https://brain.example.com/admin/#credentials?add=exa`. You sign in as the owner, type the key into the form and save it. A sign-in link from `gbrain mcp admin login-link` opens the dashboard, so open the key link again after it.
+
+The **Credentials** page lists the API keys and website logins in the [credential vault](../guides/credential-vault.md). There the signed-in owner can:
+
+- **Add** a key or a website login under any name, with a website or host, a username and a note. A second one with the same name is saved beside the first, so nothing is replaced by accident.
+- **Edit** the name, website, username or note without typing the key or password again.
+- **Replace** or **remove** one. The old value is gone for good.
+- **Switch** a key GBrain uses itself on or off. Those are the ones named OpenAI, Anthropic, Gemini and Voyage; adding one asks whether GBrain may use it.
+- **Show** one. It hides again after 30 seconds. Google and chat sign-ins are never shown.
+
+Below them, the page lists the logins your agents use to reach this GBrain: name, created, last used, sign-in type and scope. A login's own key can't be shown, because GBrain keeps only a fingerprint of it. Add, change or revoke logins on the **Agents** page.
+
+<a id="set-up-encryption-on-the-dashboard"></a>
+### Set up encryption
+
+Until you set up [encryption](../guides/credential-vault.md#encryption), what you save is kept as plain text on the computer that runs GBrain, and the page says so.
+
+1. Choose **Set up encryption**, then **Show my recovery key**.
+2. Save that line in two places away from the computer that runs GBrain, such as a password manager and a printed page.
+3. Paste it back from one of them and choose **Turn on encryption**.
+
+Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file on a volume, outside `.gbrain`. If that key is lost, only the recovery key opens your credentials, with `gbrain custody machine-key new`.
+
+If the set-up was started with `gbrain custody init`, the page asks only for that recovery key, and names the copy that is still on the computer. The key is shown only on a private address. On a public one you can paste a recovery key you already have.
+
+### Private key files
+
+Once encryption is on, **Private key files** keeps SSH keys and other files of up to 1 MB in the same encrypted store as [`gbrain custody`](../guides/credential-custody.md). Look at one for 30 seconds, copy it, save it to your device, replace it or remove it. Replacing keeps the version before (`gbrain custody get <name> --previous --out <file>`) and deletes any older one for good. The page doesn't ask for a backup first, and says which files have none.
+
+### Who can see them
+
+Only the dashboard's sign-in opens this page. An MCP login can't use it, not even one with the `admin` scope.
+
+**Keys and files are shown only on a private address:** this computer, the local network, or a tailnet. On a public address, and through Tailscale Funnel, the page still saves keys and refuses to show them. To allow it anyway, start the server with `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1`; whoever gets hold of an owner session can then read every saved key from the internet. The server's own address, the address in the browser, the computer the request comes from and everything a proxy reports about them all have to be private. A proxy that hides all of that makes the internet look like this computer, so give the server its real address with `--public-url`. A proxy that sends the `Forwarded` header always counts as public.
+
+**Every look is in the request log** as `saved_key`, with the name of the key or file, the action, the web sign-in and the time, never the key. If GBrain can't write that row, it doesn't show the key. Saving, editing, replacing, switching and removing are logged too; if that row can't be written, the change stays and the server's own log says so. These rows are never pruned. Changes made with `gbrain creds` on the computer itself aren't in this log.
 
 ## Dashboard API keys
 
@@ -916,7 +962,7 @@ next run continues.
 
 The prune keeps these:
 
-- `surface_change`, `memory_setting_change` and `access_admin` audit rows,
+- `surface_change`, `memory_setting_change`, `access_admin` and `saved_key` audit rows,
   which are never pruned.
 - Per-client lifetime totals. Pruned rows are counted per token in
   `mcp_request_log_rollup`, so the dashboard's total requests and last-used
