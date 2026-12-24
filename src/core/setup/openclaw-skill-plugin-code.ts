@@ -14,8 +14,8 @@ import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 import { SILENT_TURN_LOADER_JS } from './openclaw-silent-turn-code.ts';
 import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 22; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=22 keeps the last user turn's rule and pins on OpenClaw's own follow-up turns, so the system prompt stays the same
-export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 23; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=23 no longer restarts a resolver worker that is still loading its library
+export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20, OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
@@ -516,13 +516,14 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
   }
   w.unref();
   const catalogs = warmCatalogs ? activeCatalogsOf(s) : [];
+  const startBoundMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
   const slot = {
     w,
     sha: s.library_sha256,
     fp,
     waiters: new Map(),
     pendingCommits: new Set(),
-    warmed: false,
+    warmed: false, startBy: performance.now() + startBoundMs,
     warmedCatalogs: new Set(catalogs),
     retiring: false,
     stagingTimer: null,
@@ -584,13 +585,12 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     else if (isStg) recordStagingFailure(slot.fp);
   });
   if (isStaging) {
-    const stagingTimeoutMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
     slot.stagingTimer = setTimeout(() => {
       if (stagingSlot !== slot || slot.terminated) return;
       log({ outcome: 'error', code: 'skill_resolver_worker_stuck', detail: 'replacement worker warm-up timed out' });
       terminateSlot(slot);
       recordStagingFailure(slot.fp);
-    }, stagingTimeoutMs);
+    }, startBoundMs);
     if (slot.stagingTimer.unref) slot.stagingTimer.unref();
   }
   w.postMessage(catalogs.length ? { type: 'warm', catalogs } : { type: 'warm' });
@@ -1185,7 +1185,7 @@ async function resolveTurn(event, ctx, opts) {
     if (reset) resetSoon(resolverSession);
     const cold = workerSlot === slot ? !resolvedInWorker.has(a.catalog) : false;
     const workerWaitMs = Math.round(askMs * 10) / 10;
-    if (workerSlot === slot) {
+    if (workerSlot === slot && (slot.warmed || performance.now() >= slot.startBy)) { // still loading is slow, not stuck: a new worker would start the load over
       timeouts += 1;
       if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
     }

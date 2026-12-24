@@ -24,6 +24,10 @@ export async function learnedPushLine(engine: BrainEngine, sourceId: string, now
   if (!hasCapability(engine, 'raw_sql')) return null;
   if ((await engine.getConfig(LEARNING_PUSH_KEY))?.trim().toLowerCase() === 'false') return null;
   if (!await learningTablePresent(engine)) return null;
+  const params = [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86_400_000).toISOString()];
+  const [waiting] = await engine.executeRaw(
+    `SELECT 1 FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz LIMIT 1`, params);
+  if (!waiting) return null;
   const [row] = await engine.executeRaw<{ n: number | string; q: number | string; run_id: string | null }>(
     `WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.source_id = $1 AND li.state = 'pending'
         AND li.shown_at IS NULL AND li.created_at >= $2::timestamptz)
@@ -42,7 +46,7 @@ export async function learnedPushLine(engine: BrainEngine, sourceId: string, now
         WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
         WHEN 'duplicate_to_confirm' THEN TRUE
         ELSE FALSE END`,
-    [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86_400_000).toISOString()], { jitOff: true });
+    params, { jitOff: true });
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id) return null;
   const questions = Number(row.q ?? 0);

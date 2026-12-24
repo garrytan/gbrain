@@ -357,6 +357,9 @@ describe('dispatch', () => {
 
 // ── user-prompt [ENG-1, S3#8, A9] ───────────────────────────────────────────
 
+/** For cases that check the payload: the test serve shares the hook's thread, so a slow runner can spend the real 800 ms on loading. */
+const UNHURRIED = { userPromptDeadlineMs: 10_000, serveAnswerTimeoutMs: 10_000 };
+
 describe('user-prompt', () => {
   test('fail-open on missing config: exit 0, empty stdout, degraded heartbeat', async () => {
     const out = collectStdout();
@@ -393,6 +396,7 @@ describe('user-prompt', () => {
     expect(
       await runHook(['user-prompt'], {
         ...out.io,
+        ...UNHURRIED,
         cwd: tmp,
         stdin: JSON.stringify({ prompt: 'what does alice-example do?', session_id: 's-1' }),
       }),
@@ -425,6 +429,7 @@ describe('user-prompt', () => {
     const out = collectStdout();
     await runHook(['user-prompt'], {
       ...out.io,
+      ...UNHURRIED,
       stdin: JSON.stringify({ prompt: 'and now?', transcript_path: transcript, session_id: 's-2' }),
       transcriptRoot: projRoot,
     });
