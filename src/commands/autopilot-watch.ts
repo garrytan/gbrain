@@ -39,7 +39,7 @@ const WORKER_SRC = `
 const { parentPort, workerData } = require('node:worker_threads');
 const { writeSync } = require('node:fs');
 const { reportMs, quietMs, checkMs, pid } = workerData;
-let answered = Date.now(), moved = answered, checked = answered, reported = answered, warned = 0;
+let answered = Date.now(), moved = answered, checked = answered, reported = answered, saidFrozen = 0, saidStill = 0;
 let cycleAt = 0, seen = null, key = '';
 const span = (ms) => { const s = Math.round(ms / 1000); return s < 120 ? s + 's' : s < 7200 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h'; };
 const at = (p) => !p ? 'before its first step' : p.phase + (p.done > 0 ? ' ' + p.done + (p.total > 0 ? '/' + p.total + ' (' + Math.floor(p.done / p.total * 100) + '%)' : '') : '');
@@ -47,10 +47,11 @@ const say = (m) => { try { writeSync(1, new Date().toISOString().slice(0, 19) + 
 parentPort.on('message', (m) => {
   const now = Date.now();
   answered = now;
-  if (m.cycleAt !== cycleAt) { cycleAt = m.cycleAt; moved = reported = now; warned = 0; key = ''; }
+  saidFrozen = 0;
+  if (m.cycleAt !== cycleAt) { cycleAt = m.cycleAt; moved = reported = now; saidStill = 0; key = ''; }
   seen = m.progress;
   const next = seen ? seen.phase + ':' + seen.done : '';
-  if (m.ticked || next !== key) { key = next; moved = now; warned = 0; }
+  if (m.ticked || next !== key) { key = next; moved = now; saidStill = 0; }
 });
 setInterval(() => {
   const now = Date.now(), gap = now - checked;
@@ -58,15 +59,15 @@ setInterval(() => {
   if (gap > Math.max(5 * checkMs, 2000)) { answered += gap; moved += gap; reported += gap; return; }
   const silent = now - answered, still = now - moved;
   if (silent >= quietMs) {
-    if (silent < quietMs * (warned + 1)) return;
-    warned = Math.floor(silent / quietMs); reported = now;
+    if (silent < quietMs * (saidFrozen + 1)) return;
+    saidFrozen = Math.floor(silent / quietMs); reported = now;
     say('WARNING: this process (pid ' + pid + ') has not answered for ' + span(silent) + '; it was last at ' + at(seen) + '. A step that long is possible but unusual. If this repeats, it is frozen and ignores a normal stop: kill -9 ' + pid + ' ends it, and the next start goes on from the files already finished.');
     return;
   }
   if (!cycleAt) return;
   if (still >= quietMs) {
-    if (still < quietMs * (warned + 1)) return;
-    warned = Math.floor(still / quietMs); reported = now;
+    if (still < quietMs * (saidStill + 1)) return;
+    saidStill = Math.floor(still / quietMs); reported = now;
     say('still at ' + at(seen) + ', ' + span(now - cycleAt) + ' into this run; the step has reported no finished item for ' + span(still) + '.');
     return;
   }

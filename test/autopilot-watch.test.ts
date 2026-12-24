@@ -42,6 +42,12 @@ test('a process stuck in synchronous code is reported while it is stuck, with wh
   expect(frozen[0]).toContain(`kill -9 ${pid}`);
 }, 20_000);
 
+test('a freeze after a long quiet step is reported as soon as one after a busy step', async () => {
+  const lines = (await run('waits-then-freezes')).lines;
+  expect(reports(lines.slice(0, lines.indexOf('FREEZE'))).filter(line => line.includes('no finished item')).length).toBeGreaterThanOrEqual(2);
+  expect(lines.slice(lines.indexOf('FREEZE')).some(line => line.includes('has not answered'))).toBe(true);
+}, 20_000);
+
 test('an autopilot between cycles writes nothing', async () => {
   expect((await run('idle')).lines).toEqual(['DONE']);
 }, 20_000);
