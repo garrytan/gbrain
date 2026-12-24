@@ -9600,6 +9600,33 @@ var init_link_validity = __esm(() => {
   OFF_VALUES = new Set(["off", "false", "0", "no", "disabled"]);
 });
 
+// src/core/engine-sql/old-slug-facts.ts
+var RENAME_RECORDS, SAVED_BEFORE_PAGE_TOOK_SLUG, ONLY_ONE_PAGE_HAD_SLUG;
+var init_old_slug_facts = __esm(() => {
+  init_basename_dirs();
+  init_private_visibility();
+  init_utils();
+  init_fragment();
+  RENAME_RECORDS = sqlFragment`(SELECT source_id, alias_slug AS old_slug, canonical_slug AS new_slug, created_at AS at FROM slug_aliases
+  UNION SELECT source_id, old_slug, new_slug, created_at FROM slug_rename_history)`;
+  SAVED_BEFORE_PAGE_TOOK_SLUG = sqlFragment`EXISTS (
+  SELECT 1 FROM (SELECT p.slug AS slug, 'infinity'::timestamptz AS left_at
+      UNION ALL SELECT o.old_slug, max(o.at) FROM ${RENAME_RECORDS} o WHERE o.source_id = p.source_id AND o.new_slug = p.slug AND o.old_slug <> p.slug GROUP BY o.old_slug) held
+    CROSS JOIN LATERAL (SELECT max(r.at) AS left_by_other FROM ${RENAME_RECORDS} r
+      WHERE r.source_id = p.source_id AND r.old_slug = held.slug AND r.new_slug <> p.slug AND r.at <= held.left_at) other
+   WHERE other.left_by_other IS NOT NULL AND f.created_at < COALESCE(
+     GREATEST((SELECT max(h.at) FROM ${RENAME_RECORDS} h WHERE h.source_id = p.source_id AND h.new_slug = p.slug AND h.old_slug <> p.slug
+         AND h.at >= other.left_by_other AND h.at < held.left_at),
+       CASE WHEN p.created_at >= other.left_by_other THEN p.created_at END),
+     CASE WHEN held.left_at < 'infinity' THEN held.left_at END,
+     (SELECT max(v.snapshot_at) FROM page_versions v WHERE v.page_id = p.id AND v.is_deleted AND v.snapshot_at >= other.left_by_other),
+     p.updated_at))`;
+  ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
+  AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
+  AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
+  AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
+});
+
 // src/core/engine-capabilities.ts
 function capabilitiesForEngineKind(kind) {
   const caps = new Set(ENGINE_CAPABILITIES.filter((c) => !ENGINE_SPECIFIC.has(c)));
@@ -9703,6 +9730,7 @@ var init_resolve = __esm(() => {
   init_quarantine();
   init_date_bounds();
   init_link_validity();
+  init_old_slug_facts();
   init_legacy_part5_surface();
   init_utils();
   init_private_visibility();
