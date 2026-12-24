@@ -59,6 +59,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'access.serves_since', reason: 'when the brain first served several people, set once by the v309 trigger and never cleared; it starts the unscoped-read grace (access/requester-scope.ts)' },
   { key: 'access.restrictions_present', reason: 'sticky member-access marker a v282 trigger sets once a page names readers or a member exists (search/private-visibility.ts); clearing it would send remote reads down the unrestricted fast path' },
   { key: 'libraries.attached', reason: 'set by the statement that attaches a reference library (engine-sql/libraries.ts) and never cleared; search reads it to skip the libraries table on a brain that never attached one, so a hand edit would turn default library search off' },
+  { key: '_internal.setup.owner_tie_declined', reason: 'the owner\'s no to tying the agent\'s entry to them (commands/access-serves.ts); written only by gbrain setup --no-stdio-member and cleared by --as-owner, so a plain setup run does not ask again' },
   { key: '_internal.link_extraction_generation', reason: 'link-extraction watermark generation (link-extraction-watermark.ts)' },
   { key: '_internal.brain.audience_origin', reason: 'marks automatic init/setup brain.audience=personal stamps so explicit shared declarations or multi-user conversion take precedence (facts/writeback-audience.ts, #11372)' },
   { key: 'extract.all_db.links_progress', reason: 'cross-rerun links-walk resume state for gbrain extract all --source db (core/extract-db-progress.ts, #10477)' },
