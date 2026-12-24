@@ -2,7 +2,7 @@
  * Nightly learning PR 2: the one line the owner's agent gets at session start when the learned note holds items it
  * has not shown yet: through the serve's context pack (Claude Code and Codex session start) and OpenClaw's core lane.
  * Count only, never item text, so the line says nothing about what was learned. It counts the items `learned` would
- * list: a withdrawn fact, a closed promise or a deleted page leaves the count. learning.note.push false turns it off.
+ * list: a withdrawn fact, a closed promise and a deleted page leave the count. learning.note.push false turns it off.
  * The agent then asks the owner and calls learned, which reads at the caller's own scope.
  */
 import type { BrainEngine } from '../engine.ts';
@@ -42,7 +42,7 @@ export async function learnedPushLine(engine: BrainEngine, sourceId: string, now
         WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
         WHEN 'duplicate_to_confirm' THEN TRUE
         ELSE FALSE END`,
-    [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86_400_000).toISOString()]);
+    [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86_400_000).toISOString()], { jitOff: true });
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id) return null;
   const questions = Number(row.q ?? 0);

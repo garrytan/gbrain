@@ -75,7 +75,7 @@ import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import { largerUnread, unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { deleteStaleTranscriptPart, keepPartSettings, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
   addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
@@ -1262,6 +1262,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
       else await releaseOpenDayHold(engine, null, [], id);
     }
   };
+  const onDisk = (slug: string) => { const file = join(target.root!, slug + '.md'); return existsSync(file) ? readFileSync(file, 'utf8') : null; };
+  const keepSettings = (w: DayWrite) => keepPartSettings(engine, sourceId, w.parts, w.staleSlugs, writeMode === 'repo' ? onDisk : undefined);
   let runError: unknown;
   let hasRunError = false;
   if (writeMode === 'repo') {
@@ -1270,6 +1272,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     const root = target.root!;
     const paths: string[] = [];
     for (const w of writes) {
+      await keepSettings(w);
       for (const part of w.parts) {
         const file = join(root, part.slug + '.md');
         mkdirSync(dirname(file), { recursive: true });
@@ -1313,6 +1316,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         const pendingStale = new Set(w.staleSlugs);
         let committedPart = false;
         try {
+          await keepSettings(w);
           // A page can be embedded as soon as it is published, and this run can stop before it holds it: hold its new text first.
           if (w.hold === 'backfill') await applyHold(w);
           for (const part of w.parts) {
@@ -1325,7 +1329,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
               else committedPart = true;
               continue;
             }
-            const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
+            const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, replacesPage: true, ...provenance(w.harness) });
             if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
             committedPart = true;
           }

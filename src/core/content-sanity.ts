@@ -45,6 +45,8 @@
  * assessor stays pure so unit tests don't need env mutation.
  */
 import { isLargePageBytes, PAGE_MAX_BYTES } from './page-size-policy.ts';
+import { gbrainFenceMatches, htmlTagMatches, imageMatches, linkMatches } from './prose-patterns.ts';
+import { replaceMatches } from './text-scan.ts';
 
 /** Maximum number of body bytes scanned for pattern matches. The body
  *  is sliced to this size before regex/substring evaluation so pattern
@@ -276,18 +278,11 @@ export interface ProseAssessment {
   markup_ratio: number;
 }
 
-// Pattern set for `assessProse`. Code (fenced + inline) is stripped FIRST
+// Pattern set for `assessProse`, with the scanners in prose-patterns.ts. Code (fenced + inline) is stripped FIRST
 // and excluded from the denominator entirely (Codex #2 — a code-heavy doc
 // must not read as high-markup). The remaining strips count toward markup.
 const FENCED_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
-// gbrain's own facts/takes fences (#5822): their table cells are the page's
-// structured facts, written by gbrain itself, so they are excluded like code.
-const GBRAIN_FENCE_RE = /<!--- gbrain:([a-z_-]+):begin -->[\s\S]*?<!--- gbrain:\1:end -->/g;
 const INLINE_CODE_RE = /`[^`\n]*`/g;
-const HTML_TAG_RE = /<\/?[a-z][^>]*>/gi;
-const MD_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
-// Keep anchor text, drop the URL: [text](url) -> text
-const MD_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
 // Line-leading structural markers: headings, list bullets, blockquotes,
 // table pipes/separators, hr rules, emphasis runs.
 const MD_STRUCT_RE = /^[ \t]*(#{1,6}\s|[-*+]\s|>\s|\|.*\||[-=]{3,}\s*$|\d+\.\s)/gm;
@@ -305,17 +300,16 @@ const TABLE_PIPE_RE = /\|/g;
  */
 export function assessProse(body: string): ProseAssessment {
   // Code and gbrain-managed fences are excluded from the denominator (Codex #2): a code doc isn't junk.
-  const noCode = body.replace(GBRAIN_FENCE_RE, ' ').replace(FENCED_CODE_RE, ' ').replace(INLINE_CODE_RE, ' ');
+  const noCode = replaceMatches(body, gbrainFenceMatches(body), () => ' ').replace(FENCED_CODE_RE, ' ').replace(INLINE_CODE_RE, ' ');
   const total_chars = noCode.replace(/\s+/g, '').length;
   if (total_chars === 0) {
     return { prose_chars: 0, total_chars: 0, markup_ratio: 0 };
   }
   // Strip markup constructs to leave (approximately) prose. Order matters:
   // images before links (image syntax is a superset), links before emphasis.
-  const prose = noCode
-    .replace(MD_IMAGE_RE, ' ')
-    .replace(MD_LINK_RE, '$1')
-    .replace(HTML_TAG_RE, ' ')
+  const noImages = replaceMatches(noCode, imageMatches(noCode), () => ' ');
+  const noLinks = replaceMatches(noImages, linkMatches(noImages), link => link[1]!);
+  const prose = replaceMatches(noLinks, htmlTagMatches(noLinks), () => ' ')
     .replace(MD_STRUCT_RE, ' ')
     .replace(TABLE_PIPE_RE, ' ')
     .replace(MD_EMPHASIS_RE, ' ');
