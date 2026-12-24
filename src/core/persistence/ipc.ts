@@ -447,10 +447,14 @@ export async function startPersistenceIpcServer(
 
 /** No receipt is fabricated when delivery is ambiguous: the durable state is unknown. */
 export class PersistenceIpcTransportError extends Error {
-  constructor(public sent: boolean, public requestId?: string) {
+  /** Set on a read that reached its own deadline (`--timeout`, else the read default): it timed out, whatever the owner was doing. */
+  readDeadlineMs?: number;
+  /** `timedOut`: the owner still held the connection when this side stopped waiting, so it is busy rather than gone. */
+  constructor(public sent: boolean, public requestId?: string, public timedOut = false) {
     super(sent && requestId
       ? `The persistence response was lost. Submission state is unknown for request ${requestId}.`
-      : 'The local persistence owner is unavailable.');
+      : timedOut && !sent ? 'The gbrain serve that holds this brain is busy and did not answer in time. The command was not sent to it, so it changed nothing.'
+        : 'The local persistence owner is unavailable.');
     this.name = 'PersistenceIpcTransportError';
   }
   toJSON() {
@@ -461,7 +465,8 @@ export class PersistenceIpcTransportError extends Error {
       suggestion: this.requestId
         ? `Retry the same operation and arguments with request_id ${this.requestId}; do not generate a replacement ID.`
         : this.sent ? 'Inspect writer status and local registrations before repeating administration; the acknowledgment was lost.'
-          : 'Restart the persistence owner, then retry.',
+          : this.timedOut ? 'Run the same command again once the call it is working on is done. If it never answers, restart the agent session or server that runs it.'
+            : 'Restart the persistence owner, then retry.',
     };
   }
 }
@@ -476,9 +481,10 @@ export function restoreRecoveryContract(error: OperationError, body: Record<stri
   if (typeof body.detail === 'string') error.detail = body.detail;
   if (typeof body.retryable === 'boolean') error.retryable = body.retryable;
   if (body.not_admitted === true) markNotAdmitted(error);
-  const carryWaitFix = body.code === 'worktree_refreshing'
+  // #13297: a segmented page's refusal names the resolved page in its fix; the CLI pages that one.
+  const carryFix = body.code === 'worktree_refreshing' || body.code === 'page_body_segmented'
     || (body.code === 'source_changed' && body.reason === 'uncommitted_local_edit' && body.retryable === true);
-  if (record(body.fix) && carryWaitFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
+  if (record(body.fix) && carryFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
 }
 
 function remoteOperationError(value: unknown): OperationError {
@@ -544,7 +550,7 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
       if (error) reject(error); else resolve(result);
     };
     const lost = () => settle(new PersistenceIpcTransportError(sent, requestId));
-    const timer = setTimeout(lost, timeoutMs);
+    const timer = setTimeout(() => settle(new PersistenceIpcTransportError(sent, requestId, sent)), timeoutMs);
     socket.once('error', lost);
     socket.once('close', () => { if (!done) lost(); });
     socket.once('connect', () => {
@@ -585,13 +591,15 @@ function waitingAtMost(request: object, waitMs: number, leftMs: number): object 
  * #12507: one exchange, sent again (same frame, same request_id) while the listener refuses it for its own capacity, which
  * proves that attempt ran nothing. Every other outcome, a lost acknowledgment above all, is returned as it came. Retries stop
  * while enough of the deadline is left for an admitted request to answer, so the caller ends with the typed refusal rather
- * than an unknown submission; a write's commit wait shrinks with what is left (writeExchangeBudget's rule).
+ * than an unknown submission; a write's commit wait shrinks with what is left (writeExchangeBudget's rule). Once `unless` is
+ * aborted no further attempt is sent (#13297: a request that would start work the caller has just stopped).
  */
-async function exchangeWhenAdmitted(socketPath: string, request: object, timeoutMs: number, requestId?: string): Promise<unknown> {
+async function exchangeWhenAdmitted(socketPath: string, request: object, timeoutMs: number, requestId?: string, unless?: AbortSignal): Promise<unknown> {
   const waitMs = (request as { write_wait_ms?: number }).write_wait_ms;
   const deadline = performance.now() + timeoutMs;
   const answerFloor = Math.min(5_000, timeoutMs / 3);
   for (let attempt = 0, remaining = timeoutMs; ; attempt++) {
+    if (unless?.aborted) throw new PersistenceIpcTransportError(false, requestId);
     try {
       return await exchange(socketPath, attempt === 0 || waitMs === undefined ? request
         : waitingAtMost(request, waitMs, Math.floor(Math.max(0, remaining - WRITE_ADMISSION_HEADROOM_MS))), remaining, requestId);
@@ -608,8 +616,11 @@ async function exchangeWhenAdmitted(socketPath: string, request: object, timeout
   }
 }
 
+/** Asks what the owner can do. It carries no work, so a failure here never leaves a command's outcome open: `sent` is false. */
 export async function requestPersistenceCapabilities(socketPath: string, timeoutMs = 2_000): Promise<PersistenceIpcCapabilities> {
-  const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'capabilities' } as object, timeoutMs);
+  const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'capabilities' } as object, timeoutMs).catch((error: unknown) => {
+    throw error instanceof PersistenceIpcTransportError ? new PersistenceIpcTransportError(false, undefined, error.timedOut) : error;
+  });
   if (!record(value) || value.version !== 1 || !isWriteRequestId(value.brain_id)
     || !Array.isArray(value.operations) || !value.operations.every(isPersistenceIpcOperation)
     || value.administration !== undefined && (!Array.isArray(value.administration) || !value.administration.every(isPersistenceAdminOperation))
@@ -644,14 +655,17 @@ export async function requestPersistenceProjectionStatus(socketPath: string, tim
     ...(typeof value.as_of === 'string' ? { as_of: value.as_of } : {}) };
 }
 
-export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = 30_000): Promise<unknown> {
+/** How long an operation or administration request waits for its answer unless the caller says otherwise. */
+export const PERSISTENCE_IPC_TIMEOUT_MS = 30_000;
+
+export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): Promise<unknown> {
   if (!operationRequest(request)) throw clientBug('Invalid persistence request envelope.');
   return exchangeWhenAdmitted(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
 
-export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000): Promise<unknown> {
+export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS, unless?: AbortSignal): Promise<unknown> {
   if (!administrationRequest(request)) throw clientBug('Invalid local administration envelope.');
   return exchangeWhenAdmitted(socketPath, request, timeoutMs,
-    typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
+    typeof request.params.request_id === 'string' ? request.params.request_id : undefined, unless);
 }

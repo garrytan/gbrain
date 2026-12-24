@@ -94,7 +94,7 @@ export async function maybeDuplicateImportNotice(engine: BrainEngine, sourceId?:
  * `process.stderr` when `--json` is set, so banners stay off stdout and the
  * JSON envelope pipes cleanly through `jq` (D4).
  */
-export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = process.stdout) {
+export function printSyncResult(result: SyncResult, sink: { write(text: string): unknown } = process.stdout) {
   if (printManagedSyncDiagnostic(result, sink)) {
     if (result.runId) sink.write(`  Committed counts are cumulative for run ${result.runId}: added=${result.added}, modified=${result.modified}, deleted=${result.deleted}.\n`);
     return;

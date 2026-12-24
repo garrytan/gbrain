@@ -1877,7 +1877,7 @@ async function dispatchPreConnectCommand(command: string, args: string[]): Promi
 }
 
 /** Table step after the connectEngine() terminator: run a post-connect record with the connected engine. */
-async function dispatchConnectedCommand(command: string, engine: BrainEngine, args: string[]): Promise<void> {
+export async function dispatchConnectedCommand(command: string, engine: BrainEngine, args: string[]): Promise<void> {
   const record = findCliCommand(command);
   if (record?.phase !== 'post-connect') return;
   await (await record.load()).run(engine, args, CLI_DISPATCH_CONTEXT);
@@ -2309,27 +2309,23 @@ async function runReadOnlyTimeoutDispatch(command: string, args: string[]): Prom
   if (readOnlyTimeoutMs !== null) {
     const { withTimeout, OperationTimeoutError } = await import('../core/timeout.ts');
     const label = `gbrain ${command}`;
+    const rethrow = (e: unknown): never => {
+      if (!(e instanceof OperationTimeoutError)) throw e;
+      console.error(`${e.label} timed out${userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`}.`);
+      process.exit(124);
+    };
     let engine: BrainEngine;
     try {
+      if (command === 'sources' && await withTimeout(hostCommandInServe(command, args), readOnlyTimeoutMs, label)) return true;
       engine = await withTimeout(connectEngine({ oneShotRead: command === 'search' || args[0] === 'list' || args[0] === undefined }), readOnlyTimeoutMs, `${label}: connect`);
     } catch (e) {
-      if (e instanceof OperationTimeoutError) {
-        const hint = userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
-        console.error(`${e.label} timed out${hint}.`);
-        process.exit(124);
-      }
-      throw e;
+      return rethrow(e);
     }
     const configSnapshot = takeStartupConfigSnapshot(engine);
     try {
       await withTimeout(configSnapshot ? configSnapshot.run(() => dispatchReadOnlyCommand(engine, command, args)) : dispatchReadOnlyCommand(engine, command, args), readOnlyTimeoutMs, label);
     } catch (e) {
-      if (e instanceof OperationTimeoutError) {
-        const hint = userTimeoutMs ? '' : ` (default ${e.ms}ms; pass --timeout=Ns to override)`;
-        console.error(`${e.label} timed out${hint}.`);
-        process.exit(124);
-      }
-      throw e;
+      return rethrow(e);
     } finally {
       configSnapshot?.close();
       await finishCliTeardown({ engine });
@@ -2396,6 +2392,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
     if (syncEngine && await (await import('../commands/sync-delegate.ts')).maybeDelegateSyncToServe(cfgSync!.database_path!, args, syncEngine)) return null;
   }
 
+  if (await hostCommandInServe(command, args)) return null;
   if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'reindex-code') {
     if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(tryLoadConfig(), args)) return null;
@@ -2674,6 +2671,7 @@ export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
+import { hostCommandInServe } from './host-command.ts';
 
 /**
  * Which brain this process's engine targets. Set by connectEngine after brain
@@ -2799,11 +2797,11 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' });
 
   // The owner's send rules in force now keep applying until the owner releases them (policy/saved-rules.ts).
-  if (!opts.oneShotRead) try { await (await import('../core/policy/saved-rules.ts')).holdSavedRules(engine); } catch (err) {
-    // A command that could change what a rule applies to stops here; serve checks again before each write, and policy and doctor are how the owner repairs it.
-    const message = `The saved send rules could not be copied while enforcement is on: ${(err as Error).message}.`;
-    if (!['serve', 'policy', 'doctor'].includes(dispatchedCommand)) throw opError('unavailable', message, 'Nothing ran. Try again; if it keeps failing, run gbrain doctor --json.');
-    process.stderr.write(`[policy] ${message}\n`);
+  // A command that could change what a rule applies to stops here; serve checks again before each write, and policy and doctor are how the owner repairs it.
+  if (!opts.oneShotRead) {
+    const rules = await import('../core/policy/saved-rules.ts');
+    if (!['serve', 'policy', 'doctor'].includes(dispatchedCommand)) await rules.holdSavedRulesOrRefuse(engine);
+    else try { await rules.holdSavedRules(engine); } catch (err) { process.stderr.write(`[policy] ${rules.savedRulesNotCopied(err)}\n`); }
   }
 
   // The one-time behavior-change disclosure on the CLI channel (stderr). `serve`

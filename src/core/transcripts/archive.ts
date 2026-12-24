@@ -38,12 +38,13 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isThinClient } from '../config.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import { hostedCommand, hostedPause, processTimeZone } from '../hosted-command.ts'; import { hookSessionCwd } from '../session-cwd.ts';
 import { importFromContent } from '../import-file.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
@@ -373,7 +374,7 @@ async function legacyCovered(engine: BrainEngine, configured: string): Promise<S
 }
 
 function machineTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  return hostedCommand()?.caller.timeZone ?? processTimeZone();
 }
 
 /** The pinned timezone, or the one the first run will pin. */
@@ -759,7 +760,9 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
       }
       if (locked.privacy.unproven) throw unproven();
       if (!await archiveEnabled(engine)) return off(sourceId === await configuredSource(engine, opts.sourceId));
-      return archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal });
+      // A run inside gbrain serve ends with the command that asked for it.
+      const caller = hostedCommand()?.signal;
+      return archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal: caller ? AbortSignal.any([signal, caller]) : signal });
     });
   } catch (err) {
     if (!(err instanceof LockUnavailableError)) throw err;
@@ -1461,13 +1464,15 @@ function frontmatterField(head: string, field: string): string | null {
  */
 export async function adoptLegacyArchive(engine: BrainEngine, opts: { dir: string; apply: boolean; sourceId?: string }): Promise<AdoptLegacyResult> {
   const { sourceId } = await effectiveSource(engine, opts.sourceId);
-  if (!existsSync(opts.dir) || !statSync(opts.dir).isDirectory()) {
+  const root = resolve(hookSessionCwd(), opts.dir);
+  if (!existsSync(root) || !statSync(root).isDirectory()) {
     const { opError } = await import('../ops/contract.ts');
     throw opError('invalid_params', opts.dir + ' is not a folder, so nothing was adopted.', 'Pass the old archive folder with --dir <folder>.');
   }
   const covered = new Map<string, LegacyDay>();
-  for (const path of legacyFiles(opts.dir)) {
-    const rel = relative(opts.dir, path).split(sep).join('/');
+  for (const [i, path] of legacyFiles(root).entries()) {
+    if (i % 100 === 0) await hostedPause();
+    const rel = relative(root, path).split(sep).join('/');
     let day = /(\d{4}-\d{2}-\d{2})/.exec(rel.split('/').pop()!)?.[1] ?? null;
     let head = '';
     if (/\.(md|markdown|txt)$/i.test(path)) {
@@ -1485,7 +1490,7 @@ export async function adoptLegacyArchive(engine: BrainEngine, opts: { dir: strin
   }
   const list = [...covered.values()].sort((a, b) => a.day.localeCompare(b.day) || a.harness.localeCompare(b.harness));
   if (opts.apply) {
-    for (const d of list) await engine.setConfig(LEGACY_PREFIX + sourceId + '.' + d.harness + '.' + d.day, JSON.stringify({ file: d.file, adopted_at: new Date().toISOString() }));
+    for (const d of list) { hostedCommand()?.throwIfStopped(); await engine.setConfig(LEGACY_PREFIX + sourceId + '.' + d.harness + '.' + d.day, JSON.stringify({ file: d.file, adopted_at: new Date().toISOString() })); }
   }
   const by_harness: Record<string, number> = {};
   for (const d of list) by_harness[d.harness] = (by_harness[d.harness] ?? 0) + 1;

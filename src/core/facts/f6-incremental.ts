@@ -57,6 +57,7 @@ import { currentVerifiedLocalWriter, withRegisteredLocalWriter, type VerifiedLoc
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { isRemoteCaller } from '../remote-caller.ts';
+import { callerEnv } from '../session-cwd.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { isGuestSource } from '../guests/note.ts';
 
@@ -117,7 +118,7 @@ export interface F6IncrementalResult {
  * Strictly opt-in gate for incremental F6 conversation fact extraction.
  * Unset, empty, '0', 'false', 'no', 'off', or any other value returns false.
  */
-export function isF6IncrementalEnabled(env: Record<string, string | undefined> = process.env): boolean {
+export function isF6IncrementalEnabled(env: Record<string, string | undefined> = callerEnv()): boolean {
   const raw = env.GBRAIN_F6?.trim().toLowerCase();
   return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
 }
@@ -130,7 +131,7 @@ export function isF6IncrementalEnabled(env: Record<string, string | undefined> =
  * When unset, defaults to DEFAULT_F6_INCREMENTAL_MAX_COST_USD with `explicit: false`.
  */
 export function resolveF6IncrementalMaxCostUsd(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = callerEnv(),
 ): { cap: number; explicit: boolean; invalid?: boolean } {
   const raw = env.GBRAIN_F6_EXTRACT_CAP_USD?.trim();
   if (raw !== undefined && raw !== '') {
@@ -146,7 +147,7 @@ export function resolveF6IncrementalMaxCostUsd(
 }
 
 export function resolveF6IncrementalTimeoutMs(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = callerEnv(),
 ): number {
   const raw = env.GBRAIN_F6_INCREMENTAL_TIMEOUT_MS?.trim();
   if (raw !== undefined && raw !== '') {
@@ -157,7 +158,7 @@ export function resolveF6IncrementalTimeoutMs(
 }
 
 export function resolveF6IncrementalMaxSyncSlugs(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = callerEnv(),
 ): number {
   const raw = env.GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS?.trim();
   if (raw !== undefined && raw !== '') {

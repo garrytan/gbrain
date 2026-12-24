@@ -16380,12 +16380,17 @@ var init_fix_routing = __esm(() => {
 });
 
 // src/core/session-cwd.ts
-function hookSessionCwd() {
-  return capturedSessionCwd ?? process.cwd();
+import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
+function callerEnv() {
+  return callerShell.getStore()?.env ?? process.env;
 }
-var capturedSessionCwd = null;
+function hookSessionCwd() {
+  return callerShell.getStore()?.cwd ?? capturedSessionCwd ?? process.cwd();
+}
+var capturedSessionCwd = null, callerShell;
 var init_session_cwd = __esm(() => {
   init_path_confine();
+  callerShell = new AsyncLocalStorage12;
 });
 
 // src/core/source-rows.ts
@@ -17339,7 +17344,7 @@ __export(exports_source_resolver, {
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
 import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6 } from "path";
 function ambientSourceEnv(opts) {
-  return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
+  return Object.hasOwn(opts, "env") ? opts.env : callerEnv().GBRAIN_SOURCE;
 }
 function readDotfileWalk(startDir) {
   let dir = resolve6(startDir);

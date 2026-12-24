@@ -36,6 +36,8 @@ type SyncCostGateFlags = {
   noAutoEmbed: boolean;
   /** GBRA-133 2b.3: the run will not pull, so the inline estimate skips its remote fetch. */
   noPull?: boolean;
+  /** #13297: a hosted run's terminal question (CostGateContext). */
+  ask?: ((question: string) => Promise<boolean>) | null;
 };
 
 export async function resolveSyncAllEmbedPlan(
@@ -112,6 +114,7 @@ export async function resolveSingleSyncEmbedPlan(
     label: 'sync',
     workerSurface,
     autoSubmitEnabled: !opts.noAutoEmbed,
+    ask: opts.ask,
   });
   return gate.action === 'stop'
     ? { stop: true, workerSurface, autoDeferEmbeds: false }

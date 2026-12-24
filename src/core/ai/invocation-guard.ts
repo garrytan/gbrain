@@ -1,5 +1,6 @@
 import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { hostedCommand } from '../hosted-command.ts';
 
 export interface AIInvocation {
   operation: string;
@@ -135,10 +136,11 @@ function notifyObservers(event: AIInvocationEvent): void {
 /**
  * One provider attempt. No guessed usage, no release on an ambiguous failure:
  * a failed attempt settles null (keep the maximum) unless `rejected` proves the
- * provider refused the request unbilled.
+ * provider refused the request unbilled. A command whose CLI stopped or is gone starts no attempt (hosted-command.ts).
  */
 export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
   rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  hostedCommand()?.throwIfStopped();
   const meter = meters.getStore();
   if (observers.size === 0 && !meter) return admitAndRun(call, run, usage, rejected);
   const startedAt = Date.now();

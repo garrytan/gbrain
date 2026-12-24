@@ -10,8 +10,11 @@
  * - SIGTERM, SIGHUP or SIGINT before the result prints one stderr line and, under `--json`, one `interrupted`
  *   document saying how long it ran and that no result was read.
  *
- * One read per CLI process, so module state is safe.
+ * One read per CLI process, so module state is safe. A command a serve runs for a CLI (hosted-command.ts) leaves the
+ * heartbeat to that CLI and counts from when it began there.
  */
+
+import { hostedCommand } from './hosted-command.ts';
 
 export const READ_HEARTBEAT_EVERY_MS = 10_000;
 
@@ -62,8 +65,13 @@ export function endSlowRead(): void {
   active = null;
 }
 
+/** When this process's active read started, for the serve that runs the read (hosted-command.ts). */
+export function slowReadStartedAt(): number | undefined { return active?.startedAt; }
+
 /** Milliseconds since the active read started; null when none is active. */
 export function slowReadElapsedMs(now = Date.now()): number | null {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.caller.slowReadStartedAt === undefined ? null : now - hosted.caller.slowReadStartedAt;
   return active ? now - active.startedAt : null;
 }
 

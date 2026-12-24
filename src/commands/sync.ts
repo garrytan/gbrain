@@ -443,7 +443,7 @@ export {
   composeAbortSignals,
 } from '../core/sync-reconcile.ts';
 
-export async function runSync(engine: BrainEngine, args: string[], opts: { ownSignals?: boolean } = {}) {
+export async function runSync(engine: BrainEngine, args: string[], opts: { ownSignals?: boolean; io?: import('../core/sync-run-io.ts').SyncRunIo } = {}) {
   // #4888: under --json, stdout is reserved for the ONE JSON envelope (#4684:
   // the cost-gate status object rides inside it as `cost_gate`); every slog()
   // human line from performSync and its callees routes to stderr instead.

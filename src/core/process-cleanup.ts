@@ -43,6 +43,7 @@
  *    double-DELETE.
  */
 
+import { hostedCommand, HostedCommandExit } from './hosted-command.ts';
 import { noteInterrupted } from './read-heartbeat.ts';
 import { noteJsonReaderClosedPipe } from './json-document-delegation.ts';
 
@@ -118,6 +119,9 @@ export function abortOnCleanupPass(name: string): { signal: AbortSignal; release
  * Returns a deregister handle (idempotent).
  */
 export function registerSignalOwner(name: string, onSignal: (signal: NodeJS.Signals) => void, signals?: readonly NodeJS.Signals[]): () => void {
+  // A command the serve runs for a CLI: the serve keeps its own signals, and the command stops when that CLI does.
+  const hosted = hostedCommand();
+  if (hosted) return hosted.ownStop(() => onSignal('SIGTERM'));
   const key = Symbol(name);
   signalOwners.push({ key, onSignal, ...(signals ? { signals } : {}) });
   return () => {
@@ -252,12 +256,15 @@ export function installSignalHandlers(opts: { keepServingOnLogEpipe?: boolean } 
   // surfaces only an EPIPE write error on the stream, handled below).
   attach(process, 'SIGPIPE', () => { if (!keepServing) handleSignal('SIGPIPE'); });
 
+  // A hosted command that exits from a timer or an event ends itself, never the serve that runs it.
   attach(process, 'uncaughtException', (err: unknown) => {
+    if (err instanceof HostedCommandExit) return;
     try { process.stderr.write(`[uncaughtException] ${err instanceof Error ? err.stack ?? err.message : err}\n`); }
     catch { /* stderr might be broken */ }
     void runCleanupPass().finally(() => process.exit(1));
   });
   attach(process, 'unhandledRejection', (reason: unknown) => {
+    if (reason instanceof HostedCommandExit) return;
     try { process.stderr.write(`[unhandledRejection] ${reason instanceof Error ? reason.stack ?? reason.message : reason}\n`); }
     catch { /* stderr might be broken */ }
     void runCleanupPass().finally(() => process.exit(1));

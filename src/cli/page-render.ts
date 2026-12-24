@@ -25,6 +25,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { open, rm, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Action } from '../core/agent-output.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -165,15 +166,18 @@ export function remoteErrorCode(e: unknown): string | undefined {
   return err?.canonical ?? (typeof err?.code === 'string' ? err.code : undefined);
 }
 
-function refusedLiteralSlug(error: unknown): string | undefined {
-  const err = error as { detail?: { fix?: { mcp?: { arguments?: Record<string, unknown> } } }; fix?: { mcp?: { arguments?: Record<string, unknown> } } } | null;
-  const slug = err?.detail?.fix?.mcp?.arguments?.slug ?? err?.fix?.mcp?.arguments?.slug;
-  return typeof slug === 'string' ? slug : undefined;
+/** The page a refusal's fix reads: its MCP arguments, or (a refusal an owner rendered for the CLI, #13297) `gbrain get --source <id> … -- <slug>`. */
+function refusedPage(error: unknown): { slug?: string; source_id?: string } {
+  const err = error as { detail?: { fix?: Partial<Action> }; fix?: Partial<Action> } | null;
+  const args = err?.detail?.fix?.mcp?.arguments ?? err?.fix?.mcp?.arguments;
+  const argv = args ? undefined : err?.fix?.argv, end = argv?.indexOf('--') ?? -1;
+  const slug = args?.slug ?? (end > 0 ? argv![end + 1] : undefined), source_id = args?.source_id ?? (end > 0 ? argv!.slice(0, end).find((_, k) => argv![k - 1] === '--source') : undefined);
+  return { ...(typeof slug === 'string' ? { slug } : {}), ...(typeof source_id === 'string' ? { source_id } : {}) };
 }
 
 /** True when a get_page call named no body mode, selector, line anchor, round-trip flag or as_of date: the caller wants the page as it is now. A whole-page refusal naming the exact literal slug overrides anchor stripping. */
 export function wantsWholePage(params: Record<string, unknown>, refusalError?: unknown): boolean {
-  if (typeof params.slug === 'string' && parseSlugLineAnchor(params.slug) !== null && refusedLiteralSlug(refusalError) !== params.slug) return false;
+  if (typeof params.slug === 'string' && parseSlugLineAnchor(params.slug) !== null && refusedPage(refusalError).slug !== params.slug) return false;
   return ['body', 'lines', 'bytes', 'around_chunk_id', 'cursor', 'include_content', 'content_only', 'section', 'grep', 'as_of'].every(k => params[k] === undefined);
 }
 
@@ -218,7 +222,7 @@ async function withSpooledPage<T>(call: PagedCall, params: Record<string, unknow
 
 /** The paging loop of withSpooledPage: the byte length of each window written to `spool`, once size and sha256 verify. */
 async function spoolWholePage(call: PagedCall, params: Record<string, unknown>, spool: FileHandle): Promise<{ lengths: number[]; revision: string; fence: SpooledPage['fence'] }> {
-  const base = { slug: params.slug, ...(params.source_id !== undefined ? { source_id: params.source_id } : {}), body: 'window', view: 'markdown' };
+  const base = { slug: params.slug, ...(params.source_id !== undefined ? { source_id: params.source_id } : {}), body: 'window', view: 'markdown', ...(params.include_deleted === true ? { include_deleted: true } : {}) };
   for (let attempt = 0; attempt <= MAX_RESTARTS; attempt++) {
     await spool.truncate(0);
     const lengths: number[] = [];
@@ -301,6 +305,31 @@ export async function printPagedPage(call: PagedCall, params: Record<string, unk
   });
 }
 
+/** The page a whole-page read's page_body_segmented refusal names (its fix carries the resolved slug and source), or null for any other error. */
+function segmentedRefusalRef(params: Record<string, unknown>, error: unknown): { slug: string; source_id: string } | null {
+  const { slug, source_id } = refusedPage(error);
+  return remoteErrorCode(error) === 'page_body_segmented' && wantsWholePage(params, error) && slug !== undefined && source_id !== undefined ? { slug, source_id } : null;
+}
+
+/**
+ * #13297: `streamSegmentedGet` while another process holds the brain: the owner refused the page whole, so its windows
+ * are paged, verified and printed, with the direct read's `--json` document. False when `error` is not that refusal.
+ */
+export async function printOwnedSegmentedPage(call: PagedCall, params: Record<string, unknown>, error: unknown, write: (text: string) => Promise<void>): Promise<boolean> {
+  const ref = segmentedRefusalRef(params, error);
+  if (!ref) return false;
+  const page = { ...ref, ...(params.include_deleted === true ? { include_deleted: true } : {}) };
+  if (params.json !== true) { await printPagedPage(call, page, write); return true; }
+  const paged = await readWholePageMarkdown(async p => {
+    const r = await call(p);
+    const bytes = r.size?.body_bytes ?? r.size?.total_bytes;
+    if (bytes > PAGE_MAX_BYTES) throw jsonTooLargeError(ref.slug, ref.source_id, bytes);
+    return r;
+  }, page);
+  await write(JSON.stringify({ ...ref, revision: paged.revision, content: paged.markdown }) + '\n');
+  return true;
+}
+
 /** What the local get_page call returns when `streamSegmentedGet` printed the page itself. */
 export const SEGMENTED_STREAMED = Symbol('segmented page streamed');
 
@@ -310,8 +339,8 @@ export const SEGMENTED_STREAMED = Symbol('segmented page streamed');
  * page would print. False when `error` is not that refusal of a whole-page read.
  */
 export async function streamSegmentedGet(engine: BrainEngine, params: Record<string, unknown>, error: unknown, write: (text: string) => Promise<void>): Promise<boolean> {
-  const ref = (error as { fix?: { mcp?: { arguments?: Record<string, unknown> } } } | null)?.fix?.mcp?.arguments;
-  if (remoteErrorCode(error) !== 'page_body_segmented' || !wantsWholePage(params, error) || typeof ref?.slug !== 'string' || typeof ref.source_id !== 'string') return false;
+  const ref = segmentedRefusalRef(params, error);
+  if (!ref) return false;
   const snapshot = await engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id, includeDeleted: params.include_deleted === true });
   if (!snapshot || !isSegmentedPage(snapshot.page)) return false;
   const { page, tags } = snapshot;

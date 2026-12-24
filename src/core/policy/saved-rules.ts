@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
+import { opError } from '../ops/contract.ts';
 import { resolveOwnerDirectRules, sanitizeRuleText, type ActiveScopedRuleItem } from '../facts/scoped-correction-capture.ts';
 import { parseRuleContext } from '../facts/rule-resolution-pure.ts';
 import { ownerWriteAgentMarker } from '../interaction.ts';
@@ -70,6 +71,12 @@ export async function holdSavedRules(engine: BrainEngine): Promise<void> {
     : (await engine.executeRaw<{ source_id: string }>("SELECT DISTINCT source_id FROM facts WHERE kind = 'preference' AND expired_at IS NULL AND context LIKE '%rule_meta:%'")).map(r => r.source_id);
   for (const sourceId of new Set([...live, ...stored.filter(r => r.released).map(r => r.source_id)])) await holdSource(engine, sourceId, stored);
 }
+
+/** holdSavedRules before a command that could change what a rule applies to: it does not run when the copy fails. */
+export async function holdSavedRulesOrRefuse(engine: BrainEngine): Promise<void> {
+  try { await holdSavedRules(engine); } catch (err) { throw opError('unavailable', savedRulesNotCopied(err), 'Nothing ran. Try again; if it keeps failing, run gbrain doctor --json.'); }
+}
+export const savedRulesNotCopied = (err: unknown): string => `The saved send rules could not be copied while enforcement is on: ${(err as Error).message}.`;
 
 async function holdSource(engine: BrainEngine, sourceId: string, stored: readonly SavedRule[]): Promise<void> {
   const live = await resolveOwnerDirectRules(engine, {
