@@ -529,3 +529,4 @@ test/notifier-fair-slice-and-stall-status.serial.test.ts	global-state	global-sta
 test/libraries/lost-library-prompt.serial.test.ts	R1	R1: points GBRAIN_HOME, HOME and the database variables at a temporary brain so the OpenClaw engine and serve socket resolve it, and restores them in afterAll
 test/libraries/memory-isolation-e2e.serial.test.ts	R1	R1: points GBRAIN_HOME and the database variables at a temporary brain so the real hooks, dream and archive write there, and restores them in afterEach
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server
+test/embeddings-paid-once-12110.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway, which points at a local loopback embedding server; setSystemTime moves the process clock

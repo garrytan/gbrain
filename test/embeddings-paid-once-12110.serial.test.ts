@@ -182,6 +182,15 @@ describe('#12110 retries', () => {
     expect(tags(error.vectors)).toEqual(texts(250).map((t, i) => (i === 7 || i === 230 ? null : tagOf(t))));
     once(billed);
   }, 30_000);
+
+  test('a refused chunk is counted once when everything after the rate limit is usable', async () => {
+    answer = (_, request) => (request === 2 ? RATE_LIMITED : { coordinate: text => (text === 'chunk 7' ? 'null' : undefined) });
+    const error = await embedBatchWithBackoff(texts(250)).catch(e => e);
+    expect(error).toBeInstanceOf(EmbeddingZeroNormError);
+    expect(error.failures).toEqual([{ index: 7, reason: 'non_finite' }]);
+    expect(tags(error.vectors)).toEqual(texts(250).map((t, i) => (i === 7 ? null : tagOf(t))));
+    once(billed);
+  }, 30_000);
 });
 
 for (const kind of testBackends()) describe(`#12110 stored pages (${kind})`, () => {

@@ -441,17 +441,17 @@ export async function embedBatchWithBackoff(
   const answered = new AnsweredInputs(texts.length);
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
     if (signal?.aborted) throw new Error('embed budget aborted');
+    let out: Float32Array[];
     try {
       // D4a + D8: maxRetries:0 disables the SDK's stacked retries (so this
       // wrapper is the single source of truth) and abortSignal threads
       // through to the gateway so an in-flight HTTP request cancels mid-fetch.
-      const out = await embedBatch(answered.pending.map(i => texts[i]!), { maxRetries: 0, ...(signal && { abortSignal: signal }) });
+      out = await embedBatch(answered.pending.map(i => texts[i]!), { maxRetries: 0, ...(signal && { abortSignal: signal }) });
       // #4599: every SETTLED embed attempt ticks the stall watchdog's
       // liveness clock (T6 — API-response grain, successes here, errors in
       // the catch). Liveness is diagnostic; the stall TRIGGER stays keyed on
       // successful chunk progress in the caller.
       noteEmbedApiResponse();
-      return answered.finish(out);
     } catch (e: unknown) {
       noteEmbedApiResponse();
       if (isEmbeddingZeroNormError(e)) return answered.finish(e);
@@ -477,7 +477,10 @@ export async function embedBatchWithBackoff(
       // One label for every retriable class — 429, gateway and network blips share the loop.
       serr(`  [embed-retry] attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}, waiting ${delayMs}ms...`);
       await abortableSleep(delayMs, signal);
+      continue;
     }
+    // Outside the catch: finish throws when an earlier answer refused an input, and that is no failed request.
+    return answered.finish(out);
   }
   // Unreachable, but TypeScript needs it.
   return embedBatch(texts);
