@@ -40,6 +40,7 @@ import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
+import type { GBrainConfig } from '../core/config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
@@ -414,7 +415,8 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
-export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number }
+/** `config`: the warm CLI socket's serve passes the config it connected with, so a file edited to point at another brain mid-request never redirects the call. */
+export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number; config?: GBrainConfig }
 
 function callerRouting(timeoutMs?: number): RecallRouting {
   return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
@@ -446,7 +448,7 @@ export async function oneShotRecallResult(engine: BrainEngine, flags: ParsedFlag
     throw verbError('invalid_params', 'recall requires a concrete source id matching [a-z0-9-]{1,32}.',
       'Choose a registered source id, or omit the source selector to use your existing scope.', 'source_id');
   }
-  const thinClient = isThinClient(tryLoadConfig());
+  const thinClient = isThinClient(routing.config ?? tryLoadConfig());
   const sourceId = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env })
     ?? (thinClient ? undefined : await resolveSourceId(engine, null, routing.cwd, { env: routing.env }));
   return recallVerbResult(engine, flags, sourceId, routing);
@@ -526,7 +528,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
-  const cfg = tryLoadConfig() || { engine: 'pglite' as const };
+  const cfg = routing.config ?? (tryLoadConfig() || { engine: 'pglite' as const });
   const thinClient = isThinClient(cfg);
   if (thinClient && flags.sourceExplicit) {
     const selector = flags.source ?? '';
@@ -1310,7 +1312,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const cli = getCliOptions();
     const source = sourceValue ?? null;
     const delegated = await maybeDelegateLocalOperation('forget', params, cfg, {
-      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: requestIndex < 0,
     });
     let result: {
       id: string;
@@ -1318,14 +1320,17 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string };
       stale_compiled_views?: Array<{ path: string; command: string; cwd: string }>;
     };
+    const { captureOpNotice, withCommandNotices } = await import('../cli/op-notices.ts');
     if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
       const sourceId = await resolveSourceId(connected, source);
       const op = operations.find(operation => operation.name === 'forget')!;
       result = await op.handler({ engine: connected, config: cfg ?? { engine: 'pglite' }, remote: false,
-        dryRun: false, sourceId, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
+        dryRun: false, sourceId, emitNotice: captureOpNotice, logger: { info: console.log, warn: console.warn, error: console.error } }, params) as typeof result;
     }
+    const shown = withCommandNotices('forget', result, json, delegated.handled ? delegated.meta : undefined);
+    result = shown.result as typeof result;
     if (json) console.log(JSON.stringify(result, null, 2));
     else {
       process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
@@ -1342,6 +1347,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stderr.write(formatStaleCompiledViewsWarning(result.stale_compiled_views));
       }
     }
+    if (shown.stderr) process.stderr.write(shown.stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, json)) return;
     throw error;

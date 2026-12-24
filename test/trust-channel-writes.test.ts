@@ -158,11 +158,11 @@ describe('channel tiers on journaled writes', () => {
     }
   }), 60_000);
 
-  test('content_origin is off the starter schema but a starter caller that passes it is honored (dispatch)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('content_origin: starter lists it on remember only, and a starter caller that passes it to put_page is honored (dispatch)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     const b = await brain(engines[0]!);
     for (const op of ['remember', 'put_page', 'capture']) {
       const advertised = (surface: 'verbs' | 'starter' | 'full') => filterOpsForSurface(operations, surface).find(o => o.name === op)?.params ?? {};
-      expect({ op, starter: 'content_origin' in advertised('starter'), full: 'content_origin' in advertised('full') }).toEqual({ op, starter: false, full: true });
+      expect({ op, starter: 'content_origin' in advertised('starter'), full: 'content_origin' in advertised('full') }).toEqual({ op, starter: op === 'remember', full: true });
     }
     expect('content_origin' in filterOpsForSurface(operations, 'verbs').find(o => o.name === 'remember')!.params).toBe(true);
     const response = await dispatchToolCall(b.engine, 'put_page', { slug: 'notes/starter-tool-example', content: page('Starter', 'Pasted web text.'),

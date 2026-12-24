@@ -12,7 +12,7 @@
  * until the count worsens or a new source or kind appears.
  */
 import { createHash } from 'node:crypto';
-import { cliRenderContext, renderAction, renderNotice, type Action, type Notice, type RenderedNotice } from '../core/agent-output.ts';
+import { cliRenderContext, renderAction, renderNotice, type Action, type Notice, type RenderedAction, type RenderedNotice } from '../core/agent-output.ts';
 import { renderCliNotices } from '../core/agent-markers.ts';
 import { isHumanStderr } from '../core/interaction.ts';
 import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes } from '../core/notice-ledger.ts';
@@ -83,15 +83,36 @@ export function withRoutedDegradedStamp(op: string, result: unknown, meta: Recor
   return withDegradedStamp(result, json, (meta?.degraded as DegradedStamp | undefined) ?? degradedStampFor(op, result, meta, []));
 }
 
-/** G8: a read the live serve answered gets its degraded stamp and notices where a cold run puts them (applyCliOpNotices). */
+/** G8, #12387: a call the live serve answered gets its degraded stamp and notices where a cold run puts them (applyCliOpNotices). */
 export function withDelegatedMeta(op: string, result: unknown, meta: Record<string, unknown>, json: boolean): { result: unknown; stderr?: string } {
-  const stamped = withRoutedDegradedStamp(op, result, meta, json);
-  const rendered = Array.isArray(meta.gbrain_notices) ? meta.gbrain_notices as RenderedNotice[] : [];
-  if (rendered.length === 0) return stamped;
-  const isObject = typeof stamped.result === 'object' && stamped.result !== null && !Array.isArray(stamped.result);
-  if (json && isObject) return { ...stamped, result: { ...(stamped.result as Record<string, unknown>), notices: rendered } };
-  const stderr = (stamped.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isHumanStderr(), stdoutIsData: true }).stderr ?? '');
-  return stderr ? { result: stamped.result, stderr } : { result: stamped.result };
+  return withRenderedNotices(withRoutedDegradedStamp(op, result, meta, json), meta.gbrain_notices, json);
+}
+
+/** A fix the serve rendered names its MCP tool, which this shell cannot call and which carries no source: keep the command, as a cold run prints it. */
+function shellFix(fix: RenderedAction): RenderedAction {
+  const { mcp, ...rest } = fix;
+  const verify = rest.verify?.argv?.length ? { argv: rest.verify.argv } : rest.verify;
+  return { ...rest, ...(mcp && !fix.argv?.length ? { mcp } : {}), ...(verify ? { verify } : {}), ...(fix.then ? { then: shellFix(fix.then) } : {}) };
+}
+
+/** Adds notices the live serve already rendered to what this process renders: in a `--json` object's `notices`, else on stderr. */
+export function withRenderedNotices(own: { result: unknown; stderr?: string }, notices: unknown, json: boolean): { result: unknown; stderr?: string } {
+  const rendered = (Array.isArray(notices) ? notices as RenderedNotice[] : []).map(n => n.fix ? { ...n, fix: shellFix(n.fix) } : n);
+  if (rendered.length === 0) return own;
+  if (json && typeof own.result === 'object' && own.result !== null && !Array.isArray(own.result)) {
+    const doc = own.result as Record<string, unknown>;
+    return { ...own, result: { ...doc, notices: [...(Array.isArray(doc.notices) ? doc.notices : []), ...rendered] } };
+  }
+  const stderr = (own.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isHumanStderr(), stdoutIsData: true }).stderr ?? '');
+  return stderr ? { result: own.result, stderr } : { result: own.result };
+}
+
+/**
+ * #12387: a command that prints its own receipt (capture, append, takes, forget, call) puts the call's notices where the
+ * shared op path does: from the live serve's answer (`meta`), else what `captureOpNotice` collected in this process.
+ */
+export function withCommandNotices(op: string, doc: unknown, json: boolean, meta?: Record<string, unknown>): { result: unknown; stderr?: string } {
+  return meta ? withDelegatedMeta(op, doc, meta, json) : applyCliOpNotices(doc, json, { op, retrieval: null });
 }
 
 /**
