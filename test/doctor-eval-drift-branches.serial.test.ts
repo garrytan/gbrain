@@ -1,11 +1,12 @@
 /**
- * Pins the two degraded arms of `checkEvalDrift` (src/commands/doctor/checks/search-eval.ts)
+ * Pins the arms of `checkEvalDrift` (src/commands/doctor/checks/search-eval.ts)
  * that the PGLite-backed doctor tests can never reach from inside a source checkout:
  *
  *   (a) `resolveGbrainSourceRoot()` → null  (installed package / compiled binary):
  *       "Not applicable" — and the git probe is never attempted.
  *   (b) root present but `watchedFilesDrifted()` → null (git unavailable / not a
  *       work tree): "Could not probe" — the probe was attempted against that root.
+ *   (c) the probe answers: no changed file, or the count and the first three names.
  *
  * Serial (*.serial.test.ts): uses mock.module, which leaks across files in a shared
  * shard process. Every other drift-watch export stays real via the `...real` spread
@@ -19,13 +20,14 @@ const real = await import('../src/core/eval/drift-watch.ts');
 const FAKE_ROOT = '/tmp/fake-gbrain-src-root';
 let fakeRoot: string | null = null;
 let probedRoots: string[] = [];
+let drifted: string[] | null = null;
 
 mock.module('../src/core/eval/drift-watch.ts', () => ({
   ...real,
   resolveGbrainSourceRoot: (): string | null => fakeRoot,
   watchedFilesDrifted: (repoRoot: string): string[] | null => {
     probedRoots.push(repoRoot);
-    return null;
+    return drifted;
   },
 }));
 
@@ -38,6 +40,7 @@ const engine = {} as unknown as BrainEngine;
 
 beforeEach(() => {
   probedRoots = [];
+  drifted = null;
 });
 
 describe('checkEvalDrift degraded branches', () => {
@@ -59,5 +62,14 @@ describe('checkEvalDrift degraded branches', () => {
     expect(c.message).toContain('not a git work tree');
     expect(c.message).not.toContain('Not applicable');
     expect(probedRoots).toEqual([FAKE_ROOT]);
+  });
+
+  test('changed retrieval files are counted and named, and a clean tree says so; both stay ok', async () => {
+    fakeRoot = FAKE_ROOT;
+    drifted = ['src/core/search/a.ts', 'src/core/search/b.ts', 'src/core/embedding.ts', 'src/core/operations.ts'];
+    expect(await checkEvalDrift(engine)).toMatchObject({ name: 'eval_drift', status: 'ok',
+      message: expect.stringContaining('4 retrieval-affecting file(s) changed since HEAD: src/core/search/a.ts, src/core/search/b.ts, src/core/embedding.ts, ….') });
+    drifted = [];
+    expect(await checkEvalDrift(engine)).toMatchObject({ status: 'ok', message: 'No retrieval-affecting files changed in working tree.' });
   });
 });

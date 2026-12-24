@@ -8,20 +8,51 @@
 Connect with [Option 2](#option-2-openclaw-mcp-add) (stdio) when the brain runs on
 the gateway's machine, or with
 [OpenClaw's own MCP client](#remote-brain-openclaws-mcp-client-over-https) when it
-runs elsewhere. Option 1's ClawHub bundle is not available yet.
+runs elsewhere. A plugin that does this with one click in OpenClaw's **Plugins**
+page is built but not published yet: see [Option 1](#option-1-the-gbrain-plugin-not-on-clawhub-yet).
 A bot that several people DM connects over HTTP as well: see
 [One bot for several people, in DMs](#one-bot-for-several-people-in-dms).
 
-## Option 1: ClawHub bundle plugin (not available yet)
+## Option 1: the GBrain plugin (not on ClawHub yet)
 
-This project publishes no ClawHub package yet. The package named `gbrain` on
-ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
-`id`, so `openclaw plugins install clawhub:gbrain` stops with
-`plugin manifest requires id`. Don't install it; use Option 2.
+[`packages/openclaw-plugin`](../../packages/openclaw-plugin/README.md) gives an
+OpenClaw agent GBrain without Bun, an API key, a server or a login. It uses the
+GBrain on the machine or installs the stable release, creates a local brain when
+there is none, and registers the core tools as `gbrain_query`, `gbrain_search`
+and so on. It needs OpenClaw 2026.12.18 or newer, and a Mac with Apple silicon or
+x86-64 Linux with glibc unless GBrain is already installed.
+
+GBrain has not released it on ClawHub yet, so OpenClaw's Plugins page does not
+offer it. Until then, build it from a checkout:
+
+```bash
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin     # prints the .tgz path
+openclaw plugins install npm-pack:<that path> --accept-capabilities   # asks first; a script adds --force
+```
+
+Don't install what ClawHub has today: `gbrain` there is an unofficial upload of
+an old 0.10.1 build that stops with `plugin manifest requires id`, and
+`@gbrain/gbrain` has only a test version of an older design.
+
+Beside an existing setup:
+
+| Already there | What the plugin does |
+|---|---|
+| An `mcp.servers.gbrain` entry ([Option 2](#option-2-openclaw-mcp-add)) | Leaves GBrain to that entry and registers no tools. `openclaw mcp unset gbrain` and a restart switch to the plugin. |
+| `gbrain setup openclaw` | Works with it. |
+| Claude Code, Codex or `gbrain serve --http` has the PGLite brain open | Asks that program, only in a chat between the owner and the agent. Elsewhere the agent says the brain is in use. Eight of the tools can't run that way and say so. |
+| Private pages are open to local programs (`search.remote_private_pages`, `mcp.stdio_member`) | Answers only in the owner's own chat. |
+
+In a group chat, or when someone else is talking, it never returns a page marked
+`visibility: private`. In the owner's own chat such a page is hidden too, unless
+the owner sets `search.remote_private_pages` or another program has the brain
+open.
+
+## The context-engine plugin
 
 GBrain ships a slim standalone context-engine plugin at
 [`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
-(3 files, under 1 MB, zero `node_modules` or parent-directory imports) alongside
+(3 files, under 2 MB, zero `node_modules` or parent-directory imports) alongside
 the repo-root bundle manifest [`openclaw.plugin.json`](../../openclaw.plugin.json).
 
 **Recommended path for OpenClaw `>= 2026.12.4` (`plugins.load.paths`):** point

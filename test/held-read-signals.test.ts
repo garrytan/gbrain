@@ -287,6 +287,10 @@ test('reads cost one indexed hold lookup and one summary read per request, never
   const twice = await countHoldReads(async () => [await readHeldCoverage(engine, { sourceId: s.id }, request), await readHeldCoverage(engine, { sourceId: s.id }, request)]);
   expect(twice.reads).toBe(1);
   expect(twice.value[0]).toEqual(twice.value[1]);
+  // With only the few holds above, the primary key on (op, fingerprint) can cost no more than the page index, and the planner may take either.
+  await engine.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys)
+    SELECT 'sync-hold', 'plan-' || n, jsonb_build_array(jsonb_build_object('page_id', (1000000 + n)::text)) FROM generate_series(1, 5000) n`);
+  await engine.executeRaw('ANALYZE op_checkpoints');
   const plan = await engine.transaction(async tx => {
     await tx.executeRaw('SET LOCAL enable_seqscan = off');
     return tx.executeRaw<Record<string, string>>(`EXPLAIN SELECT 1 FROM op_checkpoints h WHERE h.op='sync-hold' AND (h.completed_keys->0->>'page_id')=ANY($1::text[])`, [['1']]);

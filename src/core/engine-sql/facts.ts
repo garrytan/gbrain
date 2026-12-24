@@ -21,18 +21,18 @@ import type {
 } from '../engine.ts';
 import { MAX_SEARCH_LIMIT, clampSearchLimit } from '../engine.ts';
 import { tryParseEmbedding } from '../utils.ts';
-import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { AUDIT_ROW_SOURCES, notAuditRowSql } from '../facts/audit-sources.ts';
 import { resolveSupersededByRow, isInt4RowRef, supersessionChainOf, type SupersedeTarget } from '../facts/supersede-resolve.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
-import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, trustFloorSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
-import { factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { factVisibilityCandidateSql, factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { storedTrustTier } from '../trust/tier.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { valueHash } from '../chronicle/ontology.ts';
@@ -71,6 +71,16 @@ function visibilityClause(visibility: readonly string[] | null) {
   return visibility ? sqlFragment`AND ${trustedSql(factVisibilitySql('facts', visibility))}` : sqlFragment``;
 }
 
+/** The own-column part of visibilityClause, for a read that orders before it applies the policy; visibilityClause still follows it. */
+function visibilityCandidateClause(visibility: readonly string[] | null) {
+  return visibility ? sqlFragment` AND ${trustedSql(factVisibilityCandidateSql('facts', visibility))}` : sqlFragment``;
+}
+
+/** The trust floor of eligibilityClause, a condition on the fact's own column, for the same reads; eligibilityClause still follows it. */
+function trustFloorClause(opts: Pick<FactListOpts, 'eligibility'> | undefined) {
+  return opts?.eligibility?.floor ? sqlFragment` AND ${trustedSql(trustFloorSql('facts', opts.eligibility.floor))}` : sqlFragment``;
+}
+
 function privacyClause(opts: { excludePrivate?: boolean } | undefined) {
   return opts?.excludePrivate ? sqlFragment` AND ${trustedSql(privateProvenanceFilterUnderPolicy('facts'))}` : sqlFragment``;
 }
@@ -89,7 +99,7 @@ function recallNarrowing(opts: RecallFactReadOpts | undefined) {
   return sqlFragment`${opts?.entitySlug != null ? sqlFragment` AND entity_slug = ${opts.entitySlug}` : sqlFragment``}${
     opts?.sourceMarkdownSlug != null ? sqlFragment` AND source_markdown_slug = ${opts.sourceMarkdownSlug}` : sqlFragment``}${
     opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}${
-    opts?.excludeAuditRows ? sqlFragment` AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}${
+    opts?.excludeAuditRows ? sqlFragment` AND ${trustedSql(notAuditRowSql())}` : sqlFragment``}${
     grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}${
     (opts as { ruleMetaOnly?: boolean } | undefined)?.ruleMetaOnly ? sqlFragment` AND context LIKE '%rule_meta:%'` : sqlFragment``}`;
 }
@@ -463,7 +473,33 @@ export async function listFactsByEntity(
     return rows.map(rowToFact);
   }
 
-const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
+/** Every column a fact read returns except the embedding itself. */
+export const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
+
+/**
+ * #13172: the facts `own` matches (conditions on the fact's own columns) that `policy` lets the caller read, in (`at`, id)
+ * order. The policy is a stack of correlated probes that Postgres estimates keeps almost no fact, so with both in one
+ * WHERE it expects fewer rows than LIMIT, checks the policy on every fact in the window and sorts afterwards. The inner
+ * select orders on `own` alone (idx_facts_since, idx_facts_since_event_time) and the outer WHERE applies the whole policy
+ * to each fact in that order until LIMIT is met. Two shapes keep the planner on that plan:
+ * - the inner LIMIT cuts nothing. It keeps the two levels apart, as OFFSET 0 would, and it makes the planner keep the
+ *   index order as a candidate for its low startup cost, where OFFSET 0 leaves only the cheapest read of the whole window;
+ * - the policy as a CASE counts as keeping half the facts, so that candidate is priced for the outer LIMIT. A policy that
+ *   is NULL still keeps the fact out.
+ */
+function readableFactsInOrder(q: { select: SqlFragment; own: SqlFragment; policy: SqlFragment; at: SqlFragment; newestFirst: boolean; page: SqlFragment }): SqlFragment {
+  const order = q.newestFirst ? trustedSql('listed_at DESC, id DESC') : trustedSql('listed_at ASC, id ASC');
+  return sqlFragment`
+      SELECT ${q.select} FROM (
+        SELECT facts.*, ${q.at} AS listed_at FROM facts
+        WHERE ${q.own}
+        ORDER BY ${order} LIMIT 9223372036854775807
+      ) facts
+      WHERE CASE WHEN TRUE ${q.policy} THEN TRUE ELSE FALSE END
+      ORDER BY ${order}
+      ${q.page}
+    `;
+}
 
 export async function listFactsSince(
   exec: LegacyUnscopedRead,
@@ -478,18 +514,18 @@ export async function listFactsSince(
     const kinds = (opts?.kinds && opts.kinds.length > 0) ? opts.kinds : null;
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
     const eventTime = opts?.eventTime === true;
-    const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
-      WHERE source_id = ${source_id}
-        ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
-        AND ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} >= ${since}${recallNarrowing(opts)}
-        ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
-        ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
-        ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
-        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}
-      ORDER BY ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} DESC, id DESC
-      LIMIT ${limit} OFFSET ${offset}
-    `)).rows;
+    const at = eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
+    const rows = (await exec.run<FactRowSqlShape>(readableFactsInOrder({
+      select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}`,
+      own: sqlFragment`source_id = ${source_id}
+          ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
+          AND ${at} >= ${since}${visibilityCandidateClause(visibility)}${trustFloorClause(opts)}${recallNarrowing(opts)}
+          ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
+          ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
+          ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}`,
+      policy: sqlFragment`${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}`,
+      at, newestFirst: true, page: sqlFragment`LIMIT ${limit} OFFSET ${offset}`,
+    }))).rows;
     return rows.map(rowToFact);
   }
 
@@ -518,17 +554,15 @@ export async function listFactsKeyset(
     : after.id === null
       ? sqlFragment`AND created_at > ${after.createdAt}::text::timestamptz`
       : sqlFragment`AND (created_at > ${after.createdAt}::text::timestamptz OR (created_at = ${after.createdAt}::text::timestamptz AND id > ${after.id}))`;
-  const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-    SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
-           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
-    FROM facts
-    WHERE source_id = ${source_id}
-      ${afterCondition}${recallNarrowing(opts)}
-      ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
-      ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}
-    ORDER BY created_at ASC, id ASC
-    LIMIT ${limit}
-  `)).rows;
+  const rows = (await exec.run<FactRowSqlShape>(readableFactsInOrder({
+    select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
+           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso`,
+    own: sqlFragment`source_id = ${source_id}
+          ${afterCondition}${visibilityCandidateClause(visibility)}${trustFloorClause(opts)}${recallNarrowing(opts)}
+          ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}`,
+    policy: sqlFragment`${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}`,
+    at: sqlFragment`created_at`, newestFirst: false, page: sqlFragment`LIMIT ${limit}`,
+  }))).rows;
   return rows.map(rowToFact);
 }
 
@@ -863,6 +897,7 @@ export interface FactRowSqlShape {
   attributed_to?: FactAttribution | null;
   trust_tier?: string | null;
   write_origin?: unknown;
+  dimension?: string | null;
   claim_metric?: string | null;
   claim_value?: number | string | null;
   claim_unit?: string | null;
