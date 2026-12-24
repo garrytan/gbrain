@@ -114,6 +114,34 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(JSON.stringify(copy!.rows.page_versions)).toContain('The first draft.');
   });
 
+  it('a purged claim written as the copy writes it goes too, whatever letters it has, also from a long page', async at => {
+    const claims = ['The \u0130stanbul office closed in May', 'the i\u0307zmir office opened in june', '\u039F \u039F\u0394\u039F\u03A3 is closed today'];
+    const spelled = [claims[0]!, 'The \u0130zmir office opened in June', '\u03BF \u03BF\u03B4\u03BF\u03C2 is closed today'];
+    const line = (texts: string[], tail = '') => `Kept before. ${texts.join('. And: ')}. Kept after.${tail}`, long = `\n\n${'Filler words for a long page. '.repeat(45_000)}`;
+    await at.put(PAGE, note(line(spelled)));
+    await at.put(OTHER, note(line(spelled, long)));
+    await at.remove(PAGE);
+    await at.remove(OTHER);
+    await at.night();
+    const text = async (slug: string) => {
+      const { rows } = (await at.copies(slug))[0]!;
+      return rows.pages![0]!.compiled_truth as string || rows.page_segment_texts!.map(row => row.body).join('');
+    };
+    expect((await at.copies(OTHER))[0]!.rows.pages![0]!.body_storage).toBe('segmented');
+    expect(await text(OTHER)).toContain(line(spelled));
+    for (const claim of claims) {
+      const fact = await at.raw(() => at.engine.insertFact({ fact: claim, kind: 'fact', source: 'test', entity_slug: PERSON } as never, { source_id: 'default' }));
+      const dry = await at.call('purge_fact', { id: fact.id, dry_run: true });
+      expect((dry.stores as Array<{ store: string; status: string }>).find(store => store.store === 'kept_page_rows')).toMatchObject({ status: 'would_remove' });
+      await at.call('purge_fact', { id: fact.id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    }
+    expect(await text(PAGE)).toContain(line(claims.map(() => '[purged]')));
+    const after = await text(OTHER);
+    for (const claim of spelled) expect(after).not.toContain(claim);
+    expect(after).toContain('Kept before. ');
+    expect(after).toContain('. Kept after.');
+  });
+
   it('a fact purged by order is in no copy of the source any more', async at => {
     await fill(at);
     await at.remove(PAGE);
