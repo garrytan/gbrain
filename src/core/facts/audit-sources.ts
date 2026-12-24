@@ -47,6 +47,14 @@ export const AUDIT_ROW_SOURCES = [
   LEGACY_TERMINAL_AUDIT_SOURCE,
 ] as const;
 
+/**
+ * The audit-row filter over a bare facts table, as constants. A bound array hides its values from a cached generic plan,
+ * which then expects one fact and leaves the time index (#13172).
+ */
+export function notAuditRowSql(): string {
+  return `source NOT IN (${AUDIT_ROW_SOURCES.map(s => `'${s}'`).join(', ')})`;
+}
+
 /** The fixed claim text of each outcome row (`terminalAuditFact`, `nonExtractableAuditFact`). */
 export const OUTCOME_MARKER_FACTS = ['EXTRACTION_COMPLETE', 'EXTRACTION_NOT_APPLICABLE'] as const;
 

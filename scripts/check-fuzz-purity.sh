@@ -101,10 +101,25 @@ TMP_BUNDLE_DIR=$(mktemp -d -t gbrain-fuzz-purity-XXXXXX)
 trap 'rm -rf "$TMP_BUNDLE_DIR"' EXIT
 
 violations=0
+blocks=0 # a target that could not be judged, or one that can start a process
+
+# True when the bundle names $1. A grep that could not read the bundle blocks.
+bundle_has() {
+  local rc=0
+  grep -F -q -- "$1" "$BUNDLE_JS" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "[check-fuzz-purity] FAIL: cannot read the bundle of $target (grep exit $rc)." >&2
+    blocks=1
+    violations=$((violations + 1))
+  fi
+  [ "$rc" -eq 0 ]
+}
 
 for target in "${TARGET_FILES[@]}"; do
   if [ ! -f "$target" ]; then
-    echo "[check-fuzz-purity] WARN: target not found: $target" >&2
+    echo "[check-fuzz-purity] FAIL: target not found: $target" >&2
+    blocks=1
+    violations=$((violations + 1))
     continue
   fi
 
@@ -117,6 +132,7 @@ for target in "${TARGET_FILES[@]}"; do
   if ! bun build --target=bun "$target" --outdir="$SUB" >"$SUB/build.log" 2>&1; then
     echo "[check-fuzz-purity] FAIL: $target failed to bundle." >&2
     sed 's/^/  /' "$SUB/build.log" >&2
+    blocks=1
     violations=$((violations + 1))
     continue
   fi
@@ -128,21 +144,22 @@ for target in "${TARGET_FILES[@]}"; do
     echo "[check-fuzz-purity] FAIL: $target bundle emitted $assets side-asset file(s); pure targets must be JS-only." >&2
     find "$SUB" -maxdepth 1 -type f ! -name '*.js' ! -name 'build.log' | head -5 >&2
     violations=$((violations + 1))
-    continue
   fi
 
   BUNDLE_JS="$SUB/$(basename "$target" .ts).js"
   if [ ! -f "$BUNDLE_JS" ]; then
     echo "[check-fuzz-purity] FAIL: $target bundle produced no .js output." >&2
+    blocks=1
     violations=$((violations + 1))
     continue
   fi
 
   # Check each banned import pattern against the bundled output.
   for pattern in "${BANNED_PATTERNS[@]}"; do
-    if grep -F -q -- "$pattern" "$BUNDLE_JS"; then
+    if bundle_has "$pattern"; then
       echo "[check-fuzz-purity] FAIL: $target bundle contains banned import: $pattern" >&2
       grep -n -F -- "$pattern" "$BUNDLE_JS" | head -3 >&2
+      case "$pattern" in *child_process*) blocks=1 ;; esac
       violations=$((violations + 1))
     fi
   done
@@ -150,7 +167,7 @@ for target in "${TARGET_FILES[@]}"; do
   # Check engine-path patterns (these appear as `// <path>` comments in Bun's
   # bundle output when a transitively-imported module is bundled in).
   for path_pat in "${BANNED_PATH_PATTERNS[@]}"; do
-    if grep -F -q -- "$path_pat" "$BUNDLE_JS"; then
+    if bundle_has "$path_pat"; then
       echo "[check-fuzz-purity] FAIL: $target transitively pulls in: $path_pat" >&2
       violations=$((violations + 1))
     fi
@@ -161,6 +178,9 @@ if [ "$violations" -gt 0 ]; then
   echo "" >&2
   echo "[check-fuzz-purity] $violations violation(s). Move impure validators to" >&2
   echo "  test/fuzz/filesystem-validators.test.ts (no purity guard there)." >&2
+  if [ "$blocks" -eq 0 ]; then
+    echo "GBRAIN_CHECK_SHOWN: move the impure validator to test/fuzz/filesystem-validators.test.ts, then bun run check:fuzz-purity"
+  fi
   exit 1
 fi
 
