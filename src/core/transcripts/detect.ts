@@ -17,6 +17,7 @@
 import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { resolveHermesHome } from '../setup/hermes-home.ts';
 import type { TranscriptAdapter, TranscriptFormat } from './types.ts';
 import { claudeCodeAdapter } from './claude-code.ts';
 import { codexAdapter } from './codex.ts';
@@ -52,7 +53,7 @@ export function harnessRoots(overrides?: HarnessRoot[]): HarnessRoot[] {
     // DEFAULT_DB_PATH = <hermes home>/state.db; HERMES_HOME honored).
     {
       format: 'hermes',
-      root: env.HERMES_HOME ?? join(home, '.hermes'),
+      root: resolveHermesHome(env),
       extension: '.db',
     },
     // Grok Build keeps one chat_history.jsonl per session under

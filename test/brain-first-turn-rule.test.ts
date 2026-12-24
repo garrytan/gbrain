@@ -149,6 +149,11 @@ describe('per-turn rule names the tools where tool_search hides them', () => {
 describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
   const access: BrainFirstAccess = { kind: 'mcp', server: 'gbrain' };
   const cmd = hermesTurnHookCommand(access);
+  // The hook lane is skipped on Windows (Hermes runs hook commands without a
+  // shell and /bin/echo has no counterpart there); these tests pin the POSIX
+  // write/keep/remove flow. The Windows contract is covered in
+  // setup-hermes-windows.test.ts.
+  const t = process.platform === 'win32' ? test.skip : test;
   function hermes(config?: string, approvals: unknown[] = []): string {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-hermes-home-'));
     roots.push(dir);
@@ -170,7 +175,7 @@ describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
     expect(JSON.parse(cmd.slice("/bin/echo '".length, -1))).toEqual({ context: renderBrainFirstTurnRule(access, 'hermes') });
   });
 
-  test('a flow-style config.yaml, or an allowlist gbrain cannot read, gets the entry printed and both files left as they are', () => {
+  t('a flow-style config.yaml, or an allowlist gbrain cannot read, gets the entry printed and both files left as they are', () => {
     const flow = '{model: alice-example-model, agent: {max_turns: 4}}\n';
     const d = hermes(flow);
     expect(syncHermesTurnHook({ hermesHome: d, access, dryRun: false }).action).toBe('print');
@@ -186,7 +191,7 @@ describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
     expect(approvals(bom).map((e) => e.event)).toEqual(['post_tool_call', 'pre_llm_call']);
   });
 
-  test('appends a marked hook after the user\'s text, approves exactly that command, keeps on a re-run, and removal undoes both', () => {
+  t('appends a marked hook after the user\'s text, approves exactly that command, keeps on a re-run, and removal undoes both', () => {
     const mine = '# my config\nmodel:\n  default: alice-example-model\n';
     const other = { event: 'pre_tool_call', command: '/usr/bin/true', approved_at: 'x', script_mtime_at_approval: null };
     const d = hermes(mine, [other]);
@@ -251,7 +256,7 @@ describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
     }
   });
 
-  test('new rule text rewrites the block in place and moves the approval to the new command', () => {
+  t('new rule text rewrites the block in place and moves the approval to the new command', () => {
     const d = hermes('');
     syncHermesTurnHook({ hermesHome: d, access, dryRun: false });
     const next: BrainFirstAccess = { kind: 'mcp', server: 'brain', surface: 'verbs' };
@@ -260,7 +265,7 @@ describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
     expect(approvals(d).map((a) => a.command)).toEqual([hermesTurnHookCommand(next)]);
   });
 
-  test('prints the entry instead of editing: a hooks: section of the user\'s, no Hermes home, damaged markers', () => {
+  t('prints the entry instead of editing: a hooks: section of the user\'s, no Hermes home, damaged markers', () => {
     const theirs = 'hooks:\n  pre_tool_call:\n    - command: /usr/bin/true\n';
     const d = hermes(theirs);
     const o = syncHermesTurnHook({ hermesHome: d, access, dryRun: false });
@@ -274,7 +279,7 @@ describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
     expect(cfg(damaged)).toBe('# gbrain:turn-rule:begin\nmodel: x\n');
   });
 
-  test('doctor sees the printed entry once it is pasted into the user\'s hooks: section, and only that exact command', async () => {
+  t('doctor sees the printed entry once it is pasted into the user\'s hooks: section, and only that exact command', async () => {
     const theirs = 'hooks:\n  pre_tool_call:\n    - command: /usr/bin/true\n';
     const d = hermes(theirs);
     const snippet = syncHermesTurnHook({ hermesHome: d, access, dryRun: false }).snippet!;
@@ -294,7 +299,7 @@ describe('per-turn rule: Hermes pre_llm_call hook in config.yaml', () => {
     });
   });
 
-  test('dry-run writes nothing', () => {
+  t('dry-run writes nothing', () => {
     const d = hermes('model: x\n');
     expect(syncHermesTurnHook({ hermesHome: d, access, dryRun: true }).action).toBe('write');
     expect(cfg(d)).toBe('model: x\n');

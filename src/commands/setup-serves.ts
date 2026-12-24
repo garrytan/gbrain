@@ -22,6 +22,7 @@ import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { openclawStateDir } from '../core/setup/brain-first.ts';
+import { resolveHermesHome } from '../core/setup/hermes-home.ts';
 import { chosenBrainEnv, companySourceFirst, COMPANY_SOURCE, labelsInCompany, mintedKeysReadCalls, shapeArgv, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
@@ -62,7 +63,7 @@ export interface EntryBinding { member: string | null; previous: string | null }
 export function sharedStdioHarness(): string | null {
   const which = (bin: string) => { try { return Bun.which(bin, { PATH: process.env.PATH ?? '' }); } catch { return null; } };
   if (which('openclaw') || existsSync(openclawStateDir())) return 'OpenClaw';
-  if (isScript(which('hermes')) || existsSync(process.env.HERMES_HOME?.trim() || join(homedir(), '.hermes'))) return 'Hermes';
+  if (isScript(which('hermes')) || existsSync(resolveHermesHome())) return 'Hermes';
   return null;
 }
 
