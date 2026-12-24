@@ -272,17 +272,6 @@
       "stdout": []
     },
     {
-      "argv": "enrich",
-      "exitCode": 1,
-      "stderr": [
-        "Error [requires_local_engine]: `gbrain enrich` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
-        "Fix: gbrain enrich",
-        "Why: enrich runs on the host (requires local engine + chat gateway for grounded synthesis). Run on the host machine.",
-        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
-      ],
-      "stdout": []
-    },
-    {
       "argv": "features",
       "exitCode": 1,
       "stderr": [
@@ -730,6 +719,9 @@
         "  --anchor <slug>          Pull the entity subgraph around this slug",
         "  --rounds N               Multi-pass synthesis (default 1; gap-driven loop ships in v0.29)",
         "  --save                   Persist a synthesis page under synthesis/<slug>-<date>.md",
+        "  --visibility private     With --save: only the brain's owner can read the saved",
+        "                           page through gbrain. A --take row stays as readable",
+        "                           as its anchor page",
         "  --take                   Append a take row to the anchor page (requires --anchor)",
         "  --model <name>           Override the model: provider:model (preferred) or",
         "                           provider/model or a bare alias. An explicit --model that",

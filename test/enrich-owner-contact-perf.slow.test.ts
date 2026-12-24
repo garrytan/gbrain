@@ -1,7 +1,7 @@
 /**
  * Perf budget for the owner-contact enrich order: at 100k pages the candidate
  * query answers in under 500 ms on PGLite, the plan's budget for the nightly
- * enrich_thin tick. The order is one statement of aggregated CTEs; a
+ * learning_derive pass. The order is one statement of aggregated CTEs; a
  * regression to a subquery per candidate, or a scan of every link per page,
  * blows the budget long before 100k pages.
  *
