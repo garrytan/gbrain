@@ -576,7 +576,10 @@ A purge you order keeps no copy: `gbrain delete <slug> --purge`,
 `gbrain pages purge-deleted`, `gbrain maintain --purge` and a submitted `purge` job.
 Older copies under the same name go too. `gbrain forget <id> --purge` cuts the claim
 out of every copy in that source. A copy of a page that was made from a purged page
-stays, readable only by you.
+stays, readable only by you. One more copy can stay: when a file is renamed in Git and a
+plain sync finds another page at the new name, it moves everything there and deletes the
+page at the old name. A purge of the new name leaves the old name's copy, so look for it
+with `gbrain pages kept <old name>`.
 
 Copies take up space until you erase them. An archived source isn't erased by itself
 either: `gbrain sources restore <id>` works at any time, and
