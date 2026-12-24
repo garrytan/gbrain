@@ -1,14 +1,13 @@
 # Releasing & contributing (gbrain)
 
 The full release + contributor process. CLAUDE.md keeps the ship-critical IRON RULES
-inline (the Version-locations table, branch=workspace, post-ship `/document-release`,
-the Privacy + Responsible-disclosure rules, PR-title-version-first, never-hand-roll-ship)
-and points here for everything else. **Before any ship, read this in full. Use `/ship` —
-never hand-roll a release.**
+inline (the Version-locations table, branch=workspace, the Privacy +
+Responsible-disclosure rules, PR-title-version-first) and points here for everything
+else. **For a release, read this in full and use `/ship` — never hand-roll a release.**
 
 ## Pre-ship requirements
 
-Before shipping (/ship) or reviewing (/review), always run the full test suite.
+Before a release (/ship) or reviewing (/review), always run the full test suite.
 Two equivalent paths:
 
 **Path A — local CI gate (recommended, v0.23.1+):**

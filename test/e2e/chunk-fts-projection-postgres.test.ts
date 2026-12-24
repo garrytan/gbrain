@@ -549,7 +549,13 @@ describe('chunk_fts config validation & PGLite no-op', () => {
         return [];
       },
     });
-    await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+    const heldAt = Date.now();
+    const heldClock = spyOn(Date, 'now').mockImplementation(() => heldAt);
+    try {
+      await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+    } finally {
+      heldClock.mockRestore();
+    }
     expect(probeCalls).toBe(1);
     await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toBeInstanceOf(KeywordSkippedAfterTimeoutError);
     expect(probeCalls).toBe(1);
