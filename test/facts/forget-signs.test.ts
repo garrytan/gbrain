@@ -42,6 +42,9 @@ const SPELLINGS = [
   ['Margin stayed < -12%', 'Margin stayed < - 12%'], ['The rate was <18 degrees', 'The rate was <(18) degrees'], ['The total was -USD 12', 'The total was USD -12'], ['The fee went from 5% to 10%', 'The fee went from 5 to 10%'],
   ['Churn is 5%-10%', 'Churn is 5-10%'], ['The rate is $150-$180 per hour', 'The rate is $150-180 per hour'], ['The loss was ($12.3) million', 'The loss was $(12.3) million'],
   ['Alice owns 12% of it', 'Alice owns **12**% of it'], ['The seat costs $500', 'The seat costs $"500"'], ['The result was -USD 5M', 'The result was USD -5M'], ['The result was -$1,200', 'The result was ($1,200)'],
+  ['Alice owns 12% of Acme', 'Alice owns 12\\% of Acme'], ['Alice owns 12% of Acme', 'Alice owns `12`% of Acme'], ['The fee is $500', 'The fee is $\u201c500\u201d'], ['The fee is $500', 'The fee is ${500}'],
+  ['Growth was 5%-10%', 'Growth was 5% \u2014 10%'], ['Growth was 5%-10%', 'Growth was 5%/10%'], ['The split is 50%/50%', 'The split is 50%-50%'], ['The fee is $US 500', 'The fee is US$500'],
+  ['The rate: \u2014 5%', 'The rate: -5%'], ['The total was THB -12', 'The total was - THB 12'],
 ] as const;
 const COMMA = 'Operating margin was 12%, in 2026';
 const row = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`;
@@ -217,12 +220,14 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     expect(await active()).toEqual(['Alice Example keeps goats']);
   }), 60_000);
 
-  test('an older gbrain is refused also when the kept words stand in the text of the page', inHome(async () => {
+  for (const [order, table] of [['', (body: string) => body], [' and the table has its columns in another order', (body: string) => body.replace(/^\| (#|\d+|---) ?\| ([^|]+)\| ([^|]+)\|/gm, '| $1 | $3| $2|').replace('|---|-------|------|', '|---|------|-------|')]] as const) test(`an older gbrain is refused also when the kept words stand in the text of the page${order}`, inHome(async () => {
     const kept = 'Clock drift was 5ms';
-    await importFromContent(engine, ENTITY, page([row(1, kept), row(2, 'Alice Example keeps bees')]).replace('A synthetic company.', `A synthetic company. ${kept}.`), { noEmbed: true, sourceId: 'default' });
+    await importFromContent(engine, ENTITY, table(page([row(1, kept), row(2, 'Alice Example keeps bees')])).replace('A synthetic company.', `A synthetic company. ${kept}.`), { noEmbed: true, sourceId: 'default' });
     await runExtractFacts(engine, { slugs: [ENTITY] });
-    await purge((await remember('Clock drift was -5ms')).id);
+    // As a purge of another page about the same company leaves it: this page is not written again.
+    await engine.executeRaw(`INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, marks) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), gbrain_fact_marks($2))`, [ENTITY, 'Clock drift was -5ms']);
     const [stored] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [ENTITY]);
+    expect(stored!.body).toContain(table(`| 1 | ${kept} | fact |`));
     const older = (body: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = $2, content_hash = md5($2), updated_at = now() WHERE slug = $1`, [ENTITY, body]);
     await expect(older(stored!.body.split('\n').filter(line => !line.startsWith('| 1 |')).join('\n'))).rejects.toThrow('writer_upgrade_required');
     await older(stored!.body.replace('A synthetic company.', 'A synthetic company, checked again.'));
