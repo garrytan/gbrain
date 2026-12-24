@@ -23,6 +23,7 @@ import { searchRowSlot } from '../src/core/access/page-items.ts';
 import { formatSearchRow } from '../src/cli/search-row-format.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { newSource } from './helpers/pinned-questions-fixture.ts';
+import { truncateUtf8 } from '../src/core/text-safe.ts';
 import type { SearchResult } from '../src/core/types.ts';
 
 type Row = SearchResult & { fact_ids?: string[] };
@@ -229,6 +230,16 @@ describe('closest-facts row', () => {
     for (const r of rows) expect(typeof r.slug).toBe('string');
     await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'notes/missing' WHERE id = $1`, [id]);
     expect(factRow((await remote('search')).rows)!.slug).toBe('');
+  });
+
+  test('follow_up finds the first fact by its words, not by its entity, which may hold more facts than recall returns', async () => {
+    const id = await addFact(PREF, { kind: 'preference', entity_slug: 'people/priya' });
+    boost = d => (d === PREF ? 0.99 : undefined);
+    const row = factRow((await remote('search')).rows)!;
+    expect(row.fact_id).toBe(String(id));
+    expect(row.follow_up).toEqual({ op: 'recall', args: { grep: truncateUtf8(PREF, 60), source_id: src } });
+    const recalled = await handleToolCall(engine, 'recall', row.follow_up!.args) as { facts: Array<{ id: string | number }> };
+    expect(recalled.facts.map(f => String(f.id))).toEqual([String(id)]);
   });
 
   test('a page and a fact kept on it are two rows, with the page row unchanged', async () => {

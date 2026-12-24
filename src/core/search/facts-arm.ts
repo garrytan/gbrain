@@ -316,13 +316,16 @@ const pageKey = (sourceId: string, slug: string) => `${sourceId}\u0000${slug}`;
 /** The page a fact is on (else its entity's page), when `readable` holds it. */
 const factPage = (f: FactCandidate, readable: ReadonlySet<string>) => [f.source_markdown_slug, f.entity_slug].find((s): s is string => !!s && readable.has(pageKey(f.source_id, s)));
 
+const inSource = (f: FactCandidate): Record<string, string> => (f.source_id === 'default' ? {} : { source_id: f.source_id });
+/** The recall arguments that return this one fact. */
+const grepArgs = (f: FactCandidate): Record<string, string> => ({ grep: truncateUtf8(f.fact, 60), ...inSource(f) });
+
 function factRow(f: FactCandidate, score: number, readable: ReadonlySet<string>, fromQuotedPage: boolean, observed: Map<number, string> | null): SearchResult {
   const pageSlug = f.entity_slug && readable.has(pageKey(f.source_id, f.entity_slug)) ? f.entity_slug : undefined;
   const page = factPage(f, readable);
   const from = day(f.valid_from);
   const until = day(f.valid_until);
-  const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: truncateUtf8(f.fact, 60) };
-  if (f.source_id !== 'default') args.source_id = f.source_id;
+  const args = f.entity_slug ? { entity: f.entity_slug, ...inSource(f) } : grepArgs(f);
   return {
     result_type: 'fact', fact_id: String(f.id), ...(pageSlug ? { page_slug: pageSlug } : {}), follow_up: { op: 'recall', args },
     slug: `facts/${f.id}`, page_id: 0, title: f.entity_slug ? `Saved fact about ${f.entity_slug}` : 'Saved fact', type: 'note',
@@ -350,7 +353,7 @@ function closestFactsRow(facts: FactCandidate[], score: number, readable: Readon
     return `- ${oneLine(f.fact, CLOSEST_FACT_MAX_CHARS)} (${[f.kind, ...(said ? [`said ${said}`] : []), ...(until ? [`valid until ${until}`] : []), `provenance: ${oneLine(f.source, 120)}`].join('; ')})`;
   });
   const quoted = facts.some(f => isQuotedFactSource(f.source) || fromQuoted.has(Number(f.id)));
-  return { ...top, title: 'Closest saved facts', fact_ids: ids.map(String), chunk_text: `${CLOSEST_NOTE}\n${lines.join('\n')}`,
+  return { ...top, title: 'Closest saved facts', fact_ids: ids.map(String), follow_up: { op: 'recall', args: grepArgs(facts[0]!) }, chunk_text: `${CLOSEST_NOTE}\n${lines.join('\n')}`,
     fact_row: { ...top.fact_row!, ids, ...(quoted ? { from_quoted_page: true as const } : {}) } };
 }
 
