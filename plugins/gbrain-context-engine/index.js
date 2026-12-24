@@ -618,6 +618,8 @@ var init_env_trust = __esm(() => {
     "GOOGLE_CLIENT_SECRET",
     "DEEPGRAM_API_KEY",
     "EXA_API_KEY",
+    "GBWORK_PG_DSN",
+    "GBWORK_PRINCIPAL_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "X_API_BEARER_TOKEN",

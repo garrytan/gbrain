@@ -1,10 +1,11 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { GBrainOAuthProvider } from '../core/oauth-provider.ts';
+import { hasAnyWorkScope } from '../core/scope.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { resolveGrantProfile, heldMemoryLimits, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
   type GrantPatch, type GrantProfileId, type ClientGrant } from '../core/grants/service.ts';
-import { GRANT_PROFILES, GrantError } from '../core/grants/model.ts';
-import { hasAnyWorkScope } from '../core/scope.ts';
+import { workMoveNotices } from '../core/grants/cli.ts';
+import { GRANT_PROFILES, GrantError, memoryOperationsOf, movedLimitsOf, storedClientGrant } from '../core/grants/model.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
 import { assertSecureEndpoint, type HarnessCredentials } from '../core/harness/credentials.ts';
 import { isValidName, normalizeMcpUrl } from '../core/mcp-registration.ts';
@@ -81,34 +82,46 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
       delegatedSlugPrefixes: patch.delegatedSlugPrefixes,
       delegatedNamespace: patch.delegatedNamespace,
     }) : {};
+    // The default profile lists memory tools only, so it would block every work tool of a new work client.
+    const plainWork = !existing && input.profile === undefined && hasAnyWorkScope(patch.scopes ?? []);
+    // What a new memory client would get is kept for a later move to memory. A list of only work tools says nothing about that.
+    const stated = patch.allowedOperations && memoryOperationsOf(patch.allowedOperations) === null ? undefined : patch.allowedOperations;
+    const onMemory = !existing && hasAnyWorkScope(patch.scopes ?? []) ? movedLimitsOf({ profile: resolved.profile ?? null,
+      allowedOperations: stated === undefined ? resolved.allowedOperations ?? null : memoryOperationsOf(stated), takesHolders: patch.takesHolders ?? null }) : undefined;
+    if (plainWork) Object.assign(resolved, { profile: null, allowedOperations: null });
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
     const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
       : !existing || regrant && existing.scopes.includes('skills_member_self') ? 'follow' : undefined);
-    // A work client follows no shared skills. Their operations would stay on its list and be usable once it is back on memory.
-    if (follow === 'follow' && !hasAnyWorkScope(resolved.scopes ?? existing?.scopes ?? [])) {
+    // Following shared skills is for memory. A work client's own list stays as it is, and only what it gets on memory changes.
+    const isWork = hasAnyWorkScope(resolved.scopes ?? existing?.scopes ?? []);
+    const allowed = isWork ? null : resolved.allowedOperations ?? memoryOperationsOf(existing?.allowedOperations ?? null) ?? held?.allowedOperations;
+    if (follow === 'follow') {
       const scopes = resolved.scopes ?? existing?.scopes ?? [];
-      const allowed = resolved.allowedOperations ?? existing?.allowedOperations;
-      if (patch.allowedOperations !== undefined && (!patch.allowedOperations || FOLLOW_OPERATIONS.some(name => !patch.allowedOperations!.includes(name)))) {
+      if (!isWork && patch.allowedOperations !== undefined && (!patch.allowedOperations || FOLLOW_OPERATIONS.some(name => !patch.allowedOperations!.includes(name)))) {
         throw new Error('Shared following requires its catalog and membership operations in the explicit operation snapshot; choose memory-only or approve those operations.');
       }
       resolved.scopes = [...new Set([...scopes, 'skills_member_self'])];
-      if (allowed != null) resolved.allowedOperations = [...new Set([...allowed, ...FOLLOW_OPERATIONS])].sort();
+      const withFollow = (list: string[]) => [...new Set([...list, ...FOLLOW_OPERATIONS])].sort();
+      if (allowed != null) resolved.allowedOperations = withFollow(allowed);
+      if (onMemory?.allowedOperations && stated === undefined) onMemory.allowedOperations = withFollow(onMemory.allowedOperations);
     } else if (follow === 'memory-only') {
       resolved.scopes = (resolved.scopes ?? existing?.scopes ?? []).filter(scope => scope !== 'skills_member_self');
-      const allowed = resolved.allowedOperations ?? existing?.allowedOperations;
-      if (allowed != null) resolved.allowedOperations = allowed.filter(name => !['join_brain', 'sync_brain_skills', 'leave_brain'].includes(name));
+      const withoutFollow = (list: string[]) => list.filter(name => !['join_brain', 'sync_brain_skills', 'leave_brain'].includes(name));
+      if (allowed != null) resolved.allowedOperations = withoutFollow(allowed);
+      if (onMemory?.allowedOperations) onMemory.allowedOperations = withoutFollow(onMemory.allowedOperations);
     }
     if (regrant && adapter.connection === 'thin-cli') resolved.surface = 'full';
     if (existing) {
       const result = await rescopeClientGrantInTransaction(tx, existing.clientId, resolved,
         { actor, expectedRevision: input.expectedRevision, dryRun: input.dryRun });
-      return { grant: result.after, before: result.before, dry_run: Boolean(input.dryRun), credentials: null as HarnessCredentials | null, credential_action: 'existing_credentials_preserved' };
+      return { grant: result.after, before: result.before, dry_run: Boolean(input.dryRun), ...workMoveNotices(result.after.clientId, { ...result, dryRun: input.dryRun }), credentials: null as HarnessCredentials | null, credential_action: 'existing_credentials_preserved' };
     }
     const duplicate = await sql`SELECT client_id FROM oauth_clients WHERE client_name = ${input.name} AND deleted_at IS NULL`;
     if (duplicate.length) throw new GrantError('grant_conflict', `client_already_exists: resume delivery with --resume --client ${String(duplicate[0].client_id)} --credentials-out <private-file>; no secret was rotated`);
     const prospective = { clientId: '', clientName: input.name, revision: 0, revoked: false, ...resolved } as ClientGrant;
     validateClientGrant(prospective, await grantValidationContext(tx));
-    if (input.dryRun) return { grant: prospective, before: null, dry_run: true, credentials: null as HarnessCredentials | null, credential_action: 'none' };
+    const stored = storedClientGrant(prospective);
+    if (input.dryRun) return { grant: stored, before: null, dry_run: true, credentials: null as HarnessCredentials | null, credential_action: 'none' };
     const provider = new GBrainOAuthProvider({ sql, transaction: fn => fn(sql) });
     const registered = await registerScopedClient(sql, input.name, {
         grantTypes: ['client_credentials'], scopes: prospective.scopes.join(' '), redirectUris: [], sourceId,
@@ -118,14 +131,14 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
         boundBrainId: prospective.boundBrainId ?? undefined, boundSlugPrefixes: prospective.boundSlugPrefixes ?? undefined,
         boundMaxConcurrent: prospective.boundMaxConcurrent, budgetUsdPerDay: prospective.budgetUsdPerDay ?? undefined,
         delegatedSlugPrefixes: prospective.delegatedSlugPrefixes ?? undefined, delegatedNamespace: prospective.delegatedNamespace,
-      }, { grant: resolved });
+      }, { grant: resolved, onMemory });
     if (!registered.clientSecret) throw new Error('credential_delivery_incomplete: confidential client returned no secret');
     const tokens = await provider.exchangeClientCredentials(registered.clientId, registered.clientSecret);
     const credentials: HarnessCredentials = { version: 1, mcp_url: normalized.url, issuer_url: normalized.url.replace(/\/mcp$/, ''),
       client_id: registered.clientId, client_secret: registered.clientSecret, access_token: tokens.access_token,
       expires_at: Math.floor(Date.now() / 1000) + (tokens.expires_in ?? prospective.tokenTtlSeconds ?? 3600),
-      profile, harness: adapter.id, source_id: sourceId,
-      shared_skills: { follow: prospective.scopes.includes('skills_member_self'), source_ids: [...prospective.federatedRead] } };
+      profile: plainWork ? undefined : profile, harness: adapter.id, source_id: hasAnyWorkScope(stored.scopes) ? undefined : sourceId,
+      shared_skills: { follow: stored.scopes.includes('skills_member_self'), source_ids: [...stored.federatedRead] } };
     // Failure here rolls back client + token + audit. A commit failure can leave
     // an orphaned private journal, but resume first requires the live client.
     retainCredentialDelivery(credentials);

@@ -3,7 +3,7 @@ import { BRAIN_TOOL_ALLOWLIST } from '../minions/tools/brain-allowlist.ts';
 import { hasAnyWorkScope, operationScopesAllowed } from '../scope.ts';
 import { opAllowedForBoundClient } from '../ops/context.ts';
 import { addedOnlyByName } from '../ops/execution-prerequisites.ts';
-import { GrantError, type ClientGrant, type GrantPatch, type GrantProfileId, type GrantValidationContext, type MemoryLimits } from './model.ts';
+import { GrantError, memoryOperationsOf, type ClientGrant, type GrantPatch, type GrantProfileId, type GrantValidationContext, type HeldLimits } from './model.ts';
 import { VERSION } from '../../version.ts';
 import { INSTALL_SURFACE_SET_BY } from '../../mcp/surface.ts';
 
@@ -48,7 +48,7 @@ export function resolveGrantProfile(opts: {
   delegatedNamespace?: 'prefixes' | 'job';
   staticToken?: boolean;
   existing?: ClientGrant;
-  heldLimits?: MemoryLimits | null;
+  heldLimits?: HeldLimits | null;
 }): GrantPatch {
   const scopes = {
     'memory-reader': ['read'], 'memory-writer': ['read', 'write'],
@@ -66,7 +66,7 @@ export function resolveGrantProfile(opts: {
   if (opts.profile === 'coding-agent' && !directPrefixes?.length) throw new GrantError('invalid_grant', 'coding-agent requires an explicit isolated write namespace');
   const allowedOperations = operations.filter(op => !op.localOnly
     && operationScopesAllowed(scopes, op)
-    && (!addedOnlyByName(op.name) || !!opts.existing?.allowedOperations?.includes(op.name))
+    && (!addedOnlyByName(op.name) || !!(memoryOperationsOf(opts.existing?.allowedOperations ?? null) ?? held?.allowedOperations)?.includes(op.name))
     && opAllowedForBoundClient({ boundSlugPrefixes: directPrefixes ?? undefined }, op)).map(op => op.name).sort();
   const grant: GrantPatch = {
     profile: opts.profile, scopes, sourceId,
