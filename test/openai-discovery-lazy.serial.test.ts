@@ -12,7 +12,7 @@
  * Serial: mutates process env, GBRAIN_HOME and gateway module state.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -21,11 +21,14 @@ import {
   __setChatTransportForTests,
   chat,
   configureGateway,
+  discoverBeforeOpenAICall,
   getChatModel,
+  getExpansionModel,
   reconfigureGatewayWithEngine,
   resetGateway,
 } from '../src/core/ai/gateway.ts';
 import { _resetOpenAILatestForTests, latestOpenAITiers } from '../src/core/ai/openai-latest.ts';
+import { requestConfigRows, withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { openaiStaticTierFallback } from '../src/core/model-config.ts';
 
 const requests: string[] = [];
@@ -108,6 +111,49 @@ describe('OpenAI-routed calls still discover, at first use', () => {
       expect(called).toBe(discovered as string);
       await chat({ messages: [{ role: 'user', content: 'again' }] });
       expect(requests).toEqual(['GET /v1/models']);
+    });
+  });
+
+  test('discovery changes only the default model tiers: a model setting edited meanwhile never moves the call to another provider', async () => {
+    await withEnv({ ...NO_KEYS, GBRAIN_HOME: home, OPENAI_API_KEY: 'sk-test-discovery' }, async () => {
+      const rows: Record<string, string> = { 'models.expansion': 'openai:gpt-5.6' };
+      const bulk = { kind: 'pglite', getConfig: async (key: string) => rows[key] ?? null,
+        async getAllConfig() { return await requestConfigRows(bulk as never) ?? { ...rows }; } };
+      const perKey = { kind: 'pglite', getConfig: async (key: string) => rows[key] ?? null };
+      for (const engine of [bulk, perKey]) {
+        for (const settingInRequest of ['openai:gpt-5.6', 'litellm:model-replaced']) {
+          requests.length = 0;
+          _resetOpenAILatestForTests();
+          rmSync(join(home, '.gbrain'), { recursive: true, force: true });
+          rows['models.expansion'] = 'openai:gpt-5.6';
+          configureGateway({ env: { OPENAI_API_KEY: 'sk-test-discovery', OPENAI_BASE_URL: base } });
+          await reconfigureGatewayWithEngine(engine as never);
+          rows['models.expansion'] = settingInRequest;
+          await withRequestConfigSnapshot(engine as never, async () => {
+            await requestConfigRows(engine as never);
+            rows['models.expansion'] = settingInRequest === 'openai:gpt-5.6' ? 'litellm:model-replaced' : 'openai:gpt-5.6';
+            await discoverBeforeOpenAICall('openai:gpt-5.6');
+          });
+          expect(requests).toEqual(['GET /v1/models']);
+          expect(getExpansionModel()).toBe('openai:gpt-5.6');
+          expect(getChatModel()).toBe(latestOpenAITiers('reasoning') as string);
+        }
+      }
+      // GBRAIN_MODEL is read live: a value that appears meanwhile (another request loads ~/.gbrain/.env) changes nothing either.
+      delete rows['models.expansion'];
+      for (const appears of ['openrouter:vendor/model-new', 'openai:gpt-5.6-luna']) {
+        _resetOpenAILatestForTests();
+        rmSync(join(home, '.gbrain'), { recursive: true, force: true });
+        mkdirSync(join(home, '.gbrain'));
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', expansion_model: 'openai:gpt-5.6', chat_model: 'openai:gpt-5.6' }));
+        await withEnv({ GBRAIN_MODEL: undefined }, async () => {
+          configureGateway({ env: { OPENAI_API_KEY: 'sk-test-discovery', OPENAI_BASE_URL: base } });
+          await reconfigureGatewayWithEngine(perKey as never);
+        });
+        await withEnv({ GBRAIN_MODEL: appears }, () => discoverBeforeOpenAICall('openai:gpt-5.6'));
+        expect(latestOpenAITiers('reasoning')).not.toBeNull();
+        expect([getExpansionModel(), getChatModel()], appears).toEqual(['openai:gpt-5.6', 'openai:gpt-5.6']);
+      }
     });
   });
 

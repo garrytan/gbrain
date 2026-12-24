@@ -39,6 +39,7 @@ import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../con
 import type { BrainEngine } from '../engine.ts';
 import { OWNER_ONLY_READ_MODE_SINCE } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import {
   extractCandidates,
   extractCandidatesFromWindow,
@@ -234,13 +235,15 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
       suppression: windowed ? 'slug-only' : 'slug-and-title',
       lexicalArms: lexicalArmsEnabled(cfg),
     };
-    const startedAt = Date.now();
+    // The deadline goes to the database too: a lookup this turn stops waiting for must not keep a connection.
+    const deadlineAt = Date.now() + TIMEOUT_MS;
     let degraded = false;
     const arm1 = await withTimeoutSentinel(
-      resolveWithStatus(params, cfg, candidates, opts),
+      withReadDeadline(deadlineAt, () => resolveWithStatus(params, cfg, candidates, opts)),
       TIMEOUT_MS,
     );
-    if (arm1 === TIMEOUT_SENTINEL) {
+    // Past the deadline a read may have been ended or refused, and the resolver carries on without its rows.
+    if (arm1 === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
       return { text: null, degraded: true };
     }
     if (arm1.degraded) degraded = true;
@@ -249,11 +252,11 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
 
     let volunteered: VolunteeredPage[] = [];
     if (windowCandidates && windowSlice && volunteerEnabled(cfg)) {
-      const remaining = TIMEOUT_MS - (Date.now() - startedAt);
+      const remaining = deadlineAt - Date.now();
       if (remaining > MIN_VOLUNTEER_BUDGET_MS) {
         try {
           const v = await withTimeoutSentinel(
-            volunteerStage(
+            withReadDeadline(deadlineAt, () => volunteerStage(
               (cands, ropts) => resolve(params, cfg, cands, ropts),
               windowCandidates,
               windowSlice.length,
@@ -263,10 +266,10 @@ export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise
                 lexicalArms: opts.lexicalArms,
                 maxPages: VOLUNTEER_DEFAULT_MAX_PAGES,
               },
-            ),
+            )),
             remaining,
           );
-          if (v === TIMEOUT_SENTINEL) {
+          if (v === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
             degraded = true;
             volunteered = [];
           } else {
