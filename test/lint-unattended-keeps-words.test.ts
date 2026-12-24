@@ -10,7 +10,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixContent, lintContent, runLintCore } from '../src/commands/lint.ts';
@@ -42,6 +42,12 @@ const SAYS_SOMETHING = [
   'Here is the page for Q3, revenue 1.2 million.',
   "I've updated the page about refunds, limit 50.",
   "I've created a brain page for acme-example. The renewal is due in May.",
+  'Certainly! Here is the page for 李雷。尾款已付清。',
+  'Here is the page for [[people/alice-example]].',
+  'Here is the page for `deploy_prod`:',
+  'Here is the page for #incidents',
+  'Certainly! Here is the page for Alice | Paid\n--- | ---\nBob | Unpaid',
+  'Certainly! Here is the page\nwhere Alice signed the settlement.',
 ];
 /** Lines a reader could take either way. */
 const EITHER_WAY = [
@@ -81,7 +87,21 @@ describe('a person\'s own `gbrain lint --fix`', () => {
   });
 
   test('never empties a note that is only that line', () => {
-    for (const line of EITHER_WAY) for (const end of ['', '\n', '\n\n \n']) expect(fixContent(`${FM}${line}${end}`)).toBe(`${FM}${line}${end}`);
+    for (const line of EITHER_WAY) for (const end of ['', '\n', '\n\n \n', '\n\n```markdown\n```\n', `\n\n${line}\n`]) {
+      expect(fixContent(`${FM}${line}${end}`)).toContain(line);
+      expect(fixContent(`${line}${end}`)).toContain(line);
+    }
+    expect(lintContent(`\`\`\`markdown\n${FM}${EITHER_WAY[2]}\n\`\`\`\n`, 'n.md').filter(i => i.rule === 'llm-preamble')).toEqual([]);
+  });
+
+  test('never takes the line out of a code example', () => {
+    const line = 'Certainly! Here is the page.';
+    expect(fixContent(`~~~~markdown\n~~~md\n${line}\n~~~\n~~~~\n`)).toBe(`~~~md\n${line}\n~~~\n`);
+    expect(fixContent(`~~~~markdown\n~~~md\n${line}\n\nMore.\n~~~\n~~~~\n`)).toBe(`~~~md\n${line}\n\nMore.\n~~~\n`);
+    for (const end of ['~~~\n', '\nMore.\n~~~\n', '\nMore.\n']) {
+      const example = `---\n---\n~~~text\n---\n${line}\n${end}`;
+      expect(fixContent(example)).toBe(example);
+    }
   });
 });
 
@@ -187,15 +207,43 @@ for (const backend of testBackends()) {
   });
 }
 
+test('a note saved, removed or not UTF-8 since the scan read it is left as it is and not named as changed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gbrain-lint-words-saved-'));
+  try {
+    const file = join(root, 'a.md');
+    const lint = (unattended: boolean, onPageScanned?: () => void) =>
+      runLintCore({ target: root, fix: true, unattended, contentSanity: {}, typePack: null, onPageScanned });
+    const newer = WRAPPED.replace(REST, `${REST}Alice confirmed the refund.\n`);
+    for (const unattended of [true, false]) {
+      writeFileSync(file, WRAPPED);
+      expect(await lint(unattended, () => writeFileSync(file, newer))).toMatchObject({ total_fixed: 0, changed_pages: [] });
+      expect(readFileSync(file, 'utf8')).toBe(newer);
+
+      writeFileSync(file, WRAPPED);
+      expect(await lint(unattended, () => rmSync(file))).toMatchObject({ total_fixed: 0, changed_pages: [] });
+      expect(existsSync(file)).toBe(false);
+
+      const latin1 = Buffer.from(WRAPPED.replace(REST, 'Caf\u00e9 at noon.\n'), 'latin1');
+      writeFileSync(file, latin1);
+      expect(await lint(unattended)).toMatchObject({ total_fixed: 0, changed_pages: [] });
+      expect(readFileSync(file).equals(latin1)).toBe(true);
+    }
+    writeFileSync(file, newer);
+    expect(await lint(true)).toMatchObject({ total_fixed: 1, changed_pages: ['a.md'] });
+    expect(readFileSync(file, 'utf8')).toContain('Alice confirmed the refund.');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a run that fails later still names the note it had changed', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-lint-words-fail-'));
   try {
     writeFileSync(join(root, 'a.md'), WRAPPED);
     writeFileSync(join(root, 'b.md'), WRAPPED);
     const changed: string[] = [];
-    const run = stderrOf(() => runLintCore({ target: root, fix: true, unattended: true, contentSanity: {}, typePack: null,
-      onPageChanged: name => changed.push(name), onPageIssues: () => { throw new Error('later failure'); } }));
-    await expect(run).rejects.toThrow('later failure');
+    const { result: error, stderr } = await stderrOf(() => runLintCore({ target: root, fix: true, unattended: true, contentSanity: {}, typePack: null,
+      onPageChanged: name => changed.push(name), onPageIssues: () => { throw new Error('later failure'); } }).then(() => null, (e: Error) => e));
+    expect(error?.message).toBe('later failure');
     expect(changed).toEqual(['a.md']);
+    expect(stderr).toContain('[lint] changed a.md\n');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

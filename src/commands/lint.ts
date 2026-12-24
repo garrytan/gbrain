@@ -94,13 +94,14 @@ const FRONTMATTER_RULE_NAMES: Record<ParseValidationCode, string> = {
 // Anchored to the start of the page body (no `g`/`m` flags): an LLM prepends
 // a preamble to its output, so a line further down that merely begins
 // "Sure! Here is..." (a quoted reply, a transcript turn) is real content.
-// #13987: a match is always a whole line that only announces the page below it.
+// #13987: a match is always a whole line that only announces the page below it,
+// followed by a blank line or a heading, and what follows "for" is plain words.
 // "Sure! Here are the door codes: front 4512." is the note's own text, and a
 // match that ended at the first period left "5 million" of "1.5 million". What
 // a line means stays a guess, so unattended runs never remove one.
 const LLM_PREAMBLES = [
-  /^(?:(?:Of course|Certainly|Sure|Absolutely)[.!,]?[ \t]*)?Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page(?: for(?: [^\s\d.,:;!?()–—-][^\s\d.,:;!?()–—]*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*(?=[ \t]*\S)/i,
-  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?brain page(?: for(?: [^\s\d.,:;!?()–—-][^\s\d.,:;!?()–—]*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*(?=[ \t]*\S)/i,
+  /^(?:(?:Of course|Certainly|Sure|Absolutely)[.!,]?[ \t]*)?Here is (?:a |the )?(?:detailed |comprehensive |updated )?(?:brain )?page(?: for(?: \p{L}[\p{L}\p{M}'’-]*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
+  /^I've (?:created|updated|written|prepared) (?:a |the )?(?:detailed |comprehensive )?brain page(?: for(?: \p{L}[\p{L}\p{M}'’-]*){1,3})?[.:!]?[ \t]*\r?\n(?:[ \t]*\r?\n)*/iu,
 ];
 
 
@@ -109,12 +110,13 @@ const LLM_PREAMBLES = [
  * The leading LLM preamble run (stacked preamble lines) at a body start: the
  * top of the file, right after a leading frontmatter block, or right after a
  * verified whole-page Markdown wrapper fence (and any frontmatter inside it),
- * leading blank lines skipped. Returns the [start, end) span to remove, or null.
- * Detection and repair both use it.
+ * leading blank lines skipped. Returns the [start, end) span to remove, or null
+ * when no words stand below it. Detection and repair both use it; repair looks
+ * after unwrapping and never `insideWrapper`, where a fence is the note's own.
  */
-function findLeadingPreamble(content: string): { start: number; end: number } | null {
+function findLeadingPreamble(content: string, insideWrapper = true): { start: number; end: number } | null {
   const skipBlankLines = (i: number) => i + (/^(?:[ \t]*\r?\n)*/.exec(content.slice(i))?.[0].length ?? 0);
-  const wrapper = findWrappingMarkdownFence(content);
+  const wrapper = insideWrapper ? findWrappingMarkdownFence(content) : null;
   const rawAnchors: number[] = [0];
   const topStart = skipBlankLines(0);
   const topFm = LEADING_FRONTMATTER.exec(content.slice(topStart));
@@ -133,7 +135,9 @@ function findLeadingPreamble(content: string): { start: number; end: number } | 
       if (!hit) break;
       end += hit[0].length;
     }
-    if (end > start) return { start, end };
+    const below = content.slice(end, wrapper?.innerEnd).replace(/^ {0,3}(?:`{3,}|~{3,}).*$/gm, '');
+    const complete = /\n[ \t]*\r?\n$/.test(content.slice(start, end)) || /^#{1,6}[ \t]/.test(content.slice(end));
+    if (end > start && complete && /[\p{L}\p{N}]/u.test(below)) return { start, end };
   }
   return null;
 }
@@ -457,7 +461,7 @@ function applyContentFixes(content: string, unattended = false): AppliedContentF
     unwrappedFence = true;
   }
 
-  const preamble = unattended ? null : findLeadingPreamble(fixed);
+  const preamble = unattended ? null : findLeadingPreamble(fixed, false);
   if (preamble) {
     fixed = fixed.slice(0, preamble.start) + fixed.slice(preamble.end);
     strippedPreamble = true;
@@ -469,7 +473,7 @@ function applyContentFixes(content: string, unattended = false): AppliedContentF
     if (trailingWrapper) {
       fixed = fixed.slice(trailingWrapper.innerStart, trailingWrapper.innerEnd);
       unwrappedFence = true;
-      const innerPreamble = unattended ? null : findLeadingPreamble(fixed);
+      const innerPreamble = unattended ? null : findLeadingPreamble(fixed, false);
       if (innerPreamble) {
         fixed = fixed.slice(0, innerPreamble.start) + fixed.slice(innerPreamble.end);
         strippedPreamble = true;
@@ -842,6 +846,15 @@ function removedDuringScanIssue(file: string, target: string): LintIssue {
     fix: renderAction({ argv: ['gbrain', 'lint', target], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Lists the tree again and lints the files present now.' }, cliRenderContext()),
     docs: docsUrl(ERROR_CATALOGUE.file_removed_during_scan.docs) };
+}
+
+/** Whether the file still holds exactly the bytes the scan read, so writing a fix drops nobody's newer text. */
+function stillAsScanned(page: string, scanned: string): boolean {
+  try { return readSourceFileSync(page).equals(Buffer.from(scanned)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return false;
+  }
 }
 
 const UNWRITABLE_CODES: ReadonlySet<string> = new Set(['EACCES', 'EPERM', 'EROFS']);
@@ -1325,8 +1338,11 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
           }
         } else {
           assertSourceFilesystemActive();
-          const unwritable = writeLintFixOrRefusal(page, relPath, fixed);
-          if (unwritable) {
+          const current = stillAsScanned(page, content);
+          const unwritable = current ? writeLintFixOrRefusal(page, relPath, fixed) : null;
+          if (!current) {
+            // Saved again, removed or not UTF-8: the fix was worked out from other bytes. The issue stays for the next run.
+          } else if (unwritable) {
             issues.push(unwritable);
             totalIssues++;
             fixPending++;
