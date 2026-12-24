@@ -18,7 +18,7 @@
  * The addon tests need `bun run rust:build` (rust/target/addon) and skip without it, as rust-engine-store.test.ts does.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -765,15 +765,6 @@ describe('owner-only marks the store does not judge: a private read under the li
       await p.addTimelineEntry(slug, { date: '2026-03-01', source: 'meeting', summary: `event of ${slug}` });
     }
     await p.addLink(PAGE, OTHER, 'plain to two', 'mentions');
-    await p.disconnect();
-    return d;
-  }
-  async function brainWith(marks: Array<[string, string]>): Promise<Brain> {
-    const d = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-marks-'));
-    cpSync(pages, join(d, 'primary'), { recursive: true });
-    const p = new PGLiteEngine();
-    await p.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
-    await p.initSchema(); // no migration is pending; the engine learns its schema version, which picks the lineage form
     for (const [table, id] of marks) await p.executeRaw('INSERT INTO owner_only_marks (row_table, row_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [table, id]);
     // SQL's own mark writers set the held flag with every mark; a raw insert does not, so the fixture sets it as they do.
     if (marks.length) await p.executeRaw('SELECT gbrain_owner_only_hold()');
@@ -790,7 +781,6 @@ describe('owner-only marks the store does not judge: a private read under the li
       await b.primary.disconnect().catch(() => undefined);
       rmSync(b.dir, { recursive: true, force: true });
     }
-    if (pages) rmSync(pages, { recursive: true, force: true });
   });
   const sample = async (b: Brain, op: string, run: (e: BrainEngine) => Promise<unknown>) => {
     const rig = await startRig({ primary: b.primary, isolatedChild: true });
