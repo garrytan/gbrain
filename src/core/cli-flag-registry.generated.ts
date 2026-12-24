@@ -138,7 +138,7 @@ export const CLI_FLAG_REGISTRY: Record<string, readonly string[]> = {
   'resolvers': ['--backend', '--brain', '--cost', '--help', '--json', '--source'],
   'retrieval-upgrade': ['--accept-pending', '--all', '--as', '--background', '--batch-size', '--brain', '--catch-up', '--dim', '--dry-run', '--embedding-dimensions', '--embedding-model', '--explain', '--facts', '--follow', '--force', '--held', '--help', '--ignore-env-override', '--images', '--include-null-signature', '--json', '--max-cost-usd', '--max-usd', '--no-accept-pending', '--no-embed', '--no-images', '--non-interactive', '--only', '--oversized', '--pace', '--pace-max-concurrency', '--plan', '--priority', '--progress-interval', '--progress-json', '--quiet', '--replace', '--reranker', '--retarget', '--room', '--slugs', '--source', '--stale', '--status', '--timeout', '--timings', '--to', '--wait', '--yes'],
   'routing-eval': ['--brain', '--help', '--json', '--llm', '--skills-dir', '--source'],
-  'rules': ['--brain', '--help', '--json', '--scoped', '--source'],
+  'rules': ['--brain', '--help', '--json', '--replaces', '--scoped', '--source'],
   'salience': ['--brain', '--days', '--help', '--json', '--kind', '--limit', '--mcp-only', '--request-id', '--slug-prefix', '--source'],
   'schema': ['--alias', '--apply', '--as-filing-rules', '--brain', '--dims', '--expert', '--expert-routing', '--extractable', '--fields', '--force', '--help', '--inverse', '--json', '--kind', '--no-prefix', '--pack', '--page-type', '--path', '--prefix', '--primitive', '--schema-pack', '--since', '--source', '--source-id', '--target-type', '--to', '--with-db'],
   'secrets': ['--apply', '--brain', '--expect', '--format', '--help', '--json', '--out', '--passphrase-stdin', '--restore', '--slug', '--source'],

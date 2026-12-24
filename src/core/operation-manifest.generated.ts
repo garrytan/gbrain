@@ -4735,7 +4735,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts on that subject show it. Relay next.user_message.",
+    "description": "Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts it fits show it. Relay next.user_message.",
     "params": {
       "correction": {
         "type": "string",
@@ -4794,6 +4794,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "destructiveHint": false,
       "idempotentHint": true
     },
+    "area": "memory-verbs",
     "effect": "brain",
     "destructive": false
   },
