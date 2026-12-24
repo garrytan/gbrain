@@ -12,15 +12,15 @@ import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:
 import { parseGlobalFlags } from './cli-options.ts';
 
 export const READER_COMMAND = 'context-reader';
-/** How long a process waits for a reader it asked to leave. The reader exits within READER_LEAVE_CAP_MS. */
-export const READER_WAIT_MS = 6_000;
-export const READER_LEAVE_CAP_MS = 5_000;
+/** How long a process waits for a reader it asked to leave: enough for one that is still opening a large brain. */
+export const READER_WAIT_MS = 20_000;
+export const READER_LEAVE_CAP_MS = 15_000;
 /** A waiting server looks again every 5 s, so an older file has nobody behind it. */
 const WANTED_FRESH_MS = 7_000;
 const REFRESH_MS = 2_000;
 
 const wantedPath = (canonicalDataDir: string): string => `${canonicalDataDir}.gbrain-wanted`;
-const written = new Map<string, { holder: string; at: number }>();
+const written = new Map<string, number>();
 
 export function isReaderProcess(): boolean {
   return parseGlobalFlags(process.argv.slice(2)).rest[0] === READER_COMMAND;
@@ -28,13 +28,15 @@ export function isReaderProcess(): boolean {
 
 /** Say that this process waits for the brain `holder` (its owner token) has open. A reader waits for nobody. */
 export function wantBrain(canonicalDataDir: string, holder: string): void {
-  const last = written.get(canonicalDataDir);
-  if ((last?.holder === holder && Date.now() - last.at < REFRESH_MS) || isReaderProcess()) return;
+  if (isReaderProcess()) return;
+  const asked = readWanted(canonicalDataDir), mine = asked?.pid === process.pid;
+  // Another process that waits for the same holder asks for both, and keeps its own request when this one gives up.
+  if (asked?.holder === holder && (mine ? Date.now() - (written.get(canonicalDataDir) ?? 0) < REFRESH_MS : someoneWaits(canonicalDataDir))) return;
   const path = wantedPath(canonicalDataDir), temporary = `${path}.tmp-${process.pid}`;
   try {
     writeFileSync(temporary, JSON.stringify({ holder, pid: process.pid }), { mode: 0o600 });
     renameSync(temporary, path);
-    written.set(canonicalDataDir, { holder, at: Date.now() });
+    written.set(canonicalDataDir, Date.now());
   } catch { // silent-read-ok: the folder takes no writes; the caller then waits like for any other holder
     rmSync(temporary, { force: true });
   }

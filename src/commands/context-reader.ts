@@ -3,7 +3,8 @@
  *
  * OpenClaw starts a stdio MCP server only at a chat's first tool call, and a PGLite brain can be read only through the
  * process that has it open, so the first questions of a chat got no pointers. The GBrain plugin starts this process for
- * them (src/core/context/local-reader.ts). It binds the same socket a serve binds and nothing else.
+ * them (src/core/context/local-reader.ts). It binds the same socket a serve binds and answers only what a question
+ * needs. Anything else (a compaction's banking with its paid extraction, a hook) finds nobody, as when no server runs.
  *
  * Nobody asked for this open, so it never creates, migrates or repairs a brain, and it opens only a folder a serve
  * vouched for (serve-brain-ref.ts). It stays closed while another gbrain process has or waits for the brain, and leaves
@@ -14,7 +15,9 @@ import type { Server } from 'node:net';
 import { dirname } from 'node:path';
 import { loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
+import { CORE_ONLY_SERVER_BUDGET_MS, type IpcRequest } from '../core/context/resolve-ipc.ts';
 import { heldLockFor, pgliteLockDirFor } from '../core/pglite-lock.ts';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { askedToLeave, READER_LEAVE_CAP_MS, someoneWaits } from '../core/pglite-reader-turn.ts';
 
 const IDLE_MS = 10 * 60_000;
@@ -22,6 +25,11 @@ const ASK_POLL_MS = 100;
 
 /** What the reader prints on stdout: one word its parent reads. */
 export type ReaderReply = 'ready' | 'busy' | 'closed';
+/** Page pointers, and the two session lookups that only read. */
+const answers = (req: IpcRequest): boolean => {
+  const { kind = 'resolve', coreOnly, manifestOnly } = req as { kind?: string; coreOnly?: boolean; manifestOnly?: boolean };
+  return kind === 'resolve' || (kind === 'context_pack' && (coreOnly === true || manifestOnly === true));
+};
 class StayClosed extends Error {
   constructor(readonly reply: Exclude<ReaderReply, 'ready'>, message: string) { super(message); }
 }
@@ -47,7 +55,9 @@ const canonicalOf = (dataDir: string): string => dirname(pgliteLockDirFor(dataDi
 export async function runContextReader(reply: (word: ReaderReply) => Promise<void> = word => new Promise(done => { process.stdout.write(`${word}\n`, () => done()); })): Promise<number> {
   const leaving = Promise.withResolvers<string>();
   process.stdin.on('end', () => leaving.resolve('its parent ended')).on('close', () => leaving.resolve('its parent ended')).on('error', () => leaving.resolve('its parent ended')).resume();
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => leaving.resolve(signal));
+  // A signal, or a log pipe that broke because the parent was killed, ends it the same way: it closes the brain first.
+  registerSignalOwner('context-reader', signal => leaving.resolve(signal));
+  process.on('SIGINT', () => leaving.resolve('SIGINT'));
   try {
     const cfg = loadConfig();
     const dataDir = await assertMayOpen(cfg);
@@ -57,11 +67,9 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
     const { servedBrainUnchanged } = await import('./serve-brain-ref.ts');
     const config = { ...toEngineConfig(cfg!), pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
     const engine = await constructEngine(config);
-    // Runs under the brain's lock, before anything is written: what the checks above saw must still hold, and a reader
-    // that had to wait for the lock lets the others go first.
-    const opening = performance.now();
+    // Runs under the brain's lock, before anything is written: what the checks above saw must still hold.
     const removeGuard = installPgliteCreateGuard(canonical => {
-      if (someoneWaits(canonical) || performance.now() - opening > 1_000) throw new StayClosed('busy', 'another gbrain process waits for the brain');
+      if (someoneWaits(canonical)) throw new StayClosed('busy', 'another gbrain process waits for the brain');
       if (!servedBrainUnchanged(canonical)) throw new StayClosed('closed', 'the brain was moved or replaced');
     });
     try { await (engine as unknown as QuietOpen).connectForRestore(config, { keepRepairEpisode: true }); } finally { removeGuard(); }
@@ -77,7 +85,7 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       if (await hasPendingMigrations(engine) || schemaVersionSeen(engine) !== LATEST_SCHEMA_VERSION) throw new StayClosed('closed', 'the brain\'s schema is not the one this gbrain needs');
       const { resolveMcpStdioSourceScope } = await import('../mcp/server.ts');
       const { bindResolveIpcForServe } = await import('../mcp/resolve-ipc-binding.ts');
-      const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true });
+      const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true, config: cfg!, accepts: answers });
       ({ server, close } = { server: binding.server, close: binding.close });
       if (!server) throw new StayClosed('busy', 'the brain\'s socket is taken');
       server.on('connection', () => { lastAsked = Date.now(); });
@@ -85,10 +93,11 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       process.stderr.write(`[context-reader] leaving: ${await leaving.promise}\n`);
     } finally {
       clearInterval(poll);
+      // Only for a close that hangs: work in progress ends long before this.
       setTimeout(() => process.exit(1), READER_LEAVE_CAP_MS);
       const answered = server ? new Promise<void>(resolve => { server!.on('close', () => resolve()); }) : undefined;
       close();
-      await Promise.race([answered, Bun.sleep(1_000)]);
+      await Promise.race([answered, Bun.sleep(CORE_ONLY_SERVER_BUDGET_MS + 500)]);
       await engine.disconnect();
     }
     return 0;

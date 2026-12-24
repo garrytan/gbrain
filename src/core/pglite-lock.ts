@@ -259,7 +259,14 @@ type InspectedHolder = { holder: LockHolderInfo; metadata: LockMetadata | null }
 /** A context reader is never reported as the holder: it is asked to leave, and gone when this returns. */
 function inspectHolderMetadata(dataDir: string | undefined): InspectedHolder {
   let found = readHolder(dataDir);
-  if (found.holder.subcommand !== READER_COMMAND || found.holder.pid === process.pid || isReaderProcess()) return found;
+  if (!found.holder.held || found.holder.pid === process.pid || isReaderProcess()) return found;
+  // No record for a moment: its owner has just opened the brain, or is about to let go of it.
+  const recorded = performance.now() + 250;
+  while (found.holder.held && !found.metadata && performance.now() < recorded) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    found = readHolder(dataDir);
+  }
+  if (found.holder.subcommand !== READER_COMMAND) return found;
   const canonical = canonicalPath(dataDir!.trim()), deadline = performance.now() + READER_WAIT_MS;
   // Held without a record: it is between removing its record and letting go.
   while (found.holder.held && (!found.metadata || found.holder.subcommand === READER_COMMAND) && performance.now() < deadline) {
@@ -339,6 +346,14 @@ function writeMetadata(path: string, metadata: LockMetadata): void {
   const temporary = `${path}.tmp-${metadata.owner_token}`;
   try {
     writeFileSync(temporary, JSON.stringify(metadata), { mode: 0o600 });
+    renameSync(temporary, path);
+  } finally { rmSync(temporary, { force: true }); }
+}
+/** Replaced in one step: a kill in the middle of writing it would leave the next open unable to prove who had the brain. */
+function writeMarker(path: string): void {
+  const temporary = `${path}.tmp-${process.pid}`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ protocol }), { mode: 0o600 });
     renameSync(temporary, path);
   } finally { rmSync(temporary, { force: true }); }
 }
@@ -454,7 +469,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   try { return await takeLock(canonical, opts); } finally { stopWaiting(canonical); }
 }
 async function takeLock(canonical: string, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<LockHandle> {
-  const timeoutMs = opts.timeoutMs ?? 30_000;
+  const timeoutMs = opts.timeoutMs ?? (isReaderProcess() ? 0 : 30_000);
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2 ** 31 - 1) throw new RangeError('Invalid PGLite lock timeout');
   const kernelPath = getPgliteKernelLockPath(canonical)!;
   const markerPath = `${canonical}.gbrain-owner.json`;
@@ -491,7 +506,7 @@ async function takeLock(canonical: string, opts: { timeoutMs?: number; signal?: 
           }
         }
         opts.signal?.throwIfAborted();
-        writeFileSync(markerPath, JSON.stringify({ protocol }), { mode: 0o600 });
+        if (!migrated) writeMarker(markerPath);
         const now = Date.now(), ownerToken = randomUUID(), lockPath = join(lockDir, LOCK_FILE);
         try { rmSync(join(lockDir, CLOSING_FILE), { force: true }); } catch { // silent-read-ok: clear any stale closing hint from a prior holder
         }

@@ -40,7 +40,7 @@ import {
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
-import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
+import { inspectLockHolder, msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
 // A recent reap on this data dir — by ANY process — means a holder that may
 // still be alive lost its lock; auto WAL surgery stays off until the window
@@ -506,6 +506,7 @@ export function inspectPgliteDataDir(dataDir: string): PgliteDirDiagnosis {
   try {
     base.walSegments = readdirSync(join(dataDir, 'pg_wal')).filter(isWalSegmentName).sort();
   } catch { /* leave empty */ }
+  inspectLockHolder(dataDir); // a context reader is gone when this returns
   try {
     const lockData = JSON.parse(readFileSync(join(dataDir, '.gbrain-lock', 'lock'), 'utf-8')) as { pid?: number };
     if (typeof lockData.pid === 'number' && isProcessAlive(lockData.pid)) {

@@ -24,6 +24,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
+import type { GBrainConfig } from '../core/config.ts';
 import { withoutEventLoopTurns } from '../core/pglite-event-loop.ts';
 import {
   CONTEXT_PACK_CLIENT_TIMEOUT_MS,
@@ -349,6 +350,10 @@ export async function bindResolveIpcForServe(
     rememberCallable?: boolean | (() => boolean);
     /** #7599: a lean serve (a read-only stdio serve on Postgres, `readOnlyServeSkipsResidentDuties`) registers no delegated sync, nudge or sweep kind (clients get the polite refusal); PGLite keeps them. #7612: it binds only its read socket, never the source or legacy socket a read-write serve answers delegation on. */
     lean?: boolean;
+    /** The configuration `engine` was opened from; read again here when unset. `gbrain context-reader` binds the socket of the brain it opened, whatever the file says by now. */
+    config?: GBrainConfig;
+    /** Which requests this process answers (IpcServerOpts.accepts). */
+    accepts?: IpcServerOpts['accepts'];
     /** Onboarding PR 2: the hook lane this serve answers for. Only 'owner' (a stdio serve bound to no member or to the owner) gets the first-session section; unset (HTTP) gets none. */
     firstSessionLane?: import('../core/onboard/first-session.ts').FirstSessionLane;
     /** The member this serve is bound to (--stdio-member), for the library access answer. */
@@ -359,7 +364,7 @@ export async function bindResolveIpcForServe(
 ): Promise<ResolveIpcBinding> {
   let persistence: PersistenceIpcBinding | null = null;
   try {
-    const cfg = tryLoadConfig();
+    const cfg = opts.config ?? tryLoadConfig();
     // The owner socket follows the brain the engine opened, which may be a mount (#5237).
     const owner = residentPersistenceConfig(cfg);
     const socketCfg = cfg ?? owner;
@@ -576,6 +581,7 @@ export async function bindResolveIpcForServe(
       secret: ipcSecret,
       turnContextBudgetMs,
       contextPackBudgetMs,
+      ...(opts.accepts ? { accepts: opts.accepts } : {}),
     };
     // #6647: every socket this serve could not bind (its source socket, the
     // legacy socket) is retried on its own unref'd timer through the same

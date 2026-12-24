@@ -6,21 +6,23 @@
  * that refuse at once (`timeoutMs: 0`), a new `gbrain serve` and its first tool call.
  * Regressions it catches: a second reader, a refused command or server, statistics lost because the reader left in the
  * middle of them, a reader that outlives its parent, opens a brain that is missing, replaced, waited for or needs
- * migrations, and a reader that a group chat can start or read through.
+ * migrations, a reader that a group chat can start or read through, one that answers for another brain than it opened, and
+ * one that takes on more than reading (a compaction's banking starts paid extraction).
  *
  * Serial: real processes on one temp GBRAIN_HOME.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { createLocalReader, readerCommand } from '../src/core/context/local-reader.ts';
-import { IPC_UNAVAILABLE, resolveSocketPath, resolveViaIpc, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
+import { IPC_UNAVAILABLE, readIpcSecret, requestContextPack, requestTurnContext, resolveSocketPath, resolveViaIpc, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
 import { acquireKernelLockOnly, acquireLock, inspectLockHolder, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { stopWaiting, wantBrain } from '../src/core/pglite-reader-turn.ts';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -103,6 +105,39 @@ describe('when the reader opens the brain', () => {
     expect(JSON.stringify(await ask())).toContain('companies/amber-kiln');
   }, 60_000);
 
+  test('two started at the same moment: one answers, the other ends at once', async () => {
+    const both = [start(['context-reader']), start(['context-reader'])];
+    const said = await Promise.all(both.map(firstLine));
+    expect(said.toSorted()).toEqual(['busy', 'ready']);
+    expect(await both[said.indexOf('busy')]!.exited).toBe(75);
+    expect(JSON.stringify(await ask())).toContain('companies/amber-kiln');
+  }, 60_000);
+
+  test('it answers for the brain it opened, also when the configuration names another one meanwhile', async () => {
+    const config = join(home, '.gbrain', 'config.json'), before = readFileSync(config, 'utf8'), other = join(home, '.gbrain', 'other.pglite');
+    const child = start(['context-reader']);
+    try {
+      const holder = () => { try { return JSON.parse(readFileSync(join(pgliteLockDirFor(brain), 'lock'), 'utf8')).pid; } catch { return undefined; } };
+      while (holder() !== child.pid && child.exitCode === null) await Bun.sleep(2);
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(before), database_path: other }));
+      expect(await firstLine(child)).toBe('ready');
+      expect(JSON.stringify(await ask())).toContain('companies/amber-kiln');
+      expect(await socketHasLiveListener(resolveSocketPath(other))).toBe(false);
+    } finally { writeFileSync(config, before); }
+  }, 60_000);
+
+  test('it only reads: a compaction and a hook find nobody, as when no server runs', async () => {
+    await openReader();
+    const socket = resolveSocketPath(brain), secret = readIpcSecret(brain)!;
+    expect(secret).toBeTruthy();
+    const banked = () => inBrain(async e => (await e.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM session_context_state'))[0]!.n);
+    expect(await requestContextPack(socket, { secret, sessionId: 's1', bankOnly: true, window: [{ role: 'user', text: 'Amber Kiln' }] as never, flushCorpusFile: 'a.md' })).toBe(IPC_UNAVAILABLE);
+    expect(await requestContextPack(socket, { secret, sessionId: 's1', trigger: 'session-start' })).toBe(IPC_UNAVAILABLE);
+    expect(await requestTurnContext(socket, { secret, window: [{ role: 'user', text: 'Amber Kiln' }] as never })).toBe(IPC_UNAVAILABLE);
+    expect(await requestContextPack(socket, { secret, coreOnly: true, bankOnly: true }, { timeoutMs: 2_000 })).toMatchObject({ ok: true });
+    expect(await banked()).toBe(0);
+  }, 60_000);
+
   test('not while a gbrain server has it, and not while another process waits for it', async () => {
     const client = await serve();
     await client.callTool({ name: 'search', arguments: { query: 'Amber Kiln' } });
@@ -183,6 +218,24 @@ describe('while the reader has the brain, everyone else gets it', () => {
     expect(existsSync(wanted)).toBe(false);
   }, 60_000);
 
+  test('a repair of the brain, which looks at the holder itself', async () => {
+    const reader = await openReader();
+    const look = await cli(['pglite-repair', '--dry-run', '--json']);
+    expect(JSON.parse(look.out).diagnosis).toMatchObject({ lockHeld: false, lockHolderPid: null });
+    expect(await reader.exited).toBe(0);
+  }, 60_000);
+
+  test('a process that gives up takes back only its own request', () => {
+    const other = JSON.stringify({ holder: 'the-holder', pid: 1 });
+    writeFileSync(wanted, other);
+    wantBrain(brain, 'the-holder');
+    stopWaiting(brain);
+    expect(readFileSync(wanted, 'utf8')).toBe(other);
+    wantBrain(brain, 'the-next-holder');
+    stopWaiting(brain);
+    expect(existsSync(wanted)).toBe(false);
+  });
+
   test('several at the same time', async () => {
     await openReader();
     const runs = await Promise.all(['one', 'two', 'three'].map(n => cli(['put', `notes/${n}`], `---\ntitle: Note ${n}\n---\n\nText ${n}.\n`)));
@@ -193,26 +246,38 @@ describe('while the reader has the brain, everyone else gets it', () => {
     const shown = () => inBrain(async e => (await e.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM context_volunteer_events'))[0]!.n);
     const before = await shown();
     const reader = await openReader();
-    const answers = await Promise.all([ask(), ask(), ask()]);
+    expect(await ask()).not.toBeNull();
+    const asked = Array.from({ length: 8 }, () => ask());
     await releaseLock(await acquireLock(brain, { timeoutMs: 0 }));
     expect(await reader.exited).toBe(0);
-    expect(answers.every(a => a !== IPC_UNAVAILABLE && a !== null)).toBe(true);
-    expect(await shown()).toBe(before + 3);
+    const answered = (await Promise.all(asked)).filter(a => a !== IPC_UNAVAILABLE && a !== null).length;
+    expect(await shown()).toBe(before + 1 + answered);
   }, 60_000);
 });
 
 describe('when something is killed', () => {
   test('a killed reader: the next one and the next command open the brain', async () => {
+    // The file that says which lock protocol the brain uses is left alone: half of it would lock everyone out.
+    const marker = () => { const { ino, mtimeMs } = statSync(`${brain}.gbrain-owner.json`); return { ino, mtimeMs }; };
+    const before = marker();
     const reader = await openReader();
     reader.kill(9);
     await reader.exited;
     await openReader();
+    expect(marker()).toEqual(before);
     const list = await cli(['get', 'companies/amber-kiln']);
     expect(list.code, list.err).toBe(0);
   }, 60_000);
 
+  test('a reader told to end closes the brain first', async () => {
+    const reader = await openReader();
+    reader.kill('SIGTERM');
+    expect(await reader.exited).toBe(0);
+    expect(existsSync(pgliteLockDirFor(brain))).toBe(false);
+  }, 60_000);
+
   test('a killed parent: the reader ends', async () => {
-    const script = `const c = require('node:child_process').spawn('bun', ${JSON.stringify(['--no-env-file', CLI, 'context-reader'])}, { stdio: ['pipe', 'pipe', 'ignore'] }); c.stdout.once('data', () => console.log(c.pid)); setInterval(() => {}, 1000);`;
+    const script = `const c = require('node:child_process').spawn('bun', ${JSON.stringify(['--no-env-file', CLI, 'context-reader'])}, { stdio: ['pipe', 'pipe', 'pipe'] }); c.stdout.once('data', () => console.log(c.pid)); setInterval(() => {}, 1000);`;
     const parent = Bun.spawn(['node', '-e', script], { cwd: home, env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
     const { value } = await parent.stdout.getReader().read();
     const pid = Number(new TextDecoder().decode(value));
@@ -221,12 +286,13 @@ describe('when something is killed', () => {
     const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
     for (let i = 0; i < 100 && alive(); i++) await Bun.sleep(50);
     expect(alive()).toBe(false);
+    expect(existsSync(pgliteLockDirFor(brain))).toBe(false); // it closed the brain; it did not die on its broken log pipe
     expect(await socketHasLiveListener(resolveSocketPath(brain))).toBe(false);
   }, 60_000);
 });
 
 describe('the OpenClaw plugin', () => {
-  const entry = { command: 'bun', args: ['--no-env-file', CLI, 'serve', '--surface', 'core'], env: { GBRAIN_HOME: '/somewhere/else' } };
+  const entry = { command: 'bun', args: ['--no-env-file', CLI, 'serve', '--surface', 'core'] };
   const question = (sessionKey: string, runtimeContext: Record<string, unknown>, warn: string[] = []) => withEnv({ ...env, GBRAIN_RETRIEVAL_REFLEX: undefined }, async () => {
     const engine = createGBrainContextEngine({ workspaceDir: home, localReader: createLocalReader({ entry, warn: m => warn.push(m) }) });
     const r = await engine.assemble({ sessionId: 's1', sessionKey, messages: [{ role: 'user', content: 'What do Amber Kiln and Secret Loom make?' }], tokenBudget: 100_000, runtimeContext } as never);
@@ -261,10 +327,21 @@ describe('the OpenClaw plugin', () => {
   });
 
   test('the reader runs the gbrain of OpenClaw\'s own server entry, on the brain the plugin reads', () => {
-    const own = readerCommand({ command: 'bun', args: ['cli.ts', 'serve', '--surface', 'core'], env: { GBRAIN_HOME: '/other', GBRAIN_SOURCE: 'notes-example' } }, { GBRAIN_HOME: '/mine', PATH: '/bin' });
+    const own = readerCommand({ command: 'bun', args: ['cli.ts', 'serve', '--surface', 'core'], env: { GBRAIN_HOME: '/mine/', GBRAIN_SOURCE: 'notes-example' } }, { GBRAIN_HOME: '/mine', PATH: '/bin' })!;
     expect([own.file, ...own.args]).toEqual(['bun', 'cli.ts', 'context-reader']);
-    expect(own.env).toMatchObject({ GBRAIN_HOME: '/mine', GBRAIN_SOURCE: 'notes-example' });
-    expect([readerCommand(undefined).file, ...readerCommand(undefined).args]).toEqual(['gbrain', 'context-reader']);
-    expect(readerCommand({ command: 'npx', args: ['mcp-remote'] }).file).toBe('gbrain');
+    expect(own.env).toMatchObject({ GBRAIN_HOME: '/mine/', GBRAIN_SOURCE: 'notes-example' });
+    expect(own.env.PATH).toContain(join('.local', 'bin'));
+    expect(readerCommand(undefined)).toMatchObject({ file: 'gbrain', args: ['context-reader'] });
+    expect(readerCommand({ command: 'npx', args: ['mcp-remote'] })?.file).toBe('gbrain');
+  });
+
+  test('no reader when that entry serves another brain than the plugin reads', () => {
+    const at = (args: string[], own: Record<string, string> = {}) => readerCommand({ command: 'gbrain', args, env: own }, { GBRAIN_HOME: '/mine' });
+    expect(at(['serve'])).not.toBeNull();
+    expect(at(['serve'], { GBRAIN_HOME: '/other' })).toBeNull();
+    expect(at(['serve'], { GBRAIN_BRAIN_ID: 'team-example' })).toBeNull();
+    expect(at(['serve'], { DATABASE_URL: 'postgresql://localhost/example' })).toBeNull();
+    expect(at(['serve', '--brain', 'team-example'])).toBeNull();
+    expect(at(['--brain=team-example', 'serve'])).toBeNull();
   });
 });

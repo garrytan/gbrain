@@ -16066,6 +16066,10 @@ async function startResolveIpcServer(socketPath, handlerOrHandlers, onDeliveredO
         let deliveredPack = null;
         try {
           const parsed = JSON.parse(line);
+          if (opts.accepts && !opts.accepts(parsed)) {
+            conn.destroy();
+            return;
+          }
           const kind = parsed.kind ?? "resolve";
           if (kind === "resolve") {
             const req = parsed;
@@ -34603,19 +34607,21 @@ init_spawn();
 init_reflex();
 init_resolve_ipc();
 import { homedir as homedir7 } from "node:os";
-import { delimiter as delimiter2, join as join26 } from "node:path";
+import { delimiter as delimiter2, join as join26, resolve as resolvePath2 } from "node:path";
 var START_WAIT_MS = 5000;
 var RETRY_BUSY_MS = 1e4;
 var RETRY_CLOSED_MS = 120000;
+var homeOf = (env) => resolvePath2(typeof env.GBRAIN_HOME === "string" && env.GBRAIN_HOME.trim() || homedir7());
 function readerCommand(entry, base = process.env) {
   const args = Array.isArray(entry?.args) ? entry.args.filter((a) => typeof a === "string") : [];
   const serve = args.indexOf("serve");
   const known = typeof entry?.command === "string" && entry.command.trim() !== "" && serve >= 0;
   const own = known && entry.env && typeof entry.env === "object" ? Object.entries(entry.env).filter((e) => typeof e[1] === "string") : [];
-  const env = { ...base, ...Object.fromEntries(own), GBRAIN_HOME: base.GBRAIN_HOME };
-  if (base.GBRAIN_HOME === undefined)
-    delete env.GBRAIN_HOME;
-  env.PATH = [env.PATH, join26(homedir7(), ".bun", "bin")].filter(Boolean).join(delimiter2);
+  const env = { ...base, ...Object.fromEntries(own) };
+  const pinned = ["GBRAIN_BRAIN_ID", "GBRAIN_DATABASE_URL", "DATABASE_URL"].some((name) => (env[name] ?? "") !== (base[name] ?? ""));
+  if (known && (pinned || homeOf(env) !== homeOf(base) || args.some((a) => a === "--brain" || a.startsWith("--brain="))))
+    return null;
+  env.PATH = [env.PATH, join26(homedir7(), ".local", "bin"), join26(homedir7(), ".bun", "bin")].filter(Boolean).join(delimiter2);
   return known ? { file: entry.command, args: [...args.slice(0, serve), "context-reader"], env } : { file: "gbrain", args: ["context-reader"], env };
 }
 function createLocalReader(opts) {
@@ -34630,8 +34636,7 @@ function createLocalReader(opts) {
     warned.add(why);
     opts.warn?.(`GBrain page pointers are off until a gbrain server runs: ${why}`);
   };
-  const start = () => new Promise((resolve) => {
-    const { file, args, env } = readerCommand(opts.entry);
+  const start = ({ file, args, env }) => new Promise((resolve) => {
     const child = spawn2(file, args, { env, stdio: ["pipe", "pipe", "pipe"] });
     let said = "", why = "", settled = false;
     const settle = (word) => {
@@ -34672,7 +34677,10 @@ function createLocalReader(opts) {
         const socket = resolveSocketPathForConfig(cfg);
         if (!socket || await socketHasLiveListener(socket) || !starting && Date.now() < retryAt)
           return;
-        starting ??= start().finally(() => {
+        const command = readerCommand(opts.entry);
+        if (!command)
+          return;
+        starting ??= start(command).finally(() => {
           starting = null;
         });
         let timer;

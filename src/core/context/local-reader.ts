@@ -7,7 +7,7 @@
  * and every other chat, gives the brain up to any other gbrain process, and ends with this one.
  */
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve as resolvePath } from 'node:path';
 import { loadConfig } from '../config.ts';
 import { spawn } from '../spawn.ts';
 import { reflexEnabled } from './reflex.ts';
@@ -22,16 +22,22 @@ const RETRY_CLOSED_MS = 120_000;
 /** OpenClaw's `mcp.servers.<name>` entry for a stdio server. */
 export interface McpServerEntry { command?: unknown; args?: unknown; env?: unknown }
 
-/** The gbrain that OpenClaw's own server entry runs, with its environment; `gbrain` on the PATH without an entry. */
-export function readerCommand(entry: McpServerEntry | undefined, base: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+const homeOf = (env: Record<string, unknown>): string => resolvePath((typeof env.GBRAIN_HOME === 'string' && env.GBRAIN_HOME.trim()) || homedir());
+
+/**
+ * The gbrain that OpenClaw's own server entry runs, with its environment; `gbrain` on the PATH without an entry. Null
+ * when that entry serves another brain than the plugin reads: its tools could not open the pages a pointer names.
+ */
+export function readerCommand(entry: McpServerEntry | undefined, base: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; env: NodeJS.ProcessEnv } | null {
   const args = Array.isArray(entry?.args) ? entry.args.filter((a): a is string => typeof a === 'string') : [];
   const serve = args.indexOf('serve');
   const known = typeof entry?.command === 'string' && entry.command.trim() !== '' && serve >= 0;
   const own = known && entry.env && typeof entry.env === 'object' ? Object.entries(entry.env).filter((e): e is [string, string] => typeof e[1] === 'string') : [];
-  const env: NodeJS.ProcessEnv = { ...base, ...Object.fromEntries(own), GBRAIN_HOME: base.GBRAIN_HOME };
-  if (base.GBRAIN_HOME === undefined) delete env.GBRAIN_HOME;
-  // A gateway that runs as a service rarely has Bun on its PATH, and an installed `gbrain` starts through it.
-  env.PATH = [env.PATH, join(homedir(), '.bun', 'bin')].filter(Boolean).join(delimiter);
+  const env: NodeJS.ProcessEnv = { ...base, ...Object.fromEntries(own) };
+  const pinned = ['GBRAIN_BRAIN_ID', 'GBRAIN_DATABASE_URL', 'DATABASE_URL'].some(name => (env[name] ?? '') !== (base[name] ?? ''));
+  if (known && (pinned || homeOf(env) !== homeOf(base) || args.some(a => a === '--brain' || a.startsWith('--brain=')))) return null;
+  // A gateway that runs as a service rarely has the user's own folders on its PATH: gbrain's, and Bun's, which starts it.
+  env.PATH = [env.PATH, join(homedir(), '.local', 'bin'), join(homedir(), '.bun', 'bin')].filter(Boolean).join(delimiter);
   return known ? { file: entry.command as string, args: [...args.slice(0, serve), 'context-reader'], env } : { file: 'gbrain', args: ['context-reader'], env };
 }
 
@@ -51,8 +57,7 @@ export function createLocalReader(opts: { entry?: McpServerEntry; warn?: (messag
   };
 
   /** Resolves when the reader answers, refuses or dies. */
-  const start = (): Promise<void> => new Promise(resolve => {
-    const { file, args, env } = readerCommand(opts.entry);
+  const start = ({ file, args, env }: NonNullable<ReturnType<typeof readerCommand>>): Promise<void> => new Promise(resolve => {
     const child = spawn(file, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let said = '', why = '', settled = false;
     const settle = (word: string): void => {
@@ -81,7 +86,9 @@ export function createLocalReader(opts: { entry?: McpServerEntry; warn?: (messag
         if (cfg?.engine !== 'pglite' || !cfg.database_path || !reflexEnabled(cfg)) return;
         const socket = resolveSocketPathForConfig(cfg);
         if (!socket || await socketHasLiveListener(socket) || (!starting && Date.now() < retryAt)) return;
-        starting ??= start().finally(() => { starting = null; });
+        const command = readerCommand(opts.entry);
+        if (!command) return;
+        starting ??= start(command).finally(() => { starting = null; });
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([starting, new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs); })]);
         clearTimeout(timer);

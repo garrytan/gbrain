@@ -131,6 +131,10 @@ for it, later ones a few milliseconds.
   at the next question.
 - It never creates, migrates or repairs a brain. It opens one only after a gbrain
   server of the same version has. The gateway starts one briefly to list its tools.
+- It only reads. A compaction's fact extraction and other hosts' hooks are treated
+  as if no server ran.
+- It doesn't start when OpenClaw's gbrain server entry names another brain than the
+  gateway uses (`GBRAIN_HOME`, `GBRAIN_BRAIN_ID`, a database URL or `--brain`).
 - Group chats and other sessions that aren't the owner's never start it and get
   nothing from it.
 - When it can't run, the question goes out without pointers, and the gateway log

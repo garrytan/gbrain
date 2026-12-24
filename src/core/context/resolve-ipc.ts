@@ -392,6 +392,8 @@ export interface IpcServerOpts {
   turnContextBudgetMs?: number;
   /** Optional server-side context_pack budget override (defaults to CONTEXT_PACK_SERVER_BUDGET_MS). */
   contextPackBudgetMs?: number;
+  /** `gbrain context-reader`: a request this refuses is dropped, so its client sees what it sees when no server runs. */
+  accepts?: (req: IpcRequest) => boolean;
 }
 
 /** Canonical socket path for a PGLite data dir. */
@@ -1047,6 +1049,7 @@ export async function startResolveIpcServer(
         let deliveredPack: { result: TurnContextResult; req: ContextPackRequest } | null = null;
         try {
           const parsed = JSON.parse(line) as IpcRequest;
+          if (opts.accepts && !opts.accepts(parsed)) { conn.destroy(); return; }
           const kind = (parsed as { kind?: unknown }).kind ?? 'resolve';
           if (kind === 'resolve') {
             const req = parsed as ResolveRequest;

@@ -59,13 +59,13 @@ describe('the PGLite lock is unchanged', () => {
       registerPgliteReopen: digest(functionText(lifecycle, 'export function registerPgliteReopen(')),
       notifyPgliteOpened: digest(functionText(lifecycle, 'export function notifyPgliteOpened(')),
     }).toEqual({
-      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown; GBRA-2154 moved the bodies of acquireLock, acquireKernelLockOnly and inspectHolderMetadata into takeLock, takeKernelLockOnly and readHolder, and makes all three wait for a `gbrain context-reader` they ask to leave. The other digests stay master's.
+      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown; GBRA-2154 moved the bodies of acquireLock, acquireKernelLockOnly and inspectHolderMetadata into takeLock, takeKernelLockOnly and readHolder, and makes all three wait for a `gbrain context-reader` they ask to leave (a reader itself waits for nobody); the protocol marker is written only when it is missing, in one step. The other digests stay master's.
       acquireLock: '57db8754e8c46737',
-      takeLock: 'dfba3cb9dc15ad4c',
+      takeLock: 'dcfa35fde8f077e9',
       acquireKernelLockOnly: '4ca839e9e1909e2c',
       takeKernelLockOnly: '4be69d872fb5c496',
       releaseLock: 'ba777d1371424ba4',
-      inspectHolderMetadata: 'c46de2358fc27ca7',
+      inspectHolderMetadata: '7f48a45e6894b922',
       readHolder: 'f3408b556e793430',
       inspectLockHolder: 'ad79eda60c28558f',
       peekLock: 'c394ab2cf16269db',
