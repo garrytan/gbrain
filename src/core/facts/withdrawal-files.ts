@@ -100,14 +100,16 @@ export function parseWithdrawal(text: string, path: string): FiledWithdrawal | n
 interface WithdrawalFile extends TreeBlob { path: string }
 
 /** The withdrawal files committed at `rev`, by id, each id's earliest day first; none outside a repository or before its first commit. Throws when Git cannot answer, so a failed read is never taken for "none". */
-async function committedWithdrawals(root: string, rev: string): Promise<Map<string, WithdrawalFile[]>> {
+async function committedWithdrawals(sourceId: string, root: string, rev: string): Promise<Map<string, WithdrawalFile[]>> {
   const pieces: Buffer[] = [];
   const listed = await hardenedGitStream(root, ['ls-tree', '-r', '-l', '-z', rev, '--', `${WITHDRAWALS_DIR}/`],
     { timeoutMs: 60_000, maxBytes: 256 * 1024 * 1024, onChunk: chunk => { pieces.push(chunk); } });
   const files = new Map<string, WithdrawalFile[]>();
   if (!listed.ok) {
-    if (classifyGitCheckout(root) === 'not_git' || !(await hardenedGitStream(root, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { timeoutMs: 60_000, maxBytes: 1024, onChunk: () => {} })).ok) return files;
-    throw new Error(`Git could not list ${WITHDRAWALS_DIR} at ${rev} in ${root}. ${SPARSE_HINT}`);
+    const head: Buffer[] = [];
+    if (classifyGitCheckout(root) === 'not_git' || !(await hardenedGitStream(root, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { timeoutMs: 60_000, maxBytes: 1024, onChunk: chunk => { head.push(chunk); } })).ok) return files;
+    const { partialCloneTreeRefusal } = await import('../persistence/sync-discovery.ts');
+    throw partialCloneTreeRefusal(root, sourceId, Buffer.concat(head).toString('utf8').trim()) ?? new Error(`Git could not list ${WITHDRAWALS_DIR} at ${rev} in ${root}. ${SPARSE_HINT}`);
   }
   for (const record of Buffer.concat(pieces).toString('utf8').split('\0')) {
     const tab = record.indexOf('\t');
@@ -161,7 +163,7 @@ async function recordLoaded(engine: BrainEngine, sourceId: string, loaded: reado
 
 /** Reads the withdrawals committed at `rev` that the database lacks. Returns how many were loaded, the paths of files that do not validate and how many ended facts still stand on a page. */
 export async function loadWithdrawalFiles(engine: BrainEngine, sourceId: string, root: string, rev = 'HEAD'): Promise<{ loaded: number; invalid: string[]; pagesLeft: number }> {
-  const files = await committedWithdrawals(root, rev);
+  const files = await committedWithdrawals(sourceId, root, rev);
   if (!files.size) return { loaded: 0, invalid: [], pagesLeft: 0 };
   const stored = await storedWithdrawals(engine, sourceId);
   const unknown = [...files].filter(([id]) => !stored.has(id)).map(([, candidates]) => candidates);
@@ -247,7 +249,7 @@ async function planWithdrawalFiles(engine: BrainEngine, sourceId: string, root: 
   const stored = await storedWithdrawals(engine, sourceId);
   const counts: WithdrawalFileCounts = { in_git: 0, to_commit: 0, kept_in_database: {} };
   if (!stored.size) return { rows: [], counts };
-  const committed = root ? await committedWithdrawals(root, 'HEAD') : new Map<string, WithdrawalFile[]>();
+  const committed = root ? await committedWithdrawals(sourceId, root, 'HEAD') : new Map<string, WithdrawalFile[]>();
   let rows = [...stored].filter(([id]) => !committed.has(id)).map(([, row]) => row);
   counts.in_git = stored.size - rows.length;
   const keep = (reason: WithdrawalKeptReason, left: FiledWithdrawal[] = []) => {
@@ -324,7 +326,7 @@ export async function writeWithdrawalFiles(engine: BrainEngine, sourceId: string
     return rows.length;
   } catch (error) {
     // A file left uncommitted would stop a pull that brings the same path. One whose commit did land stays.
-    const landed = added.length ? new Set([...await committedWithdrawals(root, 'HEAD')].flatMap(([, held]) => held.map(file => join(root, file.path)))) : null;
+    const landed = added.length ? new Set([...await committedWithdrawals(sourceId, root, 'HEAD')].flatMap(([, held]) => held.map(file => join(root, file.path)))) : null;
     for (const path of added) if (!landed!.has(path)) rmSync(path, { force: true });
     throw error;
   } finally { await lock?.release(); }
