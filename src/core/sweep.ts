@@ -59,6 +59,7 @@ import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import { speakerOf } from './context/session-speaker.ts';
+import { corpusTextKeeper } from './context/corpus-marks.ts';
 
 /** Delay before the serve-startup sweep fires (post-connect settle). */
 export const STARTUP_SWEEP_DELAY_MS = 3_000;
@@ -937,6 +938,7 @@ async function runCorpusIngestPass(
         mode: 'inline',
         remote: false,
         abortSignal: signal,
+        onPurgedClaim: corpusTextKeeper(full),
         // #5888/#6159: the file's write time anchors the dedup window and dates the facts (never validFrom: a batch-key input).
         turnAt: corpusTurnAt(name, windows.corpusFactTime(fileStat.mtime_ms), log),
         reAdmitFileRefusals: true,

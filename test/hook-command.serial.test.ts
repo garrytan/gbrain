@@ -5,14 +5,15 @@
  * a separate task). Fail-open everywhere, heartbeat schema allowlist, digest
  * section allowlist + cap, corpus redaction/dedup/retention, parser drift.
  */
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import * as fs from 'node:fs';
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
   rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import net from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   runHook,
@@ -1005,6 +1006,58 @@ describe('session-end', () => {
     expect(existsSync(corpusFile + '.in-progress')).toBe(false);
     // No torn tmp file left behind by the atomic write.
     expect(readdirSync(corpusDir).filter((f) => f.includes('.tmp-'))).toEqual([]);
+  });
+
+  test('#13259: what a resumed session adds is copied too when its transcript has a copy', async () => {
+    const projRoot = join(tmp, 'projects');
+    const ws = join(tmp, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const end = async (...lines: string[]) => runHook(['session-end'], {
+      stdin: JSON.stringify({ session_id: 'sess-kept', transcript_path: seedTranscript(join(projRoot, 'p1'), 'k.jsonl', lines), cwd: ws }),
+      transcriptRoot: projRoot,
+    });
+    const file = spooled('sess-kept.txt');
+    const copies = () => readdirSync(dirname(file)).filter((f) => f.includes('.kept-')).map((f) => readFileSync(join(dirname(file), f), 'utf8'));
+    await end(userLine('first pass content'));
+    expect(copies()).toEqual([]);
+    writeFileSync(`${file}.kept-0123456789ab`, readFileSync(file)); // a read left a purged claim out of it
+    await end(userLine('first pass content'), assistantLine('appended resumed content'));
+    expect(copies().filter((text) => text.includes('appended resumed content'))).toHaveLength(1);
+    // A full disk doesn't stop it: the copy is a second name of the transcript, not a second file.
+    expect(readdirSync(dirname(file)).filter((f) => f.includes('.kept-') && statSync(join(dirname(file), f)).ino === statSync(file).ino)).toHaveLength(1);
+    // The next version replaces the transcript, and the copy keeps what it had.
+    await end(userLine('first pass content'), assistantLine('another answer'));
+    expect(copies().filter((text) => text.includes('appended resumed content'))).toHaveLength(1);
+    expect(copies().filter((text) => text.includes('another answer'))).toHaveLength(1);
+  });
+
+  test('#13259: where no copy can be made, what a resumed session adds takes the name of one', async () => {
+    const projRoot = join(tmp, 'projects');
+    const ws = join(tmp, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const end = async (...lines: string[]) => runHook(['session-end'], {
+      stdin: JSON.stringify({ session_id: 'sess-full', transcript_path: seedTranscript(join(projRoot, 'p1'), 'f.jsonl', lines), cwd: ws }),
+      transcriptRoot: projRoot,
+    });
+    const file = spooled('sess-full.txt');
+    const holding = (text: string) => readdirSync(dirname(file)).filter((f) => readFileSync(join(dirname(file), f), 'utf8').includes(text)).map((f) => f.includes('.kept-'));
+    await end(userLine('first pass content'));
+    writeFileSync(`${file}.kept-0123456789ab`, readFileSync(file)); // a read left a purged claim out of it
+    // A folder without links, and no room for a second file.
+    const open = fs.openSync;
+    const mocks = [
+      spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof open>) => {
+        if (String(args[0]).includes('.kept-')) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+        return open(...args);
+      }),
+      spyOn(fs, 'linkSync').mockImplementation(() => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); }),
+    ];
+    try { await end(userLine('first pass content'), assistantLine('appended resumed content')); } finally { for (const mock of mocks) mock.mockRestore(); }
+    // An older version deletes a finished transcript, never a copy: the new text is only where it stays.
+    expect(holding('appended resumed content')).toEqual([true]);
+    expect(holding('first pass content')).toHaveLength(3);
+    await end(userLine('first pass content'), assistantLine('appended resumed content'));
+    expect(holding('appended resumed content').sort()).toEqual([false, true]);
   });
 
   test('retention prune: extracted corpus files past the default 30d window are removed [G15]', async () => {

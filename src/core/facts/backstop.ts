@@ -70,6 +70,7 @@ import { decideFactWrite } from '../write-gate-store.ts';
 import { commitExtractionPlan, planExtraction, readPageWatermark, type InputTruncated } from '../extraction-watermark.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { normalizeSlug } from '../utils.ts';
+import type { SkippedClaim } from './settled-claims.ts';
 
 // The notability-filter vocabulary lives in notability-filter.ts; re-exported for existing importers.
 export { NOTABILITY_FILTERS, coerceNotabilityFilter, type FactNotabilityFilter } from './notability-filter.ts';
@@ -196,8 +197,8 @@ export interface FactsBackstopCtx {
    * their pages pass it again (persistence/facts-maintenance.ts).
    */
   reAdmitFileRefusals?: boolean;
-  /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */
-  onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
+  /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */ onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
+  /** #13259: a managed extraction left out a claim a purge took; called before the batch without it is stored. */ onPurgedClaim?: () => void;
   /** Snapshot revision read by the caller (used for CAS-fenced empty-tail no-op advancement). */
   readRevision?: string;
   /** Durable coverage attempt lease id held by the caller, if any. */
@@ -237,6 +238,7 @@ export type FactsBackstopResult =
       dedup_vetoed?: number;
       /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
       withdrawn_skipped?: number;
+      /** #13259: the skipped candidates the retention purge took or the user replaced, by name and reason. */ skipped_claims?: SkippedClaim[];
       /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
       refused?: ManagedFactsRefusal[];
       /** Large pages A7: the extractor read only part of the page (also stored in page_extraction_state). */
@@ -262,7 +264,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; skipped_claims?: SkippedClaim[]; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -720,6 +722,7 @@ export async function runFactsPipeline(
   dedup_vetoed?: number;
   /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
   withdrawn_skipped?: number;
+  /** #13259: the skipped candidates the retention purge took or the user replaced, by name and reason. */ skipped_claims?: SkippedClaim[];
   /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
   /** #13277: the pages whose facts fence refused their facts, and the row or line at fault. */
@@ -818,7 +821,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
-    withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
+    withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), skipped_claims: a.skipped_claims || b.skipped_claims ? [...a.skipped_claims ?? [], ...b.skipped_claims ?? []] : undefined, refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
     refused_fences: a.refused_fences || b.refused_fences ? [...a.refused_fences ?? [], ...b.refused_fences ?? []] : undefined,
     refused_gone: a.refused_gone || b.refused_gone ? [...a.refused_gone ?? [], ...b.refused_gone ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
@@ -873,17 +876,16 @@ async function runPipelineWithBody(
   if (!getCurrentBudgetTracker()) {
     const { createBudgetTracker } = await import('../budget/budget-tracker.ts');
     const fallback = await createBudgetTracker(ctx.engine, { label: `facts:${ctx.source}` });
-    return withBudgetTracker(fallback, () => runPipelineBodyInner(input, ctx, abortSignal));
+    return withBudgetTracker(fallback, () => runAndRecord(input, ctx, abortSignal));
   }
-  return runPipelineBodyInner(input, ctx, abortSignal);
+  return runAndRecord(input, ctx, abortSignal);
 }
 
-/** The unmanaged pipeline's running counters; `withdrawn_skipped` rides along only once a forgotten claim was skipped. */
-interface PipelineCounts { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; withdrawn_skipped?: number }
-
-/** #6506: the unmanaged pipeline counts a skipped forgotten claim the way the managed publisher does (B-10 kept it silent). */
-function countWithdrawnSkip(counts: PipelineCounts): void {
-  counts.withdrawn_skipped = (counts.withdrawn_skipped ?? 0) + 1;
+/** #13259: a page run also records which corrected claims it left out, for doctor. */
+async function runAndRecord(input: PipelineInput, ctx: FactsBackstopCtx, abortSignal?: AbortSignal): Promise<PipelineResult> {
+  const result = await runPipelineBodyInner(input, ctx, abortSignal);
+  if (input.pageSlug && result.skipped_claims) await (await import('./settled-claims.ts')).recordLeftOutClaims(ctx.engine, ctx.sourceId, input.pageSlug, result.skipped_claims);
+  return result;
 }
 
 /**
@@ -893,8 +895,15 @@ function countWithdrawnSkip(counts: PipelineCounts): void {
  * source text. `counts` accumulates the run's insert counters.
  */
 async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, derivation: Awaited<ReturnType<typeof factsDerivation>>,
-  counts: { inserted: number; duplicate: number; superseded: number; fact_ids: number[] },
-  originalDedup: OriginalDedupContext) {
+  counts: Omit<PipelineResult, 'entity_slugs'>, originalDedup: OriginalDedupContext) {
+  const { countSettledClaim, settledClaim } = await import('./settled-claims.ts');
+  const originPages = input.pageSlug ? derivation.inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []) : [];
+  /** Whether the claim stays out (forgotten, purged, or #13259 corrected by the user), counted when it does. Asked again under each write's lock. */
+  const leftOut = async (engine: BrainEngine, claim: { fact: string; entity_slug?: string | null; visibility?: string; attributed_to?: string | null; valid_from?: Date | null }, originalSubject?: string | null) => {
+    const left = await settledClaim(engine, ctx.sourceId, { ...claim, entity_slug: claim.entity_slug ?? null }, originalSubject ?? null, originPages);
+    if (left) countSettledClaim(counts, left, claim.entity_slug ?? null, claim.fact);
+    return left !== null;
+  };
   const gateCfg = await derivedGateConfig(ctx.engine);
   const gateInput = derivedGateInput(derivation.trust, ctx.persistenceRequestId);
   const write_gate = emptyGateTally();
@@ -905,8 +914,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
   const insertDerivedFact = (newFact: NewFact, originalSubject?: string | null) => maintenanceTransaction(ctx.engine, tx =>
     applyGateDecision(tx, decideFact(newFact, newFact.entity_slug ?? null, { ...newFact }), { table: 'facts', sourceId: ctx.sourceId }, async () => {
       await tx.lockSourceShared(ctx.sourceId);
-      const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
-      if (await isBoundFactWithdrawn(tx, ctx.sourceId, null, newFact.fact, newFact.entity_slug ?? null, originalSubject)) { countWithdrawnSkip(counts); return null; }
+      if (await leftOut(tx, newFact, originalSubject)) return null;
       const origDup = await findBackstopOriginalDuplicate(tx, ctx.sourceId, newFact, newFact.entity_slug ?? null, originalSubject ?? null, newFact.visibility ?? 'private', newFact.source ?? ctx.source, originalDedup);
       if (origDup !== null) { counts.duplicate += 1; counts.fact_ids.push(origDup); return null; }
       const result = await tx.insertFact(newFact, { source_id: ctx.sourceId }); // gbrain-allow-direct-insert: the facts backstop's DB-only fallbacks (unparented / thin-client facts, stub-guard or unresolvable targets, a declined fence lane)
@@ -925,7 +933,7 @@ async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, de
     });
     return { keep: decisions.map(d => d.action === 'insert'), keptFacts: facts.flatMap((fact, i) => decisions[i].action === 'insert' ? [{ ...fact, gate: decisions[i] }] : []) };
   };
-  return { insertDerivedFact, gateGroup, write_gate };
+  return { insertDerivedFact, gateGroup, leftOut, write_gate };
 }
 
 /** GBRA-215: what the read-only check of one extracted claim against saved facts found. */
@@ -1145,7 +1153,6 @@ async function runPipelineBodyInner(
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const { cosineSimilarity } = await import('./classify.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
-  const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
 
   if (abortSignal?.aborted) {
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] };
@@ -1221,14 +1228,14 @@ async function runPipelineBodyInner(
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) {
     return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
-      visibility, input.pageSlug, { withdrawn: 'skip', originalSubjects: binding.originalSubjects }) : null);
+      visibility, input.pageSlug, { withdrawn: 'skip', replaced: 'skip', originalSubjects: binding.originalSubjects }) : null);
   }
 
-  const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
+  const counts: Omit<PipelineResult, 'entity_slugs'> = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
-  const { insertDerivedFact, write_gate } = writer;
+  const { insertDerivedFact, leftOut, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
   const fencedSlugs = new Set<string>();
   let fenceRefused = 0;
@@ -1256,9 +1263,9 @@ async function runPipelineBodyInner(
     const resolvedSlug = resolved?.source === 'fallback_slugify' ? null : resolved?.slug ?? null;
     const resolutionSource = resolved?.source ?? null;
 
-    // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written.
+    // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written, nor (#13259) one the user replaced since this page was saved.
     const originalSubject = binding.originalSubjects.get(f) ?? null;
-    if (await isBoundFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, resolvedSlug, originalSubject)) { countWithdrawnSkip(counts); continue; }
+    if (await leftOut(ctx.engine, { ...f, visibility, entity_slug: resolvedSlug, valid_from: factEventTime(f, ctx) }, originalSubject)) continue;
 
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
@@ -1409,7 +1416,7 @@ async function runPipelineBodyInner(
 
     const result = await writeFactsToFence(
       ctx.engine,
-      { sourceId: ctx.sourceId, localPath, slug, resolutionSource: groupResolutionSource, automatic: true, remote: originalDedup.remote, excludePrivate: originalDedup.excludePrivate },
+      { sourceId: ctx.sourceId, localPath, slug, resolutionSource: groupResolutionSource, automatic: true, leftOut, remote: originalDedup.remote, excludePrivate: originalDedup.excludePrivate },
       keptFacts,
       derivation,
     );

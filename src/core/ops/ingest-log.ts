@@ -23,7 +23,7 @@ function isValidPagesUpdated(raw: unknown): raw is string[] {
 }
 
 /** Row kinds whose source_ref and summary name one page while pages_updated stays empty. */
-const PAGE_REF_TYPES = new Set(['facts:absorb', 'write-verify-guard']);
+const PAGE_REF_TYPES = new Set(['facts:absorb', 'facts:left_out', 'write-verify-guard']);
 
 /** A file URL or an absolute, home-relative, relative or Windows path token in a free-form source_ref. */
 const HOST_PATH_RE = /(^|\s)(?:file:\/\/|\.{1,2}[\\/]|~?\/|[A-Za-z]:[\\/])\S*/g;

@@ -521,6 +521,7 @@ src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	6	a relinked fact about a page a connector writes gets the page's name and no table row (one UPDATE guarded by the same pins)
 src/core/facts/relink.ts	execute_raw	5
 src/core/facts/retire.ts	execute_raw	1
+src/core/facts/settled-claims.ts	execute_raw	3	#13259: the purge tombstones of an extracted claim with who asked for them, and whether the user replaced that claim since its page was read; both convert with the withdrawal checks of single-prepare.ts and withdrawal.ts
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area
@@ -913,7 +914,7 @@ src/core/persistence/purge-deleted.ts	execute_raw	12	#9653: the automatic purge'
 src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
-src/core/persistence/purged-intent.ts	execute_raw	2
+src/core/persistence/purged-intent.ts	execute_raw	4
 src/core/persistence/put-page-screen.ts	execute_raw	1
 src/core/persistence/rebuildable-cache.ts	execute_raw	2
 src/core/persistence/receipt-true-up.ts	execute_raw	3
