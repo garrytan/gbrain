@@ -176,13 +176,13 @@ async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAu
 }
 
 async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown>, requestId: string, file = true, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  intent: Record<string, unknown>, requestId: string, file = true, signal?: AbortSignal, beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
   const prepared = await prepareMaintenanceAdmission(engine, authority, slug, intent, requestId, file);
   if (!('prior' in prepared) && signal?.aborted) {
     throw opError('write_pending', 'The maintenance wait was cancelled before admitting the write.',
       `Submission for ${slug} in '${authority.writer.sourceId}' stopped before admitting a new request because the caller's budget or abort signal fired.`);
   }
-  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission), signal);
+  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission, undefined, undefined, { beforeAdmit }), signal);
 }
 
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -294,7 +294,9 @@ type MaintenancePageOptions = { requestId?: string; expectedRevision: string | n
   /** #8194: with keepTrust, the fence rows `gbrain repair open-facts` opens in place (repair/open-facts.ts openFactsPublication). */
   openFacts?: Array<{ id: number; row_num: number | null; fact_md5: string }>;
   /** GST-3179: a concept rebuild's members at the revisions its narrative read, re-checked under the publication lock. */
-  rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }> };
+  rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }>;
+  /** Checked in every admission attempt's own transaction (admission-retry.ts AdmissionHooks); a single page's publication only. */
+  beforeAdmit?: (tx: BrainEngine) => Promise<void> };
 
 /** A maintenance page publication's intent and request id; `batch` (G6) is the run's batch id, part of both. */
 function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, content: string, options: MaintenancePageOptions, batch?: string) {
@@ -313,7 +315,7 @@ function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, c
 export async function publishMaintenancePage(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
   content: string, options: MaintenancePageOptions): Promise<Record<string, unknown>> {
   const { intent, requestId } = maintenancePageRequest(authority, slug, content, options);
-  return submitMaintenance(engine, authority, slug, intent, requestId, options.file);
+  return submitMaintenance(engine, authority, slug, intent, requestId, options.file, undefined, options.beforeAdmit);
 }
 
 /**
@@ -374,8 +376,9 @@ export async function submitMaintenanceIntent(engine: BrainEngine, authority: Ma
  * after a crash. No worktree is bound, so no file is staged.
  */
 export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal);
+  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal,
+  beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
+  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal, beforeAdmit);
 }
 
 /** #13086: awaits an already-admitted maintenance request without re-submitting a mutated intent. */
