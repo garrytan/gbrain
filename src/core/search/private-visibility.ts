@@ -33,7 +33,7 @@ import { ACCESS_ID_RE, hasReaders, MEMBER_PAGE_PREFIX, normalizePrincipal, reade
 import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/folder-rules.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
+import { atomMovedOriginPrivateSql, atomOriginSlugsSql, chronicleOriginNotVisibleSql } from '../persistence/atom-origin.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { ACCESS_TABLES_READABLE_SQL, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
@@ -827,22 +827,8 @@ function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
           OR ${privateOrigin('derived_input', 'derived_input_origin')} OR ${atomMovedOriginPrivateSql('derived_input')}))`;
   return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, 'derived_origin')} OR ${atomMovedOriginPrivateSql(p)})
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, declaredLineagePrivateSql)}
     ELSE false END)`;
-}
-
-/**
- * #5876 (C4a/E7) — a Life Chronicle event is private whenever the meeting,
- * conversation or calendar page it was extracted from (`event.depth`, same
- * source) is private by its own field or its declared lineage, and fails
- * closed when that origin is missing (renamed or purged). Covers events
- * written before the rule existed, at read time.
- */
-function chronicleOriginNotVisibleSql(p: string): string {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
-      AND ${privateSnapshotFilterFragment('chronicle_origin')}
-      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})`;
 }
 
 export type Visibility = 'private' | 'world';

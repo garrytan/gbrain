@@ -94,13 +94,13 @@ function defaultAuthorityKind(raw: unknown): string | null {
   return value && typeof value === 'object' && typeof (value as { kind?: unknown }).kind === 'string' ? (value as { kind: string }).kind : null;
 }
 
-/** Frees a dead or cancelled row's key, keeping it in the row's data; rechecks key, status and authority NULL-ness. */
+/** Frees the key of a row `decide` released (dead, cancelled, or a completed capture that stored nothing), keeping it in the row's data; rechecks key, status and authority NULL-ness. */
 async function releaseIdempotencyKey(tx: Raw, row: JobRow, key: string): Promise<void> {
   await tx.executeRaw(
     `UPDATE minion_jobs SET idempotency_key = NULL, data = data || $2::text::jsonb
-      WHERE id = $1 AND idempotency_key = $3 AND status IN ('dead','cancelled')
+      WHERE id = $1 AND idempotency_key = $3 AND (status IN ('dead','cancelled') OR (status = 'completed' AND $5::boolean))
         AND (submission_authority IS NULL) = $4::boolean`,
-    [row.id, JSON.stringify({ __released_idempotency_key: key }), key, row.legacy_authority_is_null === true],
+    [row.id, JSON.stringify({ __released_idempotency_key: key }), key, row.legacy_authority_is_null === true, row.status === 'completed'],
   );
 }
 
