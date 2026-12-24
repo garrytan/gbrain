@@ -20,6 +20,8 @@ import { generationsRepair } from '../src/core/generations/repair.ts';
 import type { ChronicleJudge } from '../src/core/chronicle/extract-events.ts';
 import { runChronicleJob } from '../src/core/chronicle/job.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { upsertChronicleRow } from '../src/core/chronicle/ledger.ts';
+import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
@@ -49,10 +51,10 @@ async function beforeUpgrade(engine: BrainEngine, renames: () => Promise<unknown
 }
 
 /** One nightly phase; each page yields one event named after its title, or what `events` returns for it. */
-async function night(engine: BrainEngine, events: (title: string) => string[] = title => [titled(title)]) {
+async function night(engine: BrainEngine, events: (title: string) => string[] = title => [titled(title)], failing?: ChronicleJudge) {
   await engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at = now() - interval '1 second', decided_at = now() - interval '1 hour' WHERE state = 'pending'");
   const judge: ChronicleJudge = async input => ({ events: events(String(input.title)).map(what => ({ when: TODAY, who: ['people/alice-example'], what, kind: 'commitment' })) });
-  const result = await runPhaseChronicle(engine, { judge });
+  const result = await runPhaseChronicle(engine, { judge: failing ?? judge });
   const d = result.details as unknown as Record<string, number>;
   expect(result.details.source_errors).toBeUndefined();
   return { judged: d.judged, retired: d.events_retired };
@@ -281,6 +283,93 @@ for (const backend of testBackends()) {
         expect(await filed(engine)).toEqual({ 'depth:meetings/a': kept });
       }), 120_000);
     }
+
+    test('an edit undone and redone before the first nightly run: the events of the text the page has stay', brain(async engine => {
+      const later = `${BODY} One more line.`;
+      await meeting(engine, 'meetings/a', 'Stale');
+      await night(engine);
+      await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+      await unaware(engine, async () => { await meeting(engine, 'meetings/b', 'Newest', later); await night(engine); });
+      for (const [title, body] of [['Stale', BODY], ['Newest', later]] as const) {
+        await meeting(engine, 'meetings/b', title, body);
+        const page = (await engine.getPage('meetings/b', { sourceId: 'default' }))!;
+        await upsertChronicleRow(engine, { sourceId: 'default', pageId: Number(page.id), contentHash: page.content_hash!, slug: 'meetings/b', state: 'pending', reason: null, trigger: 'auto', nextAttemptAt: new Date() });
+      }
+      await night(engine);
+      expect(await liveEvents(engine)).toEqual([titled('Newest')]);
+    }), 120_000);
+
+    test('an edit undone before the first nightly run, whose extraction fails: every event stays until it succeeds', brain(async engine => {
+      await meeting(engine, 'meetings/a', 'Alpha');
+      await night(engine);
+      await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+      await unaware(engine, async () => { await meeting(engine, 'meetings/b', 'Newer', `${BODY} One more line.`); await night(engine); });
+      await meeting(engine, 'meetings/b', 'Alpha');
+      expect(await night(engine, undefined, async () => ({ failure: 'chat_error', events: [] }))).toEqual({ judged: 1, retired: 0 });
+      expect(await liveEvents(engine)).toEqual([titled('Alpha'), titled('Newer')]);
+      await engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at = now() - interval '1 second' WHERE state = 'failed'");
+      await night(engine);
+      expect(await liveEvents(engine)).toEqual([titled('Alpha')]);
+    }), 120_000);
+
+    test('an event without a timeline row that a deleted page produced again leaves the renamed page\'s own events alone', brain(async engine => {
+      await meeting(engine, 'meetings/a', 'Initial');
+      await night(engine);
+      await meeting(engine, 'meetings/a', 'Current', `${BODY} New decision.`);
+      await night(engine);
+      await rename(engine, 'meetings/a', 'meetings/b');
+      await meeting(engine, 'meetings/a', 'Initial', `${BODY} This is a different meeting.`);
+      await night(engine);
+      expect(await liveEvents(engine)).toEqual([titled('Current'), titled('Initial')]);
+      await engine.executeRaw("DELETE FROM timeline_entries WHERE event_page_id = (SELECT id FROM pages WHERE frontmatter->'event'->>'what' = $1 AND deleted_at IS NULL)", [titled('Initial')]);
+      await remove(engine, 'meetings/a');
+      await night(engine);
+      expect(await liveEvents(engine)).toEqual([titled('Current')]);
+      expect(await filed(engine)).toEqual({ 'depth:meetings/b': [titled('Current')] });
+    }), 120_000);
+
+    const idOf = async (engine: BrainEngine, slug: string) => Number((await engine.getPage(slug, { sourceId: 'default' }))!.id);
+    const fold = async (engine: BrainEngine, twin: string, survivor: string) => {
+      const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'");
+      const [kept, gone] = [{ page_id: await idOf(engine, survivor), slug: survivor }, { page_id: await idOf(engine, twin), slug: twin }];
+      await maintenanceTransaction(engine, tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation, survivor: kept, twin: gone }));
+    };
+    for (const first of ['twin', 'survivor']) {
+      test(`a page folded into another, the ${first} extracted first: the surviving page keeps its events, and a restored one too`, brain(async engine => {
+        for (const slug of first === 'twin' ? ['twin', 'survivor'] : ['survivor', 'twin']) {
+          await meeting(engine, `meetings/${slug}`, slug, `${BODY} The ${slug}.`);
+          await night(engine);
+        }
+        await fold(engine, 'meetings/twin', 'meetings/survivor');
+        await maintenanceTransaction(engine, tx => tx.restorePage('meetings/twin', { sourceId: 'default' }));
+        expect(await night(engine)).toEqual({ judged: 0, retired: 0 });
+        expect(await liveEvents(engine)).toEqual([titled('survivor'), titled('twin')]);
+        await remove(engine, 'meetings/twin');
+        expect(await night(engine)).toEqual({ judged: 0, retired: 1 });
+        expect(await liveEvents(engine)).toEqual([titled('survivor')]);
+      }), 120_000);
+    }
+
+    test('a page folded into another keeps the surviving page\'s events when the folded one was extracted later', brain(async engine => {
+      for (const slug of ['survivor', 'twin']) {
+        await meeting(engine, `meetings/${slug}`, slug, `${BODY} The ${slug}.`);
+        await night(engine);
+      }
+      await fold(engine, 'meetings/twin', 'meetings/survivor');
+      await night(engine);
+      expect(await liveEvents(engine)).toEqual([titled('survivor')]);
+    }), 120_000);
+
+    test('a page whose rename fell back to an existing one, extracted later: the existing page keeps its events', brain(async engine => {
+      await meeting(engine, 'meetings/new', 'Own');
+      await night(engine);
+      await meeting(engine, 'meetings/old', 'Stale', `${BODY} Old line.`);
+      await night(engine);
+      await carryRenameIdentity(engine, 'default', 'meetings/old', 'meetings/new');
+      await remove(engine, 'meetings/old');
+      await night(engine);
+      expect(await liveEvents(engine)).toEqual([titled('Own')]);
+    }), 120_000);
 
     test('another page renamed onto the vacated slug after the upgrade, before the first nightly run', brain(async engine => {
       await meeting(engine, 'meetings/a', 'Launch');
