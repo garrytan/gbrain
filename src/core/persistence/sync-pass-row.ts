@@ -140,8 +140,8 @@ export interface ManagedSyncPassValue {
     step?: { name: 'level_read' | 'drift_history'; at: string; done?: number; total?: number };
     /** GST-3534: the commits the pass's rounds read, and how many rounds read `I⋈P` whole or patched the previous read. */
     levels?: { heads: number; whole: number; patched: number };
-    /** sync-pass-reread.ts: files an older parser read, re-read after the stamp (`done`) or left to the next pass (`left`). */
-    reread?: { done: number; left: number };
+    /** sync-pass-reread.ts: files an older parser read, re-read after the stamp (`done`) or left to the next pass (`left`), which goes on behind the path `after`. */
+    reread?: { done: number; left: number; after?: string };
   };
 }
 

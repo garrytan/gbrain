@@ -7,7 +7,8 @@
  *
  * A pass (sync-pass-run.ts) now settles everything else first and stamps the commit. Only then it re-reads such files, a step
  * at a time and for a bounded time, and leaves the rest to the next passes: each unread file's record still carries the old
- * parser, so nothing has to remember where a pass stopped. The stamp asks for a full read (`rescreen`), so no later pass is
+ * parser, so no pass can lose one. The pass row names the last path read, and the next pass goes on behind it: a file whose
+ * re-read records nothing (a #5751 waiver) would otherwise be first in line every time. The stamp asks for a full read (`rescreen`), so no later pass is
  * idle while files are left. A source with only a few such files re-reads them in the round, as before.
  *
  * Deletions, renames and their limits are never part of a re-read: a re-read's file has a live page at its own origin.
@@ -34,4 +35,12 @@ export function rereadOnly(entry: ShadowPath): boolean {
   const { state, result } = entry;
   return result.action === 'reparse' && !!state.record && !state.record.parserSame && state.page?.live === true && state.page.originMatches === true
     && !state.episodeUnsatisfied && !state.hold && !state.marker && !state.spelling && state.retried !== true;
+}
+
+/** The re-reads in path order, those behind the last path an earlier pass read first. */
+export function rereadOrder(entries: readonly ShadowPath[], after: string | undefined): ShadowPath[] {
+  const sorted = [...entries].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  if (after === undefined) return sorted;
+  const at = sorted.findIndex(entry => entry.path > after);
+  return at <= 0 ? sorted : [...sorted.slice(at), ...sorted.slice(0, at)];
 }

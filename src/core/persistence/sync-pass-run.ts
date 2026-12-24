@@ -76,7 +76,7 @@ import { SIZE_STATE_SAMPLE, type SyncSizeStates } from '../page-embedding-budget
 import { massReconcileAllowed } from '../sync-reconcile.ts';
 import { keepDbHeadroom } from '../repair/keep-db-policy.ts';
 import { removalPendingChanged } from './sync-removal-pending.ts';
-import { rereadLimits, rereadOnly } from './sync-pass-reread.ts';
+import { rereadLimits, rereadOnly, rereadOrder } from './sync-pass-reread.ts';
 
 /** Rounds a pass runs before it stops `not_converged` (design §3.1). */
 export const PASS_MAX_ROUNDS = 4;
@@ -871,10 +871,10 @@ function passCarriedFields(holds: Parameters<typeof carriedHolds>[0], dangling: 
 
 /**
  * A round's unsettled paths by what the pass does with them: deletes and imports to batch, in-flight writes to wait for,
- * settle mismatches, owed paths it cannot settle, and with `background` the re-reads that wait for the stamp
- * (sync-pass-reread.ts). A path settled earlier in this pass is admitted at most once more.
+ * settle mismatches, owed paths it cannot settle, and with `background` (how many may stay in the round) the
+ * re-reads that wait for the stamp (sync-pass-reread.ts). A path settled earlier in this pass is admitted at most once more.
  */
-async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: Map<string, string>; legacyWaived: Set<string>; readmitted: Set<string>; admission: string; remote: boolean; background: boolean;
+async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: Map<string, string>; legacyWaived: Set<string>; readmitted: Set<string>; admission: string; remote: boolean; background: number | null;
   counts: { pausedDeletes: number }; consumeRetry: (paths: Iterable<string>) => Promise<void> }) {
   const { S, legacyWaived, readmitted, admission, remote, counts } = input;
   const settledPaths: string[] = [];
@@ -920,10 +920,10 @@ async function triageRound(engine: BrainEngine, level: ShadowLevel, input: { S: 
     if (r.action === 'delete') {
       if (admission !== 'normal') { S.set(settledKey(entry.path, entry.state.level), 'paused_deletes'); counts.pausedDeletes++; continue; }
       deletes.push(entry);
-    } else if (r.action === 'import' || r.action === 'reparse' || (!remote && (r.cls === 'drift' || r.cls === 'dirty'))) (input.background && rereadOnly(entry) ? rereads : imports).push(entry);
+    } else if (r.action === 'import' || r.action === 'reparse' || (!remote && (r.cls === 'drift' || r.cls === 'dirty'))) (input.background !== null && rereadOnly(entry) ? rereads : imports).push(entry);
     else owed.push(entry);
   }
-  if (rereads.length <= rereadLimits().inline) { for (const entry of rereads) imports.push(entry); rereads = []; }
+  if (rereads.length <= (input.background ?? 0)) { for (const entry of rereads) imports.push(entry); rereads = []; }
   const deferred = deletes.length && inFlight.length ? await deferInFlightRenameDeletes(engine, level, deletes, inFlight) : null;
   await input.consumeRetry(settledPaths);
   return { deletes: deferred?.size ? deletes.filter(entry => !deferred.has(entry.path)) : deletes, imports, inFlight, mismatch, owed, rereads };
@@ -1201,8 +1201,11 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   let folded: { head: string; done: string } | null = null, batchFolded = false;
   const doneKey = () => JSON.stringify([counts, passApplyCounts(applied)]);
   const closures = passClosureMemo();
-  // sync-pass-reread.ts: whether re-reads wait for the stamp, which ones the newest read left, whether the pass stamped before them, and whether it is at them.
-  const background = !remote && configured && !episode?.full_id && opts.fullRound !== true && !opts.conversionBinding;
+  // sync-pass-reread.ts: whether re-reads wait for the stamp (all of them once an earlier pass left some, so the last few of a
+  // refused file's backlog never go back in front of new commits), which ones the newest read left, whether the pass stamped before them, and whether it is at them.
+  const rereadsOwed = prior?.value.telemetry.reread?.left ? prior.value.telemetry.reread : undefined;
+  const background = !remote && configured && !episode?.full_id && opts.fullRound !== true && !opts.conversionBinding ? rereadsOwed ? 0 : rereadLimits().inline : null;
+  if (rereadsOwed) value.telemetry.reread = { ...rereadsOwed, done: 0 };
   let rereadsLeft: ShadowPath[] = [], rereadDone = 0, stampedFirst = false, rereading = false;
   const stampFor = (level: ShadowLevel) => passStampFor(engine, { context, head, slugMode: levelSlugMode, episode, selection, configured: configured && !(admission === 'imports_only' && (counts.pausedDeletes > 0 || applied.pausedRenames > 0)), mode, leaseToken: lease.token, retry, level, selectionFp, parserFp,
     pack, full: kind === 'full', counts, extract: !processingOptions.noExtract, since: value.telemetry.started_at, resumed, rescreen: legacyWaived.size > 0 || rereadsLeft.length > 0, closures });
@@ -1235,7 +1238,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     ...(collisions.length ? { slugCollisions: collisions } : {}), ...(fileRefusals.size ? { fileRefusals: [...fileRefusals.values()] } : {}), ...(identityDowngrades.length ? { identityDowngrades } : {}), ...(inherited.length ? { inherited_options: inherited } : {}), ...(reason ? { reason } : {}),
     ...(sizeStates ? { size_states: sizeStates } : {}), ...(keptCount() ? { working_tree_kept: keptCount() } : {}), ...passCarriedFields(holds, applied.dangling.skipped), ...(applied.withheld ? { deletes_withheld: syncDeletesWithheld(applied.withheld, applied.priorWithheld) } : {}),
     pass: { pass_id: passId, kind, round: value.telemetry.round, outcome: value.telemetry.outcome, stop_reason: value.telemetry.stop_reason, candidates: candidatesFirst,
-      settled: S.size + yieldSettled, remaining: value.telemetry.remaining, not_converged_streak: value.obligations.not_converged_streak, ...(value.telemetry.reread ? { reread: value.telemetry.reread } : {}) } });
+      settled: S.size + yieldSettled, remaining: value.telemetry.remaining, not_converged_streak: value.obligations.not_converged_streak, ...(value.telemetry.reread ? { reread: { done: value.telemetry.reread.done, left: value.telemetry.reread.left } } : {}) } });
   // A caller abort records the stop on the pass row (the pin it rolled back is replaced).
   if (await pinPassRow(engine, value, input)) { await save('resumable', abortStop(input.signal), true).catch(() => undefined); return result('partial', 'timeout'); }
   assertActive();
@@ -1320,9 +1323,13 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
    * Re-reads files an older parser read (sync-pass-reread.ts), a step at a time, until they are done, the time is up, HEAD moved
    * past `minMs`, or the pass is asked to stop. A refused page is the pass's ending; every other end leaves the rest to the next pass.
    */
-  const reread = async (level: ShadowLevel, entries: ShadowPath[]): Promise<SyncResult | null> => {
+  const reread = async (level: ShadowLevel, paths: ShadowPath[]): Promise<SyncResult | null> => {
+    const entries = rereadOrder(paths, rereadsOwed?.after);
     const { step, minMs, maxMs } = rereadLimits(), begun = performance.now();
-    const report = () => { value.telemetry.reread = { done: rereadDone, left: entries.length - rereadDone }; };
+    const report = () => {
+      const after = rereadDone ? entries[rereadDone - 1]!.path : rereadsOwed?.after;
+      value.telemetry.reread = { done: rereadDone, left: entries.length - rereadDone, ...(after !== undefined ? { after } : {}) };
+    };
     report();
     rereading = true;
     value.telemetry.remaining = 0;
@@ -1401,6 +1408,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       if (!remote && applied.passed !== null) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
       const { deletes, imports, inFlight, mismatch, owed, rereads } = await triageRound(engine, level, { S, legacyWaived, readmitted, admission, remote, background, counts, consumeRetry });
       rereadsLeft = rereads;
+      if (!rereads.length) delete value.telemetry.reread;
       sliceBase.pages += await creditCarried(engine, value, counts);
       lastMismatch = mismatch;
       const candidates = deletes.length + imports.length;

@@ -25,7 +25,8 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { SYNC_IMPORT_PARSER_VERSION } from '../src/core/persistence/sync-holds.ts';
 import { MANAGED_SYNC_PASS_OP } from '../src/core/persistence/sync-pass-row.ts';
-import { __setRereadLimitsForTests } from '../src/core/persistence/sync-pass-reread.ts';
+import { __setRereadLimitsForTests, rereadOrder } from '../src/core/persistence/sync-pass-reread.ts';
+import type { ShadowPath } from '../src/core/persistence/sync-pass.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { __resetTreeReuseForTests } from '../src/core/persistence/sync-tree-reuse.ts';
 import { git, movingHeadFixture, note, OPTS } from './helpers/moving-head-pass.ts';
@@ -48,6 +49,13 @@ for (const backend of testBackends()) describe(`[${backend}] re-reads after an u
   const old = async (engine: BrainEngine) => Number((await engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM op_checkpoints WHERE completed_keys->0->'parser'->>'parser_version'='an-older-parser'`))[0]!.n);
   let writes = 0;
+  /** A file an older GBrain imported and this one refuses: its record names the bytes the checkout holds. */
+  const refusedNow = async (engine: BrainEngine, root: string, name: string) => {
+    writeFileSync(join(root, `notes/${name}.md`), `${note(name, 'A table without its header.')}\n## Facts\n\n<!--- gbrain:facts:begin -->\n| 1 | A claim. |\n<!--- gbrain:facts:end -->\n`);
+    commit(root, 'a file this version refuses');
+    await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(jsonb_set(completed_keys,'{0,blob_oid}',to_jsonb($1::text)),'{0,disk_blob_oid}',to_jsonb($1::text))
+      WHERE completed_keys->0->>'origin'=$2 AND completed_keys->0->'parser' IS NOT NULL`, [git(root, 'rev-parse', `HEAD:notes/${name}.md`), `notes/${name}.md`]);
+  };
   const pageOf = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ id: number; deleted: boolean }>(
     "SELECT id::int AS id, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id='default' AND slug=$1", [slug]))[0] ?? null;
   const live = async (engine: BrainEngine) => Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE source_id='default' AND deleted_at IS NULL"))[0]!.n);
@@ -150,12 +158,7 @@ for (const backend of testBackends()) describe(`[${backend}] re-reads after an u
   test('with sync.holds=fail, an old file that is refused now does not keep a later commit out, whether or not the pass could stamp first', () => small.brain(async ({ engine, root }) => {
     expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
     await engine.setConfig('sync.holds', 'fail');
-    // A file an older GBrain imported and this one refuses: its record names the bytes the checkout holds.
-    writeFileSync(join(root, 'notes/n0.md'), `${note('n0', 'A table without its header.')}\n## Facts\n\n<!--- gbrain:facts:begin -->\n| 1 | A claim. |\n<!--- gbrain:facts:end -->\n`);
-    commit(root, 'a file this version refuses');
-    const blob = git(root, 'rev-parse', 'HEAD:notes/n0.md');
-    await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(jsonb_set(completed_keys,'{0,blob_oid}',to_jsonb($1::text)),'{0,disk_blob_oid}',to_jsonb($1::text))
-      WHERE completed_keys->0->>'origin'='notes/n0.md' AND completed_keys->0->'parser' IS NOT NULL`, [blob]);
+    await refusedNow(engine, root, 'n0');
     await age(engine);
     __setRereadLimitsForTests({ inline: 0, step: 10 });
     // Reading the working tree, a pass whose HEAD moves in every round stamps nothing; it still re-reads, and meets the refused file.
@@ -171,6 +174,27 @@ for (const backend of testBackends()) describe(`[${backend}] re-reads after an u
     write(root, 'w_last');
     await performManagedSync(engine, OPTS);
     expect((await slugs(engine)).includes('notes/w_last')).toBe(true);
+  }), 300_000);
+
+  test('the last few files of a refused backlog stay behind new commits, and a pass goes on behind the last path read', () => small.brain(async ({ engine, root }) => {
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    await engine.setConfig('sync.holds', 'fail');
+    await refusedNow(engine, root, 'n50');
+    await age(engine);
+    __setRereadLimitsForTests({ inline: 60, step: 10 });
+    // The refused file is in the middle of the path order; the cutoff is then raised over the files that are left.
+    const first = await performManagedSync(engine, OPTS);
+    expect(first.status).toBe('blocked_by_failures');
+    const left = first.pass!.reread!.left;
+    expect(left).toBeLessThan(120);
+    __setRereadLimitsForTests({ inline: 100, step: 10 });
+    for (const name of ['w1', 'w2', 'w3']) {
+      write(root, name);
+      expect((await performManagedSync(engine, OPTS)).status).toBe('blocked_by_failures');
+      expect({ commit: await lastCommit(engine), landed: (await slugs(engine)).includes(`notes/${name}`) }).toEqual({ commit: git(root, 'rev-parse', 'HEAD'), landed: true });
+    }
+    expect(rereadOrder(['c', 'a', 'd', 'b'].map(path => ({ path }) as ShadowPath), 'b').map(entry => entry.path)).toEqual(['c', 'd', 'a', 'b']);
+    expect(rereadOrder(['b', 'a'].map(path => ({ path }) as ShadowPath), 'z').map(entry => entry.path)).toEqual(['a', 'b']);
   }), 300_000);
 
   test('--full reads everything before its stamp, and a few old files are read in the round', () => small.brain(async ({ engine }) => {

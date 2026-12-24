@@ -79,7 +79,7 @@ export async function passConvergence(engine: Pick<BrainEngine, 'executeRaw'>, i
       reserved_usd: o.cost?.reserved_usd ?? null, approved_usd: o.cost?.approved_usd ?? null } : null,
     admission: input.admission, not_converged_streak: o.not_converged_streak ?? 0,
     duration_ms: t.duration_ms, timings_ms: t.timings_ms, last_full_at: o.converged?.last_full_at ?? null, levels: t.levels ?? null,
-    stamped_behind: o.stamped_behind ?? null, reread: t.reread ?? null };
+    stamped_behind: o.stamped_behind ?? null, reread: t.reread ? { done: t.reread.done, left: t.reread.left } : null };
 }
 
 /** GST-2869: the rewrite was the attempt that exhausted a transient hold's retries, so the hold now waits on a person. */
