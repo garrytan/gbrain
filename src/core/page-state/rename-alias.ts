@@ -7,6 +7,11 @@ import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
 
+/** The purge-style slug a merged or vacated tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
+export function purgedSlug(slug: string, pageId: number): string {
+  return `${slug}~purged-${pageId}`;
+}
+
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
  * caller's transaction, so `[[old]]` links and `get_page old` keep resolving.
@@ -79,7 +84,7 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * Move the slug-keyed rows that belong to a renamed page (#5431): facts about
  * it (`entity_slug`), facts read from its `## Facts` fence
  * (`source_markdown_slug`), its free-text search aliases (`page_aliases`), and
- * its fact withdrawals (a forgotten claim stays forgotten), and the places the
+ * its fact withdrawals (a forgotten claim stays forgotten), its fact and take purges (a purged claim stays purged), and the places the
  * secret store redactor recorded on it (GST-2988: the purge cascade and a backup
  * restore find a page's originals by slug). Runs inside the
  * caller's rename transaction. The new slug is free (the page UPDATE
@@ -117,6 +122,12 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
+    // Copied, not moved: the old name stays covered for a page that takes it again and for a replay into a backup made before the rename.
+    // After the facts moved: a purge may have left a withdrawn row of the claim, and the purge would refuse its move.
+    sql(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at)
+       SELECT source_id, visibility, $3, fact_hash, request_id, actor, reason, purged_at FROM fact_purges WHERE source_id = $1 AND subject = $2 ON CONFLICT DO NOTHING`),
+    sql(`INSERT INTO take_purges (source_id, subject, claim_hash, request_id, purged_at)
+       SELECT source_id, $3, claim_hash, request_id, purged_at FROM take_purges WHERE source_id = $1 AND subject = $2 ON CONFLICT DO NOTHING`),
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),
     sql(`UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2`),
@@ -132,7 +143,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }

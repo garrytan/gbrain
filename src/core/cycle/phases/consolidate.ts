@@ -44,7 +44,7 @@ import { declareDerivation, derivedMaintenanceTransaction, derivedWriteTrust, is
 import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gate.ts';
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
-import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
+import { isGuessOrigin, type TaintInput, type WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
@@ -151,7 +151,7 @@ async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promis
     'SELECT id, claim_value FROM facts WHERE id = ANY($1::bigint[])', [cluster.map(f => f.id)])).map(r => [Number(r.id), r.claim_value]));
   const members = [...cluster].sort((a, b) => a.id - b.id);
   for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
-    at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
+    at: eventTime(f).getTime(), dated: f.valid_from !== null, origin: f.write_origin }))) {
     await tx.executeRaw(
       // The successor's effective time is read in SQL, so the close keeps its full precision. Only UPDATE when the new
       // value would actually change: no updated_at churn, and zero affected rows on a stable re-run.
@@ -344,7 +344,9 @@ export async function runPhaseConsolidate(
         // Take selection: pick the highest-confidence fact's text as the
         // take claim (v0.31 deterministic). v0.32 will swap to a Sonnet
         // synthesis pass.
-        const best = cluster.reduce((a, b) => (b.confidence > a.confidence ? b : a));
+        // A guess states the take only when the cluster holds nothing else.
+        const stated = cluster.filter(f => !isGuessOrigin(f.write_origin?.content_origin));
+        const best = (stated.length ? stated : cluster).reduce((a, b) => (b.confidence > a.confidence ? b : a));
         const avgWeight = cluster.reduce((s, f) => s + f.confidence, 0) / cluster.length;
         const sources = Array.from(new Set(cluster.map(c => c.source_session ?? c.source).filter(Boolean))).join(',');
         const sinceISO = cluster

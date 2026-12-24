@@ -1,0 +1,164 @@
+/**
+ * Takes purged claims out of the owner's copies of deleted pages (kept-pages.ts). An ordered purge calls redactKeptClaims
+ * after its tombstones are written, and keptClaimsSql is what its receipt counts afterwards.
+ */
+import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import { mirroredFactTimelineDetails } from '../engine-sql/facts-purge.ts';
+import { mirrorDetailSql } from '../engine-sql/timeline.ts';
+import { escapeFenceCell } from '../fence-shared.ts';
+import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
+import { reasonNeedle } from '../facts/purge-verify.ts';
+
+type Sql = Pick<BrainEngine, 'executeRaw'>;
+
+/** The fields of each copied row that hold what someone wrote; every other field is an id, a label or a number. A long page's text is in page_segment_texts, which cutSegments reads. */
+const TEXT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  pages: ['title', 'compiled_truth', 'timeline', 'frontmatter', 'truth_lead', 'timeline_lead', 'source_uri', 'write_origin', 'links_extract_failure', 'body_flags'],
+  page_versions: ['title', 'compiled_truth', 'timeline', 'frontmatter', 'tags', 'change_reason', 'write_origin'],
+  raw_data: ['source', 'data'], timeline_entries: ['source', 'summary', 'detail', 'write_origin'], tags: ['tag'], files: ['filename', 'metadata'],
+  takes: ['claim', 'source', 'resolved_source', 'write_origin'],
+  facts: ['fact', 'context', 'source', 'source_session', 'value', 'claim_metric', 'write_origin', 'source_window'],
+  links: ['context'], page_aliases: ['alias_text', 'alias_norm'], slug_aliases: ['notes'], guest_marks: ['sender_label'],
+  erased_claims: ['claim'],
+  page_body_manifest: ['entry_state', 'protected_regions', 'facts_slots', 'outline'],
+};
+/** A shorter claim ("yes", "2024") would cut words out of unrelated text; its facts, takes and fence rows still go. */
+const MIN_NEEDLE = 8;
+const PURGED = '[purged]';
+
+const needleForms = (claims: readonly string[]) => [...new Set(claims.map(claim => claim.trim()).filter(claim => claim.length >= MIN_NEEDLE)
+  .flatMap(claim => [claim, escapeFenceCell(claim), reasonNeedle(claim)]))].filter(Boolean).sort((a, b) => b.length - a.length);
+const likeJson = (text: string) => JSON.stringify(text).slice(1, -1).toLowerCase();
+
+/** `text` without the claims, ignoring case. `sameSize` keeps its byte length and lines (a segment's text is cut by offsets). */
+function cutClaims(text: string, needles: readonly string[], sameSize = false): string {
+  const cut = (hit: string) => sameSize ? hit.split('\n').map(line => '*'.repeat(Buffer.byteLength(line))).join('\n') : PURGED;
+  let out = text;
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the claim is escaped in full, so the expression matches it literally
+  for (const needle of needles) out = out.replace(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'), cut);
+  // A case fold that changes the length (as in Turkish) can hide a match from the expression.
+  const low = out.toLowerCase();
+  return needles.some(needle => low.includes(needle.toLowerCase())) ? cut(out) : out;
+}
+
+const cutClaimsDeep = (value: unknown, needles: readonly string[]): unknown => typeof value === 'string' ? cutClaims(value, needles)
+  : Array.isArray(value) ? value.map(item => cutClaimsDeep(item, needles))
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [cutClaims(key, needles), cutClaimsDeep(item, needles)])) : value;
+
+/**
+ * True for a copy `k` of a long page whose text states one of the lowercase claims in `param`. The segments are joined
+ * first, as they stood at each generation the copy holds, because a forced cut can fall inside a claim.
+ */
+const segmentedClaimSql = (param: string) => `EXISTS (SELECT 1 FROM (SELECT (m.data->>'gen_from')::bigint AS gen FROM kept_page_rows m WHERE m.kept_id = k.id AND m.tbl = 'page_body_manifest'
+    UNION SELECT (m.data->>'gen_to')::bigint FROM kept_page_rows m WHERE m.kept_id = k.id AND m.tbl = 'page_body_manifest' AND m.data->>'gen_to' IS NOT NULL) g
+  CROSS JOIN LATERAL (SELECT lower(string_agg(s.data->>'body', '' ORDER BY (m.data->>'seq')::bigint)) AS body FROM kept_page_rows m
+    JOIN kept_page_rows s ON s.kept_id = m.kept_id AND s.tbl = 'page_segment_texts' AND s.data->>'sha256' = m.data->>'sha256'
+    WHERE m.kept_id = k.id AND m.tbl = 'page_body_manifest' AND (m.data->>'gen_from')::bigint <= g.gen AND (m.data->>'gen_to' IS NULL OR (m.data->>'gen_to')::bigint > g.gen)) at_gen
+  WHERE EXISTS (SELECT 1 FROM unnest(${param}::text[]) AS n WHERE strpos(at_gen.body, n) > 0))`;
+
+/** Masks the claims in a long page's segments, each generation read as one text. Returns how many segments changed. */
+async function cutSegments(tx: Sql, keptId: number, needles: readonly string[]): Promise<number> {
+  const entries = await tx.executeRaw<{ sha: string; from: number; to: number | null }>(`SELECT data->>'sha256' AS sha, (data->>'gen_from')::bigint AS from, (data->>'gen_to')::bigint AS to
+    FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_body_manifest' ORDER BY (data->>'seq')::bigint`, [keptId]);
+  const segments = new Map((await tx.executeRaw<{ id: number; sha: string; body: string }>(`SELECT id, data->>'sha256' AS sha, data->>'body' AS body FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'page_segment_texts'`, [keptId]))
+    .map(row => [row.sha, { id: row.id, body: Buffer.from(row.body), changed: false }]));
+  for (const gen of new Set(entries.flatMap(entry => entry.to === null ? [Number(entry.from)] : [Number(entry.from), Number(entry.to)]))) {
+    const parts = entries.filter(entry => Number(entry.from) <= gen && (entry.to === null || Number(entry.to) > gen)).flatMap(entry => segments.get(entry.sha) ?? []);
+    const text = Buffer.concat(parts.map(part => part.body)), masked = Buffer.from(cutClaims(text.toString(), needles, true));
+    if (masked.equals(text)) continue;
+    let at = 0;
+    for (const part of parts) {
+      const before = text.subarray(at, at + part.body.length), after = masked.subarray(at, at + part.body.length);
+      at += part.body.length;
+      // The same segment can stand twice in one text, cut in a different place each time.
+      if (!before.equals(after)) { part.changed = true; for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) part.body[i] = after[i]!; }
+    }
+  }
+  let changed = 0;
+  for (const [sha, part] of segments) {
+    if (!part.changed) continue;
+    changed++;
+    const now = `\\x${createHash('sha256').update(part.body).digest('hex')}`;
+    await tx.executeRaw(`UPDATE kept_page_rows SET data = data || jsonb_build_object('sha256', $2::text) WHERE kept_id = $1 AND tbl = 'page_body_manifest' AND data->>'sha256' = $3`, [keptId, now, sha]);
+    await tx.executeRaw(`UPDATE kept_page_rows SET data = data || jsonb_build_object('sha256', $2::text, 'body', $3::text) WHERE id = $1`, [part.id, now, part.body.toString()]);
+  }
+  return changed;
+}
+
+/**
+ * Removes purged claims from every copy of the source: their facts and takes, their rows in the page's fences, and their
+ * text wherever a copy quotes it. The purge's tombstones must be written first. Returns the copied rows it changed or removed.
+ */
+export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims: readonly string[]): Promise<number> {
+  if (!claims.length || !(await tx.executeRaw('SELECT 1 FROM kept_pages WHERE source_id = $1 LIMIT 1', [sourceId])).length) return 0;
+  const needles = needleForms(claims);
+  const removed = await tx.executeRaw<{ kept_id: number }>(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl IN ('facts', 'takes', 'erased_claims')
+    AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c) RETURNING r.kept_id`, [sourceId, [...claims]]);
+  let changed = removed.length;
+  const targets = await tx.executeRaw<{ id: number }>(`SELECT r.id FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl <> 'page_segment_texts'
+    AND ((r.tbl IN ('pages', 'page_versions') AND r.kept_id = ANY($2::bigint[])) OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS n WHERE strpos(lower(r.data::text), n) > 0))
+    ORDER BY r.id FOR UPDATE OF r`, [sourceId, [...new Set(removed.map(row => Number(row.kept_id)))], [...new Set(needles.map(likeJson))]]);
+  for (const target of targets) {
+    const [row] = await tx.executeRaw<{ tbl: string; slug: string; data: Record<string, unknown> }>(
+      'SELECT r.tbl, k.slug, r.data FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.id = $1', [target.id]);
+    if (!row) continue;
+    const next = { ...row.data };
+    for (const field of TEXT_FIELDS[row.tbl] ?? []) {
+      const value = next[field];
+      next[field] = typeof value === 'string' && (field === 'compiled_truth' || field === 'timeline')
+        ? cutClaims(await dropPurgedFenceRows(tx, sourceId, value, row.slug), needles) : cutClaimsDeep(value, needles);
+    }
+    if (JSON.stringify(next) === JSON.stringify(row.data)) continue;
+    changed++;
+    await tx.executeRaw('UPDATE kept_page_rows SET data = $2::text::jsonb WHERE id = $1', [target.id, JSON.stringify(next)]);
+  }
+  for (const copy of await tx.executeRaw<{ id: number }>(`SELECT k.id FROM kept_pages k WHERE k.source_id = $1 AND ${segmentedClaimSql('$2')} ORDER BY k.id FOR UPDATE`, [sourceId, needles.map(needle => needle.toLowerCase())])) {
+    changed += await cutSegments(tx, Number(copy.id), needles);
+  }
+  return changed;
+}
+
+/** Removes from the copies the timeline entries linked to purged facts, as the purge does in the live timeline: their wording can differ from the claim's. */
+export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: readonly number[]): Promise<number> {
+  const details = mirroredFactTimelineDetails(factIds);
+  return !details.length ? 0 : (await tx.executeRaw(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl = 'timeline_entries'
+    AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($2::text[]) RETURNING 1`, [sourceId, details])).length;
+}
+
+/** The parts of a copied row that hold somebody's writing: without what gbrain sets itself, such as the labels a restore puts in the frontmatter. */
+function writings(tbl: string, data: Record<string, unknown>): unknown[] {
+  if (tbl === 'page_segment_texts') return [data.body];
+  if (tbl === 'raw_data') return [JSON.stringify([data.source, data.data])];
+  if (tbl === 'files') return [data.filename, data.content_hash, data.metadata];
+  if (tbl === 'page_body_manifest' || tbl === 'erased_claims') return [];
+  const { visibility: _v, readable_by: _r, trust_tier: _t, ...frontmatter } = (data.frontmatter ?? {}) as Record<string, unknown>;
+  return [frontmatter, ...(TEXT_FIELDS[tbl] ?? []).filter(field => !['frontmatter', 'write_origin', 'links_extract_failure', 'body_flags'].includes(field)).map(field => data[field])];
+}
+const leaves = (value: unknown): string[] => value === null || value === undefined ? [] : typeof value === 'object' ? Object.entries(value).flatMap(([key, item]) => Array.isArray(value) ? leaves(item) : [key, ...leaves(item)]) : [String(value).trim()];
+
+/** Whether everything written in a copy is in one of the copies `than` too. */
+export async function addsNoText(tx: Sql, keptId: number, than: readonly number[]): Promise<boolean> {
+  const rows = await tx.executeRaw<{ kept_id: number; tbl: string; data: Record<string, unknown> }>('SELECT kept_id, tbl, data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[])', [[keptId, ...than]]);
+  const texts = (mine: boolean) => rows.filter(row => (Number(row.kept_id) === keptId) === mine)
+    .flatMap(({ tbl, data }) => leaves(writings(tbl, data)).filter(Boolean).map(text => `${tbl === 'page_versions' || tbl === 'tags' ? 'pages' : tbl}\0${text}`));
+  const known = new Set(texts(false));
+  return texts(true).every(text => known.has(text));
+}
+
+/** The claims behind purge hashes, as the source's copies state them: a restored archive may hold the text nowhere else. */
+export async function keptClaimTexts(tx: Sql, sourceId: string, hashes: readonly string[]): Promise<string[]> {
+  if (!hashes.length) return [];
+  return (await tx.executeRaw<{ claim: string }>(`SELECT DISTINCT COALESCE(r.data->>'fact', r.data->>'claim') AS claim FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id
+    WHERE k.source_id = $1 AND r.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) = ANY($2::text[])`, [sourceId, [...hashes]])).map(row => row.claim);
+}
+
+/** One row for each copied row, or long page's text, of the source that still states one of the claims. */
+export function keptClaimsSql(claims: readonly string[]): { sql: string; params: (sourceId: string) => unknown[] } {
+  const needles = needleForms(claims);
+  return { sql: `SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl <> 'page_segment_texts'
+    AND ((r.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c))
+      OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS n WHERE strpos(lower(r.data::text), n) > 0))
+    UNION ALL SELECT 1 FROM kept_pages k WHERE k.source_id = $1 AND ${segmentedClaimSql('$4')}`,
+  params: sourceId => [sourceId, [...claims], [...new Set(needles.map(likeJson))], needles.map(needle => needle.toLowerCase())] };
+}

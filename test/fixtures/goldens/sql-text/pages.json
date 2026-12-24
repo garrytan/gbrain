@@ -2057,6 +2057,42 @@
             "params": [
               "string",
               "string",
+              "string"
+            ],
+            "sql": "INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at) SELECT source_id, visibility, $1, fact_hash, request_id, actor, reason, purged_at FROM fact_purges WHERE source_id = $2 AND subject = $3 ON CONFLICT DO NOTHING",
+            "textSha256": "833cfa1fdcb1b8eed133a0d705ddb568ec85a8c715c28d08938df3bca1985a44"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "INSERT INTO take_purges (source_id, subject, claim_hash, request_id, purged_at) SELECT source_id, $1, claim_hash, request_id, purged_at FROM take_purges WHERE source_id = $2 AND subject = $3 ON CONFLICT DO NOTHING",
+            "textSha256": "7296121617ac5df302b1da918fba09906229ce8d40fa88018ffde6349549ef82"
+          },
+          {
+            "event": "savepoint-release",
+            "lane": "tx>sp"
+          },
+          {
+            "event": "savepoint",
+            "lane": "tx>sp"
+          },
+          {
+            "lane": "tx>sp",
+            "params": [
+              "string",
+              "string",
               "string",
               "string"
             ],
@@ -2191,6 +2227,12 @@
             ],
             "sql": "SELECT set_config(t.name, t.value, true) FROM unnest($1::text[], $2::text[]) AS t(name, value)",
             "textSha256": "ec1a147ffc19676b214e760f7743c4caf08aadeaf9a5357468d19da5b73cfaea"
+          },
+          {
+            "lane": "tx",
+            "params": [],
+            "sql": "SELECT to_regclass('kept_pages') IS NOT NULL AS there",
+            "textSha256": "a4ae92741bab63467da7d564061551b01fb501bcd60a7f8ecc3e770793c5d118"
           },
           {
             "lane": "tx",

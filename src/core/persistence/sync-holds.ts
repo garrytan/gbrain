@@ -126,7 +126,7 @@ export type GitHoldReason = InvalidFrontmatterReason | 'rename_source_changed' |
   | 'symlink_in_repo' | 'symlink_outside_root' | 'symlink_dangling' | 'symlink_loop' | 'permission_denied' | 'not_regular_file' | 'skip_worktree' | 'deleted_locally'
   | 'not_utf8' | 'control_character' | 'never_committed' | 'ignored' | 'origin_unknown' | 'storage_invalid';
 /** GBRA-130: why a `page_identity_changed` hold's path has no page sync may write (A-17, B-3, B-4). */
-export type PageIdentityHoldReason = 'several_tombstones' | 'spelling' | 'identity_differs';
+export type PageIdentityHoldReason = 'several_tombstones' | 'spelling' | 'identity_differs' | 'tombstone_access_rule';
 /** #6712 PR 4b: the sides a `file_drift` Decision can be about, and the states of a deleted side (design v3.2 §4). */
 export const FILE_DRIFT_SIDES = ['both', 'unknown', 'deleted'] as const;
 export type FileDriftSide = typeof FILE_DRIFT_SIDES[number];
@@ -151,6 +151,8 @@ export interface GitHoldMeta {
   working?: boolean;
   /** The held file is a rename destination: the page it moves when the hold clears. */
   rename_from?: SyncRename;
+  /** #13015: the held file undoes a rename from this live page; keep that page live until this hold clears, without moving its id. */
+  undone_from?: SyncRename;
   /** #6194 `concurrent_write`: the database-only request that wrote the page during the import, and the revision it wrote. */
   competing_request_id?: string;
   competing_operation?: string;
@@ -1047,6 +1049,9 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
         : record.meta.reason === 'spelling'
         ? `${record.path} and ${paths.length ? paths.join(', ') : 'another file'} differ only by letter case or separator, which another platform treats as one file, so sync held them rather than guess which is the page's; the rest of the source keeps syncing. `
           + `Keep one spelling, rename or remove the others and commit, then run gbrain sync --source ${source} --no-pull.`
+        : record.meta.reason === 'tombstone_access_rule'
+        ? `Deleted page ${JSON.stringify(slugs[0] ?? record.slug ?? '')} is protected by an exact page access rule or pending access coverage that cannot move onto a purge-style slug, so sync held ${record.path} and kept its renamed source page alive rather than weakening that access restriction; the rest of the source keeps syncing. `
+          + `Remove that deleted page's exact page access rule or pending access coverage, or rename ${record.path} to a different path and commit, then run gbrain sync --source ${source} --no-pull.`
         : `${record.path} maps to page ${JSON.stringify(slugs[0] ?? record.slug ?? '')}, whose file is gone, but its frontmatter id ${JSON.stringify(ids?.file ?? '')} differs from the page's id ${JSON.stringify(ids?.page ?? '')}, so it is a different document and sync held it rather than give it that page's facts, links and history; the rest of the source keeps syncing. `
           + `Give the file the page's id if it is the same document, or rename it so its slug differs, commit, then run gbrain sync --source ${source} --no-pull.`;
       return { argv: verify.argv, consent: [], actor: 'user', requires_exclusive: false, docs: gitHoldDocs(record.code, record.meta.reason), user_message,

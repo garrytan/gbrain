@@ -532,9 +532,9 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
 gbrain sources list [--json]   List all sources with page counts + federation state.
 gbrain sources archive <id> [--dry-run|--preview] [--json]
                                Soft-delete: hide from search and from every read
-                               (API tokens included), keep data for a TTL
-                               grace window. Prefer this over `remove`.
-gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
+                               (API tokens included); its data stays stored until
+                               you purge it. Prefer this over `remove`.
+gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
                                `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
                                permanently deletes a specific archived source or all expired archives
                                (and tears down local durability hooks/cron) —
@@ -747,17 +747,39 @@ writes the note's file.
 
 Older versions rewrote each note on import (#13398). The brain's database keeps
 the text each import read for 30 days, or for 7 days when its write journal is
-over 8 GiB. After that it is gone. To keep it longer, run this now. It works on
-older versions too:
+over 8 GiB. After that it is gone. To get it back:
 
-```bash
-gbrain config set persistence.receipt_retention_days 365
-```
+1. Keep it from expiring. This works on older versions too:
 
-The database then grows more. Don't purge these pages, and don't run
-`gbrain repair receipt-compaction --force`: both delete the stored text.
-Update gbrain before you put an earlier text back, because an older version
-changes the note again.
+   ```bash
+   gbrain config set persistence.receipt_retention_days 365
+   ```
+
+2. Update gbrain before you restore anything. An older version changes a
+   restored note again.
+3. List the notes that differ from what an import read, then write those
+   texts to a new folder outside your notes:
+
+   ```bash
+   gbrain repair import-originals --source <source-id>
+   gbrain repair import-originals --source <source-id> --out <new-folder>
+   ```
+
+   Each note gets a folder of its own name, with one file per text.
+   `exact bytes` means the file is byte for byte what the note was before that
+   import. The command never changes a note and never overwrites a file. It
+   can't tell gbrain's rewrite from your own later edit. It also lists a note
+   you imported from another folder, where your own file never changed. It
+   doesn't list text you had committed to Git, because that is in your Git
+   history.
+4. Compare each text with its note, and copy back what you want. In a Git
+   checkout, commit the notes you copied back: a sync reads committed files.
+5. Run `gbrain sync --source <source-id>`. The restored notes stay as they are.
+6. Run `gbrain config unset persistence.receipt_retention_days`, or keep the
+   longer time. Keeping it makes the database grow more.
+
+Until you are done, don't purge these pages, and don't run
+`gbrain repair receipt-compaction --force`. Both delete the stored text.
 
 Two details that are easy to miss:
 

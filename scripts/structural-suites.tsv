@@ -5,7 +5,8 @@
 test/access-folder-scoped-role.test.ts	(file-level)	8	readFileSync
 test/agent-install.test.ts	(file-level)	10	readFileSync
 test/agent-job-surface-9669.test.ts	agent jobs keep their submitter's tool surface (${kind}, repo-less)	6	exec-scan
-test/agent-journey-upgrade.serial.test.ts	(file-level)	13	readFileSync
+test/agent-journey-upgrade-jobs.serial.test.ts	(2) scheduled jobs: cron and autopilot invocations, non-TTY	3	readFileSync
+test/agent-journey-upgrade.serial.test.ts	(1) existing scripts after the upgrade	3	readFileSync
 test/agent-register.test.ts	PGLite integration (pre-flight → tx → audit → exchange)	3	readFileSync
 test/agent-register.test.ts	resolvePreset	7	readFileSync
 test/agent-register.test.ts	structural guards	2	readFileSync
@@ -106,10 +107,11 @@ test/connection-resilience.test.ts	Eng-review D3 — executeRaw has no per-call 
 test/connector-install-links.test.ts	docs carry the hosted gbrain.io links the helpers build	2	readFileSync
 test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	readFileSync
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
-test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSync
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
 test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
+test/custody-guide-script.test.ts	(file-level)	19	readFileSync
+test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
 test/cycle-abort.test.ts	CycleOpts.signal contract (v0.20.5)	3	readFileSync
@@ -136,8 +138,6 @@ test/docs-navigation.test.ts	primary documentation navigation	2	readFileSync
 test/doctor-atom-provenance-drift.test.ts	computeAtomProvenanceDriftCheck	21	doctor-source-helper
 test/doctor-embedding-env-override.test.ts	cross-surface parity (source-grep regression guard)	1	doctor-source-helper
 test/doctor-fix.test.ts	gbrain doctor --fix CLI integration	3	readFileSync
-test/doctor-frontmatter-partial.test.ts	doctor frontmatter_integrity — load-bearing render strings	5	doctor-source-helper
-test/doctor-frontmatter-partial.test.ts	doctor frontmatter_integrity — structural rendering (source-grep)	6	doctor-source-helper
 test/doctor-orphan-ratio.test.ts	cross-surface parity contract	3	doctor-source-helper,readFileSync
 test/doctor-orphan-ratio.test.ts	runOrphanRatioCheck — thin-client surface (D11)	1	readFileSync
 test/doctor-schema-column-diff.test.ts	doctor schema_version wires the column diff (#4421)	1	doctor-source-helper
@@ -305,7 +305,7 @@ test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSy
 test/openclaw-plugin.test.ts	setup	2	readFileSync
 test/openclaw-plugin.test.ts	the package	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	111	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	114	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
@@ -331,6 +331,8 @@ test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines th
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the shared-skill membership census line (Part 8)	2	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
+test/purge-replay-identity-and-record.test.ts	fact purge by identity (${kind})	15	readFileSync
+test/purge-replay-identity-and-record.test.ts	the purge record on disk	4	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
 test/readers-noncanonical.test.ts	the readers_noncanonical fix text says what the rename does and how to check it	4	readFileSync
@@ -357,6 +359,7 @@ test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
 test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
+test/rust-next-query-engine.test.ts	(file-level)	3	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync

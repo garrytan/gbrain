@@ -94,6 +94,9 @@ export function isInteractive(probe: InteractiveProbe = {}): boolean {
   return false;
 }
 
+/** Whether the brain's owner can answer here: a prompt at a terminal, and none of the marks of an agent's process, which GBRAIN_INTERACTIVE does not lift. */
+export const isOwnerAtTerminal = (probe: InteractiveProbe = {}): boolean => isInteractive(probe) && ownerWriteAgentMarker(probe.env) === null;
+
 export interface HumanTerminalProbe {
   /** Whether the stream being written to is a TTY (pass stdout or stderr). Defaults to stdout. */
   streamIsTTY?: boolean;
@@ -380,4 +383,33 @@ export async function readStdinBounded(opts: StdinReadOptions = {}): Promise<Std
     stream.once('close', onClose);
     stream.resume();
   });
+}
+
+/** Undoes readHidden's change to the terminal, for a process that is about to end in the middle of it. */
+export function showTyping(): void { if (process.stdin.isTTY) process.stdin.setRawMode?.(false); }
+
+/** Reads one line without echo. The terminal is restored however the read ends. */
+export async function readHidden(prompt: string): Promise<Buffer | null> {
+  const input = process.stdin;
+  process.stderr.write(prompt);
+  input.setRawMode(true);
+  input.resume();
+  try {
+    return await new Promise<Buffer | null>(done => {
+      const bytes: number[] = [];
+      const onData = (chunk: Buffer | string): void => {
+        for (const byte of Buffer.from(chunk as Buffer)) {
+          if (byte === 0x0d || byte === 0x0a) return finish(Buffer.from(bytes));
+          if (byte === 0x03 || byte === 0x04) return finish(null);
+          if (byte === 0x7f || byte === 0x08) bytes.pop(); else bytes.push(byte);
+        }
+      };
+      const finish = (value: Buffer | null): void => { input.off('data', onData); done(value); };
+      input.on('data', onData);
+    });
+  } finally {
+    input.setRawMode(false);
+    input.pause();
+    process.stderr.write('\n');
+  }
 }

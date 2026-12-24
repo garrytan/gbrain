@@ -11,8 +11,9 @@ import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver/config.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
+import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 20; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=20 fixes bare-main agent lookup, omits fabricated agent_id on unprefixed keys, and caps lineage_keys at 9 with conflicting event.sessionKey first
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 21; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=21 applies OpenClaw's current agents.entries / agents.defaults skill list on every turn
 export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -888,6 +889,7 @@ function markBriefed(key, drop, digest) {
   } catch { /* a lost line only repeats one brief */ }
 }
 
+${SKILL_LIST_LOADER_JS}
 const PATH_INDEX = new WeakMap();
 
 // The agent's SKILL.md paths, path -> id (built once per state the plugin reads).
@@ -895,14 +897,6 @@ function pathIndex(a) {
   let m = PATH_INDEX.get(a);
   if (!m) { m = new Map(Object.entries(a.skill_files || {}).map(([id, p]) => [p, id])); PATH_INDEX.set(a, m); }
   return m;
-}
-
-function sourceOf(a, path) {
-  if (typeof path !== 'string' || !path) return null;
-  for (const r of Array.isArray(a.skill_roots) ? a.skill_roots : []) {
-    if (r && typeof r.dir === 'string' && (path === r.dir || path.startsWith(r.dir.endsWith('/') ? r.dir : r.dir + '/'))) return r.source;
-  }
-  return null;
 }
 
 function readRootOf(a) {
@@ -1140,16 +1134,17 @@ async function resolveTurn(event, ctx, opts) {
   const suggestIn = Array.isArray(a.suggest_classes) ? a.suggest_classes : ['owner', 'conversation'];
   const automated = tier === 'silent' && automatedEligible(cls, event, ctx, sessionKey, suggestIn);
   const resolverSession = groupOwner ? ownerSessionOf(sessionKey) : sessionKey;
+  const { offList, unlisted } = skillLimitOf(a, agentId);
   const result = {};
   const stalePins = tier === 'conversation' && !!a.conversation_pinned_block && !pinsCurrent(a);
   if (stalePins) refreshSoon('stale_pins');
-  const pinBlock = tier === 'owner' ? a.pinned_block : tier === 'conversation' && !stalePins ? a.conversation_pinned_block : '';
-  const pinIds = (tier === 'owner' ? a.pinned_ids : tier === 'conversation' ? a.conversation_pinned_ids : null) || [];
+  const pinBlock = withoutPins(tier === 'owner' ? a.pinned_block : tier === 'conversation' && !stalePins ? a.conversation_pinned_block : '', unlisted);
+  const pinIds = ((tier === 'owner' ? a.pinned_ids : tier === 'conversation' ? a.conversation_pinned_ids : null) || []).filter((id) => !unlisted.includes(id));
   const briefIds = (tier === 'owner' && Array.isArray(a.brief_ids) ? a.brief_ids : []);
   const live = a.mode === 'live';
   const pinsOn = live && typeof pinBlock === 'string' && pinBlock !== '';
   const briefRoute = tier === 'owner' && a.pins_route === 'first_turn';
-  const listed = tier === 'owner' && live && typeof a.brief_block === 'string' ? a.brief_block : '';
+  const listed = tier === 'owner' && live && typeof a.brief_block === 'string' ? withoutPins(a.brief_block, unlisted) : '';
   const briefBlock = [briefRoute && pinsOn ? pinBlock : '', listed].filter(Boolean).join('\n\n');
   const rule = live ? ruleBlock(tier === 'owner' ? a.operator_rule : tier === 'conversation' ? a.conversation_operator_rule : null) : '';
   const keyed = keyClassOf(sessionKey);
@@ -1194,16 +1189,16 @@ async function resolveTurn(event, ctx, opts) {
   const slot = ensureWorker(s);
   if (!slot) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
   const reset = !automated && resetNext.delete(resolverSession);
-  const hidden = [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])];
+  const hidden = [...unlisted, ...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])];
   const preloaded = [...new Set([...(pinBlock ? pinIds : []), ...(tier === 'owner' && typeof a.brief_block === 'string' && a.brief_block !== '' ? briefIds : [])])].filter((id) => !hidden.includes(id)).slice(0, 64);
   const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
   const routerCfg = opts.selfTest ? ROUTER_OFF : readConfigRouter();
   const deadline = deadlineOf(a, routerCfg);
   const askStart = performance.now();
   const staleSlot = slot.fp !== workerFingerprint(s);
-  const reply = await ask(slot, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+  const reply = await askListed(slot, { type: 'resolve', input, catalog: a.catalog, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
     ...(staleSlot ? { skipRebuild: true } : {}), ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
-    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden, preloaded }, deadline);
+    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden, preloaded }, deadline, offList);
   const askMs = Math.max(0, performance.now() - askStart);
   if (reply.late) {
     if (reset) resetSoon(resolverSession);
@@ -1437,6 +1432,7 @@ export default {
   description: 'Suggests the installed skills that fit each user message, plus the operator\'s pinned skills (managed by gbrain setup openclaw).',
   version: PLUGIN_VERSION,
   register(api) {
+    hostConfig = () => api?.runtime?.config?.current?.() ?? api?.config;
     pruneLogs();
     const daily = setInterval(pruneLogs, 86_400_000);
     if (daily.unref) daily.unref();
