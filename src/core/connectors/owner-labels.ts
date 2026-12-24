@@ -164,13 +164,15 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
     `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
       COALESCE(revision_principal_kind = 'local_cli', true) AS local FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
+  // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
+  const ofThread = (page: StoredPage) => page.type === 'email' && typeof render.thread_id === 'string';
   // The page at `slug` is the item's, unless it is what is left of another item that had this name.
-  const known = (page: StoredPage) => (page.slug !== slug ? isPageOfItem(page, render)
+  const known = (page: StoredPage) => (page.slug !== slug ? isPageOfItem(page, render) || ofThread(page)
     : page.live || !ITEM_IDS.some(key => typeof render[key] === 'string' && typeof headerOf(page.frontmatter)[key] === 'string' && render[key] !== headerOf(page.frontmatter)[key]));
   // Made here, not over a connection, under a name that somebody's own page about the item would not have: a contact's name alone does not say that.
-  const sure = (page: StoredPage) => page.text || !page.outside && (page.slug === slug || ITEM_IDS.some(key => endsInHashOf(page.slug, render[key])) || known(page) && page.local && !isContact(render));
+  const sure = (page: StoredPage) => page.text || !page.outside && (page.slug === slug || ITEM_IDS.some(key => endsInHashOf(page.slug, render[key])) || isPageOfItem(page, render) && page.local && !isContact(render));
   // A page in the contacts folder that has the contact's name may be its page or one its owner wrote: what it says counts, but it hides nothing.
-  const named = (page: StoredPage) => isContact(render) && !page.outside && page.local && isPageOfItem(page, render, slug.slice(0, slug.lastIndexOf('/')));
+  const named = (page: StoredPage) => ofThread(page) || isContact(render) && !page.outside && page.local && isPageOfItem(page, render, slug.slice(0, slug.lastIndexOf('/')));
   const live = found.filter(page => page.live && known(page) && (sure(page) || named(page)));
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && isContact(render) && page.type === 'person');

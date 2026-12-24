@@ -484,6 +484,25 @@ function registerSuite(backend: TestBackend) {
     }
 
     for (const managed of [true, false]) {
+      test(`an email page of the owner's that names the thread counts too, managed writes ${managed ? 'on' : 'off'}`, async () => {
+        const provider = providers.gmail!(home);
+        const s = await start(provider, managed, { bound: false });
+        const page = await s.update();
+        expect(await s.agentReads(page)).toBe(true);
+        const mine = (name: string, lines: string) => s.own(`emails/${name}`, `thread_id: ${JSON.stringify(page.frontmatter.thread_id)}\n${lines}`, 'for the board', 'type: email\ntitle: My copy');
+        await mine('my-copy', 'visibility: private');
+        const next = await s.update();
+        expect({ slug: next.slug, visibility: next.frontmatter.visibility, read: await s.agentReads(next) }).toEqual({ slug: page.slug, visibility: 'private', read: false });
+        // The item's own page is gone and only the owner's is there: it opens nothing.
+        await s.remove(next.slug);
+        s.clear(next.slug);
+        await mine('my-other-copy', 'visibility: world');
+        const back = await s.update();
+        expect({ visibility: back.frontmatter.visibility, read: await s.agentReads(back) }).toEqual({ visibility: 'private', read: false });
+      }, 180_000);
+    }
+
+    for (const managed of [true, false]) {
       test(`two pages of one message thread count together, managed writes ${managed ? 'on' : 'off'}`, async () => {
         const provider = providers.gmail!(home);
         const s = await start(provider, managed, { bound: false });
