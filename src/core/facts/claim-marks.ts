@@ -42,8 +42,8 @@ const RE = {
   short: '^[A-Za-z]{1,4}$',
   /** A minus that touches the amount after it and no word before it. */
   minus: '[^-\\u2014/]-([$] ?)?$',
-  /** Any other dash there, and an amount in parentheses, which is a loss in accounting. */
-  dash: '-|\\u2014[^ ]*$', loss: '[(][^ ]* ?$', closed: '^( ?[^ ]*[)]|,$)', after: '^[%$]?-([ .,;:)]|$)',
+  /** Any other dash there, and an amount that opens a parenthesis, which is a loss in accounting: "($12 million)". */
+  dash: '-|\\u2014[^ ]*$', loss: '[(][^ ]* ?$', after: '^[%$]?-([ .,;:)]|$)',
   /** "US$5" and "$US 5". */
   dollar: '^([Uu][Ss]|[Aa][Uu]|[Cc][Aa]|[Nn][Zz]|[Hh][Kk]|[Ss][Gg]|[Nn][Tt]|[Mm][Xx])$',
   /** A `$` after a number may as well belong to the word behind it ("5 $ACME"). */
@@ -75,7 +75,7 @@ export function ledgerMarks(claim: string): string {
     const compared = before.includes('\u0002') || (before.includes('<') && before.includes('>')) || /[<>].*[^<>!]=|=.*[<>]/.test(before) || (short && !code && /[<>\u0002][^ ]{0,3} ?$/.test(previous!.gap)) ? ':'
       : before.includes('!=') ? '!' : /[<>]=?/.exec(before)?.[0] ?? '';
     const sign = is('amount', word) && is('minus', before) && !(code && gap.startsWith('-')) && !(previous?.number && /^[$%]*-/.test(gap)) ? (before.includes('\u2014') ? '--' : '-')
-      : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /-[^ ]{0,3} ?$/.test(previous!.gap)) || (is('loss', before) && is('closed', after)) || is('after', after) ? '?' : before.includes('\u2014') ? '~' : '';
+      : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /[-(][^ ]{0,3} ?$/.test(previous!.gap)) || is('loss', before) || is('after', after) ? '?' : before.includes('\u2014') ? '~' : '';
     if (!previous?.number) { start = i + 1; units = unitsOf(before); }
     pending += `${compared && `${i + 1}${compared} `}${sign && `${i + 1}${sign} `}`;
     units += next && !next.number && next.word && is('ticker', after) ? `${unitsOf(after)}*` : unitsOf(after);
@@ -135,8 +135,8 @@ const MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim T
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?$') THEN ':'
               WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
             CASE WHEN ${has('amount', 'word')} AND ${has('minus', 'before')} AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '--' ELSE '-' END
-              WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3} ?$')
-                OR (${has('loss', 'before')} AND ${has('closed', 'after')}) OR ${has('after', 'after')} THEN '?' WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '~' ELSE '' END AS sign,
+              WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '[-(][^ ]{0,3} ?$')
+                OR ${has('loss', 'before')} OR ${has('after', 'after')} THEN '?' WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '~' ELSE '' END AS sign,
             CASE WHEN follows THEN '' ELSE ${unitsSql('before')} END || ${unitsSql('after')} || CASE WHEN next_word <> '' AND NOT leads AND ${has('ticker', 'after')} THEN '*' ELSE '' END AS unit
           FROM read
         ), runs AS (
@@ -239,16 +239,17 @@ DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
 CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
   FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`;
 
-/** Every cell of the Facts and Takes tables in `body` as written, padding aside. Which column holds the claim is up to the table's header. */
-const claimCellsSql = (body: string) => `(SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit)`;
+/** Every line of the Facts and Takes tables in `body`, padding aside. */
+const tableLinesSql = (body: string) => `SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+            FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line`;
 
 /**
  * A gbrain from before this migration drops or strikes every line on a page whose claim has a purged or forgotten
  * fingerprint, so saving a page there would remove the kept "12%" next to a purged "-12%" for good. Such a save is refused:
- * a write that knows the signs says so with the setting gbrain.ledger_marks. Any other must keep each active claim with
- * such a fingerprint in the Facts and Takes tables; the same words elsewhere on the page don't count. The body of a
- * page stored in segments isn't in the row, so there no other write may change the body while the page has such a fact.
+ * a write that knows the signs says so with the setting gbrain.ledger_marks. Any other must keep the whole row of each
+ * such claim in the Facts and Takes tables, in any column order; the same words in another row or in the prose don't
+ * count. The body of a page stored in segments isn't in the row, so there no other write may change the body while the
+ * page has such a fact or take.
  */
 const UNSIGNED_PAGE_WRITE_SQL = `
 CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
@@ -261,12 +262,13 @@ CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
       UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*');
     signed_takes := ARRAY(SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT 1 FROM ${claimCellsSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")} was
-        WHERE was.cell !~ '^~~.*~~$' AND gbrain_fact_fingerprint(replace(regexp_replace(was.cell, '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE was.kind WHEN 'facts' THEN signed ELSE signed_takes END)
-        GROUP BY was.kind, was.cell HAVING count(*) > (SELECT count(*) FROM ${claimCellsSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")} is_now
-          WHERE is_now.kind = was.kind AND is_now.cell = was.cell))
-      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND EXISTS (SELECT 1 FROM facts f
-        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))) THEN
+    IF EXISTS (SELECT 1 FROM (${tableLinesSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")}
+          EXCEPT ALL ${tableLinesSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")}) gone
+        CROSS JOIN LATERAL regexp_matches(gone.line, '((?:\\\\[|]|[^|])+)', 'g') AS cell
+        WHERE cell[1] !~ '^~~.*~~$' AND gbrain_fact_fingerprint(replace(regexp_replace(cell[1], '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
+      OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND (EXISTS (SELECT 1 FROM facts f
+        WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))
+        OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = OLD.id AND t.active AND gbrain_fact_fingerprint(t.claim) = ANY(signed_takes)))) THEN
       RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
     END IF;
     RETURN NEW;
