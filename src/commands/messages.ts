@@ -183,9 +183,10 @@ async function send(group: boolean, values: Values, queue: MessageQueue | null, 
     if (error instanceof NotSent) return tell('failed', error.message, error.code);
     throw error;
   }
-  const started = Date.now();
+  // Not the wall clock, which can be set back while this waits.
+  const started = performance.now();
   while (row.state === 'waiting' || row.state === 'sending') {
-    const waited = Date.now() - started;
+    const waited = performance.now() - started;
     if (row.state === 'waiting' && waited >= io.times.take) outbox.withdraw(row.id, NO_CONNECTION_NOW);
     else if (waited >= io.times.result) return tell('unknown', 'WhatsApp has not answered. Look at the chat before you send it again.', null, row);
     else await Bun.sleep(io.times.look);

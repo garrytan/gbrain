@@ -36,6 +36,8 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat TEX
 const FIELDS = 'id,chat,coalesce(sent_to,chat) AS "to",text,members,state,message,code,draft,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
 /** How long a message may wait for the collector. */
 export const TAKE_WITHIN_MS = 60_000;
+/** A message from further ahead than this was asked for before the machine's clock was set back, so nobody knows how old it is. */
+const AHEAD_MS = 5000;
 export const NO_CONNECTION_NOW = 'The gbrain server has no connection to WhatsApp right now, so nothing was sent.';
 const DRAFTS = `SELECT id,chat,text,by,at,CASE WHEN declined THEN 'declined' WHEN EXISTS (SELECT 1 FROM outbox WHERE draft=drafts.id AND state<>'failed') THEN 'sent' ELSE 'open' END AS state FROM drafts`;
 
@@ -63,7 +65,7 @@ export class Outbox {
 
   /** What the collector has not taken in time is over, also when the command that asked for it was killed. */
   private expire(now: number): void {
-    this.queue.db.query("UPDATE outbox SET state='failed', code='no_connection_now', message=? WHERE state='waiting' AND at<=?").run(NO_CONNECTION_NOW, now - TAKE_WITHIN_MS);
+    this.queue.db.query("UPDATE outbox SET state='failed', code='no_connection_now', message=? WHERE state='waiting' AND (at<=? OR at>?)").run(NO_CONNECTION_NOW, now - TAKE_WITHIN_MS, now + AHEAD_MS);
   }
 
   /** Puts a message in; an ID that was used before gives what became of it. */
@@ -72,7 +74,8 @@ export class Outbox {
       .run(id, chat, text, newWireId(), now, people(members), draft);
     const row = this.row(id)!;
     if (row.code === 'cancelled' && !row.chat) return row;
-    if (row.chat !== chat || row.text !== text || people(row.members) !== people(members)) throw new NotSent('id_used', `The ID "${id}" belongs to another message or group already, so nothing was ${members ? 'created' : 'sent'}.`);
+    // A person's hidden ID and phone number may have turned out to be one since.
+    if (this.queue.resolve(row.chat) !== this.queue.resolve(chat) || row.text !== text || people(row.members) !== people(members)) throw new NotSent('id_used', `The ID "${id}" belongs to another message or group already, so nothing was ${members ? 'created' : 'sent'}.`);
     return row;
   }
 
@@ -162,7 +165,8 @@ export class Outbox {
   /** Takes the next message for sending; from here on it counts as possibly sent. */
   take(now: number = Date.now()): Outgoing | null {
     return this.queue.tx(() => {
-      const next = outgoing(this.queue.db.query<Row, [number]>(`SELECT ${FIELDS} FROM outbox WHERE state='waiting' AND at>? ORDER BY at,rowid LIMIT 1`).get(now - TAKE_WITHIN_MS));
+      this.expire(now);
+      const next = outgoing(this.queue.db.query<Row, []>(`SELECT ${FIELDS} FROM outbox WHERE state='waiting' ORDER BY at,rowid LIMIT 1`).get());
       if (next) this.settle(next.id, 'sending', null);
       return next;
     });

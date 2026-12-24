@@ -333,6 +333,30 @@ describe('the outbox', () => {
     } finally { queue.close(); }
   });
 
+  test('an ID that went out says so when its person is asked for by the number instead of the hidden ID', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const outbox = new Outbox(queue);
+      outbox.add('a', '900000000001111@lid', 'one');
+      outbox.settle(outbox.take()!.id, 'sent', null);
+      expect(() => outbox.add('a', '15550001111@s.whatsapp.net', 'one')).toThrow('another message');
+      queue.link('900000000001111@lid', '15550001111@s.whatsapp.net');
+      expect(outbox.add('a', '15550001111@s.whatsapp.net', 'one')).toMatchObject({ state: 'sent' });
+      expect(() => outbox.add('a', '15550002222@s.whatsapp.net', 'one')).toThrow('another message');
+    } finally { queue.close(); }
+  });
+
+  test('a clock that is set back lets nothing go out late', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const outbox = new Outbox(queue);
+      outbox.add('a', 'chat', 'Are you still there?', 1_800_000_000_000);
+      expect(outbox.take(1_800_000_000_000 - 5 * 60_000)).toBeNull();
+      expect(outbox.get('a')).toMatchObject({ state: 'failed' });
+      expect(outbox.take(1_800_000_000_001)).toBeNull();
+    } finally { queue.close(); }
+  });
+
   test('once the other phone has the message, nothing makes it unknown again', () => {
     const queue = new MessageQueue('whatsapp', ':memory:');
     try {
