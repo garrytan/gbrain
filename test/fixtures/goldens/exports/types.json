@@ -10443,6 +10443,7 @@
           "logger: Logger",
           "mcpCaller?: { client?: string; userAgent?: string; meta?: Record<string, unknown>; } | undefined",
           "notifyToolListChanged?: (() => Promise<void>) | undefined",
+          "privateJob?: true | undefined",
           "remote: boolean",
           "replayAuthority?: WriteAuthority | undefined",
           "resultRows?: \"full\" | \"lean\" | undefined",
