@@ -229,7 +229,7 @@ import {
 } from './checks/ops-sections.ts';
 import { STOP_DOCTOR, cheapTier, type DoctorContext, type DoctorEntry, type DoctorTier } from './context.ts';
 import {
-  BUDGET_EXPIRED, DoctorBudgetError, budgetExpired, type BudgetExpired, ENTRY_BUDGET_KEY, ENTRY_BUDGET_MS_DEFAULT, budgetUnknownCheck, entryRunsAt,
+  BUDGET_EXPIRED, DoctorBudgetError, budgetExpired, type BudgetExpired, type BudgetLimit, ENTRY_BUDGET_KEY, ENTRY_BUDGET_MS_DEFAULT, budgetUnknownCheck, entryRunsAt,
   isBudgetUnknown, opsNotApplicableCheck, raceBudget, startDeferredDeadline,
 } from './budget.ts';
 import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline, type StatementDeadline } from '../../core/statement-deadline.ts';
@@ -581,7 +581,8 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     const preLaneReserveMs = dbLaneAt >= 0 && ctx.deadline?.deadlineAt != null ? Math.floor((ctx.deadline.deadlineAt - startedAt) / 2) : 0;
     const checks: Check[] = [];
     const unrun = new Set(ctx.only);
-    let entryBudgetMs: number | null = null;
+    // #14435: read before the first entry, so the entries before the connection lane are bounded by it too.
+    const entryBudgetMs: number | null = ctx.engine && !ctx.fastMode && !ctx.connectionFailed && gateAt >= 0 ? await readEntryBudget(ctx) : null;
     for (const entry of entries) {
       if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
       const applies = entry.appliesTo?.(ctx) !== false;
@@ -595,12 +596,8 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         if (applies) checks.push(...emitted.map(opsNotApplicableCheck));
         continue;
       }
-      if (entryBudgetMs === null && ctx.engine && !ctx.fastMode && !ctx.connectionFailed && gateAt >= 0 && entries.indexOf(entry) > gateAt) {
-        entryBudgetMs = await readEntryBudget(ctx);
-      }
       const overallOnly = cheapTier(tier) || (!!ctx.only && ctx.deadline?.explicit === true);
-      const budgetMs = entryBudget(ctx, overallOnly, CONNECTION_LANE.has(entry) ? null : entryBudgetMs, started, entries.indexOf(entry) < dbLaneAt ? preLaneReserveMs : 0);
-      const limit = budgetMs !== null && ctx.deadline?.deadlineAt != null && (overallOnly || entryBudgetMs === null || started + budgetMs >= ctx.deadline.deadlineAt) ? 'overall' : 'entry';
+      const { ms: budgetMs, limit } = entryBudget(ctx, overallOnly, CONNECTION_LANE.has(entry) ? null : entryBudgetMs, started, entries.indexOf(entry) < dbLaneAt ? preLaneReserveMs : 0);
       if (budgetMs !== null && budgetMs <= 0) {
         if (!applies) continue;
         checks.push(...emitted.map((n) => budgetUnknownCheck(n, 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
@@ -669,12 +666,13 @@ async function withLastKnown(engine: BrainEngine, checks: Check[], outcomes: Ent
   return unmeasured ? [...applied.checks, unmeasured] : applied.checks;
 }
 
-/** The time this entry may take: the per-entry budget (unless only the overall deadline applies) clipped to the overall deadline less `reservedMs`; null: unbounded. */
-function entryBudget(ctx: DoctorContext, overallOnly: boolean, perEntry: number | null, now: number, reservedMs: number): number | null {
+/** The time this entry may take: the per-entry budget (unless only the overall deadline applies) clipped to the overall deadline less `reservedMs`, with the budget that bound it; null: unbounded. */
+function entryBudget(ctx: DoctorContext, overallOnly: boolean, perEntry: number | null, now: number, reservedMs: number): { ms: number | null; limit: BudgetLimit } {
   const overall = ctx.deadline?.deadlineAt != null ? ctx.deadline.deadlineAt - reservedMs - now : null;
   const own = overallOnly ? null : ctx.entryBudgetOverrideMs ?? perEntry;
-  if (overall === null) return own;
-  return own === null ? overall : Math.min(own, overall);
+  if (own === null) return { ms: overall, limit: 'overall' };
+  if (overall !== null && overall <= own) return { ms: overall, limit: 'overall' };
+  return { ms: own, limit: 'entry' };
 }
 
 /** Bound of the budget-config read (clipped to the overall deadline); past it the default applies. */
