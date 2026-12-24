@@ -162,7 +162,7 @@
           "countSourcePages: (sourceId: string, opts?: { includeDeleted?: boolean; }) => Promise<number>",
           "countStaleChunks: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "countStaleFrontmatterKeyPages: (opts: { sourceIds: string[]; }) => Promise<Array<{ source_id: string; n: number; }>>",
-          "countStalePagesForExtraction: (opts?: { sourceId?: string; versionTs?: string; attendance?: \"exclude\" | \"blocked\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
+          "countStalePagesForExtraction: (opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: \"blocked\" | \"exclude\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
           "countStaleTakes: (opts?: StaleTakeOpts) => Promise<number>",
           "countTimelineCommentMarkupRows: (sourceIds: readonly string[]) => Promise<number>",
           "countUncomparableFacts: (q: UncomparableFactsQuery) => Promise<Array<{ source_id: string; n: number; }>>",
@@ -5983,7 +5983,7 @@
           "countSourcePages: (sourceId: string, opts?: { includeDeleted?: boolean; }) => Promise<number>",
           "countStaleChunks: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "countStaleFrontmatterKeyPages: (opts: { sourceIds: string[]; }) => Promise<Array<{ source_id: string; n: number; }>>",
-          "countStalePagesForExtraction: (opts?: { sourceId?: string; versionTs?: string; attendance?: \"exclude\" | \"blocked\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
+          "countStalePagesForExtraction: (opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: \"blocked\" | \"exclude\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
           "countStaleTakes: (opts?: StaleTakeOpts) => Promise<number>",
           "countTimelineCommentMarkupRows: (sourceIds: readonly string[]) => Promise<number>",
           "countUncomparableFacts: (q: UncomparableFactsQuery) => Promise<Array<{ source_id: string; n: number; }>>",
@@ -8761,7 +8761,7 @@
         "kind": "function",
         "name": "withImportTransaction",
         "signature": [
-          "(engine: BrainEngine, spec: ImportTransactionSpec) => Promise<void>"
+          "(engine: BrainEngine, spec: ImportTransactionSpec, paid?: boolean) => Promise<void>"
         ]
       }
     ],
