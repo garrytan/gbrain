@@ -34133,6 +34133,7 @@ async function rung3WriterHeld(engine, sourceId) {
     return true;
   }
 }
+var backupNoticeShown = new Map;
 function createGBrainContextEngine(ctx) {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
   const removeLostLibraryText = ctx.removeLostLibraryText ?? createLibraryPromptGate();
@@ -34150,7 +34151,6 @@ function createGBrainContextEngine(ctx) {
     }
     checkpointMemo.set(sessionId, memo);
   }
-  let _backupCheckedAt = 0;
   const CHECKPOINT_POLL_TIMEOUT_MS = 600;
   async function pollManifest(sessionId) {
     const work = (async () => {
@@ -34221,20 +34221,27 @@ function createGBrainContextEngine(ctx) {
       return { block: null, settled: memo.settled, pending: memo.expectSeg !== null && !memo.settled };
     return { block: formatCheckpointBlock(validLinks, TURN_CONTEXT_ENVELOPE), settled: memo.settled, pending: !memo.settled };
   }
-  function readBackupNoticeLine() {
+  function readBackupNoticeLine(chat, at) {
     try {
-      const now = Date.now();
-      if (now - _backupCheckedAt > 86400000) {
-        _backupCheckedAt = now;
-        const backupStatus = loadBackupStatus();
-        if (backupStatus && backupNagReadOnlyConsult(backupStatus, now)) {
-          const note = backupNoticeText(backupStatus, "human");
-          if (note)
-            return `- ⚠️ ${note}`;
-        }
+      const status = loadBackupStatus();
+      if (!status)
+        return null;
+      const note = backupNoticeText(status, "human");
+      if (!note) {
+        backupNoticeShown.delete(chat);
+        return null;
       }
-    } catch {}
-    return null;
+      const state = status.assets.filter((a) => a.state === "no_remote").map((a) => a.id).sort().join();
+      const shown = backupNoticeShown.get(chat);
+      if (shown?.state === state && shown.at !== at || !backupNagReadOnlyConsult(status))
+        return null;
+      if (backupNoticeShown.size >= 500)
+        backupNoticeShown.delete(backupNoticeShown.keys().next().value);
+      backupNoticeShown.set(chat, { state, at });
+      return `- ⚠️ ${note}`;
+    } catch {
+      return null;
+    }
   }
   async function runCompactCheckpoint(params, deadlineHit = () => false) {
     const sessionId = sanitizeEngineSessionId(params.sessionId);
@@ -34503,7 +34510,7 @@ ${c}` : base;
           availableTools: normalizedTools,
           recheckAtRisk
         }),
-        readBackupNote: readBackupNoticeLine,
+        readBackupNote: () => readBackupNoticeLine(sessionId || sessionKey || workspaceDir, msgs.length),
         foldMessages: (foldMsgs, budget) => assembleMessagesWithFolding({
           store: activeFoldStore(activeFoldingCfg),
           config: activeFoldingCfg,

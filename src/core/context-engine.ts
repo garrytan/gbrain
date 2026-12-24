@@ -982,6 +982,9 @@ async function rung3WriterHeld(engine: BrainEngine, sourceId: string): Promise<b
 
 // ── Engine Implementation ───────────────────────────────────────────────
 
+/** What the backup line last said in each chat, and at which question. OpenClaw builds a new engine for every question, so this is kept per process. */
+const backupNoticeShown = new Map<string, { state: string; at: number }>();
+
 export function createGBrainContextEngine(ctx: {
   workspaceDir?: string;
   /**
@@ -1031,13 +1034,6 @@ export function createGBrainContextEngine(ctx: {
     }
     checkpointMemo.set(sessionId, memo);
   }
-  // Monthly backup-coverage line: in-process 24h latch. assemble() composes
-  // server-side and cannot know delivery, so this channel NEVER writes nag
-  // state (read-only consult of the shared dampener + global monthly cap).
-  // The latch advances on every CONSULT (not just shows) so a long-lived
-  // serve pays at most one file read per 24h — an ok verdict must not cost
-  // I/O on every turn, and a repeat line stays impossible.
-  let _backupCheckedAt = 0;
   /** Per-turn ceiling on a manifest poll (pre-landing review, perf): assemble
    * runs EVERY turn — the reflex ladder's timeout discipline applies here too.
    * On timeout the poll counts as null (counter still advances; the memo
@@ -1118,21 +1114,25 @@ export function createGBrainContextEngine(ctx: {
     return { block: formatCheckpointBlock(validLinks, TURN_CONTEXT_ENVELOPE), settled: memo.settled, pending: !memo.settled };
   }
 
-  function readBackupNoticeLine(): string | null {
+  /**
+   * The backup line, once per chat and again when other assets need a backup; the same question (`at`) keeps it.
+   * assemble() cannot know delivery, so this never writes the shared nag state.
+   */
+  function readBackupNoticeLine(chat: string, at: number): string | null {
     try {
-      const now = Date.now();
-      if (now - _backupCheckedAt > 24 * 60 * 60 * 1000) {
-        _backupCheckedAt = now;
-        const backupStatus = loadBackupStatus();
-        if (backupStatus && backupNagReadOnlyConsult(backupStatus, now)) {
-          const note = backupNoticeText(backupStatus, 'human');
-          if (note) return `- ⚠️ ${note}`;
-        }
-      }
+      const status = loadBackupStatus();
+      if (!status) return null;
+      const note = backupNoticeText(status, 'human');
+      if (!note) { backupNoticeShown.delete(chat); return null; }
+      const state = status.assets.filter((a) => a.state === 'no_remote').map((a) => a.id).sort().join();
+      const shown = backupNoticeShown.get(chat);
+      if ((shown?.state === state && shown.at !== at) || !backupNagReadOnlyConsult(status)) return null;
+      if (backupNoticeShown.size >= 500) backupNoticeShown.delete(backupNoticeShown.keys().next().value!);
+      backupNoticeShown.set(chat, { state, at });
+      return `- ⚠️ ${note}`;
     } catch { // silent-read-ok: advisory backup notice must never break context assembly
-      /* a notice must never break context assembly */
+      return null;
     }
-    return null;
   }
 
   /** compact()-side: spool-first checkpoint over the ladder. Never throws. */
@@ -1425,7 +1425,7 @@ export function createGBrainContextEngine(ctx: {
         buildCoreParts: (coreMsgs, budget, recheckAtRisk) => activeCoreLane().parts({
           sessionId: checkpointSid, messages: coreMsgs, tokenBudget: budget, availableTools: normalizedTools, recheckAtRisk,
         }),
-        readBackupNote: readBackupNoticeLine,
+        readBackupNote: () => readBackupNoticeLine(sessionId || sessionKey || workspaceDir, msgs.length),
         foldMessages: (foldMsgs, budget) => assembleMessagesWithFolding({
           store: activeFoldStore(activeFoldingCfg),
           config: activeFoldingCfg,

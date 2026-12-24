@@ -559,7 +559,7 @@ export function backupNagGate(channel: string, s: BackupStatus, now: number = Da
  * composes server-side and cannot know delivery, so it never writes nag
  * state. Shows only when the shared dampener has aged out AND the recording
  * channels' global budget is not exhausted — bounded by their budget without
- * ever spending it. (The caller adds its own in-process 24h latch.)
+ * ever spending it. (The caller shows it once per chat.)
  */
 export function backupNagReadOnlyConsult(s: BackupStatus, now: number = Date.now()): boolean {
   try {
