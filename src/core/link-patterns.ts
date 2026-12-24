@@ -70,6 +70,7 @@ function wikilinkStarts(text: string, target: (at: number) => number, stops: Reg
 
 /** End of `head` matched at `at`, or -1. */
 function headAt(text: string, head: RegExp): (at: number) => number {
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- a sticky copy of one of this module's own patterns
   const re = new RegExp(head.source, 'y');
   return at => {
     re.lastIndex = at;

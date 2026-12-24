@@ -57,6 +57,7 @@ export const NONE = Number.POSITIVE_INFINITY;
 export function finder(text: string, what: string | RegExp): (from: number) => number {
   let asked = 0;
   let at = -1;
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- a global copy of a pattern written in the calling module
   const re = typeof what === 'string' ? null : new RegExp(what.source, 'g');
   return from => {
     step();
@@ -80,6 +81,7 @@ export function kept(findStart: FindStart): FindStart {
 }
 
 export function* matchesAt(text: string, pattern: RegExp, findStart: FindStart): Generator<RegExpExecArray> {
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- a sticky copy of a pattern written in the calling module
   const re = new RegExp(pattern.source, pattern.flags.replace('g', 'y'));
   let from = 0;
   while (from < text.length) {
@@ -115,6 +117,7 @@ class RestOfLine extends RegExp {
   constructor(line: RegExp) {
     super(line);
     if (!line.source.startsWith('^') || !line.source.endsWith(TAIL)) throw new Error(`not a rest-of-line pattern: ${line.source}`);
+    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the head of a pattern written in the calling module
     this.head = new RegExp(line.source.slice(0, -TAIL.length), line.flags);
   }
 
