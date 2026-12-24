@@ -24425,9 +24425,23 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     return null;
   if (!await learningTablePresent(engine))
     return null;
-  const [row] = await engine.executeRaw(`SELECT count(*)::int AS n, count(*) FILTER (WHERE kind IN (${list2(QUESTION_KINDS)}))::int AS q,
-            (array_agg(run_id::text ORDER BY created_at DESC, id DESC))[1] AS run_id
-       FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
+  const [row] = await engine.executeRaw(`WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.source_id = $1 AND li.state = 'pending'
+        AND li.shown_at IS NULL AND li.created_at >= $2::timestamptz)
+     SELECT count(*)::int AS n, count(*) FILTER (WHERE li.kind IN (${list2(QUESTION_KINDS)}))::int AS q,
+            (array_agg(li.run_id::text ORDER BY li.created_at DESC, li.id DESC))[1] AS run_id
+       FROM li
+      WHERE CASE li.kind
+        WHEN 'fact_added' THEN EXISTS (SELECT 1 FROM facts f WHERE f.id = li.target_id AND ${liveFact("f")})
+        WHEN 'you_wrote' THEN EXISTS (SELECT 1 FROM facts f WHERE f.id = li.target_id AND ${liveFact("f")})
+        WHEN 'conflict_found' THEN EXISTS (SELECT 1 FROM decide_proposals d
+          JOIN facts n ON n.id = d.new_fact_id AND n.source_id = d.source_id
+          JOIN facts o ON o.id = d.old_fact_id AND o.source_id = d.source_id
+          WHERE d.id = li.target_id AND d.status = 'pending' AND ${liveFact("n")} AND ${liveFact("o")})
+        WHEN 'promise_found' THEN EXISTS (SELECT 1 FROM open_loops l WHERE l.id = li.target_id AND l.status = 'open'
+          AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug AND lp.deleted_at IS NOT NULL)))
+        WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
+        WHEN 'duplicate_to_confirm' THEN TRUE
+        ELSE FALSE END`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id)
     return null;
@@ -24437,12 +24451,14 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     count,
     questions,
     run_id: row.run_id,
-    text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} last night; want them?" and, if they say yes, call the learned tool.`
+    text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} since we last talked; want them?" and, if they say yes, call the learned tool.`
   };
 }
-var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", ");
+var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", "), liveFact = (alias) => `${alias}.expired_at IS NULL AND (${alias}.valid_until IS NULL OR ${alias}.valid_until > now())
+  AND ${projectionEligibleSql("facts", alias, undefined)}`;
 var init_push = __esm(() => {
   init_engine_capabilities();
+  init_sql();
   init_kinds();
 });
 
