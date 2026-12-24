@@ -1639,6 +1639,7 @@ export function formatResult(
       if (Array.isArray(s?.groups)) return formatStatsBy(s);
       const lines = [
         `Pages:     ${s.page_count}`,
+        `Archived:  ${s.archived_page_count} pages in archived sources`,
         `Chunks:    ${s.chunk_count}`,
         `Embedded:  ${s.embedded_count}`,
         `Links:     ${s.link_count}`,
