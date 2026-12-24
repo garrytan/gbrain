@@ -233,9 +233,25 @@ async function connect(bin) {
 }
 
 /**
+ * Whether the owner is alone in this conversation, by OpenClaw's own rule for owner-private memory: the turn is the
+ * owner's and the session is a direct chat that nothing else spawned. OpenClaw hands plugins its verdict
+ * (`memoryAudience`) only when a memory plugin fills its memory slot; otherwise the session's own record says it.
+ */
+async function ownerIsAlone(api, context) {
+  context.assertInvocationCurrent();
+  context.assertMemoryAudienceCurrent?.();
+  if (context.memoryAudience) return context.memoryAudience.kind === 'owner-private';
+  const { agentId, sessionKey, sessionId, senderIsOwner } = context;
+  if (senderIsOwner !== true || !sessionKey) return false;
+  const session = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey });
+  context.assertInvocationCurrent();
+  return session?.sessionId === sessionId && session.chatType === 'direct' && session.spawnedBy === undefined && session.scheduledMemoryParent === undefined;
+}
+
+/**
  * Another program (a coding agent, `gbrain serve --http`) has the local brain open, so the child cannot. The gbrain
  * command line can still ask that program over GBrain's own owner-only socket. It answers as the brain's owner, private
- * pages included, so only a conversation OpenClaw vouches is the owner's alone gets this route.
+ * pages included, so only a conversation with the owner alone gets this route.
  */
 async function callThroughHolder(bin, name, args, signal) {
   try {
@@ -246,7 +262,8 @@ async function callThroughHolder(bin, name, args, signal) {
   }
 }
 
-const textOf = (result) => (result.content ?? []).map((part) => part.text ?? '').join('\n');
+/** The answer comes first; GBrain may add notices for the agent after it. */
+const textsOf = (result) => (result.content ?? []).map((part) => part.text ?? '');
 
 /**
  * The child hides pages marked private unless the owner opened them to every program on this computer, or bound local
@@ -254,32 +271,27 @@ const textOf = (result) => (result.content ?? []).map((part) => part.text ?? '')
  */
 async function refuseIfPrivatePagesAreOpen(brain, signal) {
   const who = await brain.call('whoami', {}, signal);
-  const access = parseJson(textOf(who))?.access;
+  const access = parseJson(textsOf(who)[0])?.access;
   if (who.isError || (access?.applied?.relaxation === 'none' && access.member === null)) return who;
   throw new Error("GBrain on this computer shows private pages to connected programs, so it answers only in the owner's private chat. The owner can check this with `gbrain config get search.remote_private_pages` and `gbrain config get mcp.stdio_member`.");
 }
 
-async function callTool(name, args, signal, context) {
+async function callTool(api, context, name, args, signal) {
   const bin = await binWithinWait();
   const brain = await connect(bin);
-  const ownerAlone = context.memoryAudience?.kind === 'owner-private';
+  const ownerAlone = await ownerIsAlone(api, context);
   const refused = ownerAlone ? undefined : await refuseIfPrivatePagesAreOpen(brain, signal);
   const result = refused?.isError ? refused : await brain.call(name, args, signal);
-  const text = textOf(result);
-  if (!result.isError) return text;
-  const failure = parseJson(text);
-  if (failure?.code !== 'serve_status_only' || failure.reason !== 'lock_held') throw new Error(text);
+  const texts = textsOf(result);
+  if (!result.isError) return texts;
+  const failure = parseJson(texts[0]);
+  if (failure?.code !== 'serve_status_only' || failure.reason !== 'lock_held') throw new Error(texts.join('\n'));
   if (!ownerAlone) {
     throw new Error("GBrain's local brain is open in another program on this computer. Until that program closes it, GBrain answers only in the owner's private chat.");
   }
-  const assertOwnerAlone = () => {
-    context.assertInvocationCurrent();
-    context.assertMemoryAudienceCurrent?.();
-  };
-  assertOwnerAlone();
   const answer = await callThroughHolder(bin, name, args, signal);
-  assertOwnerAlone();
-  return answer;
+  if (!await ownerIsAlone(api, context)) throw new Error('This conversation is no longer with the owner alone, so GBrain did not answer.');
+  return [answer];
 }
 
 export default {
@@ -307,8 +319,11 @@ export default {
           parameters: tool.inputSchema,
           resultContentSource: 'network',
           async execute(_callId, params, signal) {
-            const text = await callTool(tool.name, params ?? {}, signal, context);
-            return { content: [{ type: 'text', text }], details: { result: parseJson(text) ?? text } };
+            const [answer = '', ...notices] = await callTool(api, context, tool.name, params ?? {}, signal);
+            return {
+              content: [answer, ...notices].map((text) => ({ type: 'text', text })),
+              details: { result: parseJson(answer) ?? answer, ...(notices.length ? { notices } : {}) },
+            };
           },
         }),
       }, { name, workspaceAccess: false, ...(tool.name === 'query' ? { promptGuidance: GUIDANCE } : {}) });
@@ -318,9 +333,11 @@ export default {
     api.registerService({
       id: 'gbrain',
       start(ctx) {
+        const { signal } = setupAbort;
         ready().then(
           () => ctx.serviceHealth?.clearFailure(),
           (error) => {
+            if (signal.aborted) return;
             logger.error(`[gbrain] ${error.message}`);
             ctx.serviceHealth?.reportFailure(error);
           },
