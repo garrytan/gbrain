@@ -532,9 +532,9 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
 gbrain sources list [--json]   List all sources with page counts + federation state.
 gbrain sources archive <id> [--dry-run|--preview] [--json]
                                Soft-delete: hide from search and from every read
-                               (API tokens included), keep data for a TTL
-                               grace window. Prefer this over `remove`.
-gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
+                               (API tokens included); its data stays stored until
+                               you purge it. Prefer this over `remove`.
+gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
                                `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
                                permanently deletes a specific archived source or all expired archives
                                (and tears down local durability hooks/cron) —

@@ -85,6 +85,7 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   page_embedding_budget: { rule: 'stays', why: SPEND },
   chronicle_judge_reservations: { rule: 'stays', why: SPEND },
   page_body_stagings: { rule: 'stays', why: 'An upload in progress for the old slug; none is open while both page locks are held, and it expires.' },
+  kept_pages: { rule: 'stays', why: 'The owner\'s copies of pages erased earlier; the delete of the old page makes them the surviving page\'s too (persistence/moved-on.ts markMovedOn).' },
   belief_page_lifetimes: { rule: 'stays', why: 'The belief ledger renames the page\'s lifetime itself, in the same transaction.' },
   page_segment_derivation_purges: { rule: 'stays', why: 'A purge in progress on the old row.' },
   page_segment_derivation_purge_pages: { rule: 'stays', why: 'A purge in progress on the old row.' },

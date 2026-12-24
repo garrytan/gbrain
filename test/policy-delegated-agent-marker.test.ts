@@ -8,6 +8,9 @@
  * 3. Real seams: maybeDelegateLocalOperation against a real persistence IPC socket (its request validator) and a serve
  *    lock holder. The older-serve case puts a proxy in front of that socket that drops `agent_marker` from the
  *    capabilities answer, as a serve from before this release answers.
+ *
+ * The same for `purge_fact`: an owner that would purge on the confirmation token alone gets no purge without the
+ * revision of its preview.
  */
 import { describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
@@ -24,7 +27,7 @@ import { withEnv } from './helpers/with-env.ts';
 
 const BRAIN = '10000000-0000-4000-8000-000000004183';
 
-async function servePolicyFixture(olderServe: boolean) {
+async function servePolicyFixture(olderServe: boolean, lacks: readonly string[] = ['agent_marker', 'purge_revision', 'saved_rules']) {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-delegated-marker-'));
   const config = { engine: 'pglite' as const, database_path: join(dir, 'db') };
   mkdirSync(join(dir, '.gbrain', 'persistence'), { recursive: true });
@@ -56,8 +59,7 @@ async function servePolicyFixture(olderServe: boolean) {
       upstream.on('data', part => { answer += part.toString('utf8'); });
       upstream.on('end', () => {
         const frame = JSON.parse(answer);
-        delete frame.result.agent_marker;
-        delete frame.result.saved_rules;
+        for (const name of lacks) delete frame.result[name];
         client.end(JSON.stringify(frame) + '\n');
       });
       upstream.write(head);
@@ -125,7 +127,7 @@ describe('an agent call delegated to a resident serve carries its agent marker (
             enforcement: { mode, unverified: published === 'unverified' }, scopes: [], tool_map: [], tool_map_unverified: false });
           if (published === 'unreadable') writeFileSync(servedPath(), '{');
           if (published === 'another brain') writeFileSync(join(fx.dir, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'work', path: fx.dir, engine: 'pglite', database_path: fx.config.database_path, enabled: true }] }));
-          for (const [operation, params] of [['forget', { id: '7' }], ['purge_fact', { id: '7', confirm: 'abcdef12' }]] as const) {
+          for (const [operation, params] of [['forget', { id: '7' }], ['purge_fact', { id: '7', confirm: 'abcdef12', expected_revision: 'e'.repeat(16) }]] as const) {
             const before = fx.calls.length;
             const call = maybeDelegateLocalOperation(operation, params, fx.config, { brain: published === 'another brain' ? 'work' : 'host', cwd: fx.dir });
             if (runs) expect((await call).handled).toBe(true);
@@ -136,6 +138,29 @@ describe('an agent call delegated to a resident serve carries its agent marker (
       } finally {
         await fx.close();
       }
+    }
+  }, 60_000);
+});
+
+describe('a fact purge delegated to a resident serve names its preview', () => {
+  for (const older of [true, false]) test(older ? 'a serve that would purge on the token alone gets no purge without a revision, and every other call' : 'a current serve gets every call and refuses that purge itself', async () => {
+    const fx = await servePolicyFixture(older, ['purge_revision']);
+    try {
+      await withEnv(fx.base, async () => {
+        const send = (params: Record<string, unknown>) => maybeDelegateLocalOperation('purge_fact', { id: 7, ...params }, fx.config, { brain: 'host', cwd: fx.dir });
+        const purge = send({ confirm: '0a1b2c3d' });
+        // A current serve refuses it itself (submitPurgeFactMutation).
+        if (older) await expect(purge).rejects.toMatchObject({ code: 'confirmation_required', fix: { argv: ['gbrain', 'forget', '7', '--purge', '--dry-run', '--json'] } });
+        else expect((await purge).handled).toBe(true);
+        expect(fx.calls).toHaveLength(older ? 0 : 1);
+        for (const params of [{ confirm: '0a1b2c3d', expected_revision: 'e'.repeat(16) }, { dry_run: true }, { status: true, request_id: BRAIN }, { match: 'a kite' }]) {
+          const before = fx.calls.length;
+          expect((await send(params)).handled).toBe(true);
+          expect(fx.calls.slice(before).map(c => c.params)).toMatchObject([params]);
+        }
+      });
+    } finally {
+      await fx.close();
     }
   }, 60_000);
 });

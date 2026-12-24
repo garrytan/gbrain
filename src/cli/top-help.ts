@@ -180,7 +180,7 @@ SOURCES (multi-repo / multi-brain)
   sources list                       Show registered sources
   sources add <id> --path <p>        Register a source (id = short name, e.g. 'wiki')
   sources remove <id>                Remove a source + its pages (--confirm-destructive)
-  sources archive <id>               Soft-delete: hide from search, recoverable for 72h
+  sources archive <id>               Hide from search; stays stored until you purge it
   sources restore <id>               Un-archive a soft-deleted source
   sources archived                   List soft-deleted sources and their purge expiry
   sources purge [<id>]               Permanently delete archived sources

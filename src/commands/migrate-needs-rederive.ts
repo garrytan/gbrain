@@ -1,5 +1,6 @@
 import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { notPurgedMirrorSql } from '../core/engine-sql/timeline.ts';
 import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
 
 /**
@@ -226,6 +227,7 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
          SELECT p.id, k.date::date, k.source, k.summary, COALESCE(k.detail, ''), NULL
            FROM jsonb_to_recordset($1::text::jsonb) AS k(page_slug text, page_source_id text, date text, source text, summary text, detail text)
            JOIN pages p ON p.slug = k.page_slug AND p.source_id = k.page_source_id
+          WHERE ${notPurgedMirrorSql('k.detail', 'p.source_id')}
          ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING`,
         [JSON.stringify(copyablePlainPrefixed)],
       );
@@ -238,6 +240,7 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
                                                       date text, source text, summary text, detail text)
          JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
          JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
+        WHERE ${notPurgedMirrorSql('r.detail', 'p.source_id')}
        ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
        DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
        RETURNING id`,
