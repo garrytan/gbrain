@@ -79,8 +79,10 @@ export interface MovePlanPage {
   new_path: string | null;
   /** The page is made from this one, which is why it moves along. */
   made_from: string | null;
-  /** Pages of this run it is made from. It moves before them: a life event whose origin is gone from its source counts as private. */
+  /** Pages of this run it is made from. */
   origins: string[];
+  /** A life event GBrain wrote. Without its origin beside it nobody but the owner reads it, so it moves before them; anything else moves after. */
+  life_event: boolean;
   private: boolean;
   marks_private: MarkReason | null;
   counts: MoveCounts;
@@ -167,13 +169,13 @@ function originsOf(frontmatter: Record<string, unknown> | null | undefined): str
   return [...new Set([...(Array.isArray(from) ? from : [from]), atom, (event as { depth?: unknown } | null | undefined)?.depth])].filter((slug): slug is string => typeof slug === 'string');
 }
 
-/** `pages` with each page before the ones it is made from. */
-function madePagesFirst(pages: readonly MovePlanPage[]): MovePlanPage[] {
+/** `pages` with each life event before the pages it is made from, and everything else after them. */
+function inMoveOrder(pages: readonly MovePlanPage[]): MovePlanPage[] {
   const ordered = new Set<MovePlanPage>(), seen = new Set<MovePlanPage>();
   const add = (page: MovePlanPage) => {
     if (seen.has(page)) return;
     seen.add(page);
-    for (const made of pages) if (made.origins.includes(page.slug)) add(made);
+    for (const other of pages) if (other.life_event ? other.origins.includes(page.slug) : !page.life_event && page.origins.includes(other.slug)) add(other);
     ordered.add(page);
   };
   pages.forEach(add);
@@ -221,6 +223,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     if (await ignoredTarget(to.root!, join(to.root!, newPath))) return block(slug, 'git_ignored', `The .gitignore of ${to.id} leaves ${newPath} out, so it would never be committed.`, 'Change that .gitignore, then try again.');
   }
   return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, origins: originsOf(page.frontmatter), private: willBePrivate,
+    life_event: page.type === 'event' && String(page.frontmatter?.captured_via ?? '').startsWith('life-chronicle:'),
     // Private only through the page it was made from, which the target doesn't have.
     marks_private: markedPrivate === 'lineage_private' ? 'origin_stays' : leaving && !open && markedPrivate !== 'private' ? 'leaves_private_source' : null, counts: await moveCounts(engine, keys) };
 }
@@ -275,11 +278,11 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
   }
   const batch = `page-move:${plan.hash.slice(0, 16)}`;
   const lost = new Set<string>();
-  for (const page of madePagesFirst(plan.pages)) {
+  for (const page of inMoveOrder(plan.pages)) {
     const requestId = randomUUID();
     try {
-      const behind = plan.pages.find(made => lost.has(made.slug) && made.origins.includes(page.slug));
-      if (behind) throw opError('source_changed', `${behind.slug}, which was made from it, hasn't moved.`, 'The two stay together. Look at a new preview and apply that one.');
+      const behind = plan.pages.find(other => lost.has(other.slug) && (other.life_event ? other.origins.includes(page.slug) : page.origins.includes(other.slug)));
+      if (behind) throw opError('source_changed', `${behind.slug}, ${behind.life_event ? 'a life event made from it' : 'which it was made from'}, hasn't moved.`, 'The two stay together. Look at a new preview and apply that one.');
       const held = (await carryPrivate(engine, [{ id: page.page_id, source_id: plan.from, slug: page.slug }], batch)).get(page.page_id);
       if (held) throw opError('visibility_not_applied', `${held.slug ?? 'A page made from it'} is private only through this page and couldn't be marked private: ${held.reason}`, 'Mark that page private yourself, then try again.');
       if (page.marks_private) await currentPin(engine, plan.from, page);

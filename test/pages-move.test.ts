@@ -264,6 +264,25 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect([await where(engine, 'notes/made').then(rows => rows.map(row => row.source_id)), await reads()]).toEqual([['default'], false]);
   }, { private: { private_to: null } }), 240_000);
 
+  test('an atom is not left open when its page turns private while the two move', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
+    await setOwner(engine, 'owner-example');
+    const colleague = await mintMemberToken(engine, 'colleague', 'alice-example', ['default', 'private']);
+    const reads = () => Promise.all(['default', 'private'].map(async source_id => !(await callWithToken(engine, colleague, 'get_page', { slug: 'atoms/launch-idea', source_id })).isError));
+    await put('default', 'talks/launch', page('Launch', 'We launch in saffron.'));
+    await put('default', 'atoms/launch-idea', '---\ntype: atom\ntitle: Idea\nsource_slug: talks/launch\nvisibility: world\n---\n\nSaffron sells.\n');
+    await settleManagedGitEffects(engine);
+    expect(await reads()).toEqual([true, false]);
+    const { doc } = await cli(engine, 'talks/launch', '--from', 'default', '--to', 'private');
+    expect(doc.pages.map((item: any) => item.slug)).toEqual(['talks/launch', 'atoms/launch-idea']);
+    let turned = 0;
+    installFaultHook(async point => { if (point === 'publication:after_commit' && turned++ === 0) await engine.transaction(tx => withCoordinatedWrite(tx, [...SOURCES], async () => {
+      await tx.executeRaw(`UPDATE pages SET frontmatter=frontmatter||'{"visibility":"private"}'::jsonb, knowledge_revision=gen_random_uuid() WHERE slug='talks/launch'`);
+    }, TEST_WRITE_ATTRIBUTION)); });
+    try { await cli(engine, 'talks/launch', '--from', 'default', '--to', 'private', '--apply', '--expect', doc.hash); } finally { installFaultHook(undefined); }
+    expect([turned > 0, await reads()]).toEqual([true, [false, false]]);
+  }, { private: { private_to: null } }), 240_000);
+
   test('the life events GBrain wrote from a page move with it, also when they are named or the page was renamed, and are read by whoever reads the page', () => twoSources(databaseUrl, async ({ engine, root, put }) => {
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
     await setOwner(engine, 'owner-example');
