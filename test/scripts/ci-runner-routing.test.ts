@@ -73,17 +73,54 @@ describe('CI runner routing', () => {
     // Mixed workflows: planning/helper jobs run on ubuntu-latest while scale/soak/macOS jobs keep their dedicated runners.
     expect(load('scale-tier.yml').jobs['dynamic-ci']).toBeUndefined();
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
+    expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
-    // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
+    // rust-engine.yml keeps the short Linux jobs nothing waits long for on free ubuntu-latest and pins linux-addon to free
+    // ubuntu-24.04 so its dynamically linked .node cdylib matches the Ubuntu 24.04 / glibc 2.39 Ubicloud consumers.
+    // The 4 long Linux jobs (checks, addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core
+    // expressions; scope, reuse-join and rust-engine-tree, which start and end a run, use 2-core ones.
+    const rustJobs = load('rust-engine.yml').jobs;
+    const staticRustJobs: Record<string, string> = {};
+    for (const [name, job] of Object.entries(rustJobs)) {
+      const runner = job['runs-on'];
+      if (!runner || runner.startsWith('${{')) continue;
+      staticRustJobs[name] = runner;
+    }
+    expect(staticRustJobs).toEqual({
+      'keyword-goldens': 'ubuntu-latest',
+      'linux-addon': 'ubuntu-24.04',
+      'rust-engine-reused': 'ubuntu-latest',
+      'without-rust': 'ubuntu-latest',
+    });
+    // Push-triggered workflows with cancel-in-progress: true let a newer push to master take over from an older one, but never from a release commit, which is keyed by github.sha.
     for (const file of ['tla-spec.yml', 'rust-engine.yml', 'actionlint.yml']) {
       expect(load(file).concurrency).toEqual({
-        group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+        group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'v') && contains(github.event.head_commit.message, ' release (#') && github.sha || 'master')) || github.ref }}",
         'cancel-in-progress': true,
       });
     }
     const release = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
     expect(release).not.toContain('ubicloud');
     expect(load('osv-scanner.yml').jobs['osv-scan']!['runs-on']).toBeUndefined();
+  });
+
+  test('a newer push to master takes over from an older one, never from a release commit or another event', () => {
+    for (const file of ['test.yml', 'e2e.yml', 'rust-engine.yml', 'tla-spec.yml', 'readme-quickstart.yml', 'actionlint.yml']) {
+      const { group, 'cancel-in-progress': cancel } = load(file).concurrency!;
+      const key = (event_name: string, sha: string, message: string | null, number: number | null = null) =>
+        group!.replace(/\$\{\{(.*?)\}\}/g, (_, expression: string) => String(runInNewContext(expression
+          .replaceAll('github.event.head_commit.message', 'message').replaceAll('github.event.pull_request.number', 'number'), {
+          github: { workflow: file, event_name, sha, ref: 'refs/heads/master', run_id: sha }, inputs: {}, message: message ?? '', number,
+          startsWith: (a: string, b: string) => a.toLowerCase().startsWith(b.toLowerCase()),
+          contains: (a: string, b: string) => a.toLowerCase().includes(b.toLowerCase()),
+          format: (text: string, value: string) => text.replace('{0}', value),
+        }, { timeout: 100 })));
+      const push = key('push', 'a', 'Fix one thing (#1)');
+      expect(key('push', 'b', 'Fix another thing (#2)\n\nIt was broken since the v0.1.0.0 release (#3).'), file).toBe(push);
+      const release = key('push', 'c', 'v0.1.0.0 release (#4)\n\nNotes');
+      expect(new Set([push, release, key('push', 'd', 'v0.1.1.0 release (#5)'), key('schedule', 'a', null), key('pull_request', 'a', null, 7)]).size, file).toBe(5);
+      expect(cancel, file).toBe(true);
+    }
   });
 
   test('single-process lanes use 4 vCPUs, persistence soak and reconciliation 2, pooled lanes 8, and the label-gated heavy suite keeps 30', () => {
@@ -164,7 +201,7 @@ describe('CI runner routing', () => {
   });
 
   test('small pull request checks use Ubicloud only for this repository\'s own branches, and one repository variable sends them back', () => {
-    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'fix-wave-gate.yml': 'contributor-gate', 'fix-wave-closeout.yml': 'close-superseded', 'harness-check.yml': 'keyless' };
+    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'readme-quickstart.yml': 'readme-quickstart', 'actionlint.yml': 'actionlint', 'fix-wave-gate.yml': 'contributor-gate', 'fix-wave-closeout.yml': 'close-superseded', 'harness-check.yml': 'keyless' };
     // These may hold more than a read-only token. Each one's own workflow test pins what it checks out.
     const elevated: Record<string, { trigger?: true; write?: string[]; secrets?: string[] }> = {
       'fix-wave-gate.yml': { trigger: true },
@@ -201,43 +238,7 @@ describe('CI runner routing', () => {
     expect(load('fix-wave-gate.yml').jobs['welcome-comment']!['runs-on']).toBe('ubuntu-latest');
   });
 
-  test('read-only Linux jobs use Ubicloud on this repository, never for forks, and stay on GitHub where a later job has write access', () => {
-    const moved: Array<[file: string, job: string, runner: string]> = [
-      ['tla-spec.yml', 'tla', single],
-      ['tla-spec.yml', 'tla-nightly', single],
-      ['convergence-nightly.yml', 'convergence', single],
-      ['convergence-nightly.yml', 'busy-agent', single],
-      ['rust-next.yml', 'linux-x86_64', single],
-      ['readme-quickstart.yml', 'readme-quickstart', small],
-      ['actionlint.yml', 'actionlint', small],
-    ];
-    const own = 'garrytan/gbrain';
-    const outside = 'outside-example/gbrain';
-    for (const [file, name, expected] of moved) {
-      const workflow = loadYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job & { permissions?: Record<string, string> }> };
-      const job = workflow.jobs[name]!;
-      const on = (event_name: string, repository = own, head: string | null = null, vars: Record<string, string> = {}) =>
-        runInNewContext(job['runs-on']!.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace('github.event.pull_request.head.repo.full_name', 'head'), { github: { repository, event_name }, head, vars }, { timeout: 100 });
-      const label = `${file}:${name}`;
-      expect(on('pull_request', own, own), label).toBe(expected);
-      expect(on('push'), label).toBe(expected);
-      expect(on('workflow_dispatch'), label).toBe(expected);
-      expect(on('schedule'), label).toBe(expected);
-      expect(on('pull_request', own, outside), label).toBe('ubuntu-latest');
-      expect(on('pull_request', own, null), label).toBe('ubuntu-latest');
-      expect(on('push', outside), label).toBe('ubuntu-latest');
-      expect(on('push', own, null, { LINUX_JOBS_ON_GITHUB: 'true' }), label).toBe('ubuntu-latest');
-      expect(Object.keys(workflow.on), label).not.toContain('pull_request_target');
-      expect(Object.values(job.permissions ?? workflow.permissions).every(access => access === 'read'), label).toBe(true);
-      expect(JSON.stringify(job), label).not.toContain('secrets.');
-    }
-    // The nightly issue job checks out the commit the plan job names and can write issues; the TLA+ planner holds a token.
-    for (const [file, name] of [['upgrade-matrix.yml', 'summary'], ['upgrade-matrix.yml', 'issue'], ['tla-spec.yml', 'dynamic-ci']] as const) {
-      expect(load(file).jobs[name]!['runs-on'], `${file}:${name}`).toBe('ubuntu-latest');
-    }
-  });
-
-  test('rust-engine.yml routes its Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
+  test('rust-engine.yml routes its long, first and last Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
     const rustJobs = load('rust-engine.yml').jobs;
     const ghaNullSafe = (expr: string, ctx: Record<string, unknown>) => {
       const jsExpr = expr
@@ -297,18 +298,16 @@ describe('CI runner routing', () => {
       { label: 'pull_request_target event', github: { repository: 'garrytan/gbrain', event_name: 'pull_request_target', event: {} } },
     ];
 
-    const routed = { checks: pooled, 'shadow-follow': pooled, 'shadow-follow-pg': pooled, scope: small, 'reuse-join': small, 'rust-engine-tree': small, 'linux-addon': single, 'keyword-goldens': small, 'without-rust': small, 'rust-engine-reused': small };
-    // linux-addon falls back to ubuntu-24.04: its dynamically linked .node file must match the glibc of the Ubicloud jobs that load it.
-    const onGitHub = (jobName: string) => jobName === 'linux-addon' ? 'ubuntu-24.04' : 'ubuntu-latest';
+    const routed = { checks: pooled, 'shadow-follow': pooled, 'shadow-follow-pg': pooled, scope: small, 'reuse-join': small, 'rust-engine-tree': small };
     for (const [jobName, runner] of Object.entries(routed)) {
       const expr = rustJobs[jobName]!['runs-on']!;
       expect(expr.startsWith('${{'), jobName).toBe(true);
       for (const tc of trustedContexts) {
         expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe(runner);
-        if (!jobName.startsWith('shadow-')) expect(ghaNullSafe(expr, { github: tc.github, vars: { LINUX_JOBS_ON_GITHUB: 'true' } }), `${jobName}: switched back`).toBe(onGitHub(jobName));
+        if (!jobName.startsWith('shadow-')) expect(ghaNullSafe(expr, { github: tc.github, vars: { LINUX_JOBS_ON_GITHUB: 'true' } }), `${jobName}: switched back`).toBe('ubuntu-latest');
       }
       for (const tc of untrustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe(onGitHub(jobName));
+        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
       }
     }
 

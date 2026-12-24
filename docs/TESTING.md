@@ -53,12 +53,12 @@ Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
 | Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `checks`, `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, `keyless`, closeout; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, actionlint, README, Scale plan, `contributor-gate`, `keyless`, closeout; Rust `scope`, `reuse-join`, tree | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
 | Other jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
@@ -152,8 +152,8 @@ The script header documents the shared entry point for cut tools.
 
 ### Event parity
 
-Every test file and Bun cell runs on each push to master, nightly, on manual
-dispatch and in the merge queue. A pull request runs the cheap tier;
+Every test file and Bun cell runs on each push to master (a newer push takes
+over), nightly, on manual dispatch and in the merge queue. A pull request runs the cheap tier;
 merge needs `full-suite` and `e2e-full-suite` from a full run on its head
 ([full CI for PRs](ci-event-parity.md#full-ci-on-pull-requests)).
 Each narrower PR behavior is a named exception whose comment names the run

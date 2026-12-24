@@ -18,7 +18,8 @@ type Changes = { 'native-scope'?: string; convergence?: string; reuse?: string }
 function context(event: string, flag?: boolean, diagnostic: Diagnostic = {}, changes: Changes = {}) {
   // Dispatch inputs carry their declared defaults; other events have no inputs.
   const inputs = event === 'workflow_dispatch' ? { native_only: flag, race_hunt: false, stress_files: '', stress_base: '', stress_head: '', ...diagnostic } : {};
-  return { format: (f: string, ...a: unknown[]) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)])), github: { workflow: 'Test', event_name: event, ref: 'refs/heads/example', run_id: '77', event: { pull_request: event === 'pull_request' ? { number: 123 } : {} } },
+  return { format: (f: string, ...a: unknown[]) => f.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)])), github: { workflow: 'Test', event_name: event, ref: 'refs/heads/example', run_id: '77', sha: 'a'.repeat(40), event: { pull_request: event === 'pull_request' ? { number: 123 } : {}, head_commit: { message: event === 'push' ? 'Fix one thing (#1)' : '' } } },
+    startsWith: (a: string, b: string) => a.startsWith(b), contains: (a: string, b: string) => a.includes(b),
     inputs, always: () => true, cancelled: () => false,
     needs: { changes: { result: 'success', outputs: { 'native-scope': 'full', convergence: 'run', ...changes } }, 'dynamic-ci': { outputs: {} },
       'macos-scope': { result: event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: event === 'workflow_dispatch' ? 'run' : '' } } } };
@@ -112,7 +113,8 @@ describe('native-only CI remains separate from full validation', () => {
     expect(native).not.toBe(full);
     expect(native).toBe('Test-refs/heads/example-native-only');
     expect(template(workflow.concurrency.group, 'pull_request', true)).toBe('Test-123');
-    expect(template(workflow.concurrency.group, 'push', true)).toBe(full);
+    expect(template(workflow.concurrency.group, 'push', true)).toBe('Test-master');
+    expect(template(workflow.concurrency.group, 'push', false)).toBe('Test-master');
     expect(workflow.concurrency['cancel-in-progress']).toBe(true);
     expect(template(workflow.jobs['test-status'].name!, 'workflow_dispatch', false)).toBe('test-status');
     expect(template(workflow.jobs['test-status'].name!, 'workflow_dispatch', true)).not.toBe('test-status');
