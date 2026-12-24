@@ -442,13 +442,25 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
+      const disk = readWorkingFile(filePath);
+      if (disk && (!existing || (!isPrivate && existing.content_hash))) {
+        await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+      }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       if (isPrivate) {
         if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-        commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000 });
+        try {
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true });
+        } catch (error) {
+          if (readWorkingFile(filePath)?.text === markdown) {
+            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+            else try { rmSync(filePath); } catch { /* already gone */ }
+          }
+          throw error;
+        }
       }
     }
     const { importFromContent } = await import('../import-file.ts');

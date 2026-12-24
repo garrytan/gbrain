@@ -1,0 +1,24 @@
+[package]
+name = "gbrain-query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gbrain-engine"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gbrain-records = { workspace = true }
+gbrain-search = { workspace = true }
+gbrain-steps = { workspace = true }
+roaring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+redb = { workspace = true }

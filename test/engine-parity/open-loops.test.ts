@@ -101,6 +101,25 @@ describe('engine parity: open loops', () => {
   );
 
   parityTest(
+    'upsertOpenLoop keeps the owner_only element of a hidden loop, once, and adds none to another loop',
+    { methods: ['upsertOpenLoop', 'closeOpenLoop', 'listOpenLoops'] },
+    async (engine) => {
+      const ids = loopIds(await engine.upsertOpenLoop(loop({ evidence: [{ quote: 'one' }, { owner_only: true }] })));
+      await engine.upsertOpenLoop(loop({ summary: 'second', evidence: [{ quote: 'two', page_slug: 'p' }], lastActivityAt: T2 }));
+      await engine.upsertOpenLoop(loop({ summary: 'third', evidence: [{ quote: 'three' }], lastActivityAt: T2 }));
+      const open = await listAll(engine, ids);
+      await engine.closeOpenLoop('default', ids.at(1), 'done', 'manual');
+      await engine.upsertOpenLoop(loop({ summary: 'fourth', evidence: [], lastActivityAt: T3 }));
+      await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', evidence: [{ quote: 'one' }] }));
+      await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', evidence: [{ quote: 'two' }], lastActivityAt: T2 }));
+      const all = await listAll(engine, ids);
+      expect(open.map(row => row!.evidence)).toEqual([[{ quote: 'three' }, { owner_only: true }]]);
+      expect(all.map(row => row!.evidence)).toEqual([[{ owner_only: true }], [{ quote: 'two' }]]);
+      return { open, all };
+    },
+  );
+
+  parityTest(
     'a mute holds a loop for the same counterparty email, an email change or a re-check mark lets it reopen',
     { methods: ['upsertOpenLoop', 'closeOpenLoop', 'listOpenLoops'] },
     async (engine) => {

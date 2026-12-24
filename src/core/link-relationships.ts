@@ -244,6 +244,11 @@ function evidenceHash(a: readonly AssertionRow[], t: readonly TransitionRow[]): 
   return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 32);
 }
 
+/** The evidence a question about two relationships was judged on: their two evidence hashes, in either order. */
+export function edgePairHash(a: string, b: string): string {
+  return createHash('sha256').update([a, b].sort().join(':')).digest('hex').slice(0, 32);
+}
+
 /** Relationship keys with any evidence touching these pages (as endpoint or origin). */
 export async function relationshipKeysForPages(exec: RawExec, pageIds: readonly number[]): Promise<RelationshipKey[]> {
   const ids = [...new Set(pageIds.map(Number).filter(Number.isSafeInteger))];

@@ -209,7 +209,7 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
        ORDER BY t.date DESC, t.id DESC LIMIT ${headingRowLimit}
      )
      SELECT * FROM direct_rows UNION ALL SELECT * FROM heading_rows`,
-    [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null, headingPattern, sqlFence]);
+    [e.source_id, e.slug, pattern, o.after ?? null, o.before ?? null, headingPattern, sqlFence], o.excludePrivate ? { jitOff: true } : undefined);
   const factRowLimit = o.pageAllowed && !sqlFence ? VIEWS_MAX_FACTS : limit + 1;
   const facts = await engine.executeRaw<{ id: string | number; fact: string; source_markdown_slug: string | null; origin_slug: string | null; event_ts: unknown; superseded: boolean; ended: boolean }>(
     `SELECT f.id, f.fact, f.source_markdown_slug,

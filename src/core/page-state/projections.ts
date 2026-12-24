@@ -8,7 +8,7 @@ import type { Chunk, ChunkInput, ResolvedColumn, PageKind } from '../types.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { CHUNKER_VERSION } from '../chunkers/code.ts';
 import { prepareMarkdownChunks } from '../markdown-chunks.ts';
-import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { fenceOverlayKey, loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { prepareCodeChunks, installCodeChunkEdges } from '../code-chunks.ts';
 import { resolveMaxChunkTokens } from '../embedding-input-limit.ts';
 import { assertPageRevision, PageProjectionConflictError, PageRevisionConflictError, type PageSnapshot, type ProjectionConflictField } from './types.ts';
@@ -31,7 +31,7 @@ import { acceptedEmbeddingInputHashes, embeddingInputHash, plainEmbeddingTier, s
   type EmbeddingInputContext, type EmbeddingTier } from '../embedding-input-hash.ts';
 import { chunkModelMatchesSql } from '../embedding-invalidation.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
-import { ACTIVATION_SERVED_REVISION } from '../search/safe-chunks.ts';
+import { ACTIVATION_SERVED_REVISION, rebuildDue } from '../search/safe-chunks.ts';
 import { withStoredSlug } from '../utils.ts';
 
 export { sealPageTextProjection } from './text-seal.ts';
@@ -320,6 +320,9 @@ export async function installPageProjection(engine: BrainEngine, prepared: Proje
       ...(current!.page.text_projection_revision !== snapshot.page.text_projection_revision ? ['text_projection_revision' as const] : []),
       ...(digest(stored) !== digest(prepared.chunks) ? ['chunk_digest' as const] : []),
       ...(context.key !== prepared.indexingContext ? ['indexing_context' as const] : []),
+      // #13556: a fence row whose state changed since the snapshot queued this rebuild again; installing would settle that job unread.
+      ...(opts.seal && prepared.pageKind === 'markdown' && fenceOverlayKey(await loadFenceChunkOverlay(tx, { sourceId, slug, compiled_truth: current!.page.compiled_truth,
+        timeline: current!.page.timeline })) !== fenceOverlayKey(prepared.fenceOverlay) ? ['fence_overlay' as const] : []),
     ];
     if (changed.length) throw new PageProjectionConflictError(snapshot.revision, current!.revision, changed, slug, sourceId);
     if (opts.seal && opts.preserveEmbeddings) {
@@ -360,7 +363,7 @@ export interface PageEmbeddingInstall {
  * whose context moved (title edit, synopsis body change) is dropped. So an
  * embed of a live, growing page converges instead of being discarded on every
  * append. A deleted page, an archived or recreated source, another page id, an
- * unsealed projection or a changed indexing context (model, column, mode,
+ * unsealed projection (one whose rebuild is due still takes vectors, by the same content match) or a changed indexing context (model, column, mode,
  * corpus generation) refuses everything. `built` names the wrapping the vectors
  * were built under when it is not the page's plain re-embed convention (the
  * contextual service's synopsis tier and the corpus generation it stamps next);
@@ -378,7 +381,7 @@ export async function installPageEmbeddings(engine: BrainEngine, prepared: Proje
     await tx.lockPageKeys([{ sourceId, slug }]);
     const current = await tx.readPageSnapshot(slug, { sourceId });
     if (!current || current.page.deleted_at || current.sourceIncarnation !== snapshot.sourceIncarnation || current.page.id !== snapshot.page.id
-      || current.page.text_projection_revision !== current.revision || isSegmentedPage(current.page)) return refused;
+      || (current.page.text_projection_revision !== current.revision && !rebuildDue(current.page)) || isSegmentedPage(current.page)) return refused;
     const source = await tx.readSourceRow(sourceId);
     if (!source || source.archived) return refused;
     const context = await indexingContext(tx, current, prepared.maxChunkTokensOverride);
@@ -914,6 +917,9 @@ export interface ProjectionDrainResult {
  */
 export async function drainProjections(engine: BrainEngine, opts: { limit?: number; progress?: ProgressReporter; reasons?: readonly string[]; media?: boolean;
   concurrency?: number; onNarrow?: (concurrency: number, error: unknown) => void } = {}): Promise<ProjectionDrainResult> {
+  // #13556: pages that lost an earlier rebuild join the queue before the run takes its start time.
+  if (!opts.reasons) await (await import('./lost-rebuilds.ts')).queueLostRebuilds(engine).catch(error =>
+    process.stderr.write(`[gbrain] The scan for pages that lost a queued rebuild stopped (${error instanceof Error ? error.message : String(error)}); the next drain continues it.\n`));
   const [{ runStart }] = await engine.executeRaw<{ runStart: string }>('SELECT now()::text AS "runStart"');
   // PGLite's clock can be coarse: wait until it passes the run start, so a page
   // that fails in this run is stamped after it and is not tried again.

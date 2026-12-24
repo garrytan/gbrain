@@ -33,7 +33,6 @@ import {
   isExcludedGmailMessage,
   isUnsentGmailDraft,
   splitAddressList,
-  type GoogleService,
   type CalendarEventData,
   type ContactData,
   type GmailMessageMeta,
@@ -116,7 +115,7 @@ interface GoogleErrorBody {
   };
 }
 
-type ApiHint = 'gmail' | 'calendar-json' | 'people';
+export type ApiHint = 'gmail' | 'calendar-json' | 'people' | 'drive';
 
 /** Shared request core with auth, refresh-retry, and rate-limit handling. */
 export class GoogleApiClient {
@@ -275,7 +274,9 @@ export class GoogleApiClient {
   }
 }
 
-const SERVICE_FOR_HINT: Record<ApiHint, GoogleService> = { gmail: 'gmail', 'calendar-json': 'calendar', people: 'contacts' };
+const API_FOR_HINT: Record<ApiHint, { api: string; title: string }> = {
+  gmail: GOOGLE_SERVICE_API.gmail, 'calendar-json': GOOGLE_SERVICE_API.calendar, people: GOOGLE_SERVICE_API.contacts, drive: { api: 'drive.googleapis.com', title: 'Google Drive API' },
+};
 
 /** Only a Google Cloud console link is relayed from an error body; anything else falls back to the derived link. */
 function consoleUrl(value: unknown): string | null {
@@ -309,7 +310,7 @@ function googleApiDisabledError(body: GoogleErrorBody, apiHint: ApiHint, clientI
   const messageUrl = consoleUrl(body.error?.message?.match(/https:\/\/\S+/)?.[0]?.replace(/[.,;)]+$/, ''));
   const consumer = text('consumer')?.replace(/^projects\//, '') ?? text('containerInfo');
   const project = consumer ?? body.error?.message?.match(/in project (\d+)/)?.[1] ?? (clientId ? projectNumberFromClientId(clientId) : null);
-  const fallback = GOOGLE_SERVICE_API[SERVICE_FOR_HINT[apiHint]];
+  const fallback = API_FOR_HINT[apiHint];
   return new GoogleApiDisabledError(text('service') ?? fallback.api, text('serviceTitle') ?? fallback.title, project,
     consoleUrl(metadata.activationUrl) ?? helpUrl ?? messageUrl ?? apiEnableLink(apiHint, clientId));
 }

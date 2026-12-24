@@ -110,3 +110,28 @@ test('every way of quoting a real fence in code is refused instead of dropping i
     expect(await rows(slug)).toEqual({ takes: 1, facts: 1 });
   }
 });
+
+test('a public facts table that becomes an example takes its rows out of the active facts, and brings them back when it is real again', async () => {
+  const table = (visibility: 'world' | 'private') => renderFactsTable([{ rowNum: 1, claim: 'Example fact', kind: 'fact', confidence: 1, visibility, notability: 'medium', active: true }]);
+  const quoted = (text: string) => `Intro\n\n\`\`\`\n${text}\n\`\`\`\n`;
+  const active = async (slug: string) => (await rows(slug)).facts;
+  await put('public-example', quoted(table('world')));
+  for (let round = 0; round < 2; round++) {
+    await put('public-example', `\`\`\`\n${quoted(table('world'))}`);
+    expect(await active('public-example')).toBe(1);
+    await put('public-example', quoted(table('world')));
+    expect(await active('public-example')).toBe(0);
+  }
+  expect(await engine.executeRaw("SELECT count(*)::int AS n FROM derived_generations WHERE owner_key='page:public-example' AND state='held'")).toEqual([{ n: 0 }]);
+  expect(await engine.executeRaw(`SELECT count(*)::int AS n FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+    WHERE g.owner_key='page:public-example' AND i.action='retired' AND i.preimage IS NOT NULL`)).toEqual([{ n: 2 }]);
+
+  await put('private-example', `Intro\n\n${table('private')}\n`);
+  await expect(put('private-example', quoted(table('private')))).rejects.toThrow('inside markdown code');
+  expect(await active('private-example')).toBe(1);
+
+  await put('beside-example', `Intro\n\n${table('world')}\n`);
+  await put('beside-example', 'Intro\n');
+  await expect(put('beside-example', quoted(table('world').replace('Example fact', 'Other fact')))).resolves.toBeDefined();
+  expect(await active('beside-example')).toBe(1);
+});

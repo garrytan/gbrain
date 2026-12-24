@@ -27,7 +27,7 @@ export const DOCTOR_PRIORITIES: readonly DoctorPriority[] = ['p0', 'hygiene', 'a
 
 export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   // Security: a secret or credential is exposed, or an access or database guard that keeps callers apart is missing.
-  'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'function_search_path', 'google_oauth',
+  'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'custody', 'function_search_path', 'google_oauth',
   'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'policy_hook_missing', 'policy_served_mismatch', 'postgres_tls', 'rls',
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
@@ -80,7 +80,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extraction_input_truncated', 'extractor_facts_expired', 'fact_admission_floors', 'fact_bulk_dates',
   'fact_take_vectors', 'facts_drain', 'facts_embedding_width_consistency', 'facts_extraction_health', 'facts_health',
   'facts_redaction_marker', 'facts_undated_lines', 'federation_health', 'fence_integrity',
-  'first_session_suggestion', 'flagged_pages', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
+  'first_session_suggestion', 'flagged_pages', 'folder_env_names', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
   'frontmatter_integrity', 'frontmatter_repairable', 'fts_reindex_incomplete', 'generation_held',
   'generation_pending', 'generation_retirements', 'ghost_pages', 'git_convergence', 'git_held_files',
   'global_maintenance_timeouts', 'google_api_access', 'google_calendar_readable',
