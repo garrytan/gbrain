@@ -46,6 +46,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
             paceFromBackground: true,
           }
         : {}),
+      ...(job.data.autopilot === true && { startOnlyIf: async () => (await import('../../autopilot-embed-ask.ts')).autopilotMayEmbed(engine) }),
       signal: job.signal,
       onProgress: (done, total, embedded) => {
         // Fire-and-forget: progress updates are best-effort and must not
@@ -66,6 +67,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
       dry_run: !!embedResult.dryRun,
       would_embed: embedResult.would_embed,
       failures: embedResult.failures,
+      ...(embedResult.reason === 'ask_first' && { reason: 'ask_first' }),
       ...(embedResult.content_drift && { content_drift: embedResult.content_drift }),
     };
   };

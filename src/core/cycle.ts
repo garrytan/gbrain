@@ -575,6 +575,8 @@ export interface CycleOpts {
    * intentionally brain-wide.
    */
   forceGlobalOrphans?: boolean;
+  /** `embed` starts only if this says yes, asked once all stale text is marked (#14386: autopilot asks the user above an amount). */
+  mayEmbed?: () => Promise<boolean>;
   /**
    * AbortSignal from the Minions worker (v0.22.1, #403). When aborted
    * (timeout, cancel, lock-loss), runCycle bails between phases and
@@ -1698,7 +1700,7 @@ async function runPhaseResolveSymbolEdges(
   }
 }
 
-async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: AbortSignal): Promise<PhaseResult> {
+async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: AbortSignal, startOnlyIf?: CycleOpts['mayEmbed']): Promise<PhaseResult> {
   try {
     if (!dryRun && (loadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true')) {
       return { phase: 'embed', status: 'skipped', duration_ms: 0, summary: 'embeddings disabled; no provider call made', details: { reason: 'embedding_disabled' } };
@@ -1710,7 +1712,8 @@ async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: Abor
     // wedged every subsequent autopilot cycle.
     // #394: quiet — the cycle reports embed counts via its own PhaseResult;
     // raw `[dry-run] Would embed ...` stdout lines would corrupt `dream --json`.
-    const result = await runEmbedCore(engine, { stale: true, dryRun, signal, quiet: true });
+    const result = await runEmbedCore(engine, { stale: true, dryRun, signal, quiet: true, startOnlyIf });
+    if (result.reason === 'ask_first') return { phase: 'embed', status: 'skipped', duration_ms: 0, summary: 'waits for the user\'s yes; gbrain autopilot --status names the estimate and the command', details: { reason: 'ask_first' } };
     assertEmbedNotStalled(result); // #4599: a watchdog-aborted drain is a failed phase, not 'ok'
     const embeddedCount = dryRun ? result.would_embed : result.embedded;
     const failed = result.failures > 0 && !result.lock_skipped; // E-A: blocked pages are a warn; another backfill's lock is not
@@ -2989,7 +2992,7 @@ async function runCycleUnscoped(
         });
       } else {
         progress.start('cycle.embed');
-        const { result, duration_ms } = await timePhase(() => runPhaseEmbed(engine, dryRun, cycleSignal), 'embed');
+        const { result, duration_ms } = await timePhase(() => runPhaseEmbed(engine, dryRun, cycleSignal, opts.mayEmbed), 'embed');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();

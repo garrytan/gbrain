@@ -10,9 +10,10 @@
  * `spend.posture=tokenmax` or a per-run preapproval authorize it, and a non-interactive run
  * without one exits 3. `--all`, `--held` and queued jobs always ask.
  *
- * Out of scope on purpose (no silent flip): the library paths autopilot, cycles and
- * queued jobs already run unattended under their configured budget (`runEmbedCore`,
- * job handlers), and write-path embedding of new content (put_page, import, sync,
+ * Autopilot asks for its own backlog above that amount (autopilot-embed-ask.ts, #14386).
+ * Out of scope on purpose (no silent flip): the library paths cycles and queued jobs
+ * the user started run unattended under their configured budget (`runEmbedCore`, job
+ * handlers), and write-path embedding of new content (put_page, import, sync,
  * timeline-add) under a configured key, which is the configured feature, not a
  * separate paid action. See docs/protocol/AGENT_OPERATOR_v1.md "Consent and preapproval".
  */
@@ -157,7 +158,8 @@ async function textWork(engine: BrainEngine, scope: EmbedBackfillScope) {
   const takes = !scope.all && currentEmbeddingSignature() && await takesAutoEmbedEnabled(engine)
     ? await engine.listStaleTakes({ model: getEmbeddingModel(), dims: getEmbeddingDimensions(), ...(scope.sourceId ? { sourceId: scope.sourceId } : {}) }) : [];
   const chars = chunkChars + Number(chunkless[0]?.chars ?? 0) + takes.reduce((sum, take) => sum + take.claim.length, 0);
-  return { chars, chunks: chunks.reduce((sum, row) => sum + Number(row.n ?? 0), 0), pages: Number(chunkless[0]?.n ?? 0), takes: takes.length };
+  return { chars, chunks: chunks.reduce((sum, row) => sum + Number(row.n ?? 0), 0), pages: Number(chunkless[0]?.n ?? 0), takes: takes.length,
+    files: chunks.length + Number(chunkless[0]?.n ?? 0) };
 }
 
 export function describeModelRate(model: string, overrides: PricingOverrides, chat = false): string {
@@ -180,15 +182,21 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
   const paid = await embedWouldSpend(engine, { ...scope, implicitImages, imagePlan, pricingOverrides });
   const parts: string[] = [];
   const costs: Array<number | null> = [];
+  let files: number | null = imagePlan?.candidates ?? 0;
+  let empty = files === 0;
   if (!images) {
     try {
       const model = getEmbeddingModel();
       const rate = effectiveEmbeddingRatePerMTok(engine, model, pricingOverrides);
       const work = scope.unestimated ? null : await textWork(engine, scope);
       costs.push(rate === 0 ? 0 : work && rate !== null ? estimateCostFromChars(work.chars, rate) : null);
+      files = work && files !== null ? files + work.files : null;
+      empty = empty && work !== null && work.files + work.takes === 0;
       const count = work ? `${work.chunks} text chunks and ${work.pages} chunkless pages${work.takes ? ` and ${work.takes} takes` : ''}` : 'selected text';
       parts.push(`${count} with ${describeModelRate(model, pricingOverrides)}`);
     } catch {
+      files = null;
+      empty = false;
       costs.push(null);
       parts.push('selected text (count or model unavailable)');
     }
@@ -208,7 +216,7 @@ export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfil
     }
   }
   const est_usd = scope.unestimated || costs.includes(null) ? null : costs.reduce<number>((sum, v) => sum + (v ?? 0), 0);
-  return { pricingOverrides, imagePlan, paid, est_usd, work: parts.join('; ') };
+  return { pricingOverrides, imagePlan, paid, est_usd, work: parts.join('; '), files, empty };
 }
 
 export type EmbedBackfillPlan = Awaited<ReturnType<typeof planEmbedBackfill>>;

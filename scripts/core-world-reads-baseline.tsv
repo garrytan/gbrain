@@ -92,6 +92,7 @@ src/core/audit/audit-writer.ts	process_env	1	W6: settings plane out of the core
 src/core/audit/batch-retry-audit.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/audit/lock-renewal-audit.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/audit/self-upgrade-audit.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/autopilot-embed-ask.ts	fs_import	1	W7: filesystem boundary moves to the local app (#14386: the wait and the yes for a PGLite brain only autopilot can open)
 src/core/autopilot-heartbeat.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/autopilot-lock.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/autopilot-lock.ts	spawn_import	1	W7: process-wide effects move to src/cli

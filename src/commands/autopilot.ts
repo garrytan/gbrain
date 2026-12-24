@@ -23,6 +23,7 @@ import { exitCliError } from '../cli/cli-error.ts';
 import { autopilotNoRepoRefusal, autopilotPgliteRefusal } from './autopilot-refusals.ts';
 import { readGlobalMaintenanceVerdict } from '../core/minions/global-maintenance-stall.ts';
 import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
+import { autopilotEmbeddingApproval, autopilotEmbedWaitText, hostAutopilotEmbedWait } from '../core/autopilot-embed-ask.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
@@ -558,6 +559,7 @@ const AUTOPILOT_POSITIONAL_ALIASES = new Map<string, string>([
   ['uninstall', '--uninstall'],
   ['pause', '--pause'],
   ['resume', '--resume'],
+  ['embed', '--embed'],
   ['help', '--help'],
 ]);
 
@@ -589,7 +591,7 @@ export function resolveAutopilotPositionals(args: string[]): string[] {
     }
     if (a === 'start') continue; // daemon start is the default action
     console.error(
-      `Unknown autopilot argument '${a}'. Expected one of: status, install, uninstall, pause, resume, start, help.\n` +
+      `Unknown autopilot argument '${a}'. Expected one of: status, install, uninstall, pause, resume, embed, start, help.\n` +
       `Run 'gbrain autopilot --help' for usage.`,
     );
     process.exit(2);
@@ -647,6 +649,7 @@ export async function runAutopilot(engine: BrainEngine, args: string[]) {
       '       gbrain autopilot --uninstall\n' +
       '       gbrain autopilot --status [--json]\n' +
       '       gbrain autopilot pause [--reason <text>] | resume   (operator hold; upgrade and --install keep it)\n' +
+      '       gbrain autopilot embed [--yes]   (say yes to the embedding it waits with)\n' +
       '       gbrain autopilot --retry-global [--phase <name>] [--json]   (end a failing maintenance phase\'s back-off)\n\n' +
       'Self-maintaining brain daemon. Runs the full maintenance cycle\n' +
       '(lint + backlinks + sync + extract + embed + orphans) on an interval.\n\n' +
@@ -1611,9 +1614,11 @@ function showStatus(json: boolean, intervalSeconds: number) {
   });
   const globalMaintenance = readGlobalMaintenanceVerdict();
   const stalled = globalMaintenance !== null && globalMaintenance.status !== 'ok';
+  const embedWait = hostAutopilotEmbedWait();
+  const embedApproved = embedWait !== null && autopilotEmbeddingApproval() !== null;
 
   if (json) {
-    console.log(JSON.stringify({ ...report, ...processing, job: jobStatus.report, global_maintenance: globalMaintenance }));
+    console.log(JSON.stringify({ ...report, ...processing, job: jobStatus.report, global_maintenance: globalMaintenance, embedding_waits: embedWait && { ...embedWait, approved: embedApproved } }));
   } else {
     const manager = report.externally_managed ? 'externally managed' : report.install_target;
     switch (report.state) {
@@ -1648,6 +1653,7 @@ function showStatus(json: boolean, intervalSeconds: number) {
     }
     for (const line of jobStatus.lines) console.log(line);
     if (stalled) console.log(`Global maintenance: ${globalMaintenance.status.toUpperCase()}. ${globalMaintenance.message}`);
+    if (embedWait) console.log(embedApproved ? 'Embedding: the yes is saved; autopilot embeds in its next cycle.' : `Embedding: ${autopilotEmbedWaitText(embedWait)} Yes: gbrain autopilot embed --yes`);
     if (lastLine) console.log(`Last log: ${lastLine}`);
   }
 

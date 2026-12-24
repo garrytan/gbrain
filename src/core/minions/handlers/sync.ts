@@ -200,6 +200,8 @@ export function makeSyncHandler(engine: BrainEngine): MinionHandler {
         if (keyless) {
           embedSkipReason = 'embedding_disabled';
           if (keyless.notice) embedNotice = reportKeylessNotice(keyless.notice);
+        } else if (job.data.embed_reason === 'autopilot_freshness' && !await (await import('../../autopilot-embed-ask.ts')).autopilotMayEmbed(engine)) {
+          embedSkipReason = 'ask_first';
         } else if (await isFederatedV2Enabled(engine)) {
           const submission = await submitEmbedBackfill(engine, sourceId, {
             reason: typeof job.data.embed_reason === 'string'

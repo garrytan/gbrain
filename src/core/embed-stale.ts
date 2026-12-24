@@ -94,6 +94,8 @@ export interface EmbedStaleOpts {
   signal?: AbortSignal;
   deadline?: number;
   assertOwned?: (tx?: BrainEngine) => Promise<void>;
+  /** Asked once all stale text is marked, before any is embedded; false stops with `askFirst`. */
+  startOnlyIf?: () => Promise<boolean>;
   /**
    * Fired once per batch with the cursor after that batch finishes. Caller
    * uses this for crash-resumable progress (Minion `job.updateProgress`).
@@ -159,6 +161,8 @@ export interface EmbedStaleResult {
   done: boolean;
   /** True iff the loop exited because `signal.aborted` fired. */
   aborted: boolean;
+  /** `startOnlyIf` said no: nothing was embedded. */
+  askFirst?: boolean;
   /** Set when a BudgetTracker cap stopped the drain (after persisting any already-paid partial vectors). */
   budgetExhausted?: BudgetExhausted;
 }
@@ -581,6 +585,7 @@ export async function embedStaleForSource(
   result.invalidated += sweep.drifted;
   if (sweep.state === 'failed') process.stderr.write(`\n  [embed-stale] ${contentDriftSweepLine(sweep, true)}\n`);
   if (stopped()) return { ...result, aborted: true };
+  if (opts.startOnlyIf && !await opts.startOnlyIf()) return { ...result, askFirst: true };
 
   for (;;) {
     if (stopped()) {

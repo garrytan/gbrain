@@ -667,6 +667,7 @@ async function runInlineCycle(
     // path's phase set). Now both converge on the same primitive.
     try {
       const { runCycle } = await import('../core/cycle.ts');
+      const { autopilotMayEmbed } = await import('../core/autopilot-embed-ask.ts');
       // #1872: track the promise so closeEngine can drain it on shutdown,
       // and pass the abort signal so the cycle winds down between phases.
       const cyclePromise = runCycle(engine, {
@@ -675,6 +676,7 @@ async function runInlineCycle(
         // pre-v0.17 autopilot behavior). CLI dream defaults false
         // for cron safety; that choice is scoped to dream only.
         pull: true,
+        mayEmbed: () => autopilotMayEmbed(engine),
         signal: shutdownAbort.signal,
         yieldBetweenPhases: async () => {
           await new Promise(r => setImmediate(r));

@@ -156,7 +156,9 @@ export function makeAutopilotCycleHandler(engine: BrainEngine): MinionHandler {
       }
     }
 
+    const { autopilotMayEmbed } = await import('../../autopilot-embed-ask.ts');
     const report = await runCycle(engine, {
+      mayEmbed: () => autopilotMayEmbed(engine),
       brainDir: effectiveBrainDir,
       pull,
       signal: job.signal, // propagate abort so cycle bails on timeout/cancel

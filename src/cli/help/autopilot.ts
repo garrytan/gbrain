@@ -1,4 +1,4 @@
-/** D3 curated help for `gbrain autopilot` (flags read by src/commands/autopilot.ts, autopilot-daemon.ts, autopilot-pause.ts, autopilot-retry-global.ts). */
+/** D3 curated help for `gbrain autopilot` (flags read by src/commands/autopilot.ts, autopilot-daemon.ts, autopilot-pause.ts, autopilot-embed.ts, autopilot-retry-global.ts). */
 import type { CliHelpSpec } from '../command-table.ts';
 
 export const help: CliHelpSpec = {
@@ -6,7 +6,7 @@ export const help: CliHelpSpec = {
   usage: [
     'gbrain autopilot [--repo <path>] [--interval <s>] [--json] [--no-worker] [--inline]',
     'gbrain autopilot --install [--repo <path>] [--target macos|linux-systemd|ephemeral-container|linux-cron] [--force]',
-    'gbrain autopilot --uninstall | --status [--json] | pause [--reason <text>] | resume',
+    'gbrain autopilot --uninstall | --status [--json] | pause [--reason <text>] | resume | embed [--yes] [--json]',
     'gbrain autopilot --retry-global [--phase <name>] [--json]',
   ].join('\n'),
   flags: [
@@ -25,6 +25,8 @@ export const help: CliHelpSpec = {
     { name: '--pause', type: 'boolean', desc: 'Operator hold: the daemon skips cycles until resumed (same as `pause`).' },
     { name: '--resume', type: 'boolean', desc: 'Lift the operator hold (same as `resume`).' },
     { name: '--reason', type: 'string', desc: 'With --pause: why the brain is held (recorded in the pause marker).' },
+    { name: '--embed', type: 'boolean', desc: 'Say yes to the embedding autopilot waits with (same as `embed`); it starts with the next cycle. Works while autopilot holds a PGLite brain.', consent: ['paid'] },
+    { name: '--yes', type: 'boolean', desc: 'With --embed: the user has agreed to the estimate.' },
     { name: '--retry-global', type: 'boolean', desc: 'End the back-off of brain-wide maintenance phases that kept failing, so the next pass runs them again.' },
     { name: '--phase', type: 'string', desc: 'With --retry-global: release only this phase.' },
   ],

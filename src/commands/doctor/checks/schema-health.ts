@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { autopilotEmbedWaitText, embedWaitFix, hostAutopilotEmbedWait, readAutopilotEmbedWait } from '../../../core/autopilot-embed-ask.ts';
 import { embedBackfillFix } from '../../../core/embed-consent.ts';
 import * as db from '../../../core/db.ts';
 import { tryLoadConfig } from '../../../cli/safe-config.ts';
@@ -472,6 +473,12 @@ async function runEmbeddings(ctx: DoctorContext): Promise<Check[]> {
       checks.push({ name: 'embeddings', status: 'ok', message: `${pct}% coverage, ${backlog} missing${carveOut}`, details: ageDetails });
       return checks;
     }
+    const wait = await readAutopilotEmbedWait(engine);
+    if (wait) {
+      checks.push({ name: 'embeddings', status: 'warn', message: `${pct}% coverage, ${backlog} missing${carveOut}. ${autopilotEmbedWaitText(wait)}`,
+        details: { code: 'autopilot_embed_wait', ...ageDetails, wait }, fix: embedWaitFix(engine, wait) });
+      return checks;
+    }
     // The backlog's fix is the catch-up drain: a plain `embed --stale` stops
     // at its 30-minute budget, which on a large brain leaves most of the
     // backlog behind (52k documents: 51,910 chunks after one run).
@@ -498,5 +505,11 @@ async function runEmbeddings(ctx: DoctorContext): Promise<Check[]> {
   }
   return checks;
 }
+
+/** #14386: while autopilot holds a PGLite brain doctor cannot open it, so what autopilot waits for comes from its file. */
+export const embeddingWaitEntry: DoctorEntry = { name: 'embedding_wait', emits: ['embeddings'], run: async (ctx) => {
+  const wait = ctx.engine ? null : hostAutopilotEmbedWait();
+  return wait ? [{ name: 'embeddings', status: 'warn', message: autopilotEmbedWaitText(wait), details: { code: 'autopilot_embed_wait', wait }, fix: embedWaitFix(null, wait) }] : [];
+} };
 
 export const embeddingsEntry: DoctorEntry = { name: 'embeddings', emits: ['embeddings'], run: runEmbeddings };

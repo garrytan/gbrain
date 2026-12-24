@@ -76,9 +76,10 @@ export interface EmbedBackfillJobData {
 
 export interface EmbedBackfillResult {
   status: 'success' | 'already_in_progress' | 'budget_exhausted' | 'aborted' | 'skipped';
-  /** Set when status === 'skipped': the brain is keyless by choice, so nothing was read or embedded. */
+  /** Set when status === 'skipped' and the brain is keyless by choice, so nothing was read or embedded. */
   outcome?: 'embed_backfill_skipped';
-  reason?: 'embedding_disabled';
+  /** Why status is 'skipped'. `ask_first`: autopilot's own job, and the user has not said yes to an amount this large (#14386). */
+  reason?: 'embedding_disabled' | 'ask_first';
   /** The embed_backfill_skipped notice, on the first skip for this brain state only. */
   notice?: RenderedNotice;
   sourceId: string;
@@ -239,7 +240,7 @@ export function makeEmbedBackfillHandler(
   return async function embedBackfillHandler(
     job: MinionJobContext,
   ): Promise<EmbedBackfillResult> {
-    const { sourceId, batchSize } = parseParams(job.data);
+    const { sourceId, batchSize, reason } = parseParams(job.data);
 
     const keyless = await keylessEmbedBackfill(engine);
     if (keyless) {
@@ -336,6 +337,7 @@ export function makeEmbedBackfillHandler(
                 }
               },
               pacer,
+              ...(reason === 'autopilot_freshness' && { startOnlyIf: async () => (await import('../../autopilot-embed-ask.ts')).autopilotMayEmbed(engine) }),
               ...(concurrency !== undefined && { concurrency }),
               // v0.41.31: re-embed pages whose model signature drifted + stamp
               // provenance as chunks land. D9: omitted when the gateway is
@@ -367,6 +369,9 @@ export function makeEmbedBackfillHandler(
               `stall_timeout: no banked backfill progress for ${stallSeconds}s ` +
                 `(embedded=${result.embedded}, chunksProcessed=${result.chunksProcessed}); aborted and resumable`,
             );
+          }
+          if (result.askFirst) {
+            return { status: 'skipped', reason: 'ask_first', sourceId, embedded: 0, chunksProcessed: 0, pagesProcessed: 0, invalidated: result.invalidated, spentUsd: 0 };
           }
           if (result.aborted) {
             return {

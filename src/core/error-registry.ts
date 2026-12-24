@@ -1659,6 +1659,7 @@ export interface NoticeEntry {
 
 /** Notice codes. Mute (`gbrain notices mute`, `mute_notice`) accepts only coaching/info codes. */
 export const NOTICE_CODES = {
+  autopilot_embed_wait: { kind: 'ask', summary: 'Autopilot imported files for free and waits for the user\'s yes before it embeds them, because the estimate is above sync.cost_gate_min_usd or the model has no known price; the notice names the files, the estimate and the command that says yes. Until then search finds words in them, but not meaning.' },
   atom_drain_budget: { kind: 'info', summary: 'An atom drain (`gbrain dream --drain`) stopped at its per-run spending cap (`cycle.extract_atoms.budget_usd`): the notice names the spend, the cap and the pages left; the fix raises the cap (paid, ask first).' },
   hosted_option: { kind: 'coaching', summary: 'Shown when gbrain setup or an in-agent install creates a brain, and when gbrain mcp expose writes its first receipt or stops at a Tailscale or service step: gbrain.io is hosted GBrain. Mute with `gbrain notices mute hosted_option`.' },
   backup_coverage: { kind: 'coaching', summary: 'Some knowledge assets have no off-machine backup.' },

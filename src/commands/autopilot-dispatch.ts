@@ -30,7 +30,9 @@ import {
 import type { AutopilotDaemonState } from './autopilot-daemon.ts';
 import { logError } from './autopilot.ts';
 import { readTickHealth } from './autopilot-health.ts';
+import { autopilotMayEmbed } from '../core/autopilot-embed-ask.ts';
 import { readCheckoutHead } from '../core/checkout-head.ts';
+import { EMBED_BACKFILL_JOB_NAMES } from '../core/embed-consent.ts';
 import { SYNC_ON_COMMIT_KEY } from '../core/sync-config-keys.ts';
 import { autopilotPaused } from '../core/autopilot-paths.ts';
 import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fanout.ts';
@@ -258,6 +260,8 @@ export async function dispatchAutopilotTick(
       for (const step of autopilotTargetedSteps(plan)) {
         try {
           const isProtected = !!step.protected;
+          const embeds = EMBED_BACKFILL_JOB_NAMES.has(step.job);
+          if (embeds && !await autopilotMayEmbed(engine)) continue;
           const submitOpts = {
             queue: 'default',
             idempotency_key: autopilotRemediationIdempotencyKey(step.idempotency_key, slot),
@@ -267,7 +271,7 @@ export async function dispatchAutopilotTick(
           };
           const job = await queue.add(
             step.job,
-            step.params,
+            embeds ? { ...step.params, autopilot: true } : step.params,
             submitOpts,
             isProtected ? { allowProtectedSubmit: true } : undefined,
           );

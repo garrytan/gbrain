@@ -150,6 +150,11 @@ It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. A run
 `off`. After you change the embedding model, the estimate includes everything that has to be embedded again. If a run finds
 more text than it first counted, it checks the amount again before it sends anything.
 
+Autopilot follows the same amount for its own backlog. Above it, autopilot goes on importing for free and waits:
+`gbrain doctor`, `gbrain autopilot --status` and a notice in the agent's next session name the files, the estimate and the
+yes, `gbrain autopilot embed`. That command also works while autopilot holds a PGLite brain; autopilot then embeds in its
+next cycle. The yes counts up to 1.5 times the estimate. While autopilot waits, small edits wait too.
+
 These always ask: `embed --all`, `embed --held`, embedding that goes to a queue (`jobs submit embed`, `embed --background`),
 `doctor --remediate`, `onboard --auto`, and anything that deletes or rewrites data.
 

@@ -15,6 +15,7 @@ import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice, RenderContext } from '../agent-output.ts';
 import { gbrainPath, type GBrainConfig } from '../config.ts';
+import { autopilotEmbedWaitNotice, readAutopilotEmbedWait } from '../autopilot-embed-ask.ts';
 import { configReadiness } from '../readiness.ts';
 import { recallStagesFor } from '../interop-notices.ts';
 import { resolveEntityTypes } from '../schema-pack/entity-types.ts';
@@ -388,9 +389,12 @@ export async function mcpOnboardingNotices(
     const out: Notice[] = [];
     if (st.calls >= 2 && st.firstRun?.length) out.push(...firstRunForMcp(st.firstRun, e.render));
     const s = st.snapshot;
+    const wait = ONBOARD_CALL_AFFINITY.stale_chunks.includes(e.op) && s?.counts.staleChunks !== 0 ? await readAutopilotEmbedWait(e.engine) : null;
+    if (wait) out.push(autopilotEmbedWaitNotice(e.engine, wait));
     if (!s) return out;
     const gaps = onboardGaps(s.counts);
     for (const cls of Object.keys(ONBOARD_CALL_AFFINITY) as OnboardClass[]) {
+      if (cls === 'stale_chunks' && wait) continue; // the same backlog, with the question the user has to answer
       if (gaps[cls] && ONBOARD_CALL_AFFINITY[cls].includes(e.op) && await evidenceFor(cls, e)) out.push(classNotice(cls, s, e.render));
     }
     if (FEATURES_CALL_AFFINITY.includes(e.op) && s.features.some(f => f.id === 'zero-links' && f.auto_fixable)) {
@@ -401,7 +405,7 @@ export async function mcpOnboardingNotices(
     // Onboarding PR 2: after a confirmed first-session delivery through this serve, only coaching goes quiet.
     const { firstSessionCoachingQuiet } = await import('./first-session.ts');
     return firstSessionCoachingQuiet() ? out.filter(n => n.kind !== 'coaching') : out;
-  } catch {
+  } catch { // silent-read-ok: a notice is optional, the call's own answer stands
     return [];
   }
 }

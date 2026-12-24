@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **282 commands**, **811 flags**, **4 `--json` fields**, **604 config keys**, and **1059 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **282 commands**, **813 flags**, **4 `--json` fields**, **604 config keys**, and **1059 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -34,7 +34,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain at-risk` | `--as-of`, `--audience`, `--include`, `--kinds`, `--limit`, `--source-id`, `--team`, `--window-days` | What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. |
 | `gbrain attribution` | `--fact`, `--slug`, `--take`, `--timeline`, `--versions` | Admin read: who created and who last changed a page, or one of its facts, takes or timeline entries. |
 | `gbrain auth` | — | Manage legacy tokens + OAuth 2.1 clients |
-| `gbrain autopilot` | `--force`, `--inject-bootstrap`, `--inline`, `--install`, `--interval`, `--json`, `--no-inject`, `--no-worker`, `--pause`, `--phase`, `--reason`, `--repo`, `--resume`, `--retry-global`, `--status`, `--target`, `--uninstall` | Self-maintaining brain daemon: lint, backlinks, sync, extract, embed and orphans on an interval. |
+| `gbrain autopilot` | `--embed`, `--force`, `--inject-bootstrap`, `--inline`, `--install`, `--interval`, `--json`, `--no-inject`, `--no-worker`, `--pause`, `--phase`, `--reason`, `--repo`, `--resume`, `--retry-global`, `--status`, `--target`, `--uninstall`, `--yes` | Self-maintaining brain daemon: lint, backlinks, sync, extract, embed and orphans on an interval. |
 
 ### B
 

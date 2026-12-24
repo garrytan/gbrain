@@ -317,6 +317,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         privateQueueOwnerJobId: job.id,
         phases: [phase],
         forceGlobalOrphans: true,
+        mayEmbed: async () => (await import('../../autopilot-embed-ask.ts')).autopilotMayEmbed(engine),
         yieldBetweenPhases: async () => { await new Promise<void>((r) => setImmediate(r)); },
         });
       } catch (e) {

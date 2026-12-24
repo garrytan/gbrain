@@ -61,6 +61,7 @@ import {
   schemaVersionEntry,
   rlsEventTriggerEntry,
   embeddingsEntry,
+  embeddingWaitEntry,
 } from './checks/schema-health.ts';
 import { embeddingStateEntry } from './checks/embedding-state.ts';
 import { embeddingIdentityEntry } from './checks/embedding-identity.ts';
@@ -263,6 +264,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   harnessWiringDoctorEntry,
   agentContractEntry,
   pgliteDataDirEntry,
+  embeddingWaitEntry,
   rustEngineAddonEntry,
   ipcSocketPathEntry,
   projectionResidentEntry,

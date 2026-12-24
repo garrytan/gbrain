@@ -2466,6 +2466,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
     args = resolveAutopilotPositionals(args);
     if (args.includes('--uninstall')) { uninstallDaemon(); return null; }
     if (args.includes('--status')) { runAutopilotStatus(args); return null; }
+    if (args.includes('--embed')) { await (await import('../commands/autopilot-embed.ts')).runAutopilotEmbedCommand(args); return null; }
     if (args.includes('--pause') || args.includes('--resume')) { (await import('../commands/autopilot-pause.ts')).runAutopilotPauseCommand(args); return null; }
   }
 
