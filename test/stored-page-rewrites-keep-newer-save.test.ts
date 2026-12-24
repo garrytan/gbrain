@@ -29,7 +29,7 @@ const rewrites: Record<string, Rewrite> = {
     prepare: engine => engine.executeRaw("UPDATE pages SET chunker_version=1 WHERE slug='notes/a'"),
     run: async engine => expect(await runReindex(engine, ['--markdown', '--no-embed', '--yes'])).toMatchObject({ reindexed: 0, skipped: 1, failed: 0 }) },
   'gbrain quarantine clear': { slug: 'notes/a', before: page('What the command read.', `${CONTENT_FLAG_KEY}:\n  reason: example\n`), readBy: 'readPageSnapshot',
-    run: engine => expect(runQuarantine(engine, ['clear', 'notes/a', '--no-embed'])).rejects.toMatchObject({ code: 'revision_conflict' }) },
+    run: async engine => await expect(runQuarantine(engine, ['clear', 'notes/a', '--no-embed'])).rejects.toMatchObject({ code: 'revision_conflict' }) },
   'gbrain quarantine scan --apply': { slug: 'notes/a', before: page('What the command read.'), readBy: 'getTags', says: 'saved again during the scan',
     run: engine => runQuarantine(engine, ['scan', '--apply', '--no-embed']) },
   'the check of dream quotes': { slug: 'wiki/personal/reflections/x-aaaaaa', before: page('You said "a sentence nobody ever said in this transcript".'), readBy: 'getTags',

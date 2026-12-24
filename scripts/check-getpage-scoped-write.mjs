@@ -38,7 +38,7 @@ import { join } from 'node:path';
 const ROOTS = process.argv.slice(2).length > 0 ? process.argv.slice(2) : ['src'];
 
 const GETPAGE_RE = /\.\s*getPage\s*(?:<[^>;]*>)?\s*\(/g;
-const WRITE_RE = /\b(putPage|importFromContent|importFromFile)\s*(?:<[^>;]*>)?\s*\(/;
+const WRITE_RE = /\b(putPage|importFromContent|importFromFile|rewriteStoredPage)\s*(?:<[^>;]*>)?\s*\(/;
 const OPT_OUT = 'gbrain-allow-unscoped-getpage';
 
 /** Walk from the '(' at openIdx and return [start,end) of the balanced span,
