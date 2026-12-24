@@ -115,11 +115,6 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
   return out;
 }
 
-/** A page's file. When nobody can read its header, everything below the header still counts. */
-function readFileText(file: string): Pick<ReturnType<typeof parseMarkdown>, 'compiled_truth' | 'timeline'> {
-  try { return parseMarkdown(file); } catch { return parseMarkdown(`---\n---\n${file.replace(/^\uFEFF?---[^\n]*\n[\s\S]*?\n---[ \t]*(?:\r?\n|$)/, '')}`); }
-}
-
 /** Where a turn stands; a message without a time of its own can stand anywhere. */
 const place = (turn: SavedTurn) => `${turn.label}\u0000${turn.timestamp}`;
 const hashOf = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 10);
@@ -189,7 +184,7 @@ export async function keepAddedText(engine: BrainEngine, sourceId: string, baseS
       return [page.above, ...page.turns.map((turn, i) => turn.text.slice(lengths[i]).trim()), page.fences].filter(Boolean);
     };
     const file = onDisk?.(saved.slug);
-    const disk = file ? readFileText(file) : undefined;
+    const disk = file ? parseMarkdown(file) : undefined;
     const page = disk ? { ...textsOf(disk.compiled_truth.split('\n'), disk.timeline.split('\n')), edited: true } : saved;
     const mine = added(page);
     // What only the database has: a sync that has not run yet can be on either side.
