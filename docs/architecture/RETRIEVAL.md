@@ -354,14 +354,15 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   token budget stay what the caller asked for, and anchored rows take at most
   half the rows. It is skipped with `offset`, type, date, language or symbol
   filters. Verdict and gates: `docs/eval/decisions/entity-anchoring-query/`.
-- **Facts arm in `search` and `query` (default on).** Both ops add up to three
+- **Facts arm in `search` and `query` (default on).** `query` adds up to three
   active saved facts that match the question (by the query embedding already
   computed, by shared terms or by a named entity) as fact rows in spare
   capacity only: free slots under the caller's row count, and what the page
-  rows leave of the token budget. After them comes one row headed "Closest
-  saved facts, may not apply": up to three more facts, the nearest to the
-  question by embedding, whether or not they match (`closestFactsRow`). It
-  takes a free slot. When no slot is free it replaces the last page row, from
+  rows leave of the token budget. (`search` names its matched facts beside the
+  results, next item.) Both ops then add one row headed "Closest saved facts,
+  may not apply": up to three more facts, the nearest to the question by
+  embedding, whether or not they match (`closestFactsRow`). It takes a free
+  slot. When no slot is free it replaces the last page row, from
   a row count of 3 on and never the only page row; below 3 every page row
   stays. No similarity floor applies, so the row can show facts that
   have nothing to do with the question. It appears only when the caller may
@@ -371,8 +372,8 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   the search makes anyway (`search/rerank-riders.ts`); the reranker's order
   picks the facts shown and leaves the page rows' scores as they were. Without
   a reranker, when it fails, or with a `llama-server-reranker` or `typesafe`
-  model, similarity decides. The arm also marks
-  a page row `superseded_claim` when a newer fact covers its typed claim
+  model, similarity decides. In `query` the arm
+  also marks a page row `superseded_claim` when a newer fact covers its typed claim
   (`src/core/search/facts-arm.ts`). A fact row is never page-shaped: it carries
   `result_type: "fact"`, `fact_id` (`fact_ids` when it shows several) and a
   `follow_up` recall call, no `id`, and `page_slug` only when the caller can

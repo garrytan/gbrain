@@ -185,7 +185,7 @@ describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditiona
       token_budget: 2000,
       expand: false,
     }) as SearchResult[];
-    expect(budgetedQuery.filter(r => r.slug?.startsWith('decisions/')).every(r =>
+    expect(budgetedQuery.filter(r => r.result_type !== 'fact' && r.slug?.startsWith('decisions/')).every(r =>
       OBSERVED_KNOWN_RE.test(r.chunk_text) || OBSERVED_UNKNOWN_RE.test(r.chunk_text)
     )).toBe(true);
 

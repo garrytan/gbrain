@@ -460,8 +460,8 @@ async function buildRetrievalResponseMeta(
   if (filterNotice) ctx.emitNotice?.(filterNotice);
   const heldBySource = new Map(heldFiles.map(h => [h.source_id, h.missing + h.stale]));
   const freshness = sourceFreshness.map(f => ({ ...f, held_count: held ? heldBySource.get(f.source_id) ?? 0 : undefined }));
-  // A fact the facts arm already returned as a row is not repeated beside the blocks.
-  const factRowIds = new Set((results as SearchResult[]).flatMap(r => r.fact_row ? r.fact_row.ids ?? [r.fact_row.id] : []));
+  // A matched fact the facts arm already returned as a row is not repeated beside the blocks; the closest-facts row leaves them as they are.
+  const factRowIds = new Set((results as SearchResult[]).flatMap(r => r.fact_row && !r.fact_row.ids ? [r.fact_row.id] : []));
   // #7043: a matched fact may copy an entity fact; the merged list collapses again before the response.
   const merged = await collapseFactReads(ctx.engine, [...entityFacts,
     ...matched.facts.filter(m => !entityFacts.some(e => e.id === m.id)).map(({ corrected_by: _, ...m }) => m)].filter(f => !factRowIds.has(f.id)), { excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) });

@@ -44,10 +44,10 @@ async function factsLane(engine: BrainEngine, p: Record<string, unknown>, query:
  * embedding and passes `riders` to hybrid search, so the facts are read and scored beside the pages.
  */
 export async function prepareFactsArm(engine: BrainEngine, p: Record<string, unknown>, query: string, scope: ArmScope, op: 'search' | 'query'): Promise<FactsArmRead | null> {
-  return await factsLane(engine, p, query, scope, op) === 'arm' ? factsArmRead(engine, query, scope) : null;
+  return await factsLane(engine, p, query, scope, op) === 'arm' ? factsArmRead(engine, query, scope, op === 'search') : null;
 }
 
-/** `search`: the facts arm over the page rows, when `prepareFactsArm` found it on. */
+/** `search`: the closest-facts row over the page rows, when `prepareFactsArm` found the arm on. */
 export async function applySearchFacts(engine: BrainEngine, p: Record<string, unknown>, query: string, results: SearchResult[], scope: ArmRunScope): Promise<SearchResult[]> {
   if (!scope.facts) return results;
   return (scope.timer ?? UNTIMED).stage('facts_arm', () => applyFactsArm(engine, query, results, armOpts(p, scope)));

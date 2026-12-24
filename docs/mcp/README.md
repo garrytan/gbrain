@@ -233,8 +233,8 @@ When trimmed or compacted, the response adds `truncated: true`, `total_available
 ### Fact rows in `search` and `query`
 
 `search` and `query` can return saved facts as rows of their own, after the
-page rows. Facts that match the question use only slots and token budget the
-pages left free. A fact row is not a page.
+page rows. In `query`, facts that match the question take a row each, in slots
+and token budget the pages left free. A fact row is not a page.
 It has `result_type: "fact"` and `fact_id`, and no `id`, `type` or
 `chunk_id`, so it can't be passed to `fetch` or
 `assemble_evidence`. `slug` is the page the fact is on (else its entity's
@@ -248,7 +248,7 @@ pass it to `get_page`.
 {"slug":"companies/acme-example","result_type":"fact","fact_id":"412","page_slug":"companies/acme-example","follow_up":{"op":"recall","args":{"entity":"companies/acme-example"}},"title":"Saved fact about companies/acme-example","chunk_text":"Saved fact (fact; valid from 2026-09-01; provenance: user update): The billing contact for Acme Example is Bob.","score":0.42,"source_id":"default"}
 ```
 
-One more row, headed "Closest saved facts, may not apply", names up to three
+Both tools add one row headed "Closest saved facts, may not apply". It names up to three
 facts nearest to the question by meaning, whether or not they match it. Its
 `fact_ids` lists them and `fact_id` and `follow_up` name the first. At a full
 row count it takes the last page row's place when `limit` is 3 or more; with

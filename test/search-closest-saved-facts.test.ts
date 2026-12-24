@@ -266,6 +266,7 @@ describe('closest-facts row', () => {
   test('an attested QM read gets the fact row without `slug`, as its published contract says', () => {
     const rows = [{ slug: 'notes/x', chunk_text: 'p' }, { slug: '', result_type: 'fact', fact_id: '7', chunk_text: 'f' }];
     const out = qmMemoryToolResult('query', { content: [{ type: 'text' as const, text: JSON.stringify(rows) }] } as { content: Array<{ type: 'text'; text: string }>; structuredContent?: Record<string, unknown> }, true);
+    expect(JSON.parse(out.content[0]!.text)).toEqual((out.structuredContent as { results: unknown }).results);
     expect(out.structuredContent).toEqual({ results: [rows[0], { result_type: 'fact', fact_id: '7', chunk_text: 'f' }] });
   });
 

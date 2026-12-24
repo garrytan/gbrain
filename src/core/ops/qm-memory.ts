@@ -489,8 +489,8 @@ const memory_propose: Operation = {
  * A refusal keeps its JSON text block and gains `structuredContent.error` (code, message, reason, detail, fix), as the actor
  * refusals carry it, so QM classifies every error from structuredContent. Dry runs and every other tool pass through.
  * GST-1158 F2: a personal tool (QM_PERSONAL_OPS) is rewritten the same way only for an attested person (`personal`):
- * `content` keeps its JSON and notice blocks, an array result arrives as `structuredContent.results` (a fact row
- * without `slug`, as the published contract says), and context_pack's text fills `content` as memory_recall's does.
+ * `content` keeps its JSON and notice blocks, an array result arrives as `structuredContent.results` (in both, a
+ * fact row has no `slug`, as the published contract says), and context_pack's text fills `content` as memory_recall's does.
  */
 export function qmMemoryToolResult<T extends { content: Array<{ type: 'text'; text: string }>; isError?: boolean; structuredContent?: Record<string, unknown> }>(name: string, out: T, personal = false): T {
   if (!QM_MEMORY_OPS.has(name) && name !== 'memory_propose' && !(personal && QM_PERSONAL_OPS.has(name))) return out;
@@ -502,7 +502,11 @@ export function qmMemoryToolResult<T extends { content: Array<{ type: 'text'; te
     return { ...out, structuredContent: { error: { code: env.code, message: env.message, ...(env.reason ? { reason: env.reason } : {}), ...(env.detail ? { detail: env.detail } : {}), ...(env.write_error ? { write_error: env.write_error } : {}), ...(env.fix ? { fix: env.fix } : {}) } } };
   }
   if (!result || typeof result !== 'object' || 'dry_run' in result) return out;
-  if (Array.isArray(result)) return { ...out, structuredContent: { results: result.map(r => { if (r?.result_type !== 'fact') return r; const { slug: _slug, ...row } = r; return row; }) } };
+  if (Array.isArray(result)) {
+    const results = result.map(r => { if (r?.result_type !== 'fact') return r; const { slug: _slug, ...row } = r; return row; });
+    const content = results.some((r, i) => r !== result[i]) ? [{ ...out.content[0]!, text: JSON.stringify(results, null, out.content[0]!.text.startsWith('[\n') ? 2 : undefined) }, ...out.content.slice(1)] : out.content;
+    return { ...out, content, structuredContent: { results } };
+  }
   if (!TEXT_RESULT_OPS.has(name)) return { ...out, structuredContent: result as Record<string, unknown> };
   const { text, ...structured } = result as Record<string, unknown>;
   return { ...out, content: [{ type: 'text', text: typeof text === 'string' ? text : '' }], structuredContent: structured };

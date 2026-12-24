@@ -2,13 +2,13 @@
  * Facts arm for `search` and `query` (`search.query_facts_arm`, default on; gates in
  * docs/eval/decisions/query-facts-arm/). A correction or preference saved with
  * `remember` lives in the facts table, which page search never ranks, so stale
- * page text answers instead, or nothing does. Unless the key is off, both ops add
+ * page text answers instead, or nothing does. Unless the key is off, `query` adds
  * the active facts that match the question as rows of their own, inside the
- * caller's row count and token budget, then one closest-facts row
+ * caller's row count and token budget, and stamps a page row `superseded_claim`
+ * when a newer active fact covers the same entity and typed claim slot as a fact
+ * taken from that page. Both ops then add one closest-facts row
  * (`closestFactsRow`): up to MAX_CLOSEST_FACTS more facts, whether or not they
- * match, labelled as such. A page row is stamped `superseded_claim` when a
- * newer active fact covers the same entity and typed claim slot as a fact taken
- * from that page.
+ * match, labelled as such.
  *
  * Matching: query terms against the fact text and entity (at least half of
  * the content terms), cosine against the query embedding hybrid search
@@ -274,6 +274,7 @@ export async function matchQueryFacts(engine: BrainEngine, query: string, scope:
 /**
  * The facts arm's one database read per request. `start` begins it as soon as the query embedding exists, beside the
  * page search; `riders` hands the nearest facts to the rerank request that search makes anyway and keeps their scores.
+ * With `closestOnly` (`search`, which names the matched facts beside its rows) the arm adds the closest-facts row alone.
  */
 export interface FactsArmRead {
   start(queryEmbedding: Float32Array | null | undefined): Promise<FactsArmPool | null>;
@@ -282,11 +283,15 @@ export interface FactsArmRead {
   closest(pool: FactsArmPool): FactsArmPool['nearest'];
 }
 
-export function factsArmRead(engine: BrainEngine, query: string, scope: FactsArmScope): FactsArmRead {
+export function factsArmRead(engine: BrainEngine, query: string, scope: FactsArmScope, closestOnly = false): FactsArmRead {
   let pending: Promise<FactsArmPool | null> | undefined;
   let scores: ReadonlyMap<number, number> | null = null;
   return {
-    start: queryEmbedding => pending ??= readFactsArmPool(engine, query, scope, queryEmbedding, true).catch(() => null),
+    start: async queryEmbedding => {
+      if (closestOnly && !queryEmbedding) return null;
+      const pool = await (pending ??= readFactsArmPool(engine, query, scope, queryEmbedding, true).catch(() => null));
+      return pool && closestOnly ? { ...pool, matched: [] } : pool;
+    },
     riders: {
       documents: async () => ((await pending)?.nearest ?? []).map(n => n.fact.fact),
       onScores: s => { scores = s; },
@@ -452,7 +457,7 @@ export async function applyFactsArm(engine: BrainEngine, query: string, results:
     } else if (closestRow) rows.push(closestRow);
     if (!rows.length) return results;
     const merged = [...kept, ...rows];
-    await stampSupersededClaims(engine, merged, [...pool.matched, ...closest]).catch(() => undefined);
+    await stampSupersededClaims(engine, merged, pool.matched).catch(() => undefined);
     return merged;
   } catch {
     return results;
