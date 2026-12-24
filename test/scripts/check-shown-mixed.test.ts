@@ -121,7 +121,8 @@ describe('mixed checks', () => {
     const pin = (ref: string) => `export const a = 'github:garrytan/gbrain#${ref}';\n`;
     const raw = (ref: string) => `export const b = 'https://raw.githubusercontent.com/garrytan/gbrain/${ref}/BOOTSTRAP_FOR_AGENTS.md';\n`;
     expectSplit(run, { 'src/a.ts': pin('stable') + raw('stable') }, { 'src/b.ts': pin('master') });
-    for (const blocking of [{ 'src/b.ts': raw('master') }, { 'docs/x.md': pin('master') }, { 'scripts/setup.sh': 'gbrain_install_ref=master\n' }, { 'src/b.ts': pin('stable/next') }, { 'src/b.ts': pin('stable+next') }]) expectStops(run(blocking));
+    const stops: Record<string, string>[] = [{ 'src/b.ts': raw('master') }, { 'docs/x.md': pin('master') }, { 'scripts/setup.sh': 'gbrain_install_ref=master\n' }, { 'src/b.ts': pin('stable/next') }, { 'src/b.ts': pin('stable+next') }];
+    for (const blocking of stops) expectStops(run(blocking));
     const rights = (text: string) => driftIn('behavior-changes.d/x_1.md', text, 'stable').map((d) => d.rightRef ?? false);
     expect(rights('Run `bun install -g github:garrytan/gbrain#stable`, or (github:garrytan/gbrain#stable) then github:garrytan/gbrain#stable, or github:garrytan/gbrain#stable')).toEqual([true, true, true, true]);
     expect(rights('github:garrytan/gbrain#stable/next github:garrytan/gbrain#stable,next github:garrytan/gbrain#stable${x}')).toEqual([false, false, false]);

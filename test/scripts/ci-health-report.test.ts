@@ -184,16 +184,16 @@ describe('ci-health-report', () => {
 
   test('checks shown on master: read from the newest run that finished verify, each with its fix and how long it has failed', async () => {
     const at = (id: number, day: number, conclusion = 'success'): Run => ({ ...run(id, conclusion), event: 'push', head_branch: 'master', created_at: `2026-10-0${day}T00:00:00Z` });
-    const shown: Record<number, string | null> = { 5: null, 4: 'check:module-size: split the file\ncheck:cli-reference: bun run build:cli-reference', 3: 'check:cli-reference: bun run build:cli-reference\ncheck:module-size: split the file', 2: 'check:cli-reference: bun run build:cli-reference', 1: 'check:cli-reference: bun run build:cli-reference' };
+    const shown: Record<number, string | null> = { 6: '', 5: null, 4: 'check:module-size: split the file\ncheck:cli-reference: bun run build:cli-reference', 3: 'check:cli-reference: bun run build:cli-reference\ncheck:module-size: split the file', 2: 'check:cli-reference: bun run build:cli-reference', 1: 'check:cli-reference: bun run build:cli-reference' };
     const client = (unreadable = 0): GitHubClient => ({
       async request<T>(_m: string, path: string): Promise<T> {
         const id = Number(/(?:runs|check-runs)\/(\d+)\//.exec(path)![1]);
-        if (path.includes('/jobs')) return { jobs: [{ id, name: 'verify', conclusion: shown[id] === null ? 'cancelled' : 'success' }] } as T;
+        if (path.includes('/jobs')) return { jobs: [{ id, name: 'verify', conclusion: 'failure', steps: [{ name: 'Install dependencies', conclusion: shown[id] === '' ? 'failure' : 'success' }, { name: 'Run bun run verify', conclusion: shown[id] === null ? 'cancelled' : shown[id] === '' ? 'skipped' : 'success' }] }] } as T;
         if (id === unreadable) throw new Error('502');
         return [{ annotation_level: 'warning', title: 'verify: 2 check(s) shown, not blocking', message: shown[id] }, { annotation_level: 'warning', title: 'other', message: 'check:other: no' }] as T;
       },
     });
-    const runs = [at(1, 1), at(3, 3), at(5, 4, 'cancelled'), at(4, 4), at(2, 2)];
+    const runs = [at(1, 1), at(3, 3), at(6, 5, 'failure'), at(5, 4, 'cancelled'), at(4, 4), at(2, 2)];
     const got = (await shownChecks(client(), runs))!;
     expect(got).toEqual({ run: 4, at: '2026-10-04T00:00:00Z', checks: [
       { check: 'check:module-size', fix: 'split the file', since: '2026-10-03T00:00:00Z', or_earlier: false },
@@ -214,6 +214,7 @@ describe('ci-health-report', () => {
   test('the warning verify prints is the one the report reads', () => {
     const script = readFileSync(join(import.meta.dir, '../../scripts/run-verify-parallel.sh'), 'utf8');
     expect(script).toContain('::warning title=verify: $SHOWN check(s) shown, not blocking::');
+    expect(readFileSync(join(import.meta.dir, '../../.github/workflows/test.yml'), 'utf8')).toContain('      - run: bun run verify\n');
   });
 
   test('--since/--until set an explicit window; bad values are refused with what to pass', () => {

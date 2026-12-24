@@ -246,9 +246,9 @@ export async function responseTimes(client: GitHubClient, window: Window, respon
   return { issues: out, median_hours: median(hours), within_hour: hours.filter(h => h <= 1).length, complete };
 }
 
-/** The checks `bun run verify` showed without blocking in one run, from its single warning (scripts/run-verify-parallel.sh); null when the run did not finish verify. */
+/** The checks `bun run verify` showed without blocking in one run, from its single warning (scripts/run-verify-parallel.sh); null when that step did not finish, for example after a failed setup. */
 async function shownIn(client: GitHubClient, run: Run): Promise<Map<string, string> | null> {
-  const verify = (await jobsOf(client, run, run.run_attempt)).find(j => j.name === 'verify' && (j.conclusion === 'success' || j.conclusion === 'failure'));
+  const verify = (await jobsOf(client, run, run.run_attempt)).find(j => j.name === 'verify' && (j.steps ?? []).some(s => s.name === 'Run bun run verify' && (s.conclusion === 'success' || s.conclusion === 'failure')));
   if (!verify) return null;
   const annotations = await client.request<Annotation[]>('GET', `repos/{repo}/check-runs/${verify.id}/annotations?per_page=100`);
   const lines = annotations.filter(a => /^verify: \d+ check\(s\) shown/.test(a.title ?? '')).flatMap(a => a.message.split('\n'));
