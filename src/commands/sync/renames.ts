@@ -375,9 +375,9 @@ async function applyRename(
  * `newSlug`, in one transaction: `old -> new` is recorded as a slug alias so
  * `[[old]]` keeps resolving, slug-keyed rows (facts, withdrawals, declared
  * aliases) move, and every other record of the page moves (engine-sql/page-move.ts).
- * Returns the old row's id once its records have moved.
+ * Returns both rows' ids once the records have moved.
  */
-export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<number | undefined> {
+export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<{ from: number; to: number } | undefined> {
   const rows = await engine.executeRaw<{ slug: string; id: number | string }>(
     'SELECT slug, id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [staleSlug, newSlug]]);
   const from = rows.find(r => r.slug === staleSlug), to = rows.find(r => r.slug === newSlug);
@@ -391,7 +391,7 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
     });
   });
   if (publication) await markBeliefCommits(engine, [publication]).catch(() => undefined);
-  return Number(from.id);
+  return { from: Number(from.id), to: Number(to.id) };
 }
 
 /** The reconcile's own "cannot prove the old row stale" verdict: the one throw that keeps the `<rename:…>` sentinel by design. */

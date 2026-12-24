@@ -79,8 +79,6 @@ const SEEDS: Record<string, (ids: Ids) => [string, unknown[]]> = {
   people_promotion_receipts: i => [`INSERT INTO people_promotion_receipts (id, source_id, source_incarnation, candidate_id, digest, mode, target_slug, state, step, plan)
     VALUES ('r-' || $1::text, $1, 'x', 'c1', 'd', 'create', $2::text, 'committed', 'done', jsonb_build_object('target', $2::text, 'title', 'Kept', 'moves', jsonb_build_array(jsonb_build_object('id', (SELECT id FROM f), 'page', $2::text))))`
     .replace('INSERT INTO people', `WITH f AS (INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, source) VALUES ($1, $2::text, $2::text, 'Knows the plan', 'test') RETURNING id) INSERT INTO people`), [i.source, i.oldSlug]],
-  kept_pages: i => [`WITH k AS (INSERT INTO kept_pages (source_id, slug, page_id, deleted_at) VALUES ($1, $2, $3, '2024-05-01') RETURNING id)
-    INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT id, 'links', jsonb_build_object('from_page_id', $3::int, 'to_page_id', $4::int) FROM k`, [i.source, i.oldSlug, i.old, i.peer]],
   owner_only_marks: i => ["INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', $1::int::text)", [i.old]],
 };
 /** Tables besides SLUG_STORES whose rows a purge deletes or clears by the page's slug (feedback/store.ts, purge-name-stores.ts, people/purge.ts). */
@@ -187,7 +185,6 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(await one('SELECT tier FROM page_label_guards WHERE page_id = $1')).toEqual([{ tier: 'operator_curated' }]);
     expect(await one('SELECT audience_member FROM guest_marks WHERE page_id = $1')).toEqual([{ audience_member: 'bob-example' }]);
     expect(await one('SELECT target_slug FROM guest_promotions WHERE guest_page_id = $1')).toEqual([{ target_slug: 'notes/kept' }]);
-    expect(await one("SELECT k.slug, r.data FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id WHERE k.page_id = $1")).toEqual([{ slug: p.oldSlug, data: { from_page_id: p.now, to_page_id: p.peer } }]);
     expect(await one("SELECT state, decided_by FROM learning_items WHERE target_table = 'pages' AND target_id = $1")).toEqual([{ state: 'answered', decided_by: 'owner' }]);
     expect(await one("SELECT action, status FROM trust_proposals WHERE target_table = 'pages' AND target_id = $1")).toEqual([{ action: 'forget', status: 'pending' }]);
     expect(await one("SELECT derived_id FROM derivation_inputs WHERE input_table = 'pages' AND input_id = $1::int::text")).toEqual([{ derived_id: String(p.peer) }]);

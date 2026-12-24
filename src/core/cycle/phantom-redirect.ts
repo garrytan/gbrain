@@ -460,7 +460,7 @@ async function commitPhantomRedirectTx(
       await mergePhantomLinks(tx, page.id, canonicalPage.id);
       await tx.softDeletePage(page.slug, { sourceId });
       await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
-      await markMovedOn(tx, page.id);
+      await markMovedOn(tx, page.id, canonicalPage.id);
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {

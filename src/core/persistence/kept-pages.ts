@@ -19,7 +19,7 @@ import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
-import { OTHER_PAGES, withoutMovedOn } from '../engine-sql/moved-on.ts';
+import { keptOfPagesSql, OTHER_PAGES, readMovedOn } from '../engine-sql/moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -70,18 +70,30 @@ const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')
 /**
  * Copies the deleted pages `ids`, inside the transaction that erases them. Throws when one can't be copied. A failed
  * cleanup's reason is stored where other callers can read it, so the error says only that nothing was erased. A page
- * whose records GBrain moved to another page gets no copy (engine-sql/moved-on.ts).
+ * whose records GBrain moved to another page belongs to that page (engine-sql/moved-on.ts).
  */
 export async function keepPages(tx: BrainEngine, ids: readonly number[]): Promise<void> {
   if (!ids.length) return;
   if ((await rowSecurityTables(tx, [...COPIED.map(([tbl]) => tbl), 'needs_rederive'])).length) throw new Error('Row-level security can hide rows of this page from the database role gbrain runs as, so nothing was erased. Run gbrain as the role that owns its tables, or as one with BYPASSRLS.');
   try {
-    await copyPages(tx, await withoutMovedOn(tx, ids));
+    await copyMovedPages(tx, ids, await readMovedOn(tx, ids));
   } catch (error) {
     if (!/kept_page/.test(String((error as Error).message))) throw error;
     console.error(`[gbrain] The copy the nightly cleanup keeps could not be written: ${(error as Error).message}`);
     throw Object.assign(new Error('A step before the erase failed, so nothing was erased. The output of gbrain on the brain host has the reason.'), { code: (error as { code?: string }).code });
   }
+}
+
+/** The copy of a page that moved on is the other page's too. Where that one was purged by order since, there is nothing left to keep: neither it nor a copy of it is there. */
+async function copyMovedPages(tx: BrainEngine, ids: readonly number[], moved: ReadonlyMap<number, number>): Promise<void> {
+  if (!moved.size) return await copyPages(tx, ids);
+  const to = new Map((await tx.executeRaw<{ id: number; slug: string }>(`SELECT t.id, COALESCE((SELECT p.slug FROM pages p WHERE p.id = t.id), (SELECT k.slug FROM kept_pages k WHERE ${keptOfPagesSql('k', "'{}'::text[]", 'ARRAY[t.id]')} ORDER BY k.id DESC LIMIT 1)) AS slug
+    FROM unnest($1::bigint[]) AS t(id)`, [[...new Set(moved.values())]])).filter(row => row.slug !== null).map(row => [Number(row.id), row.slug]));
+  const kept = ids.filter(id => !moved.has(Number(id)) || to.has(moved.get(Number(id))!));
+  await copyPages(tx, kept);
+  const now = kept.filter(id => moved.has(Number(id))).map(id => ({ id: Number(id), page: moved.get(Number(id))!, slug: to.get(moved.get(Number(id))!)! }));
+  await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT (SELECT max(k.id) FROM kept_pages k WHERE k.page_id = n.id AND k.restored_at IS NULL), 'now_at', jsonb_build_object('page', n.page, 'slug', n.slug)
+    FROM jsonb_to_recordset($1::text::jsonb) AS n(id bigint, page bigint, slug text)`, [JSON.stringify(now)]);
 }
 
 async function copyPages(tx: BrainEngine, ids: readonly number[]): Promise<void> {
@@ -104,13 +116,13 @@ export const keptFromPagesParams = (sourceId: string, slugs: readonly string[], 
 const copyKeySql = (k: string) => `(${k}.source_id || '/' || ${k}.slug || ' ' || to_char(${k}.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))`;
 
 /**
- * What an ordered purge of pages removes: the copies at those names and of those pages, and rows from those pages in
+ * What an ordered purge of pages removes: the copies at those names and of those pages, those whose text they have now, and rows from those pages in
  * other copies (`rowsOf`: only those of these pages). Returns how many of each, the stored files only the copies still
  * needed, and by name (copyKeySql) the copies it dropped and those it took rows from.
  */
 export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; rowsOf?: { slugs: readonly string[]; pageIds: readonly number[] } }): Promise<{ copies: number; rows: number; blobs: string[]; dropped: string[]; cut: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
-  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE k.source_id = $1 AND (k.slug = ANY($2::text[]) OR k.page_id = ANY($3::bigint[]) OR k.id = ANY($4::bigint[])) FOR UPDATE`,
+  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE k.source_id = $1 AND (${keptOfPagesSql('k', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[])) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
   const blobs = !gone.length ? [] : (await tx.executeRaw<{ path: string }>(`SELECT DISTINCT r.data->>'storage_path' AS path FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
     AND r.data->>'storage_path' <> '' AND NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
@@ -134,8 +146,9 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   const then = purge.backup !== null && purge.existedBy !== null && Date.parse(purge.existedBy) < Date.parse(purge.backup) ? purge.existedBy : purge.backup;
   const lifetime = purge.lifetimes ? 'OR p.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($10::uuid[]))' : '';
   const dated = `CASE WHEN $6::text IS NULL THEN p.created_at <= $8::timestamptz ELSE ${CREATED_SQL.p} = $6 END`;
-  const copies = (await tx.executeRaw<{ id: number; slug: string; page_id: number; listed: boolean; mine: boolean; stated: boolean; there: boolean; maybe: boolean }>(`SELECT p.id, p.slug, p.page_id, p.hash = ANY($7::text[]) AS stated,
+  const copies = (await tx.executeRaw<{ id: number; slug: string; page_id: number; listed: boolean; mine: boolean; stated: boolean; there: boolean; maybe: boolean; now: boolean }>(`SELECT p.id, p.slug, p.page_id, p.hash = ANY($7::text[]) AS stated,
       ${copyKeySql('p')} = ANY($2::text[]) AS listed, COALESCE(LEAST(p.kept_at, GREATEST(p.updated, p.deleted_at)) <= $3::timestamptz, false) AS there,
+      p.slug <> $4 AND EXISTS (SELECT 1 FROM kept_page_rows n WHERE n.kept_id = p.id AND n.tbl = 'now_at' AND n.data->>'slug' = $4 AND (n.data->>'page')::bigint = $5::bigint) AS now,
       COALESCE(p.page_id <> 0 AND p.first_id = $5::bigint AND ${dated}, false) AS maybe,
       COALESCE(CASE WHEN $5::bigint IS NULL THEN p.slug = $4 AND p.hash = ANY($7::text[]) ELSE p.page_id = $5::bigint END AND ${dated}, false) OR p.page_id <> 0 AND (COALESCE(p.page_id = $9::bigint, false) ${lifetime}) AS mine
     FROM (SELECT k.*, (r.data->>'id')::bigint AS first_id, (r.data->>'created_at')::timestamptz AS created_at, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
@@ -146,7 +159,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
     const earlier = known.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);
     if (earlier.length && await addsNoText(tx, copy.id, earlier)) gone.push(copy);
     // `maybe`: a copy brought back has a new number and keeps the old one in its text. After a move to another engine that can be another page's.
-    else if (copy.mine || copy.maybe || earlier.length) edited.push(copy);
+    else if (copy.mine || copy.maybe || copy.now || earlier.length) edited.push(copy);
   }
   await dropKeptPages(tx, sourceId, { ids: gone.map(copy => copy.id) });
   // A page brought back from its copy, live or in a copy that stays, still has its number, and its rows are its own.
@@ -280,5 +293,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   if (!back) throw new Error(`The copy ${keptId} did not come back, so nothing was changed.`);
   if (back.page.body_storage !== 'segmented') await tx.executeRaw('UPDATE pages SET content_hash = $2 WHERE id = $1', [pageId, contentHash({ ...back.page, tags: back.tags })]);
   await tx.executeRaw('UPDATE kept_pages SET restored_at = now(), page_id = $2 WHERE id = $1', [keptId, pageId]);
+  await tx.executeRaw(`DELETE FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'now_at' AND (data->>'page')::bigint = $2::bigint`, [keptId, pageId]);
+  await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) VALUES ($1, 'now_at', jsonb_build_object('page', $2::bigint, 'slug', $3::text))`, [keptId, pageId, slug]);
   return { page_id: pageId };
 }

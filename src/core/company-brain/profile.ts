@@ -80,11 +80,11 @@ export async function withCompanyBrainSource<T>(engine: BrainEngine, sourceId: s
   });
 }
 
-/** `movedOn`: the page whose records a rename has just moved to the page at the new name. */
-export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string; movedOn?: number }): Promise<string[]> {
+/** `movedOn`: one of these pages, whose records a rename has just moved to the page at the new name. */
+export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string; movedOn?: { from: number; to: number } }): Promise<string[]> {
   return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, async inner => {
     const deleted = await inner.softDeletePages(slugs, { sourceId: opts.sourceId });
-    if (opts.movedOn !== undefined) await markMovedOn(inner, opts.movedOn);
+    if (opts.movedOn) await markMovedOn(inner, opts.movedOn.from, opts.movedOn.to);
     await recordKeptDeletions(inner, opts.sourceId, deleted);
     return deleted;
   }));

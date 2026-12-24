@@ -6,7 +6,6 @@ import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
-import { moveKeptPages } from '../engine-sql/moved-on.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -162,5 +161,4 @@ export async function movePageIdReferences(
   if (fromPageId === toPageId) return;
   await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, provisional));
   await carryHoldsToPage(tx, fromPageId, toPageId);
-  await moveKeptPages(tx, fromPageId, toPageId);
 }

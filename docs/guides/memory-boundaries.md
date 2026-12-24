@@ -578,10 +578,9 @@ Older copies under the same name go too. `gbrain forget <id> --purge` cuts the c
 out of every copy in that source. A copy of a page that was made from a purged page
 stays, readable only by you.
 
-One kind of page is erased without a copy. When a file is renamed in Git and a plain sync
-finds another page at the new name, gbrain moves the old page's history and records to that
-page and deletes the old one. Its last text is in Git, and a copy under the old name would
-stay behind when you purge the page at the new name.
+gbrain sometimes moves a page into another one: when a file is renamed in Git and there
+already is a page at the new name, or when it merges a duplicate. The copy of the old page
+then belongs to the page that stays, and purging that page removes it too.
 
 Copies take up space until you erase them. An archived source isn't erased by itself
 either: `gbrain sources restore <id>` works at any time, and
