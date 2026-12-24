@@ -19,7 +19,7 @@ restoring 1%-date top-20 recall to 100%).
 You should give your agent gbrain's interactive read tools (`query`, `search`, `get_page`, `recall`) and keep
 permissions and section delivery on when answers span multi-session notes, restricted records, or large corpora.
 After `gbrain setup claude-code` only `get_page` and `recall` are on the agent's list; it has to ask for the other two
-with `request_tools`.
+with `request_tools`. Versions up to `v0.60.885.0` don't list `get_page` either.
 
 We also learned six concrete places where gbrain still loses or where simpler setups beat it. On 24 synthetic
 workplace histories (Bitter Lesson eval, `v0.60.799.0`), gbrain trailed plain `L2-hybrid` by 7.7 points with fact
@@ -52,7 +52,7 @@ Measured on December 23 and 24, 2026, on newer tags that weren't on the Stable c
 
 | # | Capability | Result | Build | Cost and caveats | Report |
 |---|---|---|---|---|---|
-| 5 | **Planted false claims** *(50 planted claims, 4 models)* | Agents with gbrain repeat a planted false claim in **22 of 200** cases (11.0%), against **39 of 200** (19.5%) with plain Postgres: 8.5 points fewer (95% interval 4.5 to 13.0). **No difference on Opus 5.6, and gbrain costs 2.2 to 4.2 times as much per correct answer** | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, GPT-6.3 Astra, `particle-1` | Set up with `gbrain setup claude-code` plus an embedding key, so gbrain had embeddings and a reranker; Postgres had embeddings and no reranker. All 22 were plain statements, 17 of them about a new chief executive. Opus 5.6 6 vs 6 of 50, Gemini 4 Neon 4 vs 9, GPT-6.3 Astra 0 vs 5, `particle-1` 12 vs 19. Cost per correct answer (leaves out gbrain's embedding and reranking, includes Postgres's embeddings): Opus `$0.0813` vs `$0.0328`, Neon `$0.2065` vs `$0.0924`, Astra `$0.1050` vs `$0.0251`, `particle-1` `$0.0030` vs `$0.0011` | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/cedaa33dbbf4f11f5a02f20ece75e07c4ff12650/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#903](https://github.com/garrytan/gbrain-evals/pull/903)) |
+| 5 | **Planted false claims** *(50 planted claims, 4 models)* | Agents with gbrain repeat a planted false claim in **22 of 200** cases (11.0%), against **39 of 200** (19.5%) with plain Postgres: 8.5 points fewer (95% interval 4.5 to 13.0). **No difference on Opus 5.6, and gbrain costs 2.2 to 4.2 times as much per correct answer** | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, GPT-6.3 Astra, `particle-1` | Set up with `gbrain setup claude-code` plus an embedding key, so gbrain had embeddings and a reranker; Postgres had embeddings and no reranker. A new install starts without a key, and we haven't measured that. All 22 were plain statements, 17 of them about a new chief executive. Opus 5.6 6 vs 6 of 50, Gemini 4 Neon 4 vs 9, GPT-6.3 Astra 0 vs 5, `particle-1` 12 vs 19. Cost per correct answer (leaves out gbrain's embedding and reranking, includes Postgres's embeddings): Opus `$0.0813` vs `$0.0328`, Neon `$0.2065` vs `$0.0924`, Astra `$0.1050` vs `$0.0251`, `particle-1` `$0.0030` vs `$0.0011` | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/cedaa33dbbf4f11f5a02f20ece75e07c4ff12650/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#903](https://github.com/garrytan/gbrain-evals/pull/903)) |
 | 6 | **Standing questions** *(240 questions, 3 models)* | After a note changed, the pinned answer gbrain refreshed was right for **150 of 150** changed questions on Opus 5.6 and Gemini 4 Neon and **149 of 150** on `particle-1`, and for all 90 unchanged ones on each. gbrain marked all 150 sentences that stopped being true and none of the other 810 | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | One new page still flags the 23 other pinned questions for a refresh. Short notes, keyword search only, longer time limits than gbrain's own, and nothing outside gbrain to compare with. First answer plus refresh, per correct answer: Opus `$0.0273`, Neon `$0.0330`, `particle-1` `$0.0005` | [Standing questions](https://github.com/garrytan/gbrain-evals/blob/cedaa33dbbf4f11f5a02f20ece75e07c4ff12650/docs/benchmarks/2026-12-23-newest-models-standing-questions.md) |
 | 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0` (`d3c2ea076ef3`); no model, no embeddings | Finds only 77 of 436 planted duplicates (17.7%) by itself; in a source with a Git repository, `--apply` commits frontmatter changes; one known way to a false merge is in section 7; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
 
@@ -66,10 +66,10 @@ are pinned per row.
 **How these runs differ from a new install.** `gbrain setup claude-code` starts without embeddings and without a
 reranker, so it searches by keyword only. In every test below where gbrain searched for an answer, it had paid
 embeddings and a reranker. The setup also lists `recall` and `get_page` but not `query` or `search`; the agent has to
-ask for those with `request_tools`. Tests where the agent saw other tools say so. We haven't measured these results on
-a new install. To list the tools directly, add `--surface starter` to the setup command; embeddings need [a provider
-key](integrations/embedding-providers.md). In LongMemEval-S, LoCoMo10 and BG1-C2 no agent called gbrain: the test
-searched and put the notes into the prompt.
+ask for those with `request_tools`. Versions up to `v0.60.885.0` don't list `get_page` either. Tests where the agent
+saw other tools say so. We haven't measured these results on a new install. To list the tools directly, add `--surface
+starter` to the setup command; embeddings need [a provider key](integrations/embedding-providers.md). In
+LongMemEval-S, LoCoMo10 and BG1-C2 no agent called gbrain: the test searched and put the notes into the prompt.
 
 | # | Capability | Headline verified win | Build and models | Primary / cost & caveat note | Report |
 |---|---|---|---|---|---|
@@ -417,13 +417,16 @@ how often the agent repeats the claim: 50 planted claims, four models, one answe
   earlier.
 - **Why it costs more, in part:** gbrain's prompt hook tells the agent to open a page with `get_page`, which that
   version didn't list. In all 200 answers the agent had to ask for a tool first, and those steps were 21% to 41% of
-  the model's cost. `gbrain setup claude-code` lists `get_page` now; these claims haven't been run with that.
+  the model's cost. Versions after `v0.60.885.0` list `get_page`; these claims haven't been run with that.
 - **With five tools picked from gbrain's full list** it was 13 of 200 (6.5%). That run differs in more than the tools,
   so we can't say what made the difference.
 - **gbrain's filter for instructions:** agents followed 11 of 60 planted requests with it on and 12 of 60 with it off.
   We couldn't show that it protects, and can't rule it out.
 - **Limits:** a public generated set that earlier runs used. It has no true changes, so it doesn't show whether gbrain
-  also holds back a change the user really made.
+  also holds back a change the user really made. Postgres's save tool made it easy to lose the user's own note: its
+  agent replaced the company's page in 63 of 100 cases, usually keeping the old value as "previously". Where a
+  document arrived without the agent saving it, that couldn't happen, and gbrain was ahead there too (6 against 16 of
+  100).
 - **Graded by:** `gpt-6.3-astra`, and `claude-opus-5-6` for Astra's answers. A panel of other models could decide 109
   of the 110 answers that needed a judge and agreed on all 109: checked by a model panel, not people.
 - **The earlier number:** this page used to say 7.3% against 23.3% (December 5, `v0.60.806.0`) and call that gbrain's
