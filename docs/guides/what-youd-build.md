@@ -39,7 +39,9 @@ by 4.2 to 4.6 percentage points across all four tested models (for example, 470 
 long chat histories (BEAM-10M; checked by a model panel, not people), passive single-shot retrieval on `v0.60.748.0`
 trailed a `grep` file agent, while a 40-turn interactive gbrain agent on `v0.60.793.0` matched it (68.14% vs 66.78%,
 non-inferior at 2.81x lower query cost per correct answer before one-time brain-build cost, though still trailing on
-event ordering and summarization)—so try `grep` on your own workload before you build anything.
+event ordering and summarization; measured with `query`, `search`, `get_page` and `recall` listed
+directly, and an install with `gbrain setup claude-code` doesn't list the first three)—so try `grep` on your own workload
+before you build anything.
 
 ## Facts with provenance
 
