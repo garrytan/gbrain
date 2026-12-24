@@ -93,7 +93,7 @@ export { loadAllowedSlugPrefixes };
 import { earlierTurnsBlock, synthesisText } from './repeated-turns.ts';
 import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
-import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
+import { storageWriteVerdict } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
@@ -3175,16 +3175,7 @@ async function writeSummaryPage(
   const fileWriteRaw = (await engine.getConfig('dream.synthesize.summary_file_write'))?.trim().toLowerCase();
   const noCheckout = brainDir === null && !maintenance?.binding;
   const fileWriteEnabled = !(noCheckout || fileWriteRaw === 'false' || fileWriteRaw === '0' || fileWriteRaw === 'off');
-  let dbOnlyTier = false;
-  if (fileWriteEnabled && brainDir !== null) {
-    try {
-      const storage = loadStorageConfig(brainDir);
-      dbOnlyTier = storage !== null && isDbOnly(summarySlug, storage);
-    } catch {
-      // Unreadable gbrain.yml — keep the dual-write default (fail-open to
-      // pre-#4506 behavior; sync owns loud storage-config validation).
-    }
-  }
+  const dbOnlyTier = fileWriteEnabled && brainDir !== null && storageWriteVerdict(brainDir, summarySlug) !== false;
   if (!fileWriteEnabled || dbOnlyTier) {
     if (maintenance) {
       const snapshot = await engine.readPageSnapshot(summarySlug, { sourceId, includeDeleted: true });

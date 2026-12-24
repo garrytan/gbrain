@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { allHoldOrigins, attachInheritedLabels, clearLegacyHold, findPendingRename, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, inheritDeletedHoldLabels, inheritExcludedCopyLabels, isHeldRenameCurrent, liveHoldOrigins, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -40,8 +40,12 @@ import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
+import { isRestrictedFrontmatter } from '../../core/import-identity.ts';
+import { tagClassicDbOnlyImportOpts } from '../../core/persistence/source-storage.ts';
+import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, isWithinDbOnlyMove, loadReplayCheckpoint, orderChainedRenames } from './db-only.ts';
+import { normalizeSlug } from '../../core/utils.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'company' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'dbOnlyScope'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -50,6 +54,8 @@ type RenameContext = {
   fromSlugByPath: Map<string, string>;
   renameSentinelAlreadyOpen: (to: string) => boolean;
   noEmbed: boolean;
+  vacatedOrigins: ReadonlySet<string>;
+  priorReplays: ReadonlyMap<string, { pageId: number; revision: string }>;
 };
 
 /** The rename drain. Returns a partial result when the run aborts mid-drain. */
@@ -72,7 +78,7 @@ export async function runRenamesPhase(
   // only the upfront slug-resolve N+1 gets batched. The try/catch around
   // updateSlug for slug-doesn't-exist preserves verbatim.
   // v0.42.x (#1794): resume-filter renames on the destination path.
-  const renamesToDo = filtered.renamed.filter(r => !completed.has(r.to));
+  const renamesToDo = orderChainedRenames(filtered.renamed.filter(r => !completed.has(r.to)));
   if (renamesToDo.length > 0) {
     progress.start('sync.renames', renamesToDo.length);
     // v0.18.0+ multi-source: scope updateSlug so the rename only touches the
@@ -193,7 +199,12 @@ export async function runRenamesPhase(
       openRenameSentinels.has(renameSentinelPath(to));
 
 
-    const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed };
+    const vacatedOrigins = chainVacatedOrigins(renamesToDo, plan.syncImportRoot);
+    for (const m of filtered.modified) if (renamesToDo.some(r => r.from === m)) vacatedOrigins.add(m);
+    const priorReplays = !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)
+      ? await loadReplayCheckpoint(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, [plan.lastCommit, plan.pin])
+      : new Map<string, { pageId: number; revision: string }>();
+    const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed, vacatedOrigins, priorReplays };
     for (const { from, to, identityHead } of renamesToDo) {
       const aborted = await applyRename(run, plan, ctx, progress, from, to, identityHead);
       if (aborted) return aborted;
@@ -266,6 +277,15 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
+  if (holds && !holds.active) {
+    const pending = findPendingRename(holds, from, to);
+    if (pending && !(await isHeldRenameCurrent(engine, holds.sourceId, pending))) {
+      run.storageInvalidKeptPaths.add(to);
+      failedFiles.push({ path: to, error: `${to} is a rename of page ${pending.slug}, which changed after the rename was recorded; not overwritten under sync.holds=fail.` });
+      progress.tick(1, newSlug);
+      return undefined;
+    }
+  }
   // #3056: the cheap rename is OBSERVED, not assumed. A zero-row UPDATE
   // doesn't throw, and a thrown collision used to be swallowed by an
   // empty catch — both fell through to importFile, which created/updated
@@ -280,16 +300,131 @@ async function applyRename(
   // a removed file and deleted the LIVE renamed page). The scope is the one
   // updateSlug uses: no sourceId means the DEFAULT source, never every
   // source (gate 14).
-  let renameApplied = false;
-  if (oldSlug !== undefined) {
+  let originProtected = false;
+  if (oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
+    const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from });
+    if (verdict !== false && !isWithinDbOnlyMove(verdict, oldSlug, plan.dbOnlyScope, to, syncImportRoot, from, syncImportRoot, ctx.vacatedOrigins.has(from))) {
+      originProtected = true;
+      emitClassicDbOnlyNotices(verdict === true ? [oldSlug] : [], verdict === 'unknown' ? [oldSlug] : []);
+      if (verdict === 'unknown') {
+        run.storageInvalidKeptPaths.add(from);
+        if (isOriginAbsentOnDisk(syncImportRoot, from) || ctx.vacatedOrigins.has(from)) {
+          if (!(await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug }))) {
+            failedFiles.push(storageInvalidRenameFailure({ from, to, oldSlug }));
+          }
+          progress.tick(1, newSlug);
+          return undefined;
+        }
+      }
+      if (normalizeSlug(newSlug) === normalizeSlug(oldSlug) || destinationSlugOf(syncImportRoot, to) === normalizeSlug(oldSlug)) {
+        serr(`\n  WARNING: skipped importing ${to} because it resolves to the same protected storage.db_only slug (${oldSlug}) as ${from}; keeping the canonical database page intact.`);
+        progress.tick(1, newSlug);
+        return undefined;
+      }
+      if (verdict === true) {
+        const origPage = await engine.getPage(oldSlug, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID });
+        const origFm = origPage?.frontmatter as Record<string, unknown> | undefined;
+        if (!origPage) attachInheritedLabels(plan.dbOnlyScope, to, { visibility: 'private' });
+        else if (origFm && isRestrictedFrontmatter(origFm)) attachInheritedLabels(plan.dbOnlyScope, to, origFm);
+      }
+    }
+  }
+  const sidForRename = renameOpts?.sourceId ?? DEFAULT_SOURCE_ID;
+  // Check held origin liveness by pageId before renamePageOntoSlug so a deleted/purged hold never revives a tombstone or renames an unrelated replacement page.
+  let heldOriginDeleted = false;
+  let skipHeldRename = false;
+  if (!plan.company && holds?.existing.has(to)) {
+    const heldRec = holds.existing.get(to)!;
+    const heldOrigins = allHoldOrigins(heldRec);
+    const matchingHeld = heldOrigins.filter(o => o.sourcePath === from || (oldSlug !== undefined && o.slug === oldSlug));
+    const checkOrigins = heldRec.meta.reason === 'origin_unknown' ? heldOrigins : matchingHeld;
+    if (checkOrigins.length > 0) {
+      const live = await liveHoldOrigins(engine, sidForRename, heldRec);
+      const liveMatch = live.filter(o => checkOrigins.some(c => c.pageId === o.pageId));
+      if (liveMatch.length === 0) {
+        heldOriginDeleted = true;
+        skipHeldRename = true;
+      } else if (oldSlug !== undefined) {
+        const atOld = await engine.getPage(oldSlug, { sourceId: sidForRename });
+        if (!atOld || !liveMatch.some(o => o.pageId === Number(atOld.id))) skipHeldRename = true;
+      }
+    }
+  }
+  // Consult priorReplays before renamePageOntoSlug so an already-replayed chain (b->c, a->b) never false-collides with live_destination and post-replay DB edits stay protected.
+  let alreadyReplayed = false;
+  if (!originProtected && !skipHeldRename) {
+    const replayExpected = ctx.priorReplays.get(`${from}\0${to}`);
+    if (replayExpected) {
+      const atNew = await engine.getPage(newSlug, { sourceId: sidForRename });
+      if (atNew && Number(atNew.id) === replayExpected.pageId) {
+        if (String(atNew.knowledge_revision ?? '') === replayExpected.revision) {
+          alreadyReplayed = true;
+        } else {
+          if (holds?.active) {
+            await holdStorageInvalidRename(engine, holds, {
+              root: syncImportRoot, from, to, oldSlug: atNew.slug,
+              renameFromOverride: { sourcePath: from, slug: atNew.slug, pageId: replayExpected.pageId, revision: replayExpected.revision },
+            });
+          } else {
+            run.storageInvalidKeptPaths.add(to);
+            failedFiles.push({ path: to, error: `${to} moved from ${from} in an earlier full replay and was edited in the database since; not overwritten.` });
+          }
+          progress.tick(1, newSlug);
+          return undefined;
+        }
+      }
+    }
+  }
+  let renameApplied = alreadyReplayed;
+  let renameOutcome: Awaited<ReturnType<typeof renamePageOntoSlug>> | undefined;
+  if (oldSlug !== undefined && !originProtected && !skipHeldRename && !alreadyReplayed) {
     try {
-      renameApplied = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
+      const liveOld = await engine.getPage(oldSlug, { sourceId: sidForRename });
+      renameOutcome = liveOld ? await renamePageOntoSlug(engine, { sourceId: sidForRename, oldSlug, newSlug, to }) : 'noop';
+      renameApplied = renameOutcome === 'renamed';
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}` });
       serr(`  [sync] rename ${sanitizePathForDisplay(from)} -> ${sanitizePathForDisplay(to)} failed: ${msg}`);
       progress.tick(1, newSlug);
       return undefined;
+    }
+  }
+  if (renameOutcome === 'live_destination' && oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)
+    && classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from }) === true) {
+    if (!(await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug, reason: 'origin_unknown', key: 'live_destination' }))) {
+      run.storageInvalidKeptPaths.add(to);
+      failedFiles.push(storageInvalidRenameFailure({ from, to, oldSlug, reason: 'origin_unknown', key: 'live_destination' }));
+    }
+    progress.tick(1, newSlug);
+    return undefined;
+  }
+  const copyHoldPath = holds?.existing.get(to)?.meta.copy_of ? to : holds?.existing.get(from)?.meta.copy_of ? from : null;
+  if (!plan.company && copyHoldPath) {
+    await inheritExcludedCopyLabels(engine, holds, plan.dbOnlyScope, copyHoldPath, filePath, to);
+  } else if ((oldSlug === undefined || heldOriginDeleted) && !plan.company && holds?.existing.has(to)) {
+    await inheritDeletedHoldLabels(engine, holds, plan.dbOnlyScope, to, filePath);
+  }
+  // Incremental retry after an interrupted full replay must honor the replay revision guard.
+  if (!renameApplied && !originProtected && renameOutcome !== 'live_destination') {
+    const replayExpected = ctx.priorReplays.get(`${from}\0${to}`);
+    if (replayExpected) {
+      const sid = renameOpts?.sourceId ?? DEFAULT_SOURCE_ID;
+      const stillOld = oldSlug ? await engine.getPage(oldSlug, { sourceId: sid }) : null;
+      const atNew = await engine.getPage(newSlug, { sourceId: sid });
+      if (!stillOld && atNew && Number(atNew.id) === replayExpected.pageId && String(atNew.knowledge_revision ?? '') !== replayExpected.revision) {
+        if (holds?.active) {
+          await holdStorageInvalidRename(engine, holds, {
+            root: syncImportRoot, from, to, oldSlug: atNew.slug,
+            renameFromOverride: { sourcePath: from, slug: atNew.slug, pageId: replayExpected.pageId, revision: replayExpected.revision },
+          });
+        } else {
+          run.storageInvalidKeptPaths.add(to);
+          failedFiles.push({ path: to, error: `${to} moved from ${from} in an earlier full replay and was edited in the database since; not overwritten.` });
+        }
+        progress.tick(1, newSlug);
+        return undefined;
+      }
     }
   }
   // Reimport at new path (picks up content changes). Wrapped to match the
@@ -315,7 +450,7 @@ async function applyRename(
       // through importFile threw UTF-8 errors). Same gate as import.ts.
       const result = isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId })
-        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) });
+        : await importFile(engine, filePath, to, tagClassicDbOnlyImportOpts({ noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }, !plan.company ? { scope: plan.dbOnlyScope } : undefined));
       importResult = result;
       noteTypeWarning(run, result.type_warning);
       noteScreenedImport(holds, to, result);
@@ -349,7 +484,7 @@ async function applyRename(
     }
     if (!importErrored && importResult) await clearLegacyHold(engine, holds, to);
   }
-  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult);
+  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult, originProtected ? oldSlug : undefined);
   // Converged (cheap rename, clean reconcile, or nothing to reconcile):
   // clear any `<rename:…>` sentinel a previous failing run recorded.
   // A run that spared an UNPROVABLE row reaches here too — that is the
@@ -424,13 +559,14 @@ async function holdUnexpectedReconcileFailure(engine: BrainEngine, holds: Legacy
  */
 async function reconcileRenameFallback(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'holds'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'holds' | 'dbOnlyScope'>,
   ctx: Pick<RenameContext, 'slugLiveness' | 'renameOldSlugs' | 'renameSentinelAlreadyOpen'>,
   from: string,
   to: string,
   newSlug: string,
   renameApplied: boolean,
   importResult: Awaited<ReturnType<typeof importFile>> | undefined,
+  alreadyProtectedOriginSlug?: string,
 ): Promise<boolean> {
   const { engine, failedFiles, deletedSlugs } = run;
   const { opts } = plan;
@@ -510,6 +646,16 @@ async function reconcileRenameFallback(
               `this diff still carries it (source_path ${from} is stale bookkeeping).`,
             );
             continue;
+          }
+          if (!plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
+            const dbOnlyVerdict = classicDbOnlyVerdict(plan.dbOnlyScope, s, { recordedPath: from });
+            if (dbOnlyVerdict !== false) {
+              if (s !== alreadyProtectedOriginSlug) {
+                emitClassicDbOnlyNotices(dbOnlyVerdict === true ? [s] : [], dbOnlyVerdict === 'unknown' ? [s] : []);
+              }
+              if (dbOnlyVerdict === 'unknown') run.storageInvalidKeptPaths.add(s);
+              continue;
+            }
           }
           const verdict = slugLiveness(s, from);
           if (verdict === 'live') {

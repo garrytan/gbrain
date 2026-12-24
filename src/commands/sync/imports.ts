@@ -24,13 +24,15 @@ import {
 } from '../../core/sync-concurrency.ts';
 import { isPathSafe } from '../../core/sync-git.ts';
 import { resolveStallAbortSeconds, composeAbortSignals } from '../../core/sync-reconcile.ts';
-import { sanitizePathForDisplay } from '../../core/sync.ts';
+import { DEFAULT_SOURCE_ID, sanitizePathForDisplay } from '../../core/sync.ts';
 import { syncFailureCode } from '../../core/sync-failure-ledger.ts';
 import { isWindowsColonTarget } from '../../core/persistence/native-file-target.ts';
 import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
 import { enginePoolStats } from '../../core/postgres-engine/pool-stats.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { clearLegacyHold, holdClassicFile, holdRefusedImport, noteScreenedImport, type LegacyHolds } from './holds.ts';
+import { tagClassicDbOnlyImportOpts } from '../../core/persistence/source-storage.ts';
+import { destinationSlugOf, hasClassicDbOnlyConfig, loadReplayCheckpoint } from './db-only.ts';
+import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdStorageInvalidRename, inheritExcludedCopyLabels, noteScreenedImport, type LegacyHolds } from './holds.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { partial, markCompleted, noteTypeWarning, maybeYield } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -38,7 +40,7 @@ import type { SyncPlan, SyncProgress, SyncRun } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { wrapShadowSibling } from '../../shadow/state.ts';
 
-type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'dbOnlyScope'>;
 
 type ImportContext = {
   opts: SyncOpts;
@@ -52,6 +54,8 @@ type ImportContext = {
   progress: SyncProgress;
   holds: LegacyHolds | null;
   reasons: SyncPlan['reasons'];
+  dbOnlyScope: SyncPlan['dbOnlyScope'];
+  replayByDest?: ReadonlyMap<string, { from: string; pageId: number; revision: string }>;
 };
 
 /** The add/modify drain. Returns a partial result when the run aborts. */
@@ -120,7 +124,15 @@ export async function runImportsPhase(
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;
 
-    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons };
+    const replayByDest = new Map<string, { from: string; pageId: number; revision: string }>();
+    if (!company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
+      const priorReplays = await loadReplayCheckpoint(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, [plan.lastCommit, plan.pin]);
+      for (const [k, v] of priorReplays) {
+        const sepIdx = k.indexOf('\0');
+        if (sepIdx > 0) replayByDest.set(k.slice(sepIdx + 1), { from: k.slice(0, sepIdx), ...v });
+      }
+    }
+    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, dbOnlyScope: plan.dbOnlyScope, ...(replayByDest.size > 0 ? { replayByDest } : {}) };
     const aborted = await drainImports(run, plan, ctx, importsToDo, effectiveConcurrency, runParallel, stallTimer);
     if (aborted) return aborted;
 
@@ -270,7 +282,7 @@ export function poolLine(engine: unknown): string {
 /** Core import logic shared by the serial and parallel paths. */
 async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine, path: string): Promise<void> {
   const { failedFiles, succeededPaths, pagesAffected, deletedSlugs } = run;
-  const { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons } = ctx;
+  const { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, dbOnlyScope } = ctx;
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `path` is a git-diff path from the synced repo (repo content can be hostile), but the joined path is checked by isPathSafe(filePath, gitContextRoot) realpath containment below before any read
   const filePath = join(syncRepoPath, path);
   // #5032: Windows cannot store ':' in a file name (it names an alternate data
@@ -326,12 +338,37 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     progress.tick(1, `skip:${path}`);
     return;
   }
+  // Downgraded D+A retry after an interrupted full replay must not clobber post-replay DB edits.
+  const replayExpected = !company ? ctx.replayByDest?.get(path) : undefined;
+  if (replayExpected) {
+    const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
+    const destSlug = destinationSlugOf(syncRepoPath, path);
+    const atNew = destSlug ? await eng.getPage(destSlug, { sourceId: sid }) : null;
+    if (atNew && Number(atNew.id) === replayExpected.pageId && String(atNew.knowledge_revision ?? '') !== replayExpected.revision) {
+      if (holds?.active) {
+        await holdStorageInvalidRename(eng, holds, {
+          root: syncRepoPath, from: replayExpected.from, to: path, oldSlug: atNew.slug,
+          renameFromOverride: { sourcePath: replayExpected.from, slug: atNew.slug, pageId: replayExpected.pageId, revision: replayExpected.revision },
+        });
+        await markCompleted(run, path);
+      } else {
+        run.storageInvalidKeptPaths.add(path);
+        failedFiles.push({ path, error: `${path} moved from ${replayExpected.from} in an earlier full replay and was edited in the database since; not overwritten.` });
+      }
+      progressAt.last = Date.now();
+      progress.tick(1, `held:${path}`);
+      return;
+    }
+  }
   // v0.41.37.0 #1569: per-file BEGIN heartbeat, emitted BEFORE importFile so a
   // hang names the stalling file (the progress.tick below only fires AFTER
   // importFile returns — useless when one file wedges). Off by default
   // (GBRAIN_SYNC_TRACE=1) to avoid a line per file on huge brains. serr is
   // source-prefix-aware, so under --workers>1 / --all the stuck file is the
   // begin-line with no matching completion in the in-flight set.
+  if (!company && holds?.existing.get(path)?.meta.copy_of) {
+    await inheritExcludedCopyLabels(eng, holds, dbOnlyScope, path, filePath);
+  }
   if (process.env.GBRAIN_SYNC_TRACE) serr(`[sync] begin import: ${path}`);
   // paced-backfill: acquire a DB-write permit (caps total concurrent writes
   // across all worker engines). Throws AbortError on cancel while waiting —
@@ -356,7 +393,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     const result = await observed(pacer, () =>
       isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId })
-        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }));
+        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, tagClassicDbOnlyImportOpts({ noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }, { scope: dbOnlyScope })));
     noteTypeWarning(run, result.type_warning);
     noteScreenedImport(holds, path, result);
     if (await holdRefusedImport(eng, holds, path, filePath, result)) {

@@ -27,6 +27,7 @@ import { ItemRun } from '../../core/item-failure.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { createProgress } from '../../core/progress.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import type { ClassicDbOnlyScope, SkippedOriginUnknownPair } from './db-only.ts';
 import type { LegacyHolds } from './holds.ts';
 import { resolveSyncCheckpointSeconds, resolveSyncMaxCheckpointFailures, resolveSyncYieldEvery } from './checkpoint.ts';
 
@@ -86,6 +87,15 @@ export interface SyncPlan {
   readonly reasons?: import('../../core/reason-trailers.ts').SyncReasonScan | null;
   /** #12104: working-tree paths whose absence could not be verified (EACCES/EIO); keeps sync state from advancing. */
   readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
+  /** #13034: roots and slug namespace used to evaluate storage.db_only delete protection. */
+  readonly dbOnlyScope: ClassicDbOnlyScope;
+  readonly importWorkingTree?: boolean;
+  /** #13034/#8007: removed paths kept in preflight because gbrain.yml is invalid/ambiguous. */
+  readonly storageInvalidKeptCount: number;
+  /** #13034: storage_invalid renames that could not be durably held (e.g. sync.holds=fail) and must block anchor advance. */
+  readonly storageInvalidFailures?: ReadonlyArray<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }>;
+  /** #13034: ambiguous origin_unknown pairs under sync.holds=fail that must persist durable holds if --skip-failed advances. */
+  readonly skippedOriginUnknown?: ReadonlyArray<SkippedOriginUnknownPair>;
   /** #13056: canonical-DB chunker-upgrade re-chunk results carried into incremental finalization when incremental work also ran. */
   readonly upgradeRechunk?: import('./rechunk.ts').ChunkerUpgradeRechunkSummary;
 }
@@ -106,6 +116,12 @@ export interface SyncRun {
   readonly yieldEvery: number;
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
+  /** #13034/#8007: pages kept during the un-syncable-modified sweep due to invalid gbrain.yml. */
+  readonly sweptStorageInvalidKept: number;
+  /** #13034: removed paths kept in runDeletesPhase (defense-in-depth db_only / storage_invalid). */
+  readonly dbOnlyKeptPaths: Set<string>;
+  /** #13034/#8007: subset of dbOnlyKeptPaths kept specifically due to invalid/ambiguous gbrain.yml. */
+  readonly storageInvalidKeptPaths: Set<string>;
   readonly pagesAffected: string[];
   /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
   readonly unchangedSlugs: string[];
@@ -150,7 +166,7 @@ export interface SyncRun {
  */
 export function createSyncRun(
   engine: BrainEngine,
-  init: { ckptPaths: OpCheckpointKey | null; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number },
+  init: { ckptPaths: OpCheckpointKey | null; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number; sweptStorageInvalidKept?: number },
 ): SyncRun {
   // v0.42.x (#1794): durable, race-safe, bankable checkpoint state.
   //  - `completed`: the cross-run skip set (seeded from the resume load).
@@ -175,6 +191,9 @@ export function createSyncRun(
     maxFlushFailures: resolveSyncMaxCheckpointFailures(),
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
+    sweptStorageInvalidKept: init.sweptStorageInvalidKept ?? 0,
+    dbOnlyKeptPaths: new Set<string>(),
+    storageInvalidKeptPaths: new Set<string>(),
     pagesAffected: [],
     unchangedSlugs: [],
     deletedSlugs: new Set<string>(),
@@ -286,10 +305,11 @@ export type PartialReason = 'timeout' | 'pull_timeout' | 'stall_timeout';
  */
 export async function partial(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'>,
+  plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'> & { readonly storageInvalidKeptCount?: number },
   reason: PartialReason,
 ): Promise<SyncResult> {
   const { lastCommit, pin, filtered } = plan;
+  const storageInvalidKept = (plan.storageInvalidKeptCount ?? 0) + run.sweptStorageInvalidKept + run.storageInvalidKeptPaths.size;
   run.deregisterCheckpointCleanup();
   if (!run.checkpointDead) {
     try { await flushCheckpoint(run); } catch { /* best effort — we're aborting */ }
@@ -307,19 +327,22 @@ export async function partial(
     serr(`${DB_ACCESS_MARKER_PREFIX} conn_dropped`);
     serr('The sync checkpoint pool died mid-run. Run: gbrain db-repair');
   }
-  return buildPartialResult({
-    fromCommit: lastCommit,
-    toCommit: pin,
-    filesImported: run.filesImported,
-    pagesAffected: [...run.pagesAffected],
-    chunksCreated: run.chunksCreated,
-    added: filtered.added.length,
-    modified: filtered.modified.length,
-    deleted: filtered.deleted.length + run.swept,
-    renamed: filtered.renamed.length,
-    reason: run.checkpointDead ? 'checkpoint_unavailable' : reason,
-    bankedFiles: run.bankedFiles,
-  });
+  return {
+    ...buildPartialResult({
+      fromCommit: lastCommit,
+      toCommit: pin,
+      filesImported: run.filesImported,
+      pagesAffected: [...run.pagesAffected],
+      chunksCreated: run.chunksCreated,
+      added: filtered.added.length,
+      modified: filtered.modified.length,
+      deleted: Math.max(0, filtered.deleted.length - run.dbOnlyKeptPaths.size) + run.swept,
+      renamed: filtered.renamed.length,
+      reason: run.checkpointDead ? 'checkpoint_unavailable' : reason,
+      bankedFiles: run.bankedFiles,
+    }),
+    ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+  };
 }
 
 /**
@@ -327,7 +350,7 @@ export async function partial(
  * can't persist, the pool is dead and nothing has drained — abort with zero
  * loss; the next run retries the whole range (content_hash short-circuits).
  */
-export async function abortUnpersistedPin(run: SyncRun, plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'>): Promise<SyncResult> {
+export async function abortUnpersistedPin(run: SyncRun, plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'> & { readonly storageInvalidKeptCount?: number }): Promise<SyncResult> {
   serr('[sync] checkpoint target write failed (pool unavailable) — aborting before import; nothing drained, next run retries.');
   run.checkpointDead = true;
   return await partial(run, plan, 'timeout'); // reason → checkpoint_unavailable

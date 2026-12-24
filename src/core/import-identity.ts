@@ -8,7 +8,18 @@ import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { classifyPreservedSourcePath } from './classic-file-holds.ts';
+import {
+  classicDbOnlyVerdict,
+  hasClassicDbOnlyConfig,
+  readBoundedPageBody,
+  resolveSourceDbOnlyScope,
+  type ClassicDbOnlyScope,
+} from './persistence/source-storage.ts';
 import { slugifyPath } from './sync.ts';
+import { normalizeSlug } from './utils.ts';
+import { hasReaders, NOBODY, normalizeReaders } from './access/principals.ts';
+import { LABEL_KEYS, READERS_KEY, storedLabelsToKeep } from './persistence/label-edit.ts';
+import { PRIVACY_ALIASES } from './search/private-visibility.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -20,13 +31,14 @@ export interface ImportIdentityInput {
   /** Repo-relative path and the directory it is relative to, when importing a file. */
   sourcePath?: string;
   sourceRoot?: string;
+  dbOnlyScope?: ClassicDbOnlyScope;
 }
 
 export type ImportIdentityDecision =
   | { kind: 'none' }
   | { kind: 'move'; dupSlug: string; dupSourcePath: string }
   | { kind: 'duplicate'; dupSlug: string }
-  | { kind: 'shared_id'; dupSlug: string }
+  | { kind: 'shared_id'; dupSlug: string; inheritLabelsFrom?: Record<string, unknown> }
   | { kind: 'shared_hash'; dupSlug: string };
 
 /**
@@ -62,15 +74,170 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   const dupPage = await engine.getPage(dup.slug, { sourceId: input.sourceId });
   const dupFmId = (dupPage?.frontmatter as Record<string, unknown> | undefined)?.id;
   const sameExternalId = input.frontmatterId !== null && dupFmId === input.frontmatterId;
+  const dupSourcePath = dupPage?.source_path ?? null;
   if (!sameExternalId) return { kind: 'shared_hash', dupSlug: dup.slug };
   const sameContent = dupPage?.content_hash === input.hash || (!!dupPage && dupPage.title === input.body.title
     && dupPage.compiled_truth === input.body.compiled_truth && (dupPage.timeline ?? '') === input.body.timeline);
-  const dupSourcePath = dupPage?.source_path ?? null;
-  if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
-    && await hasMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.sourceRoot, input.sourcePath, sameContent, input.body.title)) {
-    return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
+  let evidence: 'move' | 'db_only_absent' | 'none' = 'none';
+  if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath) {
+    evidence = await classifyMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.slug, input.sourceRoot, input.sourcePath, sameContent, input.body.title, input.dbOnlyScope);
   }
-  return sameContent ? { kind: 'duplicate', dupSlug: dup.slug } : { kind: 'shared_id', dupSlug: dup.slug };
+  if (evidence === 'move') return { kind: 'move', dupSlug: dup.slug, dupSourcePath: dupSourcePath! };
+  if (sameContent) return { kind: 'duplicate', dupSlug: dup.slug };
+  const incomingBody = [input.body.compiled_truth, input.body.timeline].filter(Boolean).join('\n');
+  const inheritLabelsFrom = input.sourceRoot !== undefined && input.sourcePath !== undefined && input.frontmatterId !== null
+    ? await collectProtectedAbsentIdLabels(engine, input.sourceId, input.frontmatterId, input.slug, input.sourceRoot, input.sourcePath, input.body.title, incomingBody, input.dbOnlyScope)
+    : undefined;
+  return {
+    kind: 'shared_id',
+    dupSlug: dup.slug,
+    ...(inheritLabelsFrom ? { inheritLabelsFrom } : {}),
+  };
+}
+
+function isEnforcedPrivateValue(key: string, value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const lower = value.trim().toLowerCase();
+  if (key === 'visibility') return lower === 'private';
+  return PRIVACY_ALIASES[key]?.includes(lower) ?? false;
+}
+
+function isPrivacyPrivateFrontmatter(fm: Record<string, unknown>): boolean {
+  if (isEnforcedPrivateValue('visibility', fm.visibility)) return true;
+  if (fm.visibility != null) return false;
+  return Object.keys(PRIVACY_ALIASES).some(k => isEnforcedPrivateValue(k, fm[k]));
+}
+
+const INHERITED_ACCESS_KEY = '_gbrain_inherited_access';
+
+export function hasInheritedDbOnlyAccess(fm: Record<string, unknown> | null | undefined): boolean {
+  return fm?.[INHERITED_ACCESS_KEY] === true;
+}
+
+/**
+ * #13034: carries stored db_only privacy labels AND any previously inherited
+ * db_only privacy labels on pages moved outside db_only (including across
+ * soft-delete + restore, until the disk file explicitly states its own access
+ * label), then applies any run-inherited labels.
+ */
+export function applyDbOnlyImportLabels(
+  incoming: Record<string, unknown>,
+  existing: Pick<Page, 'frontmatter' | 'deleted_at'> | null | undefined,
+  preserveDbOnlyFences: boolean,
+  inheritedLabels: Record<string, unknown> | undefined,
+): void {
+  const anyExistingFm = existing?.frontmatter as Record<string, unknown> | undefined;
+  const liveExistingFm = existing && !existing.deleted_at ? anyExistingFm : undefined;
+  const hadInherited = hasInheritedDbOnlyAccess(anyExistingFm);
+  const carryFrom = preserveDbOnlyFences && liveExistingFm ? liveExistingFm : hadInherited ? anyExistingFm : undefined;
+  if (carryFrom) {
+    const kept = storedLabelsToKeep(carryFrom, incoming);
+    for (const key of kept) incoming[key] = carryFrom[key];
+    if (hadInherited && kept.length > 0) incoming[INHERITED_ACCESS_KEY] = true;
+  }
+  if (inheritedLabels && mergeStrictestAccessLabels(incoming, inheritedLabels) && !preserveDbOnlyFences) {
+    incoming[INHERITED_ACCESS_KEY] = true;
+  }
+}
+
+export function isRestrictedFrontmatter(fm: Record<string, unknown> | null | undefined): boolean {
+  if (!fm) return false;
+  return hasReaders(fm) || isPrivacyPrivateFrontmatter(fm);
+}
+
+/**
+ * #13034: converts any restricted frontmatter into deny-only protection
+ * (`visibility: 'private'` plus enforced private aliases, never positive
+ * `readable_by` grants) for heuristic matches and edited hold destinations.
+ */
+export function denyOnlyAccessLabels(fm: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!fm || !isRestrictedFrontmatter(fm)) return null;
+  const out: Record<string, unknown> = { visibility: 'private' };
+  for (const key of LABEL_KEYS) {
+    const val = fm[key];
+    if (val !== undefined && val !== null && val !== '' && isEnforcedPrivateValue(key, val)) out[key] = val;
+  }
+  if (hasReaders(fm) && normalizeReaders(fm)?.includes(NOBODY)) out[READERS_KEY] = [];
+  return out;
+}
+
+/**
+ * Exact meet (strictest-wins merge) of page access labels: visibility +
+ * PRIVACY_ALIASES (access/confidentiality) and canonical readable_by principal
+ * intersection (scalar, array, or empty/malformed -> deny-all []).
+ */
+export function mergeStrictestAccessLabels(target: Record<string, unknown>, source: Record<string, unknown>): boolean {
+  let found = false;
+  const wasPrivate = isPrivacyPrivateFrontmatter(target) || isPrivacyPrivateFrontmatter(source);
+  for (const key of LABEL_KEYS) {
+    const val = source[key];
+    if (val === undefined || val === null || val === '') continue;
+    found = true;
+    const prev = target[key];
+    if (prev === undefined || (isEnforcedPrivateValue(key, val) && !isEnforcedPrivateValue(key, prev))) {
+      target[key] = val;
+    }
+  }
+  if (wasPrivate && !isPrivacyPrivateFrontmatter(target)) {
+    target.visibility = 'private';
+    found = true;
+  }
+  if (hasReaders(source)) {
+    found = true;
+    const srcReaders = normalizeReaders(source)!;
+    if (!hasReaders(target)) {
+      target[READERS_KEY] = srcReaders.includes(NOBODY) ? [] : srcReaders;
+    } else {
+      const dstReaders = normalizeReaders(target)!;
+      if (srcReaders.includes(NOBODY) || dstReaders.includes(NOBODY)) {
+        target[READERS_KEY] = [];
+      } else {
+        const dstSet = new Set(dstReaders);
+        target[READERS_KEY] = srcReaders.filter(r => dstSet.has(r));
+      }
+    }
+  }
+  return found;
+}
+
+async function collectProtectedAbsentIdLabels(
+  engine: BrainEngine,
+  sourceId: string,
+  frontmatterId: string,
+  excludeSlug: string,
+  sourceRoot: string,
+  sourcePath: string,
+  incomingTitle: string,
+  incomingBody: string,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<Record<string, unknown> | undefined> {
+  const rows = await engine.executeRaw<Pick<Page, 'id' | 'body_storage' | 'slug' | 'source_path' | 'source_uri' | 'title' | 'frontmatter'>>(
+    `SELECT id, body_storage, slug, source_path, source_uri, title, frontmatter FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'id' = $2 AND slug <> $3
+      ORDER BY id DESC`,
+    [sourceId, frontmatterId, excludeSlug],
+  );
+  const normBody = (s: string | null | undefined): string =>
+    (s ?? '').replace(/^#+\s+.*$/gm, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const newText = normBody(incomingBody);
+  const merged: Record<string, unknown> = {};
+  let anyLabel = false;
+  for (const row of rows) {
+    if (!row.source_path || row.source_path === sourcePath || !row.frontmatter) continue;
+    const origin = await recordedOrigin(engine, sourceId, row as Page, row.source_path);
+    if (!origin || existsSync(origin.file) || canonicalPath(origin.root) !== canonicalPath(sourceRoot)) continue;
+    const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
+    if (!scope || !hasClassicDbOnlyConfig(scope) || classicDbOnlyVerdict(scope, row.slug, { recordedPath: row.source_path }) === false) continue;
+    const rowFm = row.frontmatter as Record<string, unknown>;
+    const oldText = normBody(await readBoundedPageBody(engine, row, 256 * 1024));
+    const sameTextMove = row.title === incomingTitle && oldText.length > 0 && newText.length > 0
+      && (oldText === newText
+        || (newText.includes(oldText) && oldText.length * 10 >= newText.length * 7)
+        || (oldText.includes(newText) && newText.length * 10 >= oldText.length * 7));
+    const labels = sameTextMove ? rowFm : denyOnlyAccessLabels(rowFm);
+    if (labels && mergeStrictestAccessLabels(merged, labels)) anyLabel = true;
+  }
+  return anyLabel ? merged : undefined;
 }
 
 /**
@@ -85,15 +252,23 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     a new note that reuses a deleted note's template id stays its own page,
  *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
-async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
-  sourceRoot: string, sourcePath: string, sameContent: boolean, title: string): Promise<boolean> {
+async function classifyMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
+  _destSlug: string, sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<'move' | 'db_only_absent' | 'none'> {
   const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
   const incoming = pathUnderRoot(sourceRoot, sourcePath);
-  if (!origin || !incoming) return false;
-  if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
-  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
-  if (sameContent) return true;
-  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
+  if (!origin || !incoming) return 'none';
+  if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming) ? 'move' : 'none';
+  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return 'none';
+  // #13034: an absent file under a declared storage.db_only or invalid-config
+  // directory is the normal steady state of a DB-only page, never move evidence
+  // (preserving the existing page from template-id hijacks). Still tag the
+  // absent protected origin so shared_id inherits stored privacy labels.
+  const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
+  if (scope && hasClassicDbOnlyConfig(scope) && classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) !== false) {
+    return 'db_only_absent';
+  }
+  if (sameContent) return 'move';
+  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath) ? 'move' : 'none';
 }
 
 /**
@@ -110,7 +285,7 @@ async function recordedOrigin(engine: BrainEngine, sourceId: string, page: Page,
     const root = resolve(file, ...sourcePath.split(/[\\/]/).map(() => '..'));
     if (pathUnderRoot(root, sourcePath) === file) return { root, file };
   }
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [sourceId]);
+  const source = await engine.getSource(sourceId);
   const configured = source?.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
   if (!configured) return null;
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the operator's configured source root (sources.local_path or sync.repo_path); every probe under it goes through pathUnderRoot confinement
@@ -163,6 +338,56 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   } catch {
     return null;
   }
+}
+
+/**
+ * #13034: when a live page is owned by a different `source_path` whose stored
+ * origin is protected by `storage.db_only` (or fail-closed invalid `gbrain.yml`),
+ * an incoming file at another path resolving to the same canonical slug (e.g.
+ * `meeting-notes/a.md` vs untracked `Meeting Notes/a.md`, or `reunions/m.md`
+ * with `slug: réunions/m` vs `Réunions/m.md`) must never overwrite the
+ * canonical DB page or strip its private visibility labels — including on later
+ * edits and `gbrain sync --full`.
+ */
+export async function protectedDbOnlySlugCollisionOwner(
+  engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
+  sourceId: string,
+  existing: Pick<Page, 'slug' | 'source_path' | 'deleted_at'> | null,
+  sourceRoot: string | undefined,
+  sourcePath: string | undefined,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<string | null> {
+  const owner = existing?.source_path;
+  if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined || owner === sourcePath) return null;
+  const ownerFile = pathUnderRoot(sourceRoot, owner);
+  const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
+  if (ownerFile && candidateFile && existsSync(ownerFile) && existsSync(candidateFile)) {
+    try {
+      if (realpathSync.native(ownerFile) === realpathSync.native(candidateFile)) return null;
+    } catch { // silent-read-ok: treat unresolvable paths as distinct
+    }
+  }
+  const scope = await resolveSourceDbOnlyScope(engine, sourceId, sourceRoot, dbOnlyScope);
+  if (!scope || !hasClassicDbOnlyConfig(scope)) return null;
+  return classicDbOnlyVerdict(scope, existing.slug, { recordedPath: owner }) !== false ? owner : null;
+}
+
+export async function skipOnProtectedDbOnlySlugCollision(
+  engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
+  sourceId: string,
+  existing: Pick<Page, 'slug' | 'source_path' | 'deleted_at'> | null,
+  slug: string,
+  sourceRoot: string | undefined,
+  sourcePath: string | undefined,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<{ slug: string; status: 'skipped'; chunks: 0; skip_reason: 'slug_collision' } | null> {
+  const owner = await protectedDbOnlySlugCollisionOwner(engine, sourceId, existing, sourceRoot, sourcePath, dbOnlyScope);
+  if (!owner) return null;
+  process.stderr.write(
+    `[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} ` +
+    `in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`
+  );
+  return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
 }
 
 /**

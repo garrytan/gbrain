@@ -32,7 +32,8 @@ import { shouldLogIngest } from '../import.ts';
 import { indexMarkdownTree, withPreservedLinkTargets, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
 import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
 import type { SyncResult } from '../sync.ts';
-import { settleLegacyHolds } from './holds.ts';
+import { hasClassicDbOnlyConfig, refreshFullSyncReplayCheckpoint, replayCheckpointKey } from './db-only.ts';
+import { holdStorageInvalidRename, settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { embedRechunkedPages, shouldDeferRechunkEmbedForCost } from './rechunk.ts';
@@ -41,11 +42,13 @@ import type { SyncPlan, SyncRun } from './sync-run.ts';
 
 export async function finishWithoutChanges(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'upgradeRechunk'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'storageInvalidKeptCount' | 'storageInvalidFailures' | 'upgradeRechunk'>,
   swept: number,
+  sweptStorageInvalidKept = 0,
 ): Promise<SyncResult | undefined> {
   const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages, upgradeRechunk } = plan;
-  if (totalChanges === 0) {
+  const storageInvalidKept = plan.storageInvalidKeptCount + sweptStorageInvalidKept;
+  if (totalChanges === 0 && !(plan.storageInvalidFailures?.length)) {
     const rechunkPages = upgradeRechunk ? [...upgradeRechunk.pagesAffected] : [];
     const rechunkChunks = upgradeRechunk?.chunksCreated ?? 0;
     const rechunkPendingChars = upgradeRechunk?.pendingChars ?? 0;
@@ -62,55 +65,67 @@ export async function finishWithoutChanges(
         `[sync] git pull failed and no syncable changes imported — reporting partial ` +
         `(not up_to_date); sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
       );
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: rechunkPages.length,
-        pagesAffected: rechunkPages,
-        chunksCreated: rechunkChunks,
-        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
-        reason: 'pull_failed',
-      });
+      return {
+        ...buildPartialResult({
+          fromCommit: lastCommit,
+          toCommit: lastCommit,
+          filesImported: rechunkPages.length,
+          pagesAffected: rechunkPages,
+          chunksCreated: rechunkChunks,
+          added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+          reason: 'pull_failed',
+        }),
+        ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+      };
     }
     if (plan.workingTreeUncheckable?.length) {
       serr(
         `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial ` +
         `(not up_to_date); sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
       );
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: rechunkPages.length,
-        pagesAffected: rechunkPages,
-        chunksCreated: rechunkChunks,
-        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
-        reason: 'unreadable_paths',
-      });
+      return {
+        ...buildPartialResult({
+          fromCommit: lastCommit,
+          toCommit: lastCommit,
+          filesImported: rechunkPages.length,
+          pagesAffected: rechunkPages,
+          chunksCreated: rechunkChunks,
+          added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+          reason: 'unreadable_paths',
+        }),
+        ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+      };
     }
     if (opts.signal?.aborted) {
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: rechunkPages.length,
-        pagesAffected: rechunkPages,
-        chunksCreated: rechunkChunks,
-        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
-        reason: 'timeout',
-      });
+      return {
+        ...buildPartialResult({
+          fromCommit: lastCommit,
+          toCommit: lastCommit,
+          filesImported: rechunkPages.length,
+          pagesAffected: rechunkPages,
+          chunksCreated: rechunkChunks,
+          added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+          reason: 'timeout',
+        }),
+        ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+      };
     }
     const embedOutcome = rechunkPages.length > 0
       ? await embedRechunkedPages(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, rechunkPages, rechunkPendingChars, opts)
       : { embedded: 0 };
     if (opts.signal?.aborted) {
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: rechunkPages.length,
-        pagesAffected: rechunkPages,
-        chunksCreated: rechunkChunks,
-        added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
-        reason: 'timeout',
-      });
+      return {
+        ...buildPartialResult({
+          fromCommit: lastCommit,
+          toCommit: lastCommit,
+          filesImported: rechunkPages.length,
+          pagesAffected: rechunkPages,
+          chunksCreated: rechunkChunks,
+          added: 0, modified: rechunkPages.length, deleted: swept, renamed: 0,
+          reason: 'timeout',
+        }),
+        ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+      };
     }
     // Update sync state even with no syncable changes (git advanced). v0.42.x
     // (#1794): advance to the PINNED target, and clear any checkpoint (a resume
@@ -144,10 +159,36 @@ export async function finishWithoutChanges(
       pagesAffected: rechunkPages,
       ...(embedOutcome.embedDeferralReason ? { embedDeferralReason: embedOutcome.embedDeferralReason } : {}),
       ...(malformedSkipped.length > 0 ? { malformedSkipped: malformedSkipped.length } : {}),
+      ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
       ...gitlinkFields(plan),
     };
   }
   return undefined;
+}
+
+async function settleRunHolds(
+  engine: BrainEngine,
+  holds: SyncPlan['holds'],
+  filtered: { deleted: string[]; renamed: Array<{ from: string; to: string }> },
+  dbOnlyKeptPaths: ReadonlySet<string>,
+  failedPaths: ReadonlySet<string>,
+  preserveMissingRenameHolds: boolean,
+): Promise<void> {
+  if (!holds) return;
+  if (preserveMissingRenameHolds || failedPaths.size > 0) {
+    for (let i = holds.gone.length - 1; i >= 0; i--) {
+      const m = holds.existing.get(holds.gone[i]!)?.meta;
+      if (m?.rename_from || m?.copy_of) holds.gone.splice(i, 1);
+    }
+  }
+  const carriedCleared = [...holds.carriedFrom.entries()]
+    .filter(([to]) => !failedPaths.has(to))
+    .map(([, from]) => from);
+  await settleLegacyHolds(engine, holds, [
+    ...filtered.deleted.filter(p => !dbOnlyKeptPaths.has(p) && !failedPaths.has(p)),
+    ...filtered.renamed.filter(r => !failedPaths.has(r.to) && !failedPaths.has(r.from)).map(r => r.from),
+    ...carriedCleared,
+  ]);
 }
 
 export async function finalizeIncrementalSync(
@@ -158,6 +199,9 @@ export async function finalizeIncrementalSync(
   const { engine, pagesAffected, typeWarningCounts } = run;
   const { opts, repoPath, headCommit, lastCommit, pin, filtered, malformedSkipped, totalChanges, uncommittedDrift } = plan;
   const { noEmbed, typeWarningsEnabled, start } = input;
+  const effectiveFilteredDeleted = Math.max(0, filtered.deleted.length - run.dbOnlyKeptPaths.size);
+  const effectiveDeleted = effectiveFilteredDeleted + run.swept;
+  const storageInvalidKept = plan.storageInvalidKeptCount + run.storageInvalidKeptPaths.size + run.sweptStorageInvalidKept;
   // v0.42.x (#1794): if checkpoint persistence died mid-run (pool dead through
   // the whole retry budget), do NOT advance last_commit — return a
   // checkpoint_unavailable partial so the next run re-drains (content_hash
@@ -177,23 +221,26 @@ export async function finalizeIncrementalSync(
     await clearOpCheckpoint(engine, plan.ckpt.paths);
     if (!plan.company) await clearOpCheckpoint(engine, plan.ckpt.target);
     const failedPaths = new Set(run.failedFiles.map(f => f.path));
-    await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+    await settleRunHolds(engine, plan.holds, filtered, run.dbOnlyKeptPaths, failedPaths, true);
     serr(
       `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial; ` +
       `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
     );
-    return buildPartialResult({
-      fromCommit: lastCommit,
-      toCommit: lastCommit,
-      filesImported: run.filesImported,
-      pagesAffected,
-      chunksCreated: run.chunksCreated,
-      added: filtered.added.length,
-      modified: filtered.modified.length,
-      deleted: filtered.deleted.length + run.swept,
-      renamed: filtered.renamed.length,
-      reason: 'unreadable_paths',
-    });
+    return {
+      ...buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: run.filesImported,
+        pagesAffected,
+        chunksCreated: run.chunksCreated,
+        added: filtered.added.length,
+        modified: filtered.modified.length,
+        deleted: effectiveDeleted,
+        renamed: filtered.renamed.length,
+        reason: 'unreadable_paths',
+      }),
+      ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+    };
   }
 
   // v0.42.x (#1794): bank the final completed set before the gate so a block /
@@ -210,7 +257,7 @@ export async function finalizeIncrementalSync(
   // #5988: a deleted or renamed-away held file clears its hold; so does one
   // whose file is gone or no longer synced. A failed delete keeps it.
   const failedPaths = new Set(run.failedFiles.map(f => f.path));
-  await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+  await settleRunHolds(engine, plan.holds, filtered, run.dbOnlyKeptPaths, failedPaths, false);
 
   const elapsed = Date.now() - start;
 
@@ -254,7 +301,7 @@ export async function finalizeIncrementalSync(
       source_type: 'git_sync',
       source_ref: `${repoPath} @ ${headCommit.slice(0, 8)}`,
       pages_updated: pagesAffected,
-      summary: `Sync: +${filtered.added.length} ~${filtered.modified.length} -${filtered.deleted.length} R${filtered.renamed.length}, ${run.chunksCreated} chunks, ${elapsed}ms`,
+      summary: `Sync: +${filtered.added.length} ~${filtered.modified.length} -${effectiveFilteredDeleted} R${filtered.renamed.length}, ${run.chunksCreated} chunks, ${elapsed}ms`,
     });
   }
 
@@ -289,14 +336,14 @@ export async function finalizeIncrementalSync(
 
   // A run that only re-screened held files (and imported none) changed nothing,
   // unless a canonical chunker-upgrade re-chunk also rebuilt pages in this run.
-  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) && combinedPagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
+  const onlyRescreened = totalChanges === (plan.holds?.rescreen.length ?? 0) + run.dbOnlyKeptPaths.size && combinedPagesAffected.length === 0 && extractSlugs.length === 0 && run.swept === 0;
   return {
     status: onlyRescreened ? 'up_to_date' : 'synced',
     fromCommit: lastCommit,
     toCommit: pin,
     added: filtered.added.length,
     modified: filtered.modified.length + rechunkOnlySlugs.length,
-    deleted: filtered.deleted.length + run.swept,
+    deleted: effectiveDeleted,
     renamed: filtered.renamed.length,
     chunksCreated: run.chunksCreated + (rechunk?.chunksCreated ?? 0),
     embedded,
@@ -307,6 +354,7 @@ export async function finalizeIncrementalSync(
     ...(typeWarningsEnabled && typeWarnings.length > 0 ? { type_warnings: typeWarnings } : {}),
     ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
     ...(extractError ? { extract_error: extractError } : {}),
+    ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
     ...identityDowngradesOf(plan),
     ...gitlinkFields(plan),
   };
@@ -413,12 +461,14 @@ export function buildExtractTreeFilter(
 
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'importWorkingTree' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'dbOnlyScope' | 'storageInvalidKeptCount' | 'storageInvalidFailures' | 'skippedOriginUnknown'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
   const { engine, succeededPaths, failedFiles, pagesAffected } = run;
   const { opts, company, gitContextRoot, syncImportRoot, anchorPath, lastCommit, pin, ckpt, filtered, metafilePages } = plan;
+  const effectiveDeleted = Math.max(0, filtered.deleted.length - run.dbOnlyKeptPaths.size) + run.swept;
+  const gateStorageInvalidKept = plan.storageInvalidKeptCount + run.sweptStorageInvalidKept + run.storageInvalidKeptPaths.size;
   let prefetchedTree: MarkdownTree | undefined;
   // issue #1939 — gate the bookmark through the shared failure ledger.
   //   • Fresh failures still BLOCK (fail-closed): the next sync re-walks the
@@ -451,12 +501,22 @@ async function applyBookmarkGate(
     // "fresh". The checkpoint rows clear here — CONVERGENCE CONTRACT: sync
     // convergence == IMPORT convergence; downstream extract/facts/embed is
     // decoupled (its own resumable stale sweeps).
+    // Persist forced --skip-failed origin_unknown holds BEFORE advancing last_commit so a crash never loses them.
+    if (!company && opts.skipFailed === true && plan.skippedOriginUnknown?.length && plan.holds) {
+      for (const pair of plan.skippedOriginUnknown) {
+        await holdStorageInvalidRename(engine, plan.holds, { root: plan.syncImportRoot, ...pair, reason: 'origin_unknown', force: true });
+      }
+    }
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', pin, await commitTimeMsAsync(gitContextRoot, pin), gitContextRoot);
     await engine.setConfig('sync.last_run', new Date().toISOString());
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
-    if (!company) await recordMetafilePagesApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
-    if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); }
+    const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
+    if (!company) await recordMetafilePagesApplied(engine, sid, metafilePages);
+    if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); await clearOpCheckpoint(engine, replayCheckpointKey(sid, lastCommit)); }
+    if (!company && plan.importWorkingTree && hasClassicDbOnlyConfig(plan.dbOnlyScope) && filtered.renamed.length > 0) {
+      await refreshFullSyncReplayCheckpoint(engine, { sourceId: sid, holdRoot: syncImportRoot, replayCkptKey: replayCheckpointKey(sid, pin), movedPairs: filtered.renamed, failedPaths: new Set(failedFiles.map(f => f.path)) });
+    }
   };
 
   // issue #1939 adversarial finding #1: a file that failed to parse (open ledger
@@ -477,13 +537,15 @@ async function applyBookmarkGate(
 
   let gate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
+    const hasStorageInvalidFailure = (plan.storageInvalidFailures?.some(f => f.storageInvalid !== false) ?? false) || (run.storageInvalidKeptPaths.size > 0 && !(plan.holds?.active));
+    const hasNoAutoSkip = hasStorageInvalidFailure || (plan.storageInvalidFailures?.some(f => f.noAutoSkip === true) ?? false);
     gate = await applySyncFailureGate({
       sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
       failedFiles,
       succeededPaths: resolvedPaths,
       commit: pin,
-      skipFailed: !company && opts.skipFailed === true,
-      ...(company ? { threshold: 0 } : {}),
+      skipFailed: !company && !hasStorageInvalidFailure && opts.skipFailed === true,
+      ...(company || hasNoAutoSkip ? { threshold: 0 } : {}),
       // GBRA-130 A-18: files of this drain imported this run or banked by an
       // earlier run of it (an infra code on one file while others import goes
       // chronic, also across resumes) and the import breaker's verdict (a run
@@ -511,11 +573,12 @@ async function applyBookmarkGate(
             chunksCreated: run.chunksCreated,
             added: filtered.added.length,
             modified: filtered.modified.length,
-            deleted: filtered.deleted.length + run.swept,
+            deleted: effectiveDeleted,
             renamed: filtered.renamed.length,
             reason: 'unreadable_paths',
           }),
           extract_error: err.message,
+          ...(gateStorageInvalidKept > 0 ? { storage_invalid_kept: gateStorageInvalidKept } : {}),
         },
       };
     }
@@ -619,6 +682,9 @@ async function applyBookmarkGate(
         );
       }
     }
+    if (!company && hasClassicDbOnlyConfig(plan.dbOnlyScope) && filtered.renamed.length > 0) {
+      await refreshFullSyncReplayCheckpoint(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, holdRoot: syncImportRoot, replayCkptKey: replayCheckpointKey(opts.sourceId ?? DEFAULT_SOURCE_ID, lastCommit), movedPairs: filtered.renamed, failedPaths: new Set(failedFiles.map(f => f.path)) });
+    }
     // Update last_run + repo_path (progress on infra) but NOT last_commit. The
     // checkpoint is INTENTIONALLY left in place — the banked completed set lets
     // the next run skip the drained files and re-attempt only the failures.
@@ -636,7 +702,7 @@ async function applyBookmarkGate(
       toCommit: pin,
       added: filtered.added.length,
       modified: filtered.modified.length,
-      deleted: filtered.deleted.length + run.swept,
+      deleted: effectiveDeleted,
       renamed: filtered.renamed.length,
       chunksCreated: run.chunksCreated,
       embedded: 0,
@@ -645,6 +711,7 @@ async function applyBookmarkGate(
       failureCodes: summarizeFailuresByCode(failedFiles),
       ...(strictRefused ? { failureAdvice: strictRequiresManagedAdvice(opts.sourceId) } : {}),
       bankedFiles: run.bankedFiles,
+      ...(gateStorageInvalidKept > 0 ? { storage_invalid_kept: gateStorageInvalidKept } : {}),
     } };
   }
   return { gate, prefetchedTree };

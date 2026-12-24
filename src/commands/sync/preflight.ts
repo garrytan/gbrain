@@ -39,7 +39,7 @@ import {
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { readDeleteBaseline } from '../../core/sync-delete-baseline.ts';
-import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, pagesBeforeArrivals, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -56,9 +56,10 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
+import { applyPreflightDbOnlyProtection, classicDbOnlyVerdict, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, type ClassicDbOnlyScope, type StorageInvalidRename } from './db-only.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
-import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { applyHoldsToManifest, extendRenameOrigins, heldRenameOriginsMap, markUndoneRenames, holdStorageInvalidRenames, holdUnreadableRenames, planHoldRescreen, reconcileOriginUnknownHolds, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
@@ -68,6 +69,21 @@ import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, ty
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
+
+function collectSkippedOriginUnknown(
+  holds: LegacyHolds | null,
+  storageInvalidRenames: ReadonlyArray<{ from: string; to: string; oldSlug?: string; reason?: string; key?: string; renameFromOverride?: import('../../core/persistence/sync-discovery.ts').SyncRename; renameOrigins?: ReadonlyArray<import('../../core/persistence/sync-discovery.ts').SyncRename> }>,
+) {
+  const skippedOriginUnknown = (!holds?.active ? storageInvalidRenames : [])
+    .filter(r => r.reason === 'origin_unknown' && r.key !== 'live_destination' && r.oldSlug)
+    .map(r => ({
+      from: r.from, to: r.to, oldSlug: r.oldSlug!,
+      ...(r.key ? { key: r.key } : {}),
+      ...(r.renameFromOverride ? { renameFromOverride: r.renameFromOverride } : {}),
+      ...(r.renameOrigins ? { renameOrigins: r.renameOrigins } : {}),
+    }));
+  return skippedOriginUnknown.length > 0 ? { skippedOriginUnknown } : {};
+}
 
 export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<PreflightOutcome> {
   const repo = await resolveSyncRepo(engine, opts);
@@ -191,7 +207,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
     workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
   } = await resolveWorkingTreeScope(engine, opts, { company, gitContextRoot, detachedHead, scoped, syncScopeRelPath, holdUnreadable: !!holds?.active,
-    metafilePages, commits: [pin, lastCommit] });
+    metafilePages, commits: [pin, lastCommit], holds });
 
   // #5988: held files re-screen even when Git did not touch them; a run with
   // nothing else to do still re-screens them, and clears holds of gone files.
@@ -207,7 +223,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       : workingTreeUncheckable;
     planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
       const gitPath = sourceRootMode ? `${syncScopeRelPath}/${path}` : path;
-      return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
+      return inScope(gitPath) && !excluded(gitPath) ? isSelectedForRun(gitPath, syncOpts) : null;
     } });
   }
   const holdWork = !!holds && holds.rescreen.length + holds.gone.length + holds.retryTaken.length > 0;
@@ -323,25 +339,31 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     metafileBackfill, syncScopeRelPath,
   });
   if ('done' in delta) return delta;
-  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
+  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount, storageInvalidRenames } = delta;
+  let storageInvalidFailures: Array<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }> = [];
   if (holds) {
-    const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
+    const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to]), ...storageInvalidRenames.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
     await markUndoneRenames(engine, holds, syncImportRoot);
-    // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
-    // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {
       await holdUnreadableRenames(engine, holds, syncImportRoot, heldRenames);
+      storageInvalidFailures = await holdStorageInvalidRenames(engine, holds, syncImportRoot, storageInvalidRenames);
       await redecideUnreadableRenames(engine, holds, syncImportRoot, filtered, pair => redecideHeldRename(engine, gitContextRoot, pin,
         { ...pair, gitTo: sourceRootMode ? `${syncScopeRelPath}/${pair.to}` : pair.to }, { sourceId: holds.sourceId, sourcePathOf: scopeRel }));
+      storageInvalidFailures.push(...await reconcileOriginUnknownHolds(engine, holds, syncImportRoot, filtered, {
+        excluded: p => excluded(sourceRootMode ? `${syncScopeRelPath}/${p}` : p),
+        dbOnlyScope,
+      }));
     }
     applyHoldsToManifest(holds, filtered);
+  } else if (!opts.dryRun && storageInvalidRenames.length > 0) {
+    storageInvalidFailures = await holdStorageInvalidRenames(engine, null, syncImportRoot, storageInvalidRenames);
   }
   const totalChanges = filtered.added.length + filtered.modified.length + filtered.deleted.length + filtered.renamed.length + (holds?.rescreen.length ?? 0);
 
   // Dry run
   if (opts.dryRun) {
-    const baseDryRun = dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges });
+    const baseDryRun = dryRunResult({ lastCommit, headCommit, filtered, malformedSkipped, totalChanges, storageInvalidKeptCount });
     const dryRunCandidates = upgradeRechunk?.dryRunCandidates ?? 0;
     return { done: {
       ...baseDryRun,
@@ -353,9 +375,11 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   return {
     plan: {
-      opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
+      opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin, importWorkingTree,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      dbOnlyScope, storageInvalidKeptCount, ...(storageInvalidFailures.length > 0 ? { storageInvalidFailures } : {}),
+      ...collectSkippedOriginUnknown(holds, storageInvalidRenames),
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
@@ -986,9 +1010,10 @@ async function resolveWorkingTreeScope(
     metafilePages: MetafilePagesMode;
     /** Where a metafile gone from the checkout was last committed: the pinned target, then the bookmark. */
     commits: Array<string | null>;
+    holds?: LegacyHolds | null;
   },
 ) {
-  const { company, gitContextRoot, detachedHead, scoped, syncScopeRelPath, holdUnreadable, metafilePages, commits } = input;
+  const { company, gitContextRoot, detachedHead, scoped, syncScopeRelPath, holdUnreadable, metafilePages, commits, holds } = input;
   // v0.20.0 Cathedral II Layer 12 (codex SP-1 fix): before returning
   // 'up_to_date' on git-HEAD equality, check the chunker version gate.
   // If sources.chunker_version mismatches CURRENT_CHUNKER_VERSION, force
@@ -1057,10 +1082,7 @@ async function resolveWorkingTreeScope(
   // scoped source thinks in), same form runImport matches on full sync.
   const scopeRel = (p: string): string =>
     scoped && p.startsWith(syncScopeRelPath + '/') ? p.slice(syncScopeRelPath.length + 1) : p;
-  // #6729: an imported dirty tree's inexact renames are confirmed (base HEAD, target the working tree) before any
-  // filter reads them; a manifest only counted as drift decomposes its renames anyway.
-  if (importWorkingTree) workingTreeManifest = await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, workingTreeManifest,
-    { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable });
+  // #6729/#13034: workingTreeManifest renames are confirmed inside computeFilteredDelta AFTER committed renames so committed moves feed into heldRenameOrigins.
   const includedPaths = company ? new Set(company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => entry.path)) : null;
   const storedPaths = company ? new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND source_path IS NOT NULL', [opts.sourceId!])).map(page => page.source_path)) : null;
   const isSelectedForRun = (path: string, options?: Parameters<typeof isSyncable>[1]): boolean => company
@@ -1158,7 +1180,7 @@ async function computeFilteredDelta(
 ): Promise<
   | { done: SyncResult }
   | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; totalChanges: number;
-      heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths }
+      heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths; dbOnlyScope: ClassicDbOnlyScope; storageInvalidKeptCount: number; storageInvalidRenames: StorageInvalidRename[] }
 > {
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
@@ -1192,8 +1214,10 @@ async function computeFilteredDelta(
     );
     return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
   }
-  const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
-  const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
+  const baseHeldOrigins = heldRenameOriginsMap(holds);
+  const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active, heldRenameOrigins: baseHeldOrigins });
+  const confirmedWt = importWorkingTree ? await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, workingTreeManifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active, heldRenameOrigins: extendRenameOrigins(baseHeldOrigins, confirmed.renamed, scopeRel) }) : workingTreeManifest;
+  const manifest = importWorkingTree ? mergeSyncManifests(confirmed, confirmedWt, { isPathAbsent: p => isOriginAbsentOnDisk(gitContextRoot, p) }) : confirmed;
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));
     manifest.deleted.push(...manifest.renamed.map(rename => rename.from));
@@ -1234,7 +1258,7 @@ async function computeFilteredDelta(
   // #12406: a rename whose from-path lies outside the source's folder carries no page of this source, so its destination is
   // imported as a new page. A pair whose identity could not be read needs no hold then either.
   const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
-  const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? confirmedWt.heldRenames ?? [] : [])];
   const filtered: SyncManifest = {
     added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
     modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
@@ -1273,6 +1297,7 @@ async function computeFilteredDelta(
   const syncImportRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
   /** Manifest path → the mode's canonical page path (slug/source_path base). */
   const modePath = (p: string): string => (sourceRootMode ? scopeRel(p) : p);
+  const renameOriginInScope = filtered.renamed.map(r => inScope(r.from));
   if (sourceRootMode) {
     filtered.added = filtered.added.map(scopeRel);
     filtered.modified = filtered.modified.map(scopeRel);
@@ -1281,6 +1306,19 @@ async function computeFilteredDelta(
     filtered.renamed = filtered.renamed.map(r => enters(r) ? { from: posix.relative(syncScopeRelPath, r.from), to: scopeRel(r.to) }
       : { ...r, from: scopeRel(r.from), to: scopeRel(r.to) });
   }
+
+  const excludedRenames = [...manifest.renamed, ...heldPairs.filter(enters)]
+    .filter(r => inScope(r.to) && excluded(r.to) && isSelectedForRun(r.to, syncOpts))
+    .map(r => sourceRootMode ? (enters(r) ? { from: posix.relative(syncScopeRelPath, r.from), to: scopeRel(r.to) } : { from: scopeRel(r.from), to: scopeRel(r.to) }) : { from: r.from, to: r.to });
+  const excludedAdded = manifest.added
+    .filter(p => inScope(p) && excluded(p) && isSelectedForRun(p, syncOpts))
+    .map(modePath);
+
+  // #13034 (#7324/#8007 parity): protect db_only deletes/renames before working-tree valve.
+  const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
+  const { storageInvalidKeptCount, storageInvalidRenames } = !company
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin, includeWorkingTree: importWorkingTree, includeGitignored: opts.includeGitignored === true }, holds, manifest.downgradedRenames, excludedRenames, p => excluded(sourceRootMode ? `${syncScopeRelPath}/${p}` : p), excludedAdded)
+    : { storageInvalidKeptCount: 0, storageInvalidRenames: [] };
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient
@@ -1296,19 +1334,42 @@ async function computeFilteredDelta(
     // #7130: the ratio is of the source's file-backed pages (the pages a missing file can delete). A failed read of the
     // count or the caps withholds every deletion: the brake cannot be checked, so nothing is deleted.
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
+    // #13034: exclude declared storage.db_only rows from the denominator too so
+    // shrinking filtered.deleted never dilutes the working-tree delete ratio valve.
+    const filterDbOnlyDenominator = !company && hasClassicDbOnlyConfig(dbOnlyScope);
+    const pageCountQuery = filterDbOnlyDenominator
+      ? `SELECT id, slug, source_path FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`
+      : `SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before, (count(*) FILTER (WHERE id <= $2 AND source_path = ANY($3::text[])))::int AS gone
+        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`;
+    const queryParams = filterDbOnlyDenominator ? [sid] : [sid, baseline.newestPage, filtered.deleted];
     const read = await Promise.all([
-      engine.executeRaw<{ count: number; before: number; gone: number }>(`SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before, (count(*) FILTER (WHERE id <= $2 AND source_path = ANY($3::text[])))::int AS gone
-        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid, baseline.newestPage, filtered.deleted]),
+      engine.executeRaw<{ id?: number | string; slug?: string; source_path?: string | null; count?: number; before?: number; gone?: number }>(pageCountQuery, queryParams).then(rows => {
+        if (!filterDbOnlyDenominator) {
+          const row = rows[0];
+          const count = Number(row?.count ?? 0);
+          return { rawPageCount: count, all: { deletes: filtered.deleted.length, pages: count }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) } };
+        }
+        const delSet = new Set(filtered.deleted);
+        const deletable = rows.filter(r => typeof r.slug === 'string' && classicDbOnlyVerdict(dbOnlyScope, r.slug, { recordedPath: r.source_path }) === false);
+        const before = deletable.filter(r => Number(r.id) <= baseline.newestPage).length;
+        const gone = deletable.filter(r => Number(r.id) <= baseline.newestPage && typeof r.source_path === 'string' && delSet.has(r.source_path)).length;
+        return { rawPageCount: rows.length, all: { deletes: filtered.deleted.length, pages: deletable.length }, old: { deletes: gone, pages: Math.min(baseline.pages, before) } };
+      }),
       readSyncDeleteCaps(engine, sid),
-    ]).then(([[row], caps]) => ({ all: { deletes: filtered.deleted.length, pages: Number(row?.count ?? 0) }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) }, caps }), (error: unknown) => ({ error }));
+    ]).then(([counts, caps]) => ({ ...counts, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];
       withheld = null;
     }
-    const none = { deletes: 0, pages: 0 }, { all, old, caps } = 'error' in read ? { all: none, old: none, caps: null } : read;
-    // The absolute caps apply on a detached HEAD too.
-    const trip = caps ? syncDeleteTripOf(all, old, caps) : null;
+    const none = { deletes: 0, pages: 0 }, { rawPageCount, all, old, caps } = 'error' in read ? { rawPageCount: 0, all: none, old: none, caps: null } : read;
+    const oldPop = baseline.withheld ? old.pages : pagesBeforeArrivals(all.pages, old.pages);
+    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && (
+      (all.pages > 0 && all.deletes > all.pages * MASS_RECONCILE_RATIO) ||
+      (oldPop > 0 && old.deletes > oldPop * MASS_RECONCILE_RATIO)
+    );
+    // The absolute caps and raw-floor mass ratio apply on a detached HEAD too.
+    const trip = caps ? (syncDeleteTripOf(all, old, caps) ?? (rawFloorMassRatio ? 'mass_ratio' : null)) : null;
     if (trip && caps) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync (${syncDeleteTripText(trip, caps)}). ` +
         `Commit the deletions and sync again, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>), or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`);
@@ -1351,7 +1412,7 @@ async function computeFilteredDelta(
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],
     gone: [...delta.gone, ...(importWorkingTree ? workingTreeBytes.gone : [])], gitlinks: delta.gitlinks,
   }, { inScope, excluded, selected: p => isSelectedForRun(p, syncOpts), modeRel: modePath });
-  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths };
+  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount, storageInvalidRenames };
 }
 
 function dryRunResult(input: {
@@ -1360,8 +1421,9 @@ function dryRunResult(input: {
   filtered: SyncManifest;
   malformedSkipped: string[];
   totalChanges: number;
+  storageInvalidKeptCount: number;
 }): SyncResult {
-  const { lastCommit, headCommit, filtered, malformedSkipped, totalChanges } = input;
+  const { lastCommit, headCommit, filtered, malformedSkipped, totalChanges, storageInvalidKeptCount } = input;
   slog(`Sync dry run: ${lastCommit.slice(0, 8)}..${headCommit.slice(0, 8)}`);
   if (filtered.added.length) slog(`  Added: ${filtered.added.join(', ')}`);
   if (filtered.modified.length) slog(`  Modified: ${filtered.modified.join(', ')}`);
@@ -1383,6 +1445,7 @@ function dryRunResult(input: {
     chunksCreated: 0,
     embedded: 0,
     pagesAffected: [],
+    ...(storageInvalidKeptCount > 0 ? { storage_invalid_kept: storageInvalidKeptCount } : {}),
   };
 }
 

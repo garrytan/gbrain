@@ -13,6 +13,7 @@ import { cpus, totalmem } from 'os';
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { importFile, importImageFile, isImageFilePath, type ImportResult } from '../core/import-file.ts';
+import { tagClassicDbOnlyImportOpts } from '../core/persistence/source-storage.ts';
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
@@ -320,7 +321,7 @@ export async function runImport(
      * instead of `dir` (the sync scope), so `wiki/page1.md` lands as slug
      * `wiki/page1` consistently across full and incremental sync.
      */
-    slugRoot?: string;
+    slugRoot?: string; dbOnlyScope?: import('../core/persistence/source-storage.ts').ClassicDbOnlyScope;
   } = {},
 ): Promise<RunImportResult> {
   const inheritedSignal = currentSourceFilesystemSignal();
@@ -761,7 +762,7 @@ export async function runImport(
         ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
-        : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
+        : await importFile(eng, filePath, importRelPath, tagClassicDbOnlyImportOpts({ noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }, opts.dbOnlyScope ? { scope: opts.dbOnlyScope } : undefined)));
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
       noteTypeWarning((result as { type_warning?: Parameters<typeof noteTypeWarning>[0] }).type_warning); fenceTally.note(importRelPath, result);
