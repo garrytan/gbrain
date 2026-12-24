@@ -28,6 +28,11 @@ export async function assertWorkerReachesDatabaseOf(engine: BrainEngine, pool: S
   }
 }
 
+/** A worker on the main connection would skip the check above. */
+export function workerNeedsPool(): GBrainError {
+  return new GBrainError('An import worker needs its own connections', 'connect() was called with workerOf but without poolSize', 'Pass poolSize', undefined, 'database_url_mismatch');
+}
+
 /** `connectWithRetry` for the workers of a parallel import into `engine`: each one proves it reached `engine`'s database before it is used, and a mounted brain's workers never read the host's direct address (#13330). */
 export function connectWorkersOf(engine: BrainEngine, connect: typeof connectWithRetry): typeof connectWithRetry {
   const mounted = (engine as { _savedConfig?: EngineConfig | null })._savedConfig?.mounted;

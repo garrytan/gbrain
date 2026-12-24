@@ -19,6 +19,7 @@ import { sourceIsOwnerOnly } from './access/owner-only.ts';
 import { computeEffectiveDate } from './effective-date.ts';
 import { parseFrontmatter } from './backfill-effective-date.ts';
 import { folderRestrictedSql, isDerivationPrivate } from './search/private-visibility.ts';
+import { MEETING_SOURCE_PREFIX } from './search/meeting-timeline-access.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { derivedWriteTrust } from './trust/taint.ts';
@@ -69,7 +70,6 @@ export interface ExtractTimelineFromMeetingsResult {
 
 /** #6273: one entity page's meeting rows, published through the coordinator on a managed brain. */
 export const MEETING_TIMELINE_INTENT = 'managed_maintenance_meeting_timeline';
-const MEETING_SOURCE_PREFIX = 'extract-timeline-from-meetings:';
 interface MeetingTimelineRow { date: string; summary: string; source: string; meeting_id: number; meeting_content_hash?: string | null; via?: 'attended' | 'body' }
 
 interface MeetingRow {
@@ -248,8 +248,8 @@ export async function extractTimelineFromMeetings(
     const frontmatter = parseFrontmatter(meeting.frontmatter);
     // A private meeting must not fan its title/slug/date out onto other pages'
     // timelines: the row carries no event_page_id (the (event_page_id, date)
-    // unique index allows one row per event, not one per attendee), so the
-    // remote private-event filter could never hide it. Fail closed: skip.
+    // unique index allows one row per event, not one per attendee), so
+    // reads look its meeting up by slug (meetingEntryReadableSql). Skip it here too.
     if (isDerivationPrivate({ frontmatter, folder_restricted: meeting.folder_restricted })) { privateSkipped++; continue; }
     // put_page-written pages never get effective_date computed (column stays
     // NULL); derive it exactly as `gbrain backfill effective_date` would —
@@ -285,7 +285,7 @@ export async function extractTimelineFromMeetings(
 
     const meetingKey = `${meeting.source_id}::${meeting.slug}`;
     const summary = `Discussed in ${meeting.title}`;
-    const sourceKey = `extract-timeline-from-meetings:${meeting.slug}`;
+    const sourceKey = `${MEETING_SOURCE_PREFIX}${meeting.slug}`;
 
     // Attendees (from 'attended' links). An edge into ANOTHER source fans out
     // only under `link_resolution.cross_source` — the same gate the mention
@@ -388,7 +388,7 @@ export async function extractTimelineFromMeetings(
   }
   if (privateSkipped > 0) {
     console.error(
-      `[extract timeline] ${privateSkipped} visibility: private meeting(s) skipped: a timeline row on another page cannot be hidden from remote readers.`,
+      `[extract timeline] ${privateSkipped} visibility: private meeting(s) skipped: their title and date are not copied onto other pages.`,
     );
   }
   return {
