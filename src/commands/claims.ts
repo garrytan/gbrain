@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
+import { unlessNamed } from '../cli/current-source.ts';
 import type { ClaimCheck } from '../core/claims/check.ts';
 import type { SkipReason } from '../core/ops/claims.ts';
 
@@ -61,7 +62,7 @@ export async function runClaims(engine: BrainEngine, args: string[]): Promise<vo
     : positional.length ? positional.join(' ')
     : process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
   if (!text.trim()) { console.error(CLAIMS_USAGE); process.exit(2); }
-  const result = await handleToolCall(engine, 'check_claims', { text, ...(source ? { source_id: source } : {}) }) as CheckResult;
+  const result = await handleToolCall(engine, 'check_claims', { text, ...(source ? { source_id: source } : {}) }, await unlessNamed(engine, source)) as CheckResult;
   if (json) { console.log(JSON.stringify(result, null, 2)); return; }
   for (const c of result.claims) {
     if (c.status === 'supported') console.log(`supported  "${c.claim}"  ${where(c.cited!)}`);

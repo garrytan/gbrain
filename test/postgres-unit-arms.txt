@@ -102,6 +102,7 @@ test/cli-writes-reach-git.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
+test/commands-use-the-current-source-13503.test.ts
 test/company-brain-policy.test.ts
 test/company-brain-runtime.test.ts
 test/company-two-member-first-use.test.ts
@@ -790,6 +791,7 @@ test/link-transitions-source-migration-gst2228.test.ts
 test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
 test/links-resolution-connection-loss.test.ts
+test/links-to-renamed-and-accented-pages-12528.test.ts
 test/lint-data-loss-13005.test.ts
 test/lint-readonly-checkout.test.ts
 test/list-jobs-row-bound.test.ts

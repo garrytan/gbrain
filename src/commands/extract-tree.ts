@@ -13,8 +13,13 @@ import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-met
 import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
+import { readSlugRootMode } from '../core/sync-anchor.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
-import { relativeEscapesRoot } from '../core/path-confine.ts';
+import { resolveSourceId, SourceTargetError } from '../core/source-resolver.ts';
+import { ALL_SOURCES } from '../core/source-id.ts';
+import { otherSourceOwning } from '../core/write-through.ts';
+import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
+import { isHostAbsolutePath, msysToNativePath, relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
@@ -273,25 +278,14 @@ export interface PreservedLinkTargetsOpts {
  * `slugToPath`. Fails closed with `UnreadableMarkdownTreeError` when inside
  * a Git checkout and Git cannot list index flags.
  */
-export async function loadPreservedLinkTargets(
+async function loadPreservedLinkTargets(
   engine: Pick<BrainEngine, 'executeRaw'>,
   dir: string,
+  rows: readonly FilePage[],
   walkedSlugs: ReadonlySet<string>,
   opts: PreservedLinkTargetsOpts = {},
 ): Promise<Map<string, string>> {
-  if (typeof engine.executeRaw !== 'function') return new Map();
   const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
-  let rows: Array<{ slug: string; source_path: string; type: string | null }>;
-  try {
-    rows = await engine.executeRaw<{ slug: string; source_path: string; type: string | null }>(
-      `SELECT slug, source_path, type FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND NULLIF(btrim(source_path), '') IS NOT NULL`,
-      [sourceId],
-    );
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    if (isMissingSchemaObject(err, 'table', 'pages')) return new Map();
-    throw err;
-  }
   const missing = rows.filter(row => !walkedSlugs.has(row.slug));
   if (missing.length === 0) return new Map();
   const resolveRoot = opts.rowRoot ?? dir;
@@ -347,8 +341,62 @@ export async function withPreservedLinkTargets(
   opts: PreservedLinkTargetsOpts = {},
 ): Promise<MarkdownTree> {
   if (tree.preservedTargets !== undefined) return tree;
-  const preservedTargets = await loadPreservedLinkTargets(engine, dir, new Set(tree.slugToPath.keys()), opts);
-  return { ...tree, preservedTargets };
+  const rows = await loadFilePages(engine, opts.sourceId), named = await nameFilesByPage(engine, dir, tree, rows, opts);
+  const preservedTargets = await loadPreservedLinkTargets(engine, dir, rows, new Set(named.slugToPath.keys()), opts);
+  return { ...named, preservedTargets };
+}
+
+interface FilePage { slug: string; source_path: string; type: string | null }
+
+/** The source's live pages that have a file. */
+async function loadFilePages(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, sourceId: string = DEFAULT_SOURCE_ID): Promise<FilePage[]> {
+  if (typeof engine.executeRaw !== 'function') return [];
+  try {
+    return await engine.executeRaw<FilePage>(
+      `SELECT slug, source_path, type FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND NULLIF(btrim(source_path), '') IS NOT NULL`,
+      [sourceId],
+    );
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'pages')) return [];
+    throw err;
+  }
+}
+
+/** Whether the source's `source_path` values start at `dir`. A source inside a Git checkout records them from the Git root, unless it is pinned `source-root`. */
+async function recordsPathsFrom(engine: Partial<Pick<BrainEngine, 'executeRaw' | 'getConfig'>>, dir: string, opts: PreservedLinkTargetsOpts): Promise<boolean> {
+  if (opts.rowRoot !== undefined) return relative(opts.rowRoot, dir) === '';
+  if (!sourceGitScope(dir)?.length) return true;
+  const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+  const mode = await readSlugRootMode(engine as BrainEngine, sourceId) ?? (sourceId === DEFAULT_SOURCE_ID ? await readSlugRootMode(engine as BrainEngine, undefined) : null);
+  return mode === 'source-root';
+}
+
+/**
+ * #12517: a page can keep a slug its file's path does not give (`notes/café`, `notes/a--b`), through the `slug:` line import
+ * reads. Named by its path, such a file is a page that does not exist, and extraction dropped the links to and from the page
+ * and its timeline. So it gets its page's slug here, unless two pages share the file, another file already has that slug, or
+ * the source records its paths from another folder than `dir`.
+ */
+async function nameFilesByPage(engine: Partial<Pick<BrainEngine, 'executeRaw' | 'getConfig'>>, dir: string, tree: MarkdownTree,
+  rows: readonly FilePage[], opts: PreservedLinkTargetsOpts = {}): Promise<MarkdownTree> {
+  const key = (path: string) => path.split(sep).join('/').normalize('NFC');
+  const owners = new Map<string, string | null>();
+  for (const row of rows) {
+    const path = key(row.source_path);
+    owners.set(path, owners.has(path) ? null : row.slug);
+  }
+  let renamed = false;
+  const files = tree.files.map(file => {
+    const slug = owners.get(key(file.relPath));
+    if (!slug || slug === file.slug || tree.slugToPath.has(slug)) return file;
+    renamed = true;
+    return { ...file, slug };
+  });
+  if (!renamed || !await recordsPathsFrom(engine, dir, opts)) return tree;
+  const slugToPath = new Map<string, string>();
+  for (const file of files) indexSlugPath(slugToPath, file.slug, file.relPath);
+  return { ...tree, files, slugToPath };
 }
 
 /**
@@ -393,7 +441,7 @@ export async function indexEngineMarkdownTree(
   if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
     return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);
   }
-  return tree;
+  return nameFilesByPage(engine, dir, tree, await loadFilePages(engine, opts?.sourceId), opts);
 }
 
 export function indexSlugPath(index: Map<string, string>, slug: string, relPath: string): void {
@@ -438,4 +486,27 @@ export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownT
       catch { types.set(slug, 'unknown'); }
     }
   }
+}
+
+/**
+ * #13503: the source an extraction without --dir works on, and the folder of that same source. The two used to be looked up
+ * apart, so the files of one source could replace the links of another. `sync.repo_path` is the folder of `default` only, and
+ * not even that when it lies in another source's folder. A managed brain reads the pages of `all` and `timeline` from the
+ * database, so a source named there needs no folder.
+ */
+export async function extractRoot(engine: BrainEngine, opts: { sourceId?: string; mode: string; dryRun: boolean }): Promise<{ dir: string; sourceId: string } | { refusal: string }> {
+  let sourceId: string;
+  try { sourceId = await resolveSourceId(engine, opts.sourceId); }
+  catch (error) { if (error instanceof SourceTargetError) return { refusal: error.message }; throw error; }
+  if (sourceId === ALL_SOURCES) return { refusal: `gbrain extract ${opts.mode} reads the folder of one source. Name it with --source-id <id>, or read the synced pages of every source with --source db.` };
+  const own = (await engine.readSourceRow(sourceId))?.local_path?.trim();
+  const legacy = own || sourceId !== 'default' ? undefined : (await engine.getConfig('sync.repo_path'))?.trim();
+  const dir = msysToNativePath(own || legacy || '');
+  const owner = legacy ? await otherSourceOwning(engine, sourceId, dir, false) : null;
+  if (dir && isHostAbsolutePath(dir) && !owner) return { dir, sourceId };
+  if (!dir && opts.sourceId !== undefined && opts.mode !== 'links' && !opts.dryRun && await managedPersistenceEnabled(engine)) return { dir: '.', sourceId };
+  const why = owner ? `Source "${sourceId}" has no folder of its own: sync.repo_path is in the folder of source "${owner}".`
+    : dir ? `The folder saved for source "${sourceId}" (${dir}) isn't an absolute path, so it could be any folder.`
+    : `No brain directory configured: source "${sourceId}" has no folder.`;
+  return { refusal: `${why} Read its synced pages with gbrain extract ${opts.mode} --source db --source-id ${sourceId}, or pass --dir <path>.` };
 }

@@ -1,0 +1,4 @@
+---
+kind: action
+---
+On a brain with more than one source, gbrain correct, rules, claims and questions pin now work in the current source, as gbrain put does. Before, they always used the source default, also when gbrain sources current named another one. Rules you saved from the command line before this update stay in default, where sessions in your other source never read them. Run gbrain rules list --source default to see them. To move one, save it again with gbrain correct, then run gbrain rules retire <id> --source default. With GBRAIN_SOURCE=__all__, a save is now refused until you name one source with --source. On Postgres without managed writes, a save in a source that has its own folder is refused as gbrain put refuses it: gbrain only reads that folder, so commit the page there and sync, or allow it with gbrain config set persistence.unbound_write database_only.
