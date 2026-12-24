@@ -44,6 +44,8 @@ import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { gitLsFilesWithStderr } from '../core/git-visible-files.ts';
 import { createSymlinkAncestorGuard, gitIgnoresDir } from './import-reserved-paths.ts';
 import { getWorktreeBinding } from '../core/persistence/ownership.ts';
+import { readOnlyCheckout } from '../core/persistence/mirror-read-only.ts';
+import { isInsideManagedClonesDir } from '../core/url-clone.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { syncExcludePatterns } from '../core/persistence/sync-discovery.ts';
 import { isManagedBrain } from '../core/cycle/phase-table.ts';
@@ -505,6 +507,8 @@ export function fixContent(content: string): string {
   return applyContentFixes(content).content;
 }
 
+type ReadOnlyCheckout = Awaited<ReturnType<typeof readOnlyCheckout>>;
+
 /**
  * Resolve effective content-sanity opts for lint (D1: file/env first,
  * lift DB-plane when an engine is reachable).
@@ -519,13 +523,17 @@ export function fixContent(content: string): string {
  * once per lint invocation so multi-file lint runs amortize the read.
  */
 async function resolveLintContentSanity(
-  sharedEngine?: BrainEngine,
-): Promise<{ contentSanity: LintContentOpts['contentSanity']; typePack: LintTypePack | null }> {
+  sharedEngine: BrainEngine | undefined,
+  dir: string,
+): Promise<{ contentSanity: LintContentOpts['contentSanity']; typePack: LintTypePack | null; readOnly: ReadOnlyCheckout | 'unread' }> {
   const base = loadConfig();
   let cs = base?.content_sanity;
   // #5626: the active pack resolves from the same engine (DB-plane
   // schema_pack, tier 4) when one is reachable, else from file/env config.
   let typePack: LintTypePack | null | undefined;
+  let readOnly: ReadOnlyCheckout | 'unread' = null;
+  let unread = false;
+  let asked = false;
   const packFromEngine = async (engine: BrainEngine) => {
     typePack = (await loadActivePackForLocalEngine(engine))?.manifest ?? null;
   };
@@ -551,31 +559,42 @@ async function resolveLintContentSanity(
     // engine): only attempt when the file/env config suggests a local host
     // engine is configured and present (missingBrainRefusal + guardMissingBrainAtLock
     // ensure a missing/unmounted PGLite directory is never initialized as an empty cluster).
+    asked = true;
     try {
       const { missingBrainRefusal, guardMissingBrainAtLock } = await import('./doctor/missing-brain.ts');
       if (!missingBrainRefusal('host')) {
         const { createEngine } = await import('../core/engine-factory.ts');
-        const engine = await createEngine({
-          engine: base!.engine,
-          database_url: base!.database_url,
-          database_path: base!.database_path,
-        });
+        const at = { engine: base!.engine, database_url: base!.database_url, database_path: base!.database_path };
+        const engine = await createEngine(at);
         const releaseGuard = guardMissingBrainAtLock('host');
         try {
-          await engine.connect({});
+          const held = engine as unknown as { connectWithHeldLock?(config: typeof at, lock: unknown): Promise<void> };
+          if (at.database_path && held.connectWithHeldLock) {
+            // One gbrain at a time holds a PGLite brain; lint does not wait out a running one.
+            const { acquireLock, releaseLock } = await import('../core/pglite-lock.ts');
+            const lock = await acquireLock(at.database_path, { timeoutMs: 1000 });
+            try { await held.connectWithHeldLock(at, lock); } catch (e) { await releaseLock(lock); throw e; }
+          } else await engine.connect(at);
           const lifted = await loadConfigWithEngine(engine, base);
           cs = lifted?.content_sanity ?? cs;
           await packFromEngine(engine);
+          const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
+          readOnly = source ? await readOnlyCheckout(engine, source.id) : null;
         } finally {
           releaseGuard();
           await engine.disconnect().catch(() => { /* best-effort cleanup */ });
         }
       }
+      else unread = true;
     } catch {
       // Engine unreachable, missing, or failed mid-probe — fall through to
       // file/env values. Lint should never block on engine state.
+      unread = true;
     }
   }
+
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- makes the lint target absolute for a containment check only; nothing is opened from it
+  if (unread || !sharedEngine && !asked) readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : unread ? 'unread' : null;
 
   // Operator literals: always attempt to load (cheap FS read; missing
   // file is the common case and returns []). Skip when kill-switch
@@ -596,6 +615,7 @@ async function resolveLintContentSanity(
   return {
     contentSanity: { ...cs, operator_literals },
     typePack,
+    readOnly,
   };
 }
 
@@ -780,6 +800,8 @@ export interface LintResult {
   /** #5180: where fixes went — the worktree (legacy), the persistence
    *  coordinator (managed brain), or nowhere (report-only / dry-run). */
   write_path: 'filesystem' | 'coordinator' | 'none';
+  /** #13794: fixes were asked for, but the target lies in a checkout gbrain never writes, so this run only reported. */
+  read_only?: NonNullable<ReadOnlyCheckout>;
   /** Fixes not applied this run: a managed brain could not publish them (#5180:
    *  no indexed page, or the page changed mid-scan; `managed-write-pending`),
    *  or the file refused the write (`fix-not-writable`). Each is a non-fixable
@@ -1134,7 +1156,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // (opts.contentSanity + opts.typePack) to bypass the engine probe.
   const runtime = opts.contentSanity !== undefined && opts.typePack !== undefined
     ? null
-    : await resolveLintContentSanity(opts.engine);
+    : await resolveLintContentSanity(opts.engine, isSingleFile ? dirname(opts.target) : opts.target);
   const lintOpts: LintContentOpts = {
     contentSanity: opts.contentSanity ?? runtime?.contentSanity,
     typePack: opts.typePack !== undefined ? opts.typePack : runtime?.typePack ?? null,
@@ -1151,7 +1173,12 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // line even though the later push landed) — a single end-of-run
   // multi-path commit would need a new helper.
   const repoProbe = isSingleFile ? dirname(opts.target) : opts.target;
-  const applyFixes = !!opts.fix && !opts.dryRun;
+  // #13794: gbrain pulls a read-only checkout with `git pull --ff-only`, which refuses over a changed file, so lint only
+  // reports there. The command itself has no engine and learns it with its config.
+  const known = !opts.fix ? null : owner ? await readOnlyCheckout(opts.engine!, owner.id) : runtime?.readOnly ?? null;
+  const readOnly = known === 'unread' ? null : known;
+  const applyFixes = !!opts.fix && !opts.dryRun && !readOnly;
+  if (applyFixes && known === 'unread') process.stderr.write('[gbrain] The brain could not be read (another gbrain may hold it, or it is missing), so lint could not check whether gbrain only pulls into this checkout. If it does, undo these fixes before the next pull.\n');
   // #5180: on a managed brain the coordinator commits what it publishes, so
   // the durability commit stays on the legacy path only.
   const commitFixes = applyFixes && !managed && isDurabilityHardened(repoProbe);
@@ -1246,7 +1273,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     totalFixable += issues.filter(i => i.fixable).length;
 
     let fixCount = 0;
-    if (opts.fix && issues.some(i => i.fixable)) {
+    if (opts.fix && !readOnly && issues.some(i => i.fixable)) {
       const { content: fixed, strippedPreamble, unwrappedFence } = applyContentFixes(content);
       const fixable = issues.filter(i => i.fixable && (
         (i.rule === 'llm-preamble' && strippedPreamble) ||
@@ -1293,8 +1320,9 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     total_fixable: totalFixable,
     total_fixed: totalFixed,
     dryRun: !!opts.dryRun,
-    applied_fix: !!opts.fix,
+    applied_fix: !!opts.fix && !readOnly,
     write_path: !applyFixes ? 'none' : maintenance ? 'coordinator' : 'filesystem',
+    ...(readOnly ? { read_only: readOnly } : {}),
     fix_pending: fixPending,
     pending_issues: pendingIssues,
   };
@@ -1368,7 +1396,9 @@ export async function runLint(args: string[]) {
 
   progress.finish();
   console.log(`\n${result.pages_scanned} pages scanned. ${result.total_issues} issue(s) in ${result.pages_with_issues} page(s).`);
-  if (doFix) {
+  if (result.read_only) {
+    console.log(`Nothing was fixed: gbrain only pulls into this checkout (${result.read_only}), and a changed file would block the next pull. Fix the page upstream.`);
+  } else if (doFix) {
     console.log(`${dryRun ? '(dry run) ' : ''}${result.total_fixed} auto-fixed.`);
   } else if (result.total_fixable > 0) {
     // #3958: only advertise --fix when at least one finding is actually
