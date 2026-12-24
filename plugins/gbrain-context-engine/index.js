@@ -1913,8 +1913,34 @@ function nullUnlessCapabilityRefusal(err) {
 }
 var CODE = "engine_capability_missing";
 // src/core/migrate-pending.ts
+function noteSchemaVersion(engine, version) {
+  const recorded = engineKey(engine);
+  recorded[SCHEMA_VERSION_SEEN] = Number.isInteger(version) ? version : undefined;
+  if (recorded[SCHEMA_VERSION_AT_CONNECT] === undefined && Number.isInteger(version))
+    recorded[SCHEMA_VERSION_AT_CONNECT] = version;
+}
 function schemaVersionSeen(engine) {
   return engineKey(engine)[SCHEMA_VERSION_SEEN];
+}
+async function recordSchemaVersionIfKnown(engine, since = 1) {
+  if (typeof engine.getConfig !== "function")
+    return;
+  try {
+    const raw = await engine.getConfig("version");
+    if (raw == null)
+      return;
+    const trimmed = String(raw).trim();
+    if (!/^\d+$/.test(trimmed))
+      return;
+    const version = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(version) || version < since)
+      return;
+    noteSchemaVersion(engine, version);
+    return version;
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return;
+  }
 }
 var SCHEMA_VERSION_SEEN, SCHEMA_VERSION_AT_CONNECT;
 var init_migrate_pending = __esm(() => {
@@ -6642,6 +6668,9 @@ function readSchemaVersion() {
   const { remotePolicy } = currentCallerAccess();
   return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
 }
+function currentOwnerOnlyForm() {
+  return ownerOnlyForm(readSchemaVersion());
+}
 function scopedSchemaVersion() {
   const scoped = engineScopeStore.getStore();
   return scoped ? schemaVersionSeen(scoped) : undefined;
@@ -9108,6 +9137,35 @@ var init_entity_salience = __esm(() => {
   WEAK_TOKEN_RE = /(?<![\p{L}\p{N}'’@-])\p{Ll}[\p{L}\p{N}'’-]{2,}(?![\p{L}\p{N}'’-])/gu;
   CJK_RUN_RE = new RegExp(`[${CJK_SLUG_CHARS}]+`, "gu");
   PURE_HIRAGANA_RE = /^[぀-ゟ]+$/u;
+});
+
+// src/core/ai/defaults.ts
+var init_defaults = () => {};
+
+// src/core/embedded-engine.ts
+function processHoldsEmbeddedEngines() {
+  return openEmbeddedEngines > 0;
+}
+var records, openEmbeddedEngines = 0;
+var init_embedded_engine = __esm(() => {
+  init_engine_key();
+  init_defaults();
+  init_contract();
+  init_engine_scope_store();
+  records = new WeakMap;
+  setEmbeddedKeyResolver((engine) => records.has(engineKey(engine)) ? engineKey(engine) : undefined, processHoldsEmbeddedEngines);
+});
+
+// src/core/engine-scope.ts
+function withEngineScope(engine, fn) {
+  return engineScopeStore.run(engine, fn);
+}
+var init_engine_scope = __esm(() => {
+  init_embedded_engine();
+  init_engine_key();
+  init_engine_scope_store();
+  init_read_only_state();
+  init_engine_scope_store();
 });
 
 // src/core/engine-errors.ts
@@ -14353,35 +14411,6 @@ var init_write_gate_store = __esm(() => {
   FROM write_gate_holds`;
 });
 
-// src/core/ai/defaults.ts
-var init_defaults = () => {};
-
-// src/core/embedded-engine.ts
-function processHoldsEmbeddedEngines() {
-  return openEmbeddedEngines > 0;
-}
-var records, openEmbeddedEngines = 0;
-var init_embedded_engine = __esm(() => {
-  init_engine_key();
-  init_defaults();
-  init_contract();
-  init_engine_scope_store();
-  records = new WeakMap;
-  setEmbeddedKeyResolver((engine) => records.has(engineKey(engine)) ? engineKey(engine) : undefined, processHoldsEmbeddedEngines);
-});
-
-// src/core/engine-scope.ts
-function withEngineScope(engine, fn) {
-  return engineScopeStore.run(engine, fn);
-}
-var init_engine_scope = __esm(() => {
-  init_embedded_engine();
-  init_engine_key();
-  init_engine_scope_store();
-  init_read_only_state();
-  init_engine_scope_store();
-});
-
 // src/core/facts/private-fact-pages.ts
 function factOnMemberPageSql(f) {
   const member = (expr) => `left(${expr}, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}'`;
@@ -15077,8 +15106,9 @@ function surnamePushEnabled() {
   return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
 }
 async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}) {
-  if (!candidates.length)
-    return null;
+  return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
+}
+async function resolveInScope(engine, sourceId, candidates, opts) {
   const maxPointers = opts.maxPointers ?? DEFAULT_MAX_POINTERS;
   const priorLc = (opts.priorContextText ?? "").toLowerCase();
   const lexicalArms = opts.lexicalArms !== false;
@@ -15430,6 +15460,7 @@ function logDeliveredReflexPointers(engine, pointers) {
 }
 var PREFIX_SQL, DEFAULT_MAX_POINTERS = 3, SYNOPSIS_MAX = 160, PURE_CJK_RE, WEAK_TITLE_ENTITY_TYPES, ARM_CONFIDENCE, SURNAME_PUSH_CONFIDENCE = 0.72, GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
 var init_retrieval_reflex = __esm(() => {
+  init_engine_scope();
   init_config();
   init_registry();
   init_activation();
@@ -23104,32 +23135,44 @@ async function getDirectPostgresEngine(cfg) {
   return getPostgresEngine(cfg);
 }
 async function getPostgresEngine(cfg) {
-  if (_pgEngine)
-    return _pgEngine;
-  if (Date.now() < _pgFailedUntil)
+  const engine = await connectPostgresEngine(cfg);
+  if (engine && schemaVersionSeen(engine) === undefined)
+    await recordSchemaVersionIfKnown(engine, OWNER_ONLY_READ_MODE_SINCE);
+  return engine;
+}
+async function connectPostgresEngine(cfg) {
+  const url = cfg?.database_url;
+  if (_pg?.url !== url)
+    disposeReflex();
+  const conn = _pg ??= { url, engine: null, pending: null, failedUntil: 0 };
+  if (conn.engine)
+    return conn.engine;
+  if (Date.now() < conn.failedUntil)
     return null;
-  if (_pgPending)
-    return _pgPending;
-  _pgPending = (async () => {
+  return conn.pending ??= (async () => {
     try {
       const { createEngine } = await loadContextModule("src/core/engine-factory.ts", () => Promise.resolve().then(() => (init_openclaw_slim_postgres(), exports_openclaw_slim_postgres)));
       const engineConfig = {
         engine: "postgres",
-        database_url: cfg?.database_url,
-        database_path: cfg?.database_path
+        database_url: url,
+        database_path: cfg?.database_path,
+        poolSize: 4
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
-      _pgEngine = engine;
+      if (_pg !== conn) {
+        await engine.disconnect();
+        return null;
+      }
+      conn.engine = engine;
       return engine;
     } catch {
-      _pgFailedUntil = Date.now() + 60000;
+      conn.failedUntil = Date.now() + 60000;
       return null;
     } finally {
-      _pgPending = null;
+      conn.pending = null;
     }
   })();
-  return _pgPending;
 }
 function warmReflex() {
   try {
@@ -23139,15 +23182,11 @@ function warmReflex() {
   } catch {}
 }
 async function disposeReflex() {
-  const e = _pgEngine;
-  _pgEngine = null;
-  _pgPending = null;
-  _pgFailedUntil = 0;
-  if (e) {
-    try {
-      await e.disconnect();
-    } catch {}
-  }
+  const old = _pg;
+  _pg = null;
+  try {
+    await old?.engine?.disconnect();
+  } catch {}
 }
 function writeHeartbeat(cfg, count) {
   try {
@@ -23158,11 +23197,13 @@ function writeHeartbeat(cfg, count) {
 `);
   } catch {}
 }
-var DEFAULT_WINDOW_TURNS = 4, TIMEOUT_MS = 1500, MIN_VOLUNTEER_BUDGET_MS = 50, TIMEOUT_SENTINEL, _pgEngine = null, _pgPending = null, _pgFailedUntil = 0;
+var DEFAULT_WINDOW_TURNS = 4, TIMEOUT_MS = 1500, MIN_VOLUNTEER_BUDGET_MS = 50, TIMEOUT_SENTINEL, _pg = null;
 var init_reflex = __esm(() => {
   init_registry();
   init_labels();
   init_config();
+  init_owner_only();
+  init_migrate_pending();
   init_read_deadline();
   init_entity_salience();
   init_retrieval_reflex();
@@ -23559,6 +23600,7 @@ __export(exports_core_memory, {
   applyCoreSensitivity: () => applyCoreSensitivity,
   coreChars: () => coreChars,
   coreMarking: () => coreMarking,
+  coreMembersDigest: () => coreMembersDigest,
   coreNoticeLine: () => coreNoticeLine,
   corePriority: () => corePriority,
   coreRevision: () => coreRevision,
@@ -23771,6 +23813,11 @@ async function listCorePages(exec, opts = {}) {
   }
   return pages;
 }
+async function coreMembersDigest(engine, sourceIds) {
+  const [row] = await withEngineScope(engine, () => engine.executeRaw(`SELECT md5(string_agg(p.id::text, ',' ORDER BY p.id)) AS digest FROM pages p
+      WHERE p.deleted_at IS NULL AND p.frontmatter @> $2::text::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql("p", currentOwnerOnlyForm())}`, [[...sourceIds], '{"always_load": true}']));
+  return row?.digest ?? "none";
+}
 function sessionCoreSources(sessionSourceId, allowed) {
   const wanted = [...new Set(["default", sessionSourceId || "default"])];
   return allowed ? wanted.filter((s) => allowed.includes(s)) : wanted;
@@ -23849,6 +23896,7 @@ var init_core_memory = __esm(() => {
   init_engine_scope();
   init_remote_body();
   init_private_visibility();
+  init_owner_only();
   init_quarantine();
   init_tier();
   init_registry();
@@ -28985,15 +29033,16 @@ async function coreTrustIdentityWithPolicy(engine, sourceId = "default") {
       loadContextModule("src/core/context/compiled-withdrawal-digest.ts", () => Promise.resolve().then(() => (init_compiled_withdrawal_digest(), exports_compiled_withdrawal_digest)))
     ]);
     const sources = coreMod.sessionCoreSources(sourceId);
-    const [proactive, brainRef, wdDigest] = await Promise.all([
+    const [proactive, brainRef, wdDigest, members] = await Promise.all([
       genMod.proactiveCacheIdentity({ engine }, "core_delivery"),
       brainMod.readBrainRef(engine),
-      digestMod.readCoreWithdrawalDigest(engine, sources)
+      digestMod.readCoreWithdrawalDigest(engine, sources),
+      coreMod.coreMembersDigest(engine, sources)
     ]);
     if (!proactive.identity)
       return null;
     return {
-      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? "none"}/sources=${sources.join(",")}/${proactive.identity}/wd=${wdDigest}`,
+      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? "none"}/sources=${sources.join(",")}/${proactive.identity}/wd=${wdDigest}/pages=${members}`,
       policy: proactive.policy
     };
   } catch {
