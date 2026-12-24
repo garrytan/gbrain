@@ -29,6 +29,7 @@ import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOper
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { trackSearchArm } from '../search/outcome-telemetry.ts';
 import { isDatetimeInputError } from '../utils.ts';
+import type { DateBounds } from '../search/date-bounds.ts';
 
 const MAX_SUPERSEDE_HOPS = 5;
 const MAX_PROMOTE_LOOKUPS = 10;
@@ -767,7 +768,7 @@ export async function recallKeylessKeywordRows(
   queryText: string,
   limit: number,
   excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean } & DateBounds,
   stages: DegradedStageEntry[],
   operators?: ParsedQueryOperators,
   takesHoldersAllowList?: string[],

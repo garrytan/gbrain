@@ -33,6 +33,8 @@ import { confidenceFactor, recallConfidence } from './decay.ts';
 import { withNewerValuesFirst } from './newer-value.ts';
 import { readRecallSwitches } from './recall-config.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
+import type { SearchResult } from '../types.ts';
 
 export const QUESTION_MAX_CHARS = 2000;
 /** Candidates per arm, separate from the output `limit`. */
@@ -98,7 +100,7 @@ function callArgs(p: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(p).filter(([k, v]) => !k.startsWith('_') && v !== undefined));
 }
 
-const ARGV_FLAGS: Record<string, string> = { question: '--question', query: '--query', entity: '', since: '--since', session_id: '--session-id', grep: '--grep', limit: '--limit', source_id: '--source-id' };
+const ARGV_FLAGS: Record<string, string> = { question: '--question', query: '--query', entity: '', since: '--since', until: '--until', session_id: '--session-id', grep: '--grep', limit: '--limit', source_id: '--source-id' };
 
 /** The CLI form of a recall call, for the flags the CLI has. */
 export function recallArgv(args: Record<string, unknown>): string[] {
@@ -146,6 +148,26 @@ export function parseQuestionParam(p: Record<string, unknown>): string | null {
       { reason: 'question_too_long', detail: `max_chars=${QUESTION_MAX_CHARS} received_chars=${question.length}` });
   }
   return question;
+}
+
+/** `since` alone limits the facts, as MEMORY_VERBS v1 freezes it. With `until` the period orders the pages instead: a fact from before it can still hold in it. */
+export function recallPeriod(since: Date | null, until: unknown): { since: Date | null; pageDates: DateBounds } {
+  if (until === undefined || until === null) return { since, pageDates: {} };
+  return { since: null, pageDates: resolveOpDateBounds({ ...(since ? { since: since.toISOString() } : {}), until }).dateBounds };
+}
+
+/** The pages dated in the period first, then the normal results: what held in the period can stand on a page dated outside it, such as a person's page. */
+export function periodFirst(inPeriod: SearchResult[], normal: SearchResult[], limit: number): SearchResult[] {
+  const seen = new Set(inPeriod.map(r => r.chunk_id));
+  return [...inPeriod, ...normal.filter(r => !seen.has(r.chunk_id))].slice(0, limit);
+}
+
+/** `until` orders the pages `query` or `question` finds. Without them it would be ignored in silence, so the call is refused with one that keeps the period. */
+export function requirePagesForUntil(p: Record<string, unknown>, searchesPages: boolean): void {
+  if (p.until === undefined || p.until === null || (searchesPages && p.supersessions !== true)) return;
+  const { until: _u, ...rest } = callArgs(p);
+  throw invalidQuestionCall(p.supersessions === true ? 'until cannot be combined with supersessions.' : 'until orders the pages a query finds, and this call searches no pages.',
+    'Pass query with until, or read the dated facts of one entity up to a day with entity_timeline {slug, before}.', rest, 'The same recall without until.');
 }
 
 /** The configured admission rule; the default (`reserve`) on an unset or unreadable key. */

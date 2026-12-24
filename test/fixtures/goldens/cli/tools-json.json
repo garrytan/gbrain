@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366410,
-    "stdoutSha256": "ecabac7cf81b86783fe4b21515ae4150388a091b6ec6e7f2ff16c661708c6348",
+    "stdoutBytes": 366606,
+    "stdoutSha256": "0f2e3fb15372e10e2beaa847fb7c51a1497cc5424e4929019a38ce4e67fa78ee",
     "toolNames": [
       "remember",
       "entity",
@@ -8610,7 +8610,7 @@
         "scope": "write"
       },
       {
-        "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
+        "description": "Facts by entity, since or session_id; `query` also searches pages; for a period add since + until. Remote: world facts only. Card: entity; reasoning: synthesize.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8638,7 +8638,8 @@
           "since": "string?",
           "source_id": "string?",
           "source_ids": "array?",
-          "supersessions": "boolean?"
+          "supersessions": "boolean?",
+          "until": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -8762,6 +8763,10 @@
             "supersessions": {
               "description": "Supersession log only.",
               "type": "boolean"
+            },
+            "until": {
+              "description": "With query: end of the period; its pages come first.",
+              "type": "string"
             }
           },
           "required": [],
