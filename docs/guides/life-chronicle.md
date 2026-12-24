@@ -105,13 +105,21 @@ the brain timezone (`chronicle.tz`, default UTC), and `<hash>` is derived from
 who, what and the source page, so re-extracting the same content updates the
 same page.
 
+When sync recognizes a rename, the page keeps its events and timeline entries.
+The event pages keep the source slug they were written with. The next complete
+extraction writes new event pages under the new slug and retires the old ones. A
+partial extraction, for example of a page too long to read whole, can add events
+without retiring the old ones, so an event can then appear twice.
+
 Two events of one page can share who, what and day, for example a morning and
 an afternoon "Call with alice-example". Both are kept: one holds the bare slug
 and the other gets `-<hash6>`, derived from its time, place and kind.
 Byte-identical events get `-2`, `-3`. The assignment does not depend on the
 order the model lists events: an event keeps the slug it already has across
 reorderings and re-extractions, the earliest event takes a free bare slug, and
-correcting one event moves only that event.
+correcting one event moves only that event. A new page at a renamed page's old
+slug can yield an event the renamed page still has. It then gets its own
+`-<hash6>`, derived from the page.
 
 ## Cost and limits
 
