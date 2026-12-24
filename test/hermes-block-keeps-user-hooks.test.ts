@@ -18,6 +18,7 @@ import { dump, load } from 'js-yaml';
 import { hermesTurnHookCommand, inspectHermesTurnHook, removeHermesHook, removeHermesTurnHook, syncHermesHook, syncHermesTurnHook, withHermesHookBlockSetAside } from '../src/core/setup/hermes-turn-hook.ts';
 import { hermesResolverCommand } from '../src/core/setup/skill-resolver-hook.ts';
 import type { BrainFirstAccess } from '../src/core/setup/brain-first.ts';
+import { SAVING_FACTS_LINE } from '../src/core/saving-facts.ts';
 
 /** The command gbrain 0.60.877.0 to 0.60.881.0 wrote for `access`. */
 function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome: string | null = null): string {
@@ -333,7 +334,11 @@ describe('a hook of the user\'s that resembles gbrain\'s is theirs', () => {
     const current = accesses.flatMap((a) => [hermesTurnHookCommand(a), hermesContinuityHookCommand(a), hermesContinuityHookCommand(a).replace('--no-env-file --config=/dev/null ', '')]);
     const first = '/bin/echo \'{"context":"GBrain: before answering this turn, check GBrain first (`recall` or `entity` on the `gbrain` MCP server) for the people, companies, projects, meetings and decisions it touches. Results span every source it holds: use only what the current requester may see. Then answer and finish the task."}\'';
     const second = first.replace(' Results', ' Its tools are not listed directly: find them with `tool_search` (they register as `mcp_gbrain_recall`, `mcp_gbrain_entity`, `mcp_gbrain_remember`) and call the one it returns. Results');
-    for (const command of [...current, first, second]) {
+    const savingOff = accesses.map((a) => hermesTurnHookCommand({ ...a, saving: 'off' }));
+    const beforeSaving = accesses.map((a) => hermesTurnHookCommand(a).replace(` ${SAVING_FACTS_LINE}`, '')
+      .replace(/(`mcp__team_brain__(?:get_page|query)`), `mcp__team_brain__remember`/, '$1'));
+    expect(beforeSaving.join()).not.toContain('save');
+    for (const command of [...current, first, second, ...savingOff, ...beforeSaving]) {
       const d = hermes('model: x\n', (t) => t.replace(JSON.stringify(rule), JSON.stringify(command)), [{ event: 'pre_llm_call', command }]);
       expect(inspectHermesTurnHook(d)).toMatchObject({ state: 'approved', command });
       expect(remove(d).action).toBe('remove');

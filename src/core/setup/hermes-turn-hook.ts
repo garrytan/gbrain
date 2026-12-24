@@ -38,6 +38,7 @@ import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
 import { renderBrainFirstTurnRule, withSavingState, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
+import { SAVING_FACTS_LINE, SAVING_OFF_LINE } from '../saving-facts.ts';
 import { hasUserHooks, ownCommands, ownEntries, readHermesConfig, removeBlockEntries, setBlockAside, setBlockEntry, type HookBlock } from './hermes-hook-block.ts';
 import { isHookLauncherPath, shellWords } from './hook-launcher.ts';
 import { isSkillResolverCommand, SKILL_RESOLVER_LANE_TOKEN } from './skill-resolver-lane.ts';
@@ -59,15 +60,17 @@ const isGbrainFile = (path: string | undefined): boolean => /^gbrain(?:-(?:darwi
  */
 function shippedRules(text: string): string[] {
   const [, launcher, server] = /^GBrain: before answering this turn, check GBrain first \((?:`(.+) search "<names>"`|[^)]* on the `([^`]+)` MCP server\))/.exec(text) ?? [];
-  const wording = (how: string, find: string, results: string) => `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${find} ${results} Then answer and finish the task.`;
+  const wordings = (how: string, find: string, results: string) => ['', ` ${SAVING_FACTS_LINE}`, ` ${SAVING_OFF_LINE}`].map((saving) =>
+    `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${find} ${results}${saving} Then answer and finish the task.`);
   const all = 'Results span every source it holds: use only what the current requester may see.';
-  if (launcher !== undefined) return isGbrainFile(launcher) ? [wording(`\`${launcher} search "<names>"\` or \`${launcher} query "<question>"\``, '', all)] : [];
+  if (launcher !== undefined) return isGbrainFile(launcher) ? wordings(`\`${launcher} search "<names>"\` or \`${launcher} query "<question>"\``, '', all) : [];
   if (server === undefined) return [];
   const namespace = server.replace(/[^A-Za-z0-9_]/g, '_');
-  const surfaces = [['recall', 'entity', ['recall', 'entity', 'remember']], ['search', 'query', ['search', 'query', 'get_page']], ['search', 'query', ['recall', 'entity', 'search', 'query']]] as const;
+  const surfaces = [['recall', 'entity', ['recall', 'entity', 'remember']], ['search', 'query', ['search', 'query', 'get_page']], ['search', 'query', ['recall', 'entity', 'search', 'query']],
+    ['search', 'query', ['search', 'query', 'get_page', 'remember']], ['search', 'query', ['recall', 'entity', 'search', 'query', 'remember']]] as const;
   return surfaces.flatMap(([one, two, tools]) => [
     '', ...['mcp_', 'mcp__'].map((lead) => ` Its tools are not listed directly: find them with \`tool_search\` (they register as ${tools.map((t) => `\`${lead}${namespace}${lead.slice(3)}${t}\``).join(', ')}) and call the one it returns.`),
-  ].flatMap((find) => [all, 'This connection reads only what the person asking may read.'].map((results) => wording(`\`${one}\` or \`${two}\` on the \`${server}\` MCP server`, find, results))));
+  ].flatMap((find) => [all, 'This connection reads only what the person asking may read.'].flatMap((results) => wordings(`\`${one}\` or \`${two}\` on the \`${server}\` MCP server`, find, results))));
 }
 
 function isValidTurnRuleText(text: unknown): text is string {
@@ -376,7 +379,7 @@ export function inspectHermesTurnHook(hermesHome: string, access?: BrainFirstAcc
   try {
     const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
     const probe = probeBlock(MARKERS, text);
-    const printed = access && probe.state === 'absent' ? hermesTurnHookCommand(access) : null;
+    const printed = access && probe.state === 'absent' ? hermesTurnHookCommand(withSavingState(access)) : null;
     const pasted = probe.state === 'absent' ? pastedCommands(loadBoundedYaml(text) as Record<string, unknown> | null) : [];
     // An earlier gbrain's entry comes first: Hermes still runs it beside a new one. With no recorded access, a hand-added entry counts when it is exactly a command gbrain writes.
     const command = probe.state === 'present' ? ownCommands(BLOCK, text)['turn-rule'] ?? lookalike(readHermesConfig(text), 'turn-rule')
