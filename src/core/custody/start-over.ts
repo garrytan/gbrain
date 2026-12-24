@@ -18,7 +18,7 @@ import { withNewKey } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { settleReadable } from './readable.ts';
 import { turnMatchKeys, type MatchList } from './recognition.ts';
-import { buildingName, finishOrExplain, finishSwitch, movedCredentials, readState, recordAt, sealedFilesIn, stagedFoldersIn, storeStatus, sweepStaged, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
+import { buildingName, finishOrExplain, finishSwitch, movedCredentials, previousFor, readState, recordAt, sealedFilesIn, stagedFoldersIn, storeStatus, sweepStaged, switchPath, withStoreLock, type SwitchRecord } from './state.ts';
 import type { CustodyState } from './types.ts';
 
 /** A copied folder can lack a file that its unfinished change had staged. Then the change stays as it is and moves aside with the rest. */
@@ -56,7 +56,8 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
     mkdirSync(join(dirs.home, building, 'versions'), { recursive: true, mode: 0o700 });
     writeState({ ...dirs, custody: join(dirs.home, building) }, state);
-    const record: SwitchRecord = { version: 1, building, previous: `custody.old-${stamp}`, credentials: [...sealedFilesIn(dirs), ...stagedFoldersIn(dirs)] };
+    const credentials = [...sealedFilesIn(dirs), ...stagedFoldersIn(dirs)];
+    const record: SwitchRecord = { version: 1, building, previous: previousFor(dirs, credentials, `custody.old-${stamp}`), credentials };
     const folder = join(dirs.home, record.previous), beside = movedCredentials(dirs, record.previous);
     const commit = async (): Promise<void> => {
       if (out) writeKeyFile(out.path, recovery.identity);
@@ -68,5 +69,5 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
     const result = { recovery_id: recovery.id, recovery_out: out?.path ?? null, machine_key: { id: made.machine.id, path: made.keyPath }, confirmed, previous_folder: folder, previous_folders: [folder, ...(beside.startsWith(folder) ? [] : [beside])], auto_backup: state.auto_backup, managed_inventory: state.managed_inventory };
     finishSwitch(dirs, { ...result });
     return result;
-  });
+  }, true);
 }

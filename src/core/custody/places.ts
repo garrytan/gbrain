@@ -8,7 +8,10 @@ import { describeStorage, whereIs, type StoreTarget } from './bundle.ts';
 import type { CustodyDirs } from './change.ts';
 import { isInside, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { custodyError, invalid } from './errors.ts';
+import { machineKeyFolder } from './keys.ts';
+import type { ReservedPlaces } from './native.ts';
 import { readState, storeStatus } from './state.ts';
+import type { CustodyState } from './types.ts';
 
 export type OpenEngine = () => Promise<BrainEngine>;
 
@@ -50,6 +53,12 @@ export async function sourcePaths(config: GBrainConfig | null, open: OpenEngine 
   } catch { return null; } // silent-read-ok: null means unknown, and every caller then refuses the destination or says so
 }
 
+/** The same, for the settings of this home. Null when gbrain can't tell. */
+export async function knownSources(open: OpenEngine | null): Promise<string[] | null> {
+  const { config, known } = settings();
+  return known ? sourcePaths(config, open) : null;
+}
+
 /** Whether a file is inside a folder that gbrain imports as pages. False when the folders cannot be read. */
 export async function inSourceFolder(path: string, open: OpenEngine | null): Promise<boolean> {
   return ((await sourcePaths(settings().config, open)) ?? []).some(folder => isInside(resolveReal(path), resolveReal(folder)));
@@ -77,6 +86,25 @@ export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | nul
   };
 }
 
+function knownSettings(why: string): GBrainConfig | null {
+  const { config, known } = settings();
+  if (!known) throw custodyError('custody_storage_error', `The settings in config.json cannot be read, so gbrain does not know ${why}.`, { reason: 'settings_unreadable', next: 'Run gbrain doctor to see what is wrong with that file.', detail: { step: 'settings' } });
+  return config;
+}
+
+/** Where a file for programs may not be. Unknown settings could name a storage folder, so they stop the check. */
+export function reservedPlaces(dirs: CustodyDirs, state: CustodyState, sources: readonly string[]): ReservedPlaces {
+  return {
+    folders: [machineKeyFolder(), ...managedPaths(dirs.home), ...gbrainFolders(dirs, knownSettings('where a native file may not be')), ...sources].map(resolveReal),
+    files: [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)],
+  };
+}
+
+/** The same for a look at what is stored. Null when the settings can't be read: then no native file counts as usable, and everything else can still be seen. */
+export function reservedIfKnown(dirs: CustodyDirs, state: CustodyState, sources: readonly string[]): ReservedPlaces | null {
+  return settings().known ? reservedPlaces(dirs, state, sources) : null;
+}
+
 const configuredStorage = (config: GBrainConfig | null) => config?.storage as (StorageConfig & { prefix?: string }) | undefined;
 /**
  * Without an address in the settings, the S3 client takes one from the environment or from an AWS profile, and can put the
@@ -102,9 +130,7 @@ const NOTES = {
 
 /** The storage the owner configured, or null. A local folder or an address on this machine never counts as off the machine. */
 export async function configuredTarget(): Promise<StoreTarget | null> {
-  const { config: all, known } = settings();
-  if (!known) throw custodyError('custody_storage_error', 'The settings in config.json cannot be read, so gbrain does not know which storage to use.', { reason: 'settings_unreadable', next: 'Run gbrain doctor to see what is wrong with that file.', detail: { step: 'settings' } });
-  const config = configuredStorage(all);
+  const config = configuredStorage(knownSettings('which storage to use'));
   if (!config) return null;
   const { prefix, ...rest } = config, { destination, where } = await placeOf(config);
   return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), destination, remote: where === 'away' || where === 'proxy', ...(where === 'unknown' || where === 'proxy' ? { note: NOTES[where] } : {}) };

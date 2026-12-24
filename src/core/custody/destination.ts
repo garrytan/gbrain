@@ -1,7 +1,7 @@
 /** Where custody may write: every path is resolved through its real parent folders first, then checked against the refusal list. */
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { custodyError } from './errors.ts';
 import { safeFolder } from './owner-only.ts';
 
@@ -62,6 +62,11 @@ const home = (): string => process.env.HOME || homedir();
 export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path), home());
 /** Where a path that a credential describes is on this machine. */
 export const nativePath = (path: string): string => path.startsWith('~/') ? join(home(), path.slice(2)) : path;
+/** How a credential names its native file: below the home folder where it can, so that it fits another machine too. */
+export function describedPath(path: string): string {
+  const full = resolve(nativePath(path)), base = home();
+  return full !== base && isInside(full, base) ? `~/${relative(base, full)}` : full;
+}
 
 /** `/dev/shm` is memory-backed storage, not a device, so secrets that are meant to be short-lived may go there. */
 const systemFolder = (path: string, kind: string): boolean => /^\/(?:dev|proc|sys)(?:\/|$)/.test(path) && !(kind !== 'backup' && kind !== 'machine_key' && /^\/dev\/shm\/./.test(path));

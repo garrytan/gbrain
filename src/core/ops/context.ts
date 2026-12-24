@@ -605,6 +605,18 @@ export function sharedWriteSourceMemberError(operation: string, auth: Pick<AuthI
     { docs: 'docs/guides/multi-source-brains.md#lay-out-sources-by-who-may-read-them', fix: input ? { ...fix, inputs: [input] } : fix });
 }
 
+/** The refusal of an operation that the credential's operation list doesn't name. */
+export function namedApprovalError(auth: AuthInfo, operation: string): OperationError {
+  const err = opError('permission_denied', `${operation} is outside this client's approved operation snapshot.`,
+    "Ask the brain host's operator to explicitly regrant the required operation (command in fix); upgrading the server does not expand client grants.",
+    { fix: auth.grantProjectionDegraded ? migrationsFix(HTTP_HOST) : grantFix(auth, {
+      token: ['--refresh-operations', '--add', operation],
+      client: ['--allowed-operations', [...new Set([...(auth.allowedOperations ?? []), operation])].join(',')],
+    }, `Adds ${operation} to this connection's approved operations; only the brain host operator can change grants.`) });
+  err.detail = 'fence=operation_grant';
+  return err;
+}
+
 /**
  * Fail-closed gate for slug-bound clients, applied at dispatch (the single
  * choke point both MCP transports share) so it cannot be forgotten per op.
@@ -619,14 +631,7 @@ export function enforceBoundClientOpAllowList(
   if (auth?.sourceId === NO_SOURCES) throw noSourceGrantError(op.name, auth);
   if (opAllowedForBoundClient(auth, op)) return;
   if (auth?.grantProjectionDegraded || (Array.isArray(auth?.allowedOperations) && !auth.allowedOperations.includes(op.name))) {
-    const err = opError('permission_denied', `${op.name} is outside this client's approved operation snapshot.`,
-      "Ask the brain host's operator to explicitly regrant the required operation (command in fix); upgrading the server does not expand client grants.",
-      { fix: auth?.grantProjectionDegraded ? migrationsFix(HTTP_HOST) : grantFix(auth, {
-        token: ['--refresh-operations', '--add', op.name],
-        client: ['--allowed-operations', [...new Set([...(auth?.allowedOperations ?? []), op.name])].join(',')],
-      }, `Adds ${op.name} to this connection's approved operations; only the brain host operator can change grants.`) });
-    err.detail = 'fence=operation_grant';
-    throw err;
+    throw namedApprovalError(auth, op.name);
   }
   const degraded = auth?.fenceProjectionDegraded === true;
   if (degraded) {

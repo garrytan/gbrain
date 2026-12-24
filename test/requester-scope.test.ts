@@ -62,7 +62,7 @@ afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true
  * Every read operation's requester-scope class, reviewed by hand: a new read op fails this list until someone decides
  * whether an unbound connection on a several-people brain may call it (add it to REQUESTER_SCOPE_EXEMPT) or not.
  */
-const REVIEWED_EXEMPT = ['get_brain_identity', 'get_health', 'get_status_snapshot', 'join_brain', 'leave_brain', 'request_tools', 'search_modes', 'sync_brain_skills', 'whoami'];
+const REVIEWED_EXEMPT = ['credentials_list', 'credentials_status', 'get_brain_identity', 'get_health', 'get_status_snapshot', 'join_brain', 'leave_brain', 'request_tools', 'search_modes', 'sync_brain_skills', 'whoami'];
 
 type Call = { isError: boolean; text: string; json: Record<string, any>; meta: Record<string, any> | undefined; structured: Record<string, any> | undefined };
 function shape(out: ToolResult): Call {

@@ -1,4 +1,4 @@
-import { load, dump, Type, DEFAULT_SCHEMA, type Schema } from 'js-yaml';
+import { load, dump, Type, DEFAULT_SCHEMA, type LoadOptions, type Schema } from 'js-yaml';
 import { NAIVE_DATETIME } from './effective-date.ts';
 
 // js-yaml's timestamp type builds `2024-02-30` as March 1 (Date.UTC rolls the
@@ -76,7 +76,7 @@ export class YamlAliasBoundError extends Error {
  * keys by length, other nodes as one; shared nodes memoized, a cycle infinite)
  * and throws YamlAliasBoundError past the bound, before any caller can walk it.
  */
-export function loadBoundedYaml(text: string, opts: { schema?: Schema; json?: boolean } = {}): unknown {
+export function loadBoundedYaml(text: string, opts: { schema?: Schema; json?: boolean; listener?: LoadOptions['listener'] } = {}): unknown {
   const value = load(text, opts);
   const limit = text.length + MAX_YAML_ALIAS_EXPANSION;
   const sizes = new Map<object, number>();

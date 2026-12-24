@@ -25,7 +25,7 @@ export async function sharedSkillToolAccess(ctx: OperationContext): Promise<stri
   const allowedOps = sessionAllowed && grantAllowed
     ? new Set([...sessionAllowed].filter(name => grantAllowed.has(name)))
     : (sessionAllowed ?? grantAllowed);
-  const disabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport });
+  const disabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport, stdioMember: ctx.stdioMember });
   const publishGates = publishGatesFromDisabled(operations, disabled);
   const attest = currentCallerAccess().actor ? (ctx.auth?.attest ?? null) : null;
   return filterCallableOperations(operations, {

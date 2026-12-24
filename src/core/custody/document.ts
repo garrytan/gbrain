@@ -13,7 +13,7 @@ import { hasHidden } from './shown.ts';
 import { CREDENTIAL_ID, CREDENTIAL_TYPES, FILE_TYPES, VERSION_ID, type CredentialType } from './types.ts';
 
 export type InvalidReason =
-  | 'bad_yaml' | 'unsupported_version' | 'unknown_field' | 'id_mismatch' | 'unsafe_path' | 'unsafe_permissions' | 'reserved_path'
+  | 'bad_yaml' | 'unsupported_version' | 'unknown_field' | 'id_mismatch' | 'unsafe_path' | 'settings_unreadable' | 'unsafe_permissions' | 'reserved_path'
   | 'wrong_content' | 'contains_secret' | 'too_large' | 'backup_not_supported' | 'duplicate_id' | 'damaged' | 'machine_key_missing';
 
 export class DocumentError extends Error {
