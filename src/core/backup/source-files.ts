@@ -147,7 +147,7 @@ export function collectOutsideFiles(options: {
     const inside = visited.get(real);
     if (inside !== undefined || !skipped.has(real)) {
       if (inside !== undefined) result.sources[id] = inside;
-      result.omitted.push(`--skip-source ${id}: ${path} is also the folder of another source or part of the local attachment storage. The files that belong there stay in this backup.`);
+      result.omitted.push(`--skip-source ${id}: ${path} is also the folder of another source or part of the local attachment storage. This option does not skip files when that other source or the attachment storage is backed up.`);
     } else result.omitted.push(`External source ${id}: ${path} (its files are not in this backup, because it was made with --skip-source ${id}).`);
   }
   report();

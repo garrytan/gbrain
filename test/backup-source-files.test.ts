@@ -332,19 +332,19 @@ describe('which files are collected', () => {
     // Another source with the same folder keeps it in, and the answer says so.
     const shared = collect(root, [...sources, { id: 'twin', local_path: join(root, 'w') }], { skip: ['twin'] });
     expect(shared.sources.twin).toBe('restored-sources/w');
-    expect(shared.omitted.join()).toContain('The files that belong there stay in this backup');
+    expect(shared.omitted.join()).toContain('This option does not skip files when');
     // A source folder in the attachment store can hold the attachments of other sources.
     const inStore = collect(root, [...sources, { id: 'part', local_path: join(root, 'store') }], { config, skip: ['part', 'v', 'w', 'media'] });
     expect(inStore.paths).toEqual(['restored-attachments/s.bin']);
     put(root, { 'store/people/photo.jpg': 'p' });
     const below = collect(root, [{ id: 'exclude', local_path: join(root, 'store/people') }], { config, skip: ['exclude'] });
     expect(below.paths).toEqual(['restored-attachments/people/photo.jpg', 'restored-attachments/s.bin']);
-    expect(below.omitted.join()).toContain('The files that belong there stay in this backup');
+    expect(below.omitted.join()).toContain('This option does not skip files when');
     if (process.platform !== 'win32') {
       put(root, { 'store/a\\b/photo.jpg': 'p' });
       const odd = collect(root, [{ id: 'exclude', local_path: join(root, 'store/a\\b') }], { config, skip: ['exclude'] });
       expect(odd.paths).toHaveLength(3);
-      expect(odd.omitted.join()).toContain('The files that belong there stay in this backup');
+      expect(odd.omitted.join()).toContain('This option does not skip files when');
     }
     put(root, { 'restored-sources/kept.md': 'k' });
     expect(collect(root, [{ id: 'big', local_path: join(root, 'restored-sources') }], { skip: ['big'] }).paths).toEqual([]);
