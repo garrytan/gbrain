@@ -726,8 +726,12 @@ gbrain sources writer git-durability <source> --enable \
   --admin-intent writer_git_durability --expected-state <reviewed-admin-state> --json
 ```
 
-The preview lists the skipped Git effects; enabling re-queues them, one per
-file, so the pages written while durability was off get committed and pushed.
+The setting belongs to the checkout, so it covers every source in it. The
+preview lists the skipped Git effects of all of them (`catch_up.sources`);
+enabling re-queues them, one per file, so the pages written while durability was
+off get committed and pushed. A write that changed several pages is re-queued as
+one. Where the setting is already on, each owner process looks once for effects
+an earlier release left out and re-queues them itself.
 
 CLI and stdio registrations are durable, separate principals. The CLI lane is
 trusted local administration; stdio remains an untrusted memory caller.

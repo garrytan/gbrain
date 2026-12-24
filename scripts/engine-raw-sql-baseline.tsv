@@ -830,7 +830,7 @@ src/core/persistence/git-conversion.ts	execute_raw	16
 src/core/persistence/git-declared.ts	execute_raw	7
 src/core/persistence/git-door.ts	execute_raw	1
 src/core/persistence/git-durability-administration.ts	execute_raw	4
-src/core/persistence/git-durability-policy.ts	execute_raw	3	GST-3743: foreignCheckout reads the source row beside the durability policy reads
+src/core/persistence/git-durability-policy.ts	execute_raw	5	GST-3743: foreignCheckout reads the source row beside the durability policy reads; #14194: catchUpEnabledWorktrees reads the host's enabled bindings and re-reads one in its transaction
 src/core/persistence/git-gap.ts	execute_raw	5
 src/core/persistence/git-push-holds.ts	execute_raw	1
 src/core/persistence/graduation-copy.ts	execute_raw	36
