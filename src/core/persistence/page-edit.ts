@@ -16,7 +16,8 @@ import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
-import { sanitizeRemoteBody } from '../remote-body.ts';
+import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
+import { codeEndAt, protectedRegions, scanMarkdownCode } from '../fence-scan.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
@@ -47,6 +48,7 @@ import {
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
+import { changesQuoting } from './hidden-text.ts';
 import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
@@ -85,7 +87,6 @@ export interface EditWithin { byte_start: number; byte_end: number; }
 interface Segment { canonical: string; view: string; editable: boolean; }
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
-const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
 const REMOTE_VIEW = { includeWithdrawn: true, keepMaterializedMarkers: true } as const;
 /** A segmented page's remote edit view, spliced or whole-body: as in its remote windows (read-range.ts), a withdrawn fact row is not shown. */
 const SEGMENTED_REMOTE_VIEW = { keepMaterializedMarkers: true } as const;
@@ -309,25 +310,21 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
   }
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  // #13053: a remote reader sees nothing past a marker quoted in code, so that tail is kept as it is and never matched.
+  const hiddenTail = truncatedAt !== -1 && remote && codeEndAt(scanMarkdownCode(body), truncatedAt) !== -1;
+  if (truncatedAt !== -1 && !hiddenTail) throw unrepairedFence();
   const segments: Segment[] = [];
   let cursor = 0;
-  let open: { start: number; end: string } | undefined;
-  for (const token of body.matchAll(MARKER_PATTERN)) {
-    const marker = token[0];
-    if (!open) {
-      if (marker !== FACTS_FENCE_BEGIN && marker !== TAKES_FENCE_BEGIN) continue;
-      if (token.index > cursor) segments.push(text(body.slice(cursor, token.index)));
-      open = { start: token.index, end: marker === FACTS_FENCE_BEGIN ? FACTS_FENCE_END : TAKES_FENCE_END };
-      continue;
-    }
-    if (marker !== open.end) throw unrepairedFence();
-    cursor = token.index + marker.length;
-    const fence = body.slice(open.start, cursor);
+  for (const { start, end } of regions) {
+    if (start > cursor) segments.push(text(body.slice(cursor, start)));
+    const fence = body.slice(start, end);
     segments.push({ canonical: fence, view: remote ? sanitizeRemoteBody(fence, { ...(segmented ? SEGMENTED_REMOTE_VIEW : REMOTE_VIEW), omitRows }) : fence, editable: false });
-    open = undefined;
+    cursor = end;
   }
-  if (open) throw unrepairedFence();
-  if (cursor < body.length) segments.push(text(body.slice(cursor)));
+  const end = hiddenTail ? truncatedAt : body.length;
+  if (cursor < end) segments.push(text(body.slice(cursor, end)));
+  if (hiddenTail) segments.push({ canonical: body.slice(truncatedAt), view: '', editable: false });
   return segments;
 }
 
@@ -1288,6 +1285,8 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     if (located && row.authority.remote && located.replacements.some(r => Buffer.from(r.bytes).includes(', arguments omitted]'))) {
       await assertToolCallsKept(engine, row, stored.page, 'edit_page', () => storedBodyChunks(engine, stored.page, located.replacements));
     }
+    // #13053: the whole-page path compares what such an edit would turn live, or into an example.
+    if (located && row.authority.remote && await changesQuoting(engine, stored.page, located.replacements, omitRows)) return null;
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
 }

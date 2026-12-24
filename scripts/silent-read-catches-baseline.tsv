@@ -406,7 +406,7 @@ src/commands/jobs-watch.ts#readSnapshot	capability_refusal_swallowed	2
 src/commands/jobs-watch.ts#readSnapshot	catch_empty	3
 src/commands/jobs/stats.ts#runJobsStats	capability_refusal_swallowed	5
 src/commands/jobs/stats.ts#runJobsStats	catch_empty	4
-src/commands/lint.ts#resolveLintContentSanity	catch_empty	3
+src/commands/lint.ts#resolveLintContentSanity	catch_empty	2
 src/commands/lint.ts#runLintCore	promise_catch_empty	1
 src/commands/mcp-expose.ts#runPublish	catch_empty	1
 src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swallowed	1
@@ -1373,7 +1373,6 @@ src/core/persistence/drift-conflicts.ts#readDriftSkips	catch_empty	1
 src/core/persistence/drift-conflicts.ts#recordDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#releaseDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#twinReading	capability_refusal_swallowed	1
-src/core/persistence/effect-git.ts#restoreIndex	catch_empty	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	capability_refusal_swallowed	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	catch_empty	1
 src/core/persistence/effects.ts#claimAndRecoverEffect	capability_refusal_swallowed	1
