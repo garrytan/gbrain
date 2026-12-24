@@ -4,6 +4,8 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { runPhaseEdgeContradictions, applyEdgeProposal } from '../src/core/cycle/edge-contradictions.ts';
+import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
+import { withLocalScope } from '../src/core/engine-scope.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -132,6 +134,79 @@ for (const kind of testBackends()) describe(`closed relationships and readers ($
       await nothingWritten();
     });
   }
+
+  const NOTE = 'companies/holding-example';
+  const id = async (slug: string) => Number((await engine.getPage(slug, { sourceId: 'default' }))!.id);
+  /** A note states the newer relationship too. */
+  const alsoStatedBy = async (mark = '') => {
+    await save(NOTE, `type: company\ntitle: Holding${mark && `\n${mark}`}`, 'A company.');
+    await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id) VALUES ($1, $2, 'works_at', 'manual', $3)", [await id(PERSON), await id(NEW), await id(NOTE)]);
+  };
+  /** Moves a page as a sync does when a page already holds the new name; the command line runs it outside the engine's scope. */
+  const move = async (from: string, to: string, type: string, mark: Record<string, unknown> = {}) => {
+    await engine.putPage(to, { type, title: to, compiled_truth: 'A page.', frontmatter: mark }, { sourceId: 'default' });
+    await withLocalScope(() => carryRenameIdentity(engine, 'default', from, to));
+    await engine.softDeletePage(from, { sourceId: 'default' });
+  };
+
+  for (const [name, ownerOnly, moved, to, type, mark] of [
+    ['a company page moves', false, NEW, 'companies/widget-renamed', 'company', {}],
+    ['a company page moves on a brain with an owner-only source', true, NEW, 'companies/widget-renamed', 'company', {}],
+    ['the person page moves to a private page', false, PERSON, 'people/alice-renamed', 'person', { visibility: 'private' }],
+  ] as const) test(`a private note states the relationship too and ${name}: the owner's rejection still counts`, async () => {
+    if (ownerOnly) await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('owner-example', 'owner-example', '{"owner_only": true}')`);
+    try {
+      await seed();
+      await alsoStatedBy('visibility: private');
+      expect(await run('propose')).toMatchObject({ proposed: 1 });
+      await engine.executeRaw("UPDATE link_edge_proposals SET status='rejected'");
+      await move(moved, to, type, mark);
+      expect(await run('apply')).toMatchObject({ subjects: 1, skipped_known: 1, judged: 0 });
+    } finally { await engine.executeRaw("DELETE FROM sources WHERE id='owner-example'"); }
+  });
+
+  test('the note that dates the newer relationship moves and is private from then on: accepting the open question writes nothing', async () => {
+    await seed();
+    await alsoStatedBy();
+    await engine.executeRaw('UPDATE link_transitions SET origin_page_id=$1 WHERE to_page_id=$2', [await id(NOTE), await id(NEW)]);
+    expect(await run('propose')).toMatchObject({ proposed: 1 });
+    const [question] = await engine.executeRaw<{ id: number }>('SELECT id FROM link_edge_proposals');
+    await move(NOTE, 'companies/holding-renamed', 'company', { visibility: 'private' });
+    expect(await applyEdgeProposal(engine, Number(question!.id))).toMatchObject({ status: 'refused', reason: 'proposal is stale' });
+    await nothingWritten();
+  });
+
+  test('the person page moves to a private page and a private note states the relationship too: an open question is asked again on all of it', async () => {
+    await seed();
+    await alsoStatedBy('visibility: private');
+    expect(await run('propose')).toMatchObject({ proposed: 1 });
+    await move(PERSON, 'people/alice-renamed', 'person', { visibility: 'private' });
+    expect(await engine.executeRaw('SELECT status FROM link_edge_proposals')).toEqual([{ status: 'stale' }]);
+    expect(await run('propose')).toMatchObject({ subjects: 1, judged: 1 });
+  });
+
+  for (const mark of ['', 'visibility: private']) test(`${mark ? 'a private' : 'an open'} note states the relationship too: an open question keeps standing after a company page moves`, async () => {
+    await seed();
+    // The person page states both itself, so only a page the evidence does not name moves.
+    await engine.executeRaw('UPDATE links SET origin_page_id=$1 WHERE from_page_id=$1', [await id(PERSON)]);
+    await engine.executeRaw('UPDATE link_transitions SET origin_page_id=$1 WHERE from_page_id=$1', [await id(PERSON)]);
+    await alsoStatedBy(mark);
+    expect(await run('propose')).toMatchObject({ proposed: 1 });
+    await move(NEW, 'companies/widget-renamed', 'company');
+    expect(await run('propose')).toMatchObject({ subjects: 1, skipped_known: 1, judged: 0 });
+    const [question] = await engine.executeRaw<{ id: number; status: string }>('SELECT id, status FROM link_edge_proposals');
+    expect(question!.status).toBe('proposed');
+    expect(await applyEdgeProposal(engine, Number(question!.id))).toMatchObject({ status: 'applied' });
+  });
+
+  test('the company page that states the newer relationship moves, and a private note states it too: the pair is asked about again', async () => {
+    await seed();
+    await alsoStatedBy('visibility: private');
+    expect(await run('propose')).toMatchObject({ proposed: 1 });
+    await move(NEW, 'companies/widget-renamed', 'company');
+    expect(await run('propose')).toMatchObject({ subjects: 1, judged: 1, proposed: 1 });
+    expect(await engine.executeRaw('SELECT status FROM link_edge_proposals ORDER BY id')).toEqual([{ status: 'stale' }, { status: 'proposed' }]);
+  });
 
   test('a private person page still gets its closure from private pages', async () => {
     await seed({ personMark: 'visibility: private', newMark: 'visibility: private' });
