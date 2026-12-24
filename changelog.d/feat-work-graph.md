@@ -10,6 +10,8 @@ To turn it on, from a GBrain checkout:
 
 To turn it off, stop both programs. The tables stay.
 
+Known gap: if you create work without assigning it, `next_deadline_utc` is ignored without a message. Put the due time into `decision_context` until this is fixed.
+
 ### Added
 - Added ten `work_*` tables (schema migration 361). They start empty, and existing tables are unchanged.
 - Added a separate MCP server, `src/mcp/work-server.ts`, for tokens with the work scopes. It has no memory, page or admin tools.
