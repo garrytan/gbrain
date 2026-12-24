@@ -2,8 +2,8 @@
  * The hooks a user put into a brain repository are obeyed where gbrain commits or pushes without `git commit` or a plain
  * `git push` (#295631). Those paths build commits by plumbing and push with an empty hooks directory, so Git itself would
  * run none. Each asks here first: the hook git would run (`core.hooksPath` honored) gets the arguments, input and index it
- * gets from git, and a non-zero exit refuses with `git_hook_refused` and what the hook printed. Nothing runs it again on
- * its own.
+ * gets from git, and a non-zero exit refuses with `git_hook_refused` and what the hook printed. Only a new
+ * save, or the user's own retry, asks it again.
  *
  * Only gbrain's own frontmatter check is left out, whose work these paths already do, and only as long as the file is
  * exactly what gbrain wrote. A verdict is all a hook gives here: a change it makes to the index is dropped.
