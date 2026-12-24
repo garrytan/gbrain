@@ -237,12 +237,15 @@ run('WhatsApp collector', () => {
       const queue = openQueue('whatsapp', t.root);
       queue.set('account', '15550003333');
       queue.set('linking', linking);
+      const known = () => ({ names: queue.db.query('SELECT * FROM names ORDER BY id').all(), aliases: queue.db.query('SELECT * FROM aliases ORDER BY alias').all() });
+      const before = known();
       await t.server.direct(t.dana, { conversation: 'not for this brain' });
       await t.restart();
       await until('the end of the login', () => queue.db.query<{ n: number }, []>('SELECT count(*) AS n FROM login').get()!.n === 0);
       await until('the end of the link', () => t.server.linkedJid === null);
       expect(t.messages()).toEqual([]);
       expect(queue.arrivalCount()).toBe(0);
+      expect(known()).toEqual(before);
       queue.close();
     }, 60_000);
   }
