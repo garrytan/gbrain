@@ -5,11 +5,12 @@
  * Each test seeds an old brain, runs the real command with its bound approval, and reads the new one.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { cleanUp, servers, repo, digest, openBrain, setDefault, noControlFile, oldBrain, reinit, cli, words } from './helpers/reinit-brains.ts';
+import { cleanUp, servers, repo, digest, openBrain, addSource, setDefault, emptied, noControlFile, oldBrain, reinit, approved, contents, cli, words, type Damage } from './helpers/reinit-brains.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 afterAll(cleanUp);
 
