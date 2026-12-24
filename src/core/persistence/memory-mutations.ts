@@ -23,6 +23,7 @@ import { emitFenceNotice, initializeLocalPersistence, requestPrincipalForContext
 import { authorizeStoredRequest, submissionAuthority } from './authority.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest } from './journal.ts';
 import { withRefreshFenceBudget } from './admission-retry.ts';
+import { writeWaitLeft, type WriteWait } from './write-wait.ts';
 import { assertPersistenceAccepting, registerMutationPreparer, waitForWrite, writeResponse } from './service.ts';
 import { claimWorktree, getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { resolveFactWriteTarget } from './fact-write-target.ts';
@@ -296,8 +297,9 @@ async function resolveRememberCompanionBinding(
   return target.binding;
 }
 
-export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, waitLeft?: () => number,
+export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, wait?: WriteWait,
   opts: { visibilityDefaulted?: boolean } = {}): Promise<Record<string, unknown>> {
+  const waitLeft = writeWaitLeft(wait);
   registerMutationPreparer('remember', prepareMemoryMutation);
   if (ctx.remote !== false && isRuleSlug(params.entity)) {
     const refused = ruleOwnerOnly(String(params.entity));
@@ -553,7 +555,8 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, gi
  * struck and committed first, then the ledger row, expiries and chunk invalidation commit in its transaction. The
  * checks here fail fast before admission; preparation and publication repeat them under their locks.
  */
-export async function submitForgetMutation(ctx: OperationContext, operation: 'forget' | 'forget_fact', params: Record<string, unknown>, waitLeft?: () => number): Promise<Record<string, unknown>> {
+export async function submitForgetMutation(ctx: OperationContext, operation: 'forget' | 'forget_fact', params: Record<string, unknown>, wait?: WriteWait): Promise<Record<string, unknown>> {
+  const waitLeft = writeWaitLeft(wait);
   const sub = await submission(ctx, operation, params);
   if (sub.prior) {
     const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);

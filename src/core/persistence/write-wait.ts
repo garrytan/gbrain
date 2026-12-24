@@ -233,3 +233,9 @@ export async function runDirectOpWithWriteWait<T>(
   else params.request_id = parseWriteRequestId(params.request_id) ?? params.request_id;
   return replayWhilePending(runDirect, currentCliWriteWait().waitMs);
 }
+
+/** How long a call may wait for its write: a fixed number of milliseconds, or what a shared reply deadline leaves. */
+export type WriteWait = number | (() => number);
+export function writeWaitLeft(wait: WriteWait | undefined): (() => number) | undefined {
+  return typeof wait === 'number' ? () => wait : wait;
+}
