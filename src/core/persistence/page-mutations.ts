@@ -776,8 +776,9 @@ export async function preparePageAdmission(ctx: OperationContext,
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
   if (input.unsourcedForkGuard === true) {
     const guardOp = input.operation === 'edit_page' || input.operation === 'append_page' || input.operation === 'capture' ? input.operation : 'put_page';
-    await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...p, source_id: undefined } : p,
-      { targetHasRow: guardOp === 'put_page' || guardOp === 'capture' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
+    const named = ctx.remote !== false ? { ...p, slug } : p; // a remote capture without a slug is checked by the slug derived for it
+    await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...named, source_id: undefined } : named,
+      { targetHasRow: ctx.remote === false && (guardOp === 'put_page' || guardOp === 'capture') ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at), ...(input.stagedBody ? { uploadCommit: true as const } : {}), operation: guardOp });
   }
   if (ctx.remote !== false && !input.managedFileImport && !input.serverComposed && (input.operation === 'capture' || (input.operation === 'put_page' && p.kind === undefined))) {
     await assertLargePageSnapshotAdmission(ctx, slug, sourceId, input.operation === 'capture' ? { ...intent, content: p.content } : intent, snapshot, input.operation === 'capture' ? 'capture' : 'put_page', authority);

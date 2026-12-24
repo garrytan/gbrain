@@ -616,7 +616,19 @@ var init_env_trust = __esm(() => {
     "WAKESHIFT_API_KEY",
     "ZHIPUAI_API_KEY",
     "GOOGLE_CLIENT_ID",
-    "GOOGLE_CLIENT_SECRET"
+    "GOOGLE_CLIENT_SECRET",
+    "DEEPGRAM_API_KEY",
+    "EXA_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "X_API_BEARER_TOKEN",
+    "CIRCLEBACK_TOKEN",
+    "CLAWVISOR_AGENT_TOKEN",
+    "CLAWVISOR_URL",
+    "NGROK_AUTHTOKEN",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "X_HANDLE"
   ];
   REFUSED_ACCOUNTS = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
   PROTECTED_EXACT = new Set([
@@ -5026,6 +5038,10 @@ var init_effective_date = __esm(() => {
 // src/core/data-frontmatter.ts
 function loadBoundedYaml(text, opts = {}) {
   const value = load(text, opts);
+  refuseAliasExpansion(text, value);
+  return value;
+}
+function refuseAliasExpansion(text, value) {
   const limit = text.length + MAX_YAML_ALIAS_EXPANSION;
   const sizes = new Map;
   const size = (node) => {
@@ -5056,7 +5072,7 @@ function loadBoundedYaml(text, opts = {}) {
     return total;
   };
   if (size(value) <= limit)
-    return value;
+    return;
   const lines = text.split(`
 `);
   const line = Math.max(0, lines.findIndex((row) => ALIAS_TOKEN.test(row.replace(QUOTED_SCALAR, ""))));
@@ -6443,6 +6459,9 @@ var init_owner_only = __esm(() => {
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 });
 
+// src/core/search/meeting-timeline-access.ts
+var init_meeting_timeline_access = () => {};
+
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
@@ -6779,6 +6798,7 @@ var init_private_visibility = __esm(() => {
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
+  init_meeting_timeline_access();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
@@ -8292,7 +8312,7 @@ function trustRankSql(expr) {
 function trustRankArmsSql() {
   return ` ${TRUST_TIERS.map((tier) => `WHEN '${tier}' THEN ${TRUST_TIER_RANK[tier]}`).join(" ")} ELSE 0 END)`;
 }
-var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this (not yet confirmed)", USER_SAID_ORIGIN_MARKER = "user_said";
+var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this", USER_SAID_ORIGIN_MARKER = "user_said";
 var init_tier = __esm(() => {
   init_contract();
   TRUST_TIERS = [
@@ -11984,6 +12004,87 @@ var init_guards = __esm(() => {
   init_transactions();
 });
 
+// src/core/scope.ts
+var WORK_SCOPES, WORK_OPERATION_REQUIRED_SCOPE, WORK_OPERATIONS, ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
+var init_scope = __esm(() => {
+  WORK_SCOPES = new Set([
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  WORK_OPERATION_REQUIRED_SCOPE = Object.freeze({
+    work_get_status: "work_read",
+    work_get_decision_context: "work_read",
+    work_list_actionable: "work_read",
+    work_shadow_diff: "work_read",
+    work_claim: "work_claim",
+    work_create_objective: "work_claim",
+    work_recover_unclaimed: "work_claim",
+    work_record_wake_event: "work_claim",
+    work_report: "work_report",
+    work_attach_evidence: "work_report",
+    work_block: "work_report",
+    work_request_judgment: "work_report",
+    work_verify_close: "work_verify"
+  });
+  WORK_OPERATIONS = Object.freeze(Object.keys(WORK_OPERATION_REQUIRED_SCOPE));
+  ALLOWED_SCOPES = new Set([
+    "read",
+    "write",
+    "admin",
+    "sources_admin",
+    "users_admin",
+    "agent",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "memory_confirm",
+    "known_names",
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  ALLOWED_SCOPES_LIST = Object.freeze([
+    "admin",
+    "agent",
+    "known_names",
+    "memory_confirm",
+    "read",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "sources_admin",
+    "users_admin",
+    "work_claim",
+    "work_read",
+    "work_report",
+    "work_verify",
+    "write"
+  ]);
+  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
+  DCR_MACHINE_SCOPES = new Set(["read"]);
+  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
+  IMPLIES = {
+    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
+    write: new Set(["write", "read"]),
+    sources_admin: new Set(["sources_admin"]),
+    users_admin: new Set(["users_admin"]),
+    read: new Set(["read"]),
+    agent: new Set(["agent"]),
+    skill_editor: new Set(["skill_editor"]),
+    skill_publisher: new Set(["skill_publisher"]),
+    skills_member_self: new Set(["skills_member_self"]),
+    memory_confirm: new Set(["memory_confirm"]),
+    known_names: new Set(["known_names"]),
+    work_read: new Set(["work_read"]),
+    work_claim: new Set(["work_claim"]),
+    work_report: new Set(["work_report"]),
+    work_verify: new Set(["work_verify"])
+  };
+});
+
 // src/core/ops/op-fix.ts
 function readFix(why, step) {
   return {
@@ -11996,6 +12097,7 @@ function readFix(why, step) {
   };
 }
 var init_op_fix = __esm(() => {
+  init_scope();
   init_contract();
 });
 
@@ -12269,53 +12371,6 @@ var init_actor_model = __esm(() => {
   ]);
 });
 
-// src/core/scope.ts
-var ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
-var init_scope = __esm(() => {
-  ALLOWED_SCOPES = new Set([
-    "read",
-    "write",
-    "admin",
-    "sources_admin",
-    "users_admin",
-    "agent",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "memory_confirm",
-    "known_names"
-  ]);
-  ALLOWED_SCOPES_LIST = Object.freeze([
-    "admin",
-    "agent",
-    "known_names",
-    "memory_confirm",
-    "read",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "sources_admin",
-    "users_admin",
-    "write"
-  ]);
-  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
-  DCR_MACHINE_SCOPES = new Set(["read"]);
-  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
-  IMPLIES = {
-    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
-    write: new Set(["write", "read"]),
-    sources_admin: new Set(["sources_admin"]),
-    users_admin: new Set(["users_admin"]),
-    read: new Set(["read"]),
-    agent: new Set(["agent"]),
-    skill_editor: new Set(["skill_editor"]),
-    skill_publisher: new Set(["skill_publisher"]),
-    skills_member_self: new Set(["skills_member_self"]),
-    memory_confirm: new Set(["memory_confirm"]),
-    known_names: new Set(["known_names"])
-  };
-});
-
 // src/core/legacy-token-scope.ts
 var init_legacy_token_scope = __esm(() => {
   init_scope();
@@ -12333,6 +12388,17 @@ var init_model = __esm(() => {
   init_mcp_surface_names();
   TOKEN_GRANT_COLUMNS = ["source_grant", "source_id", "federated_read", "allowed_operations", "takes_holders"];
   TOKEN_GRANT_ROW_COLUMNS = ["id", "scopes", "permissions", "private_pages", "private_facts", "grant_revision", "read_shared_revision", ...TOKEN_GRANT_COLUMNS];
+});
+
+// src/core/access/private-source.ts
+function privateSourceOwner(config) {
+  const value = typeof config === "object" && config !== null ? config[PRIVATE_TO_KEY] : null;
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+var PRIVATE_TO_KEY = "private_to";
+var init_private_source = __esm(() => {
+  init_contract();
+  init_sources_load();
 });
 
 // src/core/sources-load.ts
@@ -12387,12 +12453,13 @@ function parseSourceConfig(config) {
 }
 function isSourceFederated(config) {
   const parsed = parseSourceConfig(config);
-  return parsed.federated === true && parsed.qm_scope !== true;
+  return parsed.federated === true && parsed.qm_scope !== true && privateSourceOwner(parsed) === null;
 }
 var MAX_CONFIG_UNWRAP_DEPTH = 10;
 var init_sources_load = __esm(() => {
   init_config();
   init_path_confine();
+  init_private_source();
 });
 
 // src/core/access/attest-sources.ts
@@ -16540,9 +16607,14 @@ function isOwnScript(file) {
 }
 function missingBunStartFlags(execArgv) {
   return BUN_START_FLAGS.filter((flag) => {
-    const name = flag.split("=")[0];
-    return !execArgv.some((a) => a.split("=")[0] === name || name === "--no-env-file" && a.split("=")[0] === "--env-file" || name === "--config" && a === "-c");
+    const name = nameOf(flag);
+    const last = execArgv.findLast((a) => nameOf(a) === name || name === "--no-env-file" && nameOf(a) === "--env-file");
+    return last === undefined || last === `${name}=`;
   });
+}
+function bunStartArgs(given) {
+  const missing = missingBunStartFlags(given);
+  return [...missing, ...given.filter((a) => !missing.some((flag) => nameOf(flag) === nameOf(a)))];
 }
 function withBunStartFlags(argv) {
   const at = argv.findIndex(isBun);
@@ -16553,12 +16625,11 @@ function withBunStartFlags(argv) {
     script++;
   if (!isOwnScript(argv[script]))
     return [...argv];
-  const missing = missingBunStartFlags(argv.slice(at + 1, script));
-  return [...argv.slice(0, at + 1), ...missing, ...argv.slice(at + 1)];
+  return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file);
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
-  BUN_START_FLAGS = process.platform === "win32" ? ["--no-env-file"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
+  BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
 
 // src/core/spawn.ts

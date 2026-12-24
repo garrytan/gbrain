@@ -27,6 +27,7 @@ import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
 import { waitForWrite, writeResponse } from '../persistence/service.ts';
+import { isPrivateSource } from '../access/private-source.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
@@ -98,10 +99,13 @@ function markedHash(page: StoredPage, marker: SpeakerOwnerMarker) {
     tags: page.tags, frontmatter: { ...page.frontmatter, speaker_owner: marker } });
 }
 
+/** A private page has a file of its own only in a private source (access/private-source.ts). */
+const hasNoPrivateFile = async (engine: BrainEngine, sourceId: string, page: StoredPage) => isPrivacyPrivatePage(page) && !await isPrivateSource(engine, sourceId);
+
 async function fileLocation(engine: BrainEngine, source: Source, page: StoredPage, brainFlag?: string) {
   const rel = page.source_path || page.slug + '.md';
   if (await managedPersistenceEnabled(engine)) {
-    if (source.kind === 'imessage' || isPrivacyPrivatePage(page) || await isWriteThroughDisabled(engine)) return null;
+    if (source.kind === 'imessage' || await hasNoPrivateFile(engine, source.id, page) || await isWriteThroughDisabled(engine)) return null;
     const binding = await getWorktreeBinding(engine, source.id);
     if (!binding) return null;
     const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: source.id });
@@ -281,7 +285,7 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
   if (typeof check === 'string') throw new OperationError('revision_conflict', 'The page or its owner changed before publication.',
     `Preview the source again with gbrain identity backfill --source ${row.source_id} --json.`);
   let file: PreparedMutation['file'];
-  if (row.worktree_id && check.source.kind !== 'imessage' && !isPrivacyPrivatePage(check.page)) {
+  if (row.worktree_id && check.source.kind !== 'imessage' && !await hasNoPrivateFile(engine, check.source.id, check.page)) {
     const snapshot = await engine.readPageSnapshot(item.slug, { sourceId: m.source_id });
     if (!snapshot || snapshot.revision !== item.revision) throw new OperationError('revision_conflict', 'The reviewed page changed.',
       `Preview the source again with gbrain identity backfill --source ${m.source_id} --json.`);
