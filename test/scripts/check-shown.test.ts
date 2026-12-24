@@ -418,7 +418,7 @@ describe('regen:all --check', () => {
     expect(ARTIFACTS.filter((a) => a.mayShow).map((a) => a.name)).toEqual([
       'error-code registry docs', 'lookup table copies', 'harness adapter reference',
       'CLI reference (docs/CLI_REFERENCE.md)', 'MCP tool catalog', 'MCP tool reference (docs/mcp/TOOL_REFERENCE.md)',
-      'eval metric glossary', 'structural suites manifest', 'llms.txt + llms-full.txt',
+      'eval metric glossary', 'structural suites manifest', 'Rust engine status page (internal/docs/designs/rust-engine/status.md)', 'llms.txt + llms-full.txt',
     ]);
   });
 

@@ -26,20 +26,20 @@
  */
 
 import { createHash } from 'crypto';
-import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import { hasAnyWorkScope, hasScope, isWorkOnly, operationScopesAllowed, workIsolatedScopes } from '../core/scope.ts';
 import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
 import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { buildVisibleToolDefs } from './tool-defs.ts';
-import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
+import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions, WORK_ONLY_INSTRUCTIONS } from './instructions.ts';
 import { httpInstructionTools } from './initialize-context.ts';
 import { ambientOptsFrom, writebackCaller } from '../core/facts/writeback-config.ts';
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
 import { operations, operationsByName, opAllowedForBoundClient } from '../core/operations.ts';
-import { scopeDeniedError } from '../core/ops/op-fix.ts';
+import { scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { ON_BEHALF_OF_HEADER } from '../core/access/audience.ts';
 import { ROOM_HEADER } from '../core/access/room.ts';
 import { GUEST_HEADER } from '../core/guests/admission.ts';
@@ -212,6 +212,16 @@ function qmAudienceRefusal(req: Request, body: { method?: string; params?: any; 
   return method === 'tools/call' ? { log: `tools/call:${op}`, body: { jsonrpc: '2.0', id, result: refused.result } } : { log: op, body: { jsonrpc: '2.0', id, error: refused.rpc } };
 }
 
+/** A work-only login is refused every MCP resource. Null otherwise. */
+function workResourceRefusal({ method, id }: { method?: string; id?: any }, auth: AuthInfo): { log: string; body: Record<string, unknown> } | null {
+  if ((method !== 'resources/list' && method !== 'resources/read') || !isWorkOnly(auth)) return null;
+  return { log: method, body: { jsonrpc: '2.0', id, error: { code: -32600, message: WORK_ONLY_INSTRUCTIONS } } };
+}
+
+function filterWorkTools<T extends { name: string }>(ops: readonly T[], auth: AuthInfo): T[] {
+  return ops.filter(op => !workScopeRefusal(op.name, auth));
+}
+
 export async function startHttpTransport(opts: HttpTransportOptions) {
   const { port, engine } = opts;
 
@@ -321,7 +331,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         principal: { kind: 'legacy_token', id: rowId },
         ...withAttestRight(binding, row, 'legacy'),
         clientName: rowName,
-        scopes: grant.scopes,
+        scopes: workIsolatedScopes(grant.scopes), ...(hasAnyWorkScope(grant.scopes) ? { workOnly: true } : {}),
         sourceId,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         ...(allowedSources ? { allowedSources } : {}), hasSourceGrant, ...privatePagesAuth(grant), ...readShared,
@@ -458,7 +468,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       const { method, params, id } = body;
-      const audienceRefused = qmAudienceRefusal(req, body, auth.auth!); if (audienceRefused) { logRequest(auth.tokenName!, audienceRefused.log, 'error', Date.now() - startedMs); return Response.json(audienceRefused.body, { headers: corsHeaders(origin) }); }
+      const refused = qmAudienceRefusal(req, body, auth.auth!) ?? workResourceRefusal(body, auth.auth!); if (refused) { logRequest(auth.tokenName!, refused.log, 'error', Date.now() - startedMs); return Response.json(refused.body, { headers: corsHeaders(origin) }); }
       // initialize
       if (method === 'initialize') {
         logRequest(auth.tokenName!, 'initialize', 'success', Date.now() - startedMs);
@@ -478,7 +488,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
               serverInfo: { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
               capabilities: { tools: {}, resources: {} },
               // #4748: contract (+ opt-in writeback section) + deployment identity.
-              instructions: resolveMcpInstructions(fileConfig, process.env, {
+              instructions: isWorkOnly(auth.auth) ? WORK_ONLY_INSTRUCTIONS : resolveMcpInstructions(fileConfig, process.env, {
                 writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), extractFacts: canWriteOp('extract_facts'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
                 tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, surfaceCeiling: surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
                 ...await readInstructionContent(engine),
@@ -527,7 +537,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // catalog lie E5 (test/truthful-catalog.e2e-lite.test.ts) pins out.
         const gateDisabled = await disabledOpsForPublishGates(engine, fileConfig, { transport: 'http', auth: auth.auth, checkCaller: true });
         const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
-        const callerOps = surfacedOps.filter(op =>
+        const callerOps = filterWorkTools(surfacedOps, auth.auth!).filter(op =>
           isCallable(op, { transport: 'http', surface, scopes: auth.auth!.scopes, publishGates, allowedOps: surfaceAllowedOps })
           && opAllowedForBoundClient(auth.auth!, op));
         const visibleTools = buildVisibleToolDefs(callerOps, advertisedOps(callerOps, surface, advertisedSurface), { strictParams });
@@ -542,14 +552,14 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       if (method === 'tools/call') {
         const toolName: string = params?.name ?? 'unknown';
         const args: Record<string, unknown> = params?.arguments ?? {};
-        const op = operationsByName[toolName];
+        const op = operationsByName[toolName], workDenial = workScopeRefusal(toolName, auth.auth);
         // #5575: cliOnly ops reach the dispatcher's trusted_local_only refusal (the host command), never a grant-widening scope fix.
-        if (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op)) {
+        if (workDenial || (op && !op.localOnly && !op.cliOnly && !operationScopesAllowed(auth.auth!.scopes, op))) {
           logRequest(auth.tokenName!, `tools/call:${toolName}`, 'denied_after_list', Date.now() - startedMs);
-          const denial = toolName === EPISODE_QUERY_OP_NAME
+          const denial = workDenial ?? (toolName === EPISODE_QUERY_OP_NAME
             ? await episodeRemoteRefusalError(engine, operationConfig, { remote: true, transport: 'http' })
-            : scopeDeniedError({ op: toolName, required: [op.scope ?? 'read', ...(op.requiredScopes ?? [])], auth: auth.auth,
-              transport: 'http', message: `Tool requires ${op.scope ?? 'read'} scope`, legacy_error: 'permission_denied' });
+            : scopeDeniedError({ op: toolName, required: [op!.scope ?? 'read', ...(op!.requiredScopes ?? [])], auth: auth.auth,
+              transport: 'http', message: `Tool requires ${op!.scope ?? 'read'} scope`, legacy_error: 'permission_denied' }));
           return Response.json({ jsonrpc: '2.0', id, result: qmMemoryToolResult(toolName, errorResult(denial, { remote: true, transport: 'http', auth: auth.auth }, { op: toolName }), req.headers.get(ACTOR_HEADER) != null) },
             { headers: corsHeaders(origin) });
         }

@@ -83,9 +83,13 @@ fi
 
 # Build the file list by scanning-mode.
 if [ "$MODE" = staged ]; then
-  FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
+  FILES=$(git diff --cached --name-only --diff-filter=ACMR) || FILES_UNREAD=1
 else
-  FILES=$(git ls-files 2>/dev/null || true)
+  FILES=$(git ls-files) || FILES_UNREAD=1
+fi
+if [ -n "${FILES_UNREAD:-}" ]; then
+  echo "check-privacy: git could not list the files, so nothing was scanned" >&2
+  exit 2
 fi
 
 if [ -z "$FILES" ]; then
@@ -203,7 +207,7 @@ while IFS= read -r file; do
   fi
   # Case-insensitive grep; only specific extensions + known docs.
   case "$file" in
-    *.md|*.ts|*.tsx|*.mjs|*.js|*.jsx|*.py|*.sh|*.json|*.yaml|*.yml|*.txt|README*|CHANGELOG*|CLAUDE*|AGENTS*)
+    *.md|*.ts|*.tsx|*.mjs|*.js|*.jsx|*.py|*.sh|*.json|*.yaml|*.yml|*.txt|*.rs|*.toml|*.html|*.tsv|*.jsonl|*.ndjson|*.template|*.sql|*.swift|*.cfg|README*|CHANGELOG*|CLAUDE*|AGENTS*)
       if grep -in "$BANNED_NAME" "$file" >/dev/null 2>&1; then
         echo "[check-privacy] BANNED NAME in $file:" >&2
         grep -in "$BANNED_NAME" "$file" | sed 's|^|  |' >&2

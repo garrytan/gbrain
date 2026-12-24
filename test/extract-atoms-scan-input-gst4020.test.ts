@@ -351,7 +351,7 @@ describe('GST-4020 extract_atoms input and skip', () => {
     expect(chat.prompts.some(p => p.includes('canaryalpha3301'))).toBe(false);
   }, 120_000);
 
-  test('a confidential page made public with its prose unchanged is extracted again as world', async () => {
+  test('a confidential page made public with its prose unchanged keeps its stamped atoms private and extracts unstamped ones again as world', async () => {
     for (const { backend, engine } of engines) {
       for (const variant of ['stamped atoms', 'unstamped atoms'] as const) {
         const sourceId = await fresh(backend, engine);
@@ -364,10 +364,10 @@ describe('GST-4020 extract_atoms input and skip', () => {
         await put(engine, sourceId, PROSE('canaryrename3306'));
         const again = copyingChat();
         await run(engine, sourceId, again.chat);
-        expect(again.prompts.length, `${backend} ${variant}`).toBe(1);
+        expect(again.prompts.length, `${backend} ${variant}`).toBe(variant === 'stamped atoms' ? 0 : 1);
         const after = await liveAtoms(engine, sourceId);
         expect(after.length, `${backend} ${variant}`).toBeGreaterThan(0);
-        for (const atom of after) expect(atom.visibility, `${backend} ${variant}`).toBe('world');
+        for (const atom of after) expect(atom.visibility, `${backend} ${variant}`).toBe(variant === 'stamped atoms' ? 'private' : 'world');
       }
     }
   }, 120_000);

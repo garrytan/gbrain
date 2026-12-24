@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { withGoogleAccount, sourceCursor, cursorOf } from './helpers/connector-fixture.ts';
+import { asOwnPages, withGoogleAccount, sourceCursor, cursorOf } from './helpers/connector-fixture.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -525,7 +525,7 @@ test('a fact withdrawn between bound connector preparation and publication leave
     const slug = 'gh/acme-example/app/1', path = join(f.dir, `${slug}.md`);
     // GBRA-221: a provider body can no longer bring a live fence (renders neutralize it), so the claim reaches the
     // prepared import the way brain-added facts do: a stored fence the connector carries into the re-render.
-    expect(await writeSingleFact(engine, f.id, { fact: claim, kind: 'fact', entity: slug, visibility: 'world', provenance: 'test evidence', remote: false }))
+    expect(await asOwnPages(engine, f.id, () => writeSingleFact(engine, f.id, { fact: claim, kind: 'fact', entity: slug, visibility: 'world', provenance: 'test evidence', remote: false })))
       .toMatchObject({ status: 'inserted' });
     await disposePersistenceConsumer(engine);
     expect(readFileSync(path, 'utf8')).toContain(claim);
