@@ -322,7 +322,7 @@ export class RelayStore {
   private isSecretString(s: string): boolean {
     return (
       containsRelayL1Token(s) ||
-      !relayV2Sanitize(s, { detectOnly: true, extraNeedles: this.extraSecretNeedles }).ok
+      !relayV2Sanitize(s, { detectOnly: true, blockLikelyKeys: true, extraNeedles: this.extraSecretNeedles }).ok
     );
   }
 
@@ -365,6 +365,7 @@ export class RelayStore {
       ? { ok: false }
       : relayV2Sanitize(value, {
           detectOnly: true,
+          blockLikelyKeys: true,
           extraNeedles: this.extraSecretNeedles,
         });
     if (!res.ok) {
