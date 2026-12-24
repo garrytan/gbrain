@@ -30,12 +30,12 @@ import { readOnlyMirrorForgetError } from './unbound-source.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
-import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
+import { activeUnlinkedCopy, prepareMemoryMutation, unstatedFactDate } from './memory-prepare.ts';
+import { statedDetails } from '../facts/restatement.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
-import { storedClaim } from '../facts/typed-claim.ts';
 import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
-import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
 import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, memberPageNotOwned, memberPageSlug, ownMemberFactIds, scopePageIsShared, scopePageNotShared, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
@@ -43,6 +43,7 @@ import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { findSimilarFacts, type SimilarFact } from '../facts/similar-facts.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { startClaimPhase } from './claim-phase.ts';
@@ -252,9 +253,7 @@ async function resolveRememberCompanionBinding(
   const { sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, sandbox, writeThrough, inferred } = input;
   const { binding } = input;
   if (heldFor) return binding;
-  const claim = storedClaim(p);
-  const retires = (d: { status: string; candidate: FactCandidate | null } | null) =>
-    d && (d.status === 'superseded' || (claim !== null && d.status === 'duplicate' && !storedClaim(d.candidate))) ? d.candidate : null;
+  const retires = (d: { status: string; candidate: FactCandidate | null } | null) => d?.status === 'superseded' ? d.candidate : null;
   let candidate = input.replacedCandidate;
   if (!candidate && p.replaces == null && entitySlug !== null && !memberPage) {
     const { decideReplacement, decideSingleFact } = await import('../facts/single-prepare.ts');
@@ -262,9 +261,9 @@ async function resolveRememberCompanionBinding(
     if (unlinked !== null) {
       const linked = await decideReplacement(ctx.engine, sourceId, factIntent, unlinked,
         { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes }).catch(() => null);
-      candidate = retires(linked);
+      candidate = linked?.restatedBy ? null : retires(linked);
     }
-    if (!candidate && claim !== null) {
+    if (!candidate) {
       const exact = await decideSingleFact(ctx.engine, sourceId, factIntent, null, null, undefined, { excludePrivate });
       candidate = retires(exact);
     }
@@ -339,7 +338,6 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let entitySlug = linked?.target.slug ?? resolved?.slug ?? null;
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const claim = storedClaim(p);
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   let plan!: Awaited<ReturnType<typeof planRememberTarget>>;
   let visibility!: 'world' | 'private';
@@ -367,15 +365,14 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     }
     // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
     heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
-    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
+    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}),
+      stated: statedDetails({ ...p, valid_until: validUntil }, await unstatedFactDate(ctx.engine, p, plan.slug, plan.snapshot)) };
     let replacedCandidate: FactCandidate | null = null;
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
         { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
-      if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
-        replacedCandidate = replaced.candidate;
-      }
+      if (replaced.status === 'superseded') replacedCandidate = replaced.candidate;
     }
     await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
     try {
@@ -465,7 +462,8 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const savedStatus = response.status;
   const savedId = Number(response.id);
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
-  if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
+  let similar: SimilarFact[] = [];
+  if (!response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
     const signal = AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS);
     const clock = startClaimPhase(Date.now(), signal, DUPLICATE_LOOKUP_MS);
@@ -473,7 +471,13 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       .then(raw => resolveReadEligibility(ctx, { config: { mode: raw?.trim().toLowerCase() === 'filter' ? 'filter' : 'label', activation: 'allow' } }))
       // silent-read-ok: fail closed (skip advisory lookup) if trust read policy cannot be read strictly so filter mode and caller trust floor are never dropped
       .catch(() => null);
-    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(ctx.engine, {
+    // The caller that named the replaced fact has already read what it knows about the subject.
+    if (eligibility !== null && savedEntity !== null && response.replaced_by_caller !== true) {
+      similar = await findSimilarFacts(ctx.engine, { id: savedId, sourceId: row.source_id, fact: intent.fact, entitySlug: savedEntity },
+        { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote).catch(() => true), minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged },
+        { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null, memberPage: intent.member_page === true ? row.slug : null, untrusted: appliesRemoteReadPolicy(ctx.remote) }, clock);
+    }
+    const dupes = opts.replay || eligibility === null || !ctx.emitNotice ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
       savedId,
       fact: intent.fact,
@@ -485,7 +489,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       eligibility,
     }, clock);
     if (dupes.length > 0) {
-      ctx.emitNotice(crossEntityDuplicateNotice({
+      ctx.emitNotice?.(crossEntityDuplicateNotice({
         sourceId: row.source_id,
         savedId: response.id as string | number,
         savedEntity,
@@ -493,7 +497,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       }));
     }
   }
-  return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
+  return { ...response, ...(similar.length ? { similar_facts: similar } : {}), ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
 }
 
 /**

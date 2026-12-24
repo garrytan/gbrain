@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366410,
-    "stdoutSha256": "ecabac7cf81b86783fe4b21515ae4150388a091b6ec6e7f2ff16c661708c6348",
+    "stdoutBytes": 366365,
+    "stdoutSha256": "a0c6c9b48f3c3bce762ac08cf2359fcb5bd0787ffb5ad9ced241055c67e14f83",
     "toolNames": [
       "remember",
       "entity",
@@ -327,7 +327,7 @@
               "type": "boolean"
             },
             "items": {
-              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility}",
+              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces}",
               "items": {
                 "type": "object"
               },
@@ -353,7 +353,7 @@
               "type": "string"
             },
             "replaces": {
-              "description": "fact_id this fact replaces (same entity, or none).",
+              "description": "fact_id it ends (see similar_facts).",
               "type": "string"
             },
             "request_id": {
@@ -373,7 +373,7 @@
               "type": "string"
             },
             "valid_from": {
-              "description": "When true (ISO).",
+              "description": "True since (ISO).",
               "type": "string"
             },
             "visibility": {
@@ -932,7 +932,7 @@
               "type": "string"
             },
             "updated_after_slug": {
-              "description": "Last row's slug (with updated_after).",
+              "description": "Last row's slug.",
               "type": "string"
             },
             "where": {
@@ -3003,7 +3003,7 @@
               "type": "number"
             },
             "direction": {
-              "description": "Remote default both.",
+              "description": "Default both.",
               "enum": [
                 "in",
                 "out",
@@ -3240,7 +3240,7 @@
               "type": "number"
             },
             "slug": {
-              "description": "Entity page slug, e.g. companies/acme-example.",
+              "description": "Slug, e.g. companies/acme-example.",
               "type": "string"
             },
             "source_id": {
@@ -3284,7 +3284,7 @@
               "type": "number"
             },
             "slug": {
-              "description": "Entity page slug, e.g. people/alice-example.",
+              "description": "Slug, e.g. people/alice-example.",
               "type": "string"
             },
             "source_id": {

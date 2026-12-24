@@ -75,8 +75,9 @@ the entity page's `## Facts` fence exactly as a fresh `remember` with that
 entity would write it (the canonical file too, when the source writes
 through). Its context cell records how it was linked (`entity relinked from
 mention`, `... from page`, `... by model (<model>)`). An exact duplicate of a
-fact the entity already has is retired: expired, kept in history, never
-deleted. Relink never creates pages and never supersedes a fact.
+fact the entity already has (the same text, dates and claim fields) is retired:
+expired, kept in history, never deleted. The same text with another month, date
+or number is another fact and is linked. Relink never creates pages and never supersedes a fact.
 
 ### Large brains: continue where you stopped
 

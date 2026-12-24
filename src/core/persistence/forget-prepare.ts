@@ -334,9 +334,12 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
             ...(pages.length > MAX_AFFECTED_PAGES ? { pages_truncated: true as const } : {}),
           }
         : undefined;
+      // A withdrawal is of the sentence, so facts with the same text about another date or value end too: the caller asked for one, so name the rest.
+      const others = expiredIds.filter(other => other !== id).sort((a, b) => a - b).slice(0, 100).map(String);
+      const alsoExpired = others.length ? { also_expired: others } : {};
       return row.operation === 'forget'
-        ? { id: rawId, expired: expiredAny, reason, protocol_version: 1, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
-        : { id, expired: expiredAny, path: 'legacy_db', reason: reason ?? 'forgotten', ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
+        ? { id: rawId, expired: expiredAny, reason, protocol_version: 1, ...alsoExpired, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
+        : { id, expired: expiredAny, path: 'legacy_db', reason: reason ?? 'forgotten', ...alsoExpired, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
     },
     // The publication removed the withdrawn pages' chunks; rebuild them now, as a CLI process exits without a
     // resident projection worker. A failed rebuild stays queued as durable projection work.

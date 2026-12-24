@@ -515,11 +515,12 @@ src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	4	+2 #13031: filesLeftHolding reads which files a purge's mirror left alone and matches their lines against the purged claim's fingerprint; converts with the other two
 src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/reconcile-watermark.ts	execute_raw	2
-src/core/facts/relink-publish.ts	execute_raw	5
+src/core/facts/relink-publish.ts	execute_raw	6	+1 the save moment of the facts being linked, so an undated figure keeps its month; converts with this file's other fact reads
 src/core/facts/relink.ts	execute_raw	5
 src/core/facts/retire.ts	execute_raw	1
 src/core/facts/similar-active.ts	execute_raw	2
-src/core/facts/single-prepare.ts	execute_raw	2
+src/core/facts/similar-facts.ts	execute_raw	1	the vector remember just stored for its own fact, read back once so naming similar facts makes no provider call; converts with the recall pool read
+src/core/facts/single-prepare.ts	execute_raw	3	+1 whether the fact named by replaces has the same fingerprint as the new one; converts with this file's candidate reads
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area
 src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory and serialized CAS recovery for dead facts-absorb jobs (minion_jobs dead/sibling reads + ingest_log structured write_deferred_unadmitted lookup + per-source pg_advisory_xact_lock & live sibling recheck inside retryJob tx); converts behind typed minion-queue/facts engine methods with dead-absorb-retry.ts
 src/core/facts/subject-infer.ts	execute_raw	1

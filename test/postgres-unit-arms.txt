@@ -1125,8 +1125,10 @@ test/remember-items-say-what-remember-says.test.ts
 test/remember-pageless-entity-gst2446.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
+test/remember-saves-what-is-new.test.ts
 test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts
+test/remember-similar-facts.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
 test/remote-round-trips-13054.test.ts

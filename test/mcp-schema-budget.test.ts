@@ -119,6 +119,9 @@ const PARAM_DESCRIPTION_HARD_CAP = 200;
  * corrected_fact, entity and receipt_id on starter, the other params on the full surface; measured at 620.
  * correct 640 -> 750 (GST-4058): the description says when to call it (a correction or a standing rule only), that a
  * rule can wait for owner approval, and to call remember for anything else; measured at 743.
+ * remember 1080 -> 1250: `replaces` and `valid_from` are on starter, because gbrain ends no fact on its own guess: the reply names
+ * similar_facts and the agent ends one with replaces. Measured at 1,242; the core and starter ceilings hold, paid for by words
+ * list_pages and traverse_graph said twice.
  * library_list 280 & library_cite 430 (GBLIB-289767, approved autoplan-jkfcro-20261221013659 D2): read-only reference library
  * discovery and exact cit:v1 verification join starter (37, 35 stdio) while core stays at 25 pure memory tools (<= 16,500 /
  * 18,000); measured at 255 and 408; all existing served core/starter char, token, byte, and instruction ceilings hold unchanged.
@@ -128,7 +131,7 @@ const TOOL_BUDGETS: Record<string, number> = {
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
   get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
   library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1420,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1250, request_tools: 530, resolve_slugs: 410, search: 1420,
   submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
 };
 

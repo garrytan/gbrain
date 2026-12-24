@@ -4,7 +4,9 @@
  *
  * A group is the active facts of one source and visibility (and one speaker)
  * that share `gbrain_fact_fingerprint`; near duplicates (rewordings) are never
- * grouped. The oldest fenced row is kept, or the oldest row (created_at, then
+ * grouped, nor is a row that states a date, an end or a typed claim the kept
+ * one does not (facts/restatement.ts), unless gbrain's own extraction dated
+ * it. The oldest fenced row is kept, or the oldest row (created_at, then
  * id) when none is fenced (G4: the page file is the record, so a database-only
  * legacy copy of a fenced claim is the one retired; keeping it instead held
  * the fenced copy and left the legacy row unfenced, which kept its page out of
@@ -34,7 +36,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
-import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { AUDIT_ROW_SOURCES, isExtractedSource } from '../facts/audit-sources.ts';
+import { saysAllOf, type SavedFact } from '../facts/restatement.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFenceFor, strikeFactRowInPage } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
@@ -73,12 +76,16 @@ export interface DuplicateGroup {
   fence_unreadable: DuplicateRow[];
 }
 
+const STATED_COLUMNS = 'f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period';
+/** Whether retiring `row` in favor of `kept` loses nothing a caller stated; the date of an untyped extracted row is gbrain's own. */
+const foldsInto = (kept: SavedFact, row: SavedFact & { source: string | null }) => saysAllOf(kept, row) || isExtractedSource(row.source) && !row.claim_metric;
+
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
 export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[]): Promise<DuplicateGroup[]> {
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; visibility: string; fp: string; fact: string; entity_slug: string | null;
-    fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string }>(`
+    fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string; source: string | null } & SavedFact>(`
     SELECT * FROM (
-      SELECT f.id, f.source_id, f.visibility, gbrain_fact_fingerprint(f.fact) AS fp, f.fact, f.entity_slug, f.row_num, f.source_markdown_slug, f.created_at,
+      SELECT f.source, ${STATED_COLUMNS}, f.id, f.source_id, f.visibility, gbrain_fact_fingerprint(f.fact) AS fp, f.fact, f.entity_slug, f.row_num, f.source_markdown_slug,
              COALESCE(f.attributed_to, '') AS speaker,
              (f.row_num IS NOT NULL AND f.source_markdown_slug IS NOT NULL AND COALESCE(f.source, '') NOT LIKE 'cli:%') AS fenced,
              count(*) OVER (PARTITION BY f.source_id, f.visibility, COALESCE(f.attributed_to, ''), gbrain_fact_fingerprint(f.fact)) AS n
@@ -89,20 +96,24 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
   const groups: DuplicateGroup[] = [];
   let key = '';
+  let open: Array<{ group: DuplicateGroup; kept: SavedFact }> = [];
   for (const row of rows) {
     const dup: DuplicateRow = { id: Number(row.id), entity_slug: row.entity_slug, fence_page: row.fenced ? row.source_markdown_slug : null,
       row_num: row.row_num === null ? null : Number(row.row_num) };
     const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
-    if (rowKey !== key) {
-      key = rowKey;
+    if (rowKey !== key) { key = rowKey; open = []; }
+    const same = open.find(g => foldsInto(g.kept, row));
+    if (!same) {
       groups.push({ source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [], fence_unreadable: [] });
+      open.push({ group: groups[groups.length - 1]!, kept: row });
       continue;
     }
-    const group = groups[groups.length - 1]!;
+    const group = same.group;
     if (dup.entity_slug !== group.kept.entity_slug) group.class = 'cross_entity';
     const strikable = dup.fence_page === null || (group.kept.fence_page === dup.fence_page && group.kept.row_num !== null);
     (strikable ? group.retire : group.held).push(dup);
   }
+  for (let i = groups.length; i--;) if (!groups[i]!.retire.length && !groups[i]!.held.length) groups.splice(i, 1);
   const fenced = groups.flatMap(g => g.retire.flatMap(r => r.fence_page ? [[g.source_id, r.fence_page]] : []));
   if (!fenced.length) return groups;
   const segmented = new Set((await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id, p.slug FROM pages p
@@ -224,17 +235,18 @@ export const duplicateFactsRepair: RepairHandler = {
   },
 };
 
-/** The rows still active, unsuperseded and stating the group's claim on the entity and fence row the preview saw. */
+/** The rows still active, unsuperseded, stating the group's claim on the entity and fence row the preview saw, and nothing the kept row does not. */
 async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: DuplicateRow[]): Promise<DuplicateRow[]> {
-  const live = await db.executeRaw<{ id: number | string; entity_slug: string | null; row_num: number | string | null; source_markdown_slug: string | null }>(
-    `SELECT id, entity_slug, row_num, source_markdown_slug FROM facts
+  const live = await db.executeRaw<{ id: number | string; entity_slug: string | null; row_num: number | string | null; source_markdown_slug: string | null; source: string | null } & SavedFact>(
+    `SELECT f.id, f.fact, f.source, f.entity_slug, f.row_num, f.source_markdown_slug, ${STATED_COLUMNS} FROM facts f
       WHERE source_id=$1 AND id=ANY($2::bigint[]) AND visibility=$3 AND gbrain_fact_fingerprint(fact)=$4
         AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND superseded_by IS NULL`,
-    [group.source_id, rows.map(r => r.id), group.visibility, group.fingerprint]);
+    [group.source_id, [group.kept.id, ...rows.map(r => r.id)], group.visibility, group.fingerprint]);
   const byId = new Map(live.map(r => [Number(r.id), r]));
+  const kept = byId.get(group.kept.id);
   return rows.filter(r => {
     const now = byId.get(r.id);
-    return !!now && now.entity_slug === r.entity_slug && (now.row_num === null ? null : Number(now.row_num)) === r.row_num
+    return !!now && !!kept && (now === kept || foldsInto(kept, now)) && now.entity_slug === r.entity_slug && (now.row_num === null ? null : Number(now.row_num)) === r.row_num
       && (r.fence_page === null || now.source_markdown_slug === r.fence_page);
   });
 }
@@ -281,7 +293,10 @@ async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: 
   if (fenceRewriteWarnings(parsedBody).length > 0 || fenceRewriteWarnings(parsedTimeline).length > 0) return 'fence_unreadable';
   const fence = [...parsedBody.facts, ...parsedTimeline.facts];
   if (!fence.some(f => f.rowNum === group.kept.row_num && f.active)) return [];
-  const struck = rows.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
+  // Checked again after the snapshot: a page write before it may have changed a row, and one after it changes the revision this write expects.
+  const [kept, ...live] = await unchanged(ctx.engine, group, [group.kept, ...rows]);
+  if (kept?.id !== group.kept.id) return [];
+  const struck = live.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
   if (!struck.length) return [];
   for (const r of struck) page = strikeFactRowInPage(page, r.row_num!, group.kept.row_num!);
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: group.source_id,

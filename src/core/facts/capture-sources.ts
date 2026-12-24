@@ -7,22 +7,14 @@
  * lists in capture-dedup.ts and repair/captured-facts.ts to that subset.
  */
 
+import { FACTS_BACKSTOP_SOURCES } from './audit-sources.ts';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { captureGateDecision, resolveWritebackConfig, type CaptureGateLane } from './writeback-config.ts';
 
-export const FACTS_BACKSTOP_SOURCES = [
-  'sync:import',
-  'mcp:put_page',
-  'mcp:extract_facts',
-  'file_upload',
-  'code_import',
-  'hook:compact',
-  'hook:writeback',
-  'sweep:corpus',
-] as const;
+export { FACTS_BACKSTOP_SOURCES } from './audit-sources.ts';
 export type FactsBackstopSource = (typeof FACTS_BACKSTOP_SOURCES)[number];
 
 export const AMBIENT_CAPTURE_SOURCES: readonly FactsBackstopSource[] = Object.freeze(

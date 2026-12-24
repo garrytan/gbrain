@@ -20,9 +20,20 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
+import { carriedDetails, matchCopies, restatementOf, sameWording, type StatedDetails } from './restatement.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
-export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
+export interface FactDecision {
+  status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null;
+  /** The match is a close embedding, not the same claim: `remember` keeps both facts (memory-prepare.ts). */
+  byLikeness?: boolean;
+  /** `replaces` named `candidate`, and this other active fact already states the new claim: it takes the candidate's place and no row is added. */
+  restatedBy?: FactCandidate;
+  /** `candidate` states the same claim, and the new fact takes its place: what the new fact says beside its text (restatement.ts). */
+  carried?: StatedDetails;
+  /** The new fact says everything the `candidate` it ends says, in the same words, and maybe more (a date, a claim, a later end, an entity). Absent for a correction. */
+  extends?: true;
+}
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
   /** Speaker of the new claim; a fact another known speaker asserted is never its duplicate. */
@@ -35,6 +46,8 @@ export interface SingleFactIntent {
   page_slug?: string;
   /** A typed new fact's claim slot (remember): it never supersedes a typed fact in another slot (typed-claim.ts sameClaimSlot). Unset (untyped): not checked. */
   slot?: { claim_metric: string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null };
+  /** What the caller stated beside the text (remember): a copy of the text is a duplicate only when it says that too (restatement.ts). Unset: the text alone decides. */
+  stated?: StatedDetails;
 }
 /** Preparation time kept back after the embed (a quarter of what is left, at most this): the dedup reads still run. */
 const EMBED_RESERVE_MS = 5_000;
@@ -164,7 +177,7 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
-  const [exact] = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
+  const copies = (await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1
       AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
       AND (valid_until IS NULL OR valid_until>now())
@@ -173,8 +186,12 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-  ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
-  if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
+  ORDER BY id${input.stated ? '' : ' LIMIT 1'}`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null])))
+    .map(row => ({ ...row, id: Number(row.id) }));
+  if (!input.stated && copies[0]) return { status: 'duplicate', candidate: copies[0] };
+  const match = input.stated ? matchCopies(copies, input.fact, input.stated) : null;
+  if (match) return match.restatement === 'repeat' ? { status: 'duplicate', candidate: match.copy }
+    : { status: 'superseded', candidate: match.copy, carried: carriedDetails(match.copy, input.stated!), extends: true };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
       input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
@@ -192,7 +209,8 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       if (!c.embedding || c.visibility !== input.visibility || c.expired_at ||
         c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
         (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
-        input.slot && c.claim_metric && !sameClaimSlot(input.slot, c)) continue;
+        input.slot && c.claim_metric && !sameClaimSlot(input.slot, c) ||
+        copies.some(copy => copy.id === c.id)) continue; // the same text about another date, value or end
       scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });
     }
     if (scored.length > 0 && !isCaptureLane(lane)) {
@@ -202,7 +220,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
         if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
-          return { status: 'superseded', candidate: top.candidate };
+          return { status: 'superseded', candidate: top.candidate, byLikeness: true };
         }
       } else {
         let vetoMode: DedupVetoMode | undefined = opts.dedupVetoMode;
@@ -219,7 +237,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
           });
           if (verdict === 'duplicate') {
             if (observed) opts.onVeto?.(observed);
-            return { status: entry.candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate: entry.candidate };
+            return { status: entry.candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate: entry.candidate, byLikeness: true };
           }
           firstVeto ??= observed;
         }
@@ -253,7 +271,8 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
  * `remember.replaces`: the caller names the fact the new one replaces. Checked,
  * zero-model: the target must be an active fact in this source with the same
  * visibility and entity, and on the same entity page; equal text is a no-op
- * duplicate. `lock` takes the target row lock inside the publishing transaction.
+ * duplicate, and when another active fact already states the new claim the
+ * target ends in favor of that one (`restatedBy`). `lock` takes the target row lock inside the publishing transaction.
  */
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
   opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null }): Promise<FactDecision> {
@@ -299,11 +318,15 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
     throw verbError('invalid_params', `replaces_cross_page: fact #${targetId} lives on page ${candidate.source_markdown_slug}${derived ? ', extracted from that conversation page' : ''}.`,
       derived ? replacesDerivedSuggestion(sourceId, candidate.source_markdown_slug) : 'Forget the old fact, then remember the new one.');
   }
-  const exact = await decideSingleFact(engine, sourceId, input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
-  if (exact.status === 'duplicate') {
+  // Replacing a fact by the same claim (a link, a corrected spelling, date or value) keeps what the caller did not state again.
+  const [claim] = await engine.executeRaw<{ same: boolean }>('SELECT gbrain_fact_fingerprint($1) = gbrain_fact_fingerprint($2) AS same', [candidate.fact, input.fact]);
+  const carried = claim?.same && input.stated ? carriedDetails(candidate, input.stated) : undefined;
+  const extending = carried && sameWording(candidate.fact, input.fact) && restatementOf(candidate, input.fact, input.stated!) !== 'differs' ? { extends: true as const } : {};
+  const exact = await decideSingleFact(engine, sourceId, carried ? { ...input, stated: carried } : input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
+  // The caller says the text it replaces was wrong, so any change to it counts: `user_events` for `user-events` (#13953).
+  if (exact.status === 'duplicate' && sameWording(exact.candidate!.fact, input.fact)) {
     if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
-    throw verbError('invalid_params', `replaces_duplicate: an active fact (#${exact.candidate!.id}) already states this claim.`,
-      `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);
+    return { status: 'superseded', candidate, restatedBy: exact.candidate!, ...extending };
   }
-  return { status: 'superseded', candidate };
+  return { status: 'superseded', candidate, ...extending, ...(carried ? { carried } : {}) };
 }

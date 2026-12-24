@@ -336,7 +336,7 @@ const recall: Operation = {
   },
   scope: 'read',
   verb: true,
-  annotations: { title: 'recall (memory read)', readOnlyHint: true },
+  annotations: { title: 'Recall facts', readOnlyHint: true },
   handler: async (ctx, p) => {
     const maxChars = p.max_chars === undefined || p.max_chars === null ? null : parseMaxChars(p.max_chars);
     const sourceId = ctx.sourceId ?? 'default';
@@ -765,7 +765,7 @@ const context_pack: Operation = {
   scope: 'read',
   verb: true,
   cliHints: { name: 'context-pack' },
-  annotations: { title: 'context_pack (boundary bundle)', readOnlyHint: true },
+  annotations: { title: 'Context pack', readOnlyHint: true },
   handler: async (ctx, p) => {
     const { assembleContextPack, renderPack, isAfter, PACK_DEFAULT_MAX_ENTITIES, renderCardLine, renderThreadLine, renderFactLine, packHeaderCost,
       renderNewerMentionLines, ENTITY_FACTS_HEADER } = await import('../context/turn-context.ts');
@@ -1007,7 +1007,7 @@ const delta: Operation = {
   scope: 'read',
   verb: true,
   cliHints: { name: 'delta' },
-  annotations: { title: 'delta (what changed since)', readOnlyHint: true },
+  annotations: { title: 'What changed', readOnlyHint: true },
   handler: async (ctx, p) => {
     const { assembleDeltaContext, renderDelta, PACK_DEFAULT_MAX_ENTITIES, renderPageLine, renderFactLine, renderThreadLine, deltaHeaderCost, TURN_CONTEXT_ENVELOPE } =
       await import('../context/turn-context.ts');

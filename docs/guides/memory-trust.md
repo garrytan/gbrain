@@ -197,16 +197,21 @@ remember {fact: "acme-example MRR was 44k in March", entity: "companies/acme-exa
 
 The claim is stored on the fact and in the entity page's `## Facts` table, so a
 re-import keeps it. In a `remember` batch each item carries its own claim
-fields; they are never shared across items. Saving the same text again with a
-claim adds the claim to a copy saved without one, and never changes a claim
-already saved (the response says `claim_ignored: existing_claim`).
+fields; they are never shared across items. Saving the same text again adds
+what the saved copy lacks (a claim, a start date, a later end) and keeps the
+rest of it. When the text comes with another value, unit, period, month or
+start date, or an earlier end, it is another fact and both stay: one sentence
+can hold a figure for every month. Name the old fact with `replaces` when the
+new one corrects it. Forgetting a claim still withdraws its sentence, so it
+ends every figure saved with that text; the reply lists the others in
+`also_expired`.
 
 Two facts conflict when they are about the same entity and state the same
 metric, unit and period in the same as-of bucket: the `valid_from` day, or its
 ISO week, month, quarter or year when the period names that cadence. Figures in
 different buckets are history, so a monthly MRR series, a run of funding rounds
-or a forecast next to an actual (different metrics) are never flagged. A typed
-write never supersedes a typed fact in another bucket either.
+or a forecast next to an actual (different metrics) are never flagged. A write
+ends a figure only when it names it with `replaces`.
 
 The nightly dream cycle finds conflicts by default. It needs no key and only
 files proposals, so nothing changes until you decide. Turn it off, or run it now:

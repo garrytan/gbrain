@@ -542,16 +542,16 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter (callable) | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 | `fact` | string | starter | The fact to remember, one claim per call. |
-| `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility} |
+| `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces} |
 | `provenance` | string | starter | Where this fact came from (REQUIRED, free text, max 500 chars). Examples: "conversation 2026-06-12", "user said in chat", "import: meeting-notes.md". |
 | `ttl` | string | starter | Optional expiry: duration shorthand ("30d", "12h", "45m") or absolute ISO 8601 timestamp ("2026-07-12T00:00:00Z"). NOT ISO-8601 durations ("P30D" is rejected). Omit = never expires. |
-| `valid_from` | string | starter (callable) | When true (ISO). |
+| `valid_from` | string | starter | True since (ISO). |
 | `entity` | string | starter | Person/company/project this fact is about (name or slug; canonicalized server-side). Set it whenever the fact has a subject — entity-scoped recall misses unattributed facts. |
 | `infer_entity` | boolean | starter (callable) | Default true. When `entity` is omitted, link the fact to the one entity page the text names exactly (response `entity_inferred: "mention"`); pass false to save it unattributed. |
 | `kind` | string (`event`, `preference`, `commitment`, `belief`, `fact`) | starter | Fact kind: event \| preference \| commitment \| belief \| fact (default). |
 | `share` | boolean | starter | Members private, owner shared; true shares to source. Not for facts about a person. |
 | `visibility` | string (`world`, `private`) | starter (callable) | world (default): readable by every agent connected to this brain — required for the remote remember→recall round-trip. private: local CLI reads only. |
-| `replaces` | string | starter (callable) | fact_id this fact replaces (same entity, or none). |
+| `replaces` | string | starter | fact_id it ends (see similar_facts). |
 | `claim_metric` | string | full only | Typed claim metric, e.g. mrr (with claim_value). |
 | `claim_value` | number | full only | Typed claim value (finite number). |
 | `claim_unit` | string | full only | Typed claim unit, e.g. USD. |
