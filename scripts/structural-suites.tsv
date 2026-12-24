@@ -5,7 +5,8 @@
 test/access-folder-scoped-role.test.ts	(file-level)	8	readFileSync
 test/agent-install.test.ts	(file-level)	10	readFileSync
 test/agent-job-surface-9669.test.ts	agent jobs keep their submitter's tool surface (${kind}, repo-less)	6	exec-scan
-test/agent-journey-upgrade.serial.test.ts	(file-level)	13	readFileSync
+test/agent-journey-upgrade-jobs.serial.test.ts	(2) scheduled jobs: cron and autopilot invocations, non-TTY	3	readFileSync
+test/agent-journey-upgrade.serial.test.ts	(1) existing scripts after the upgrade	3	readFileSync
 test/agent-register.test.ts	PGLite integration (pre-flight → tx → audit → exchange)	3	readFileSync
 test/agent-register.test.ts	resolvePreset	7	readFileSync
 test/agent-register.test.ts	structural guards	2	readFileSync
@@ -109,7 +110,7 @@ test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis
 test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSync
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
-test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
+test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	10	readFileSync
 test/custody-guide-script.test.ts	(file-level)	19	readFileSync
 test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
@@ -371,7 +372,7 @@ test/scripts/check-dynamic-ci.test.ts	check-dynamic-ci.ts	4	exec-scan,readFileSy
 test/scripts/check-function-size.test.ts	check-function-size.ts rules	11	readFileSync
 test/scripts/check-item-allowlist-catches.test.ts	CLI	2	readFileSync
 test/scripts/check-master-preserved.test.ts	(file-level)	86	readFileSync
-test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
+test/scripts/check-public-surface.test.ts	dropped manifest entries	8	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
 test/scripts/check-shown-mixed.test.ts	mixed checks	13	readFileSync

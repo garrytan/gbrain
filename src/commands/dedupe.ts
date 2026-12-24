@@ -38,6 +38,7 @@ import { AUTO_CLASSES, AUTO_DECIDED_BY, CORRECTS_PREFIX, applyAutoLinks, autoLin
 import { loadConfig } from '../core/config.ts';
 import { listCollapses, undoCollapse, type CollapseOutcome } from '../core/entities/evidence/collapse.ts';
 import { PAIR_CLASSES, parsePairClass } from '../core/entities/evidence/combine.ts';
+import { savedKeyNote, savedServiceKey } from '../core/ai/saved-provider-keys.ts';
 import { EXA_SWITCH_KEY, exaSettings } from '../core/entities/evidence/exa.ts';
 
 const CONTACT_LINK_ORIGINS: string[] = [APPLE_CONTACTS_LINK_ORIGIN, GOOGLE_CONTACTS_LINK_ORIGIN];
@@ -108,8 +109,8 @@ undo <id>...        remove the decisions with these ids (gbrain dedupe decide pr
 classes             count the pairs of person pages by class and by what would happen to them, from the evidence:
                     shared ids, emails and phones (C1 to C7), your email pages (E1, E3, E4) and chat pages (M1 to M3);
                     changes nothing
-  --exa             also search the web (Exa) for pairs that would otherwise wait: needs EXA_API_KEY and
-                    ${EXA_SWITCH_KEY} on; sends only a name plus one work clue (company, job title or company-site
+  --exa             also search the web (Exa) for pairs that would otherwise wait: needs EXA_API_KEY or a
+                    saved Exa key, and ${EXA_SWITCH_KEY} on; sends only a name plus one work clue (company, job title or company-site
                     label), never for a private, family or minor page; cached, and capped per run and in total
   --dry-run         with --exa: count the queries a run would send and their cost; sends nothing
 sample              a seeded random sample of one class's pairs with their evidence, for labelling; changes nothing
@@ -763,14 +764,15 @@ async function runClasses(engine: BrainEngine, cmd: 'classes' | 'sample', args: 
   if (cmd === 'sample' && !pairClass) return usage(`pass --class with one of ${PAIR_CLASSES.join(', ')}`);
   const opts: ClassifyOptions = { ...(sourceId ? { sourceId } : {}) };
   if (exa) {
-    const settings = await exaSettings(engine, process.env);
+    const apiKey = () => process.env.EXA_API_KEY?.trim() || savedServiceKey('exa'); // read for every query, so a stopped key sends no more
+    const settings = await exaSettings(engine, { EXA_API_KEY: apiKey() ?? undefined });
     if (!dryRun && (!settings.enabled || !settings.hasKey)) {
-      throw opError('dedupe_exa_off', `gbrain dedupe ${cmd} --exa: web search is off on this brain (${[!settings.hasKey ? 'EXA_API_KEY is not set' : '', !settings.enabled ? `${EXA_SWITCH_KEY} is not on` : ''].filter(Boolean).join(', ')}); nothing was sent.`,
-        `Count the queries and their cost first with gbrain dedupe ${cmd} --exa --dry-run, then set EXA_API_KEY and run gbrain config set ${EXA_SWITCH_KEY} on.`,
+      throw opError('dedupe_exa_off', `gbrain dedupe ${cmd} --exa: web search is off on this brain (${[!settings.hasKey ? 'EXA_API_KEY is not set' : '', !settings.enabled ? `${EXA_SWITCH_KEY} is not on` : ''].filter(Boolean).join(', ')}); nothing was sent.${settings.hasKey ? '' : savedKeyNote('EXA_API_KEY')}`,
+        `Count the queries and their cost first with gbrain dedupe ${cmd} --exa --dry-run, then set EXA_API_KEY or save an Exa key and run gbrain config set ${EXA_SWITCH_KEY} on.`,
         { fix: { argv: ['gbrain', 'dedupe', 'classes', '--exa', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Counts the queries a web search would send and what they would cost; sends nothing.' } });
     }
-    opts.exa = dryRun ? { mode: 'dry_run', settings } : { mode: 'live', settings, apiKey: process.env.EXA_API_KEY!.trim() };
+    opts.exa = dryRun ? { mode: 'dry_run', settings } : { mode: 'live', settings, apiKey };
   }
   const { report, pairs } = await classifyPairs(engine, opts);
   if (cmd === 'sample') {

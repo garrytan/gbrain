@@ -59,6 +59,9 @@ export interface CredentialSecret {
   token?: string;
 }
 
+/** One GitHub source's yes. It is for the source created at that time, not for a later one with the same id, and for private repositories by GitHub's own number, not by a name another one can take over. */
+export interface GitHubSourceYes { source_created_at: string; private_repos: Array<{ id: number; name: string }> }
+
 export interface CredentialMetaFields {
   /** Account identity, e.g. the Google account email. */
   account?: string;
@@ -82,6 +85,8 @@ export interface CredentialMetaFields {
   use_allowed_at?: string;
   /** When the owner last said no to that. It stays through a replacement or an import until they say yes. */
   use_declined_at?: string;
+  /** `github:default` only: the owner's yes per source (core/github-saved-key.ts). It lasts while the key stays switched on. */
+  github_sources?: Record<string, GitHubSourceYes & { allowed_at: string }>;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
@@ -693,12 +698,13 @@ function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
 
 export const OWNER_DETAILS = ['url', 'username', 'title', 'saved_as'] as const;
 
-/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the details they saved with this one. */
+/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the details they saved with this one and, when both keys are switched on, the GitHub sources they allowed. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
   if (!entry) { delete shape.credentials[id]; return; }
   const before = shape.credentials[id]?.meta;
   const kept: Partial<CredentialMetaFields> = {};
   if (before?.use_declined_at && !entry.meta.use_allowed_at) kept.use_declined_at = before.use_declined_at;
+  if (before?.use_allowed_at && entry.meta.use_allowed_at && before.github_sources) kept.github_sources = before.github_sources;
   for (const field of OWNER_DETAILS) if (before?.[field] !== undefined) kept[field] = before[field];
   shape.credentials[id] = { ...entry, meta: { ...kept, ...entry.meta } };
 }
@@ -1042,12 +1048,12 @@ export class FileVaultBackend implements GrantVault {
   }
 
   /**
-   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such
-   * entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
+   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. A stop also ends every GitHub
+   * source's yes. Returns null when there is no such entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
    * yes that was given for a key replaced since.
    */
   setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
-    return this.changeMeta(id, ({ use_allowed_at: _allowed, use_declined_at: _declined, ...meta }) => ({ ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString() }), expectedGeneration);
+    return this.changeMeta(id, ({ use_allowed_at: on, use_declined_at: _declined, github_sources, ...meta }) => ({ ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), ...(allowed && on && github_sources ? { github_sources } : {}) }), expectedGeneration);
   }
 
   /** Changes what is saved about an entry and never its secret. Same generation rules as `setProviderKeyUse`; null when there is no such entry. */
@@ -1066,6 +1072,36 @@ export class FileVaultBackend implements GrantVault {
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       await this.write(shape, assertHeld);
       return entry;
+    });
+  }
+
+  /**
+   * The owner's yes or no (null) to one GitHub source reading with the saved key. A yes also switches the key on, for
+   * this source only. Returns null when no GitHub key is saved. Counts as a new generation; `expectedGeneration` refuses
+   * a yes that was being given while the key or any source's yes changed.
+   */
+  async setGitHubSourceUse(sourceId: string, yes: GitHubSourceYes | null, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
+    const id = 'github:default';
+    return this.locked(async (assertHeld) => {
+      const shape = await this.read();
+      const current = shape.credentials[id];
+      if (!current) return null;
+      const currentGen = grantGeneration(current);
+      if (expectedGeneration !== undefined && currentGen !== expectedGeneration) {
+        throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
+      }
+      const next = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
+      const { [sourceId]: _before, ...others } = (current.meta.use_allowed_at && current.meta.github_sources) || {};
+      const now = new Date().toISOString();
+      const meta: CredentialMetaFields = { ...current.meta, github_sources: yes ? { ...others, [sourceId]: { ...yes, allowed_at: now } } : others, grant_generation: next };
+      if (yes && !meta.use_allowed_at) {
+        delete meta.use_declined_at;
+        meta.use_allowed_at = now;
+      }
+      shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
+      shape.credentials[id] = { ...current, meta };
+      await this.write(shape, assertHeld);
+      return shape.credentials[id]!;
     });
   }
 

@@ -93,6 +93,7 @@ const extract_facts: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
+    ctx.emitNotice?.((await import('../moving-to-agent.ts')).movingToolNotice('extract_facts'));
     if (ctx.dryRun) return { dry_run: true, action: 'extract_facts' };
     const { isFactsExtractionEnabled } = await import('../facts/extract.ts');
     const { runFactsPipeline } = await import('../facts/backstop.ts');
@@ -217,7 +218,7 @@ const extract_facts: Operation = {
       superseded: r.superseded,
       fact_ids: r.fact_ids,
       ...(r.write_requests ? { write_requests: r.write_requests } : {}),
-      ...(r.withdrawn_skipped ? { withdrawn_skipped: r.withdrawn_skipped } : {}),
+      ...(r.withdrawn_skipped ? { withdrawn_skipped: r.withdrawn_skipped } : {}), ...(r.skipped_claims?.length ? { skipped_claims: r.skipped_claims } : {}),
       ...(r.refused?.length ? { refused: r.refused } : {}), ...(r.fence_refused ? { fence_refused: r.fence_refused } : {}),
       ...(r.would_dedup_same_page ? { would_dedup_same_page: r.would_dedup_same_page } : {}),
       ...(r.dedup_vetoed ? { dedup_vetoed: r.dedup_vetoed } : {}),

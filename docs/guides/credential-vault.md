@@ -15,7 +15,8 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds list [--provider <p>] [--json]` | Redacted vault inventory (never prints secrets) |
 | `gbrain creds set <provider> [options] (--from-env <VAR> \| --stdin) [--json]` | Store an `api_key` or `bearer` credential with fail-closed input rules and CAS generation protection |
 | `gbrain creds status [--provider <p> \| --ids <csv>] [--json]` | Secret-free authoritative readiness snapshot (`ready`, `expired`, or `missing`) |
-| `gbrain creds use <openai\|anthropic\|gemini\|voyage> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
+| `gbrain creds use <openai\|anthropic\|gemini\|voyage\|exa\|github> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
+| `gbrain creds use github on\|off --source <id> [--expect <code> --yes] [--json]` | Let one GitHub source read with the saved GitHub key, after showing its repositories, or stop it |
 | `gbrain creds encrypt \| decrypt [--json]` | [Encrypt the vault file](#encryption), or write it back as an older GBrain reads it |
 | `gbrain creds remove <id> [--json]` | Remove a credential (records a generation tombstone so stale refreshes cannot write back) |
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
@@ -53,7 +54,7 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 
 ### Keys GBrain itself uses
 
-GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. Other providers and accounts in the vault are stored for you and not used for AI calls. Saved Exa and GitHub keys are stored but not used yet.
+GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. It also uses a saved Exa key for `gbrain dedupe --exa`, and a saved GitHub key for GitHub sources you allow, as described under [Exa and GitHub](#exa-and-github). Other providers and accounts in the vault are stored for you and not used.
 
 - **An environment variable or `config.json` wins.** The save says so, for example `Saved, but OPENAI_API_KEY is in use.`
 - **Changes apply at once.** A running server or worker uses a saved, replaced, switched-off or removed key from its next call, with no restart.
@@ -64,6 +65,16 @@ GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved f
 - **A damaged `config.json` stops saved keys too,** because a key or an address in it would come first. Repair the file and they work again.
 - **Saved keys belong to this computer's main brain.** With `--brain`, `GBRAIN_BRAIN_ID` or a `.gbrain-mount` file they aren't used, and the error says so. Set the environment variable there instead.
 - **A saved key goes only to an address you set on this computer.** If the brain's own settings hold `provider_base_urls.voyage`, the saved Voyage key isn't used, because other people may be able to change the settings of a shared brain. Put the address in `config.json`, or set `VOYAGE_API_KEY`.
+
+#### Exa and GitHub
+
+The points above also hold for these two keys, with these differences:
+
+- **Exa** is only called by `gbrain dedupe classes --exa` and `gbrain dedupe sample --exa`, after you turn on `dedupe.exa` and within its two caps ([web search](duplicate-people.md#web-search-exa)). If you stop the key during a run, no further search is sent.
+- **GitHub** needs one more yes, for each source. Saving the key or switching it on lets no source read anything. `gbrain creds use github on --source <id>` asks GitHub which repositories the source would read, shows them, and asks you. Your yes counts for exactly that list.
+- **A private repository that wasn't on the list isn't read,** also when it is added later, a public one turns private, another one takes over an allowed name, or you replace the key with one that sees more. Run the command again to see it and decide. Public repositories the source covers are read without asking again.
+- **Only sources on the default `GH_TOKEN` can use the saved key,** and only while that variable is empty. A source with a GitHub App or its own `--token-env` keeps it.
+- **To stop one source,** run `gbrain creds use github off --source <id>`. What it read before stays in the brain. If you switch off or remove the key itself, every source needs your yes again, and so does a new source with the name of one you removed.
 
 ### Fail-closed custody rules
 
@@ -159,21 +170,21 @@ Readiness values:
 
 - **Exit code:** `2`
 - **Meaning:** The environment variable named by `--from-env <VAR>` is not set in this process; nothing stored.
-- **Fix:** Export a non-empty value into the named variable and re-run `gbrain creds set <provider> --from-env <VAR>`, or pipe it with `--stdin`.
+- **Fix:** Export a non-empty value into the named variable and re-run the same `gbrain creds set` command, or pipe the value with `--stdin`.
 
 <a id="creds_secret_empty"></a>
 ### `creds_secret_empty`
 
 - **Exit code:** `2`
 - **Meaning:** The value read from `--from-env` or `--stdin` is empty, whitespace-only, multi-line, or contains control characters; nothing stored.
-- **Fix:** Supply a single-line non-empty secret via `--from-env <VAR>` or piped `--stdin` and re-run `gbrain creds set`.
+- **Fix:** Supply a single-line non-empty secret via `--from-env <VAR>` or piped `--stdin` and re-run the same `gbrain creds set` command.
 
 <a id="creds_stdin_tty"></a>
 ### `creds_stdin_tty`
 
 - **Exit code:** `2`
 - **Meaning:** `gbrain creds set --stdin` was run on an interactive TTY and refused before blocking; nothing stored.
-- **Fix:** Pipe the value on stdin (`printf '%s' "$VAR" | gbrain creds set <provider> --stdin`) or use `--from-env <VAR>`.
+- **Fix:** Pipe the value into the same command (`printf '%s' "$VAR" | gbrain creds set <provider> --account <account> --stdin`) or use `--from-env <VAR>`.
 
 <a id="creds_input_invalid"></a>
 ### `creds_input_invalid`
@@ -187,7 +198,7 @@ Readiness values:
 
 - **Exit code:** `2`
 - **Meaning:** A credential already exists for `<provider>:<account>` and `--replace` was not passed; nothing stored.
-- **Fix:** Re-run with `--replace` to overwrite the stored credential, bump `grant_generation`, and revoke synced device copies on next sync.
+- **Fix:** Re-run the same command with `--replace`, and with `--account` if you used it, because without it the command writes `<provider>:default`. It overwrites the stored credential, bumps `grant_generation`, and revokes synced device copies on next sync.
 
 <a id="vault_tracked_by_git"></a>
 ### `vault_tracked_by_git`
@@ -222,7 +233,7 @@ Readiness values:
 
 - **Exit code:** `1`
 - **Meaning:** Another process modified or removed the same credential while this write was in flight, so the compare-and-swap commit refused instead of clobbering the newer state.
-- **Fix:** Inspect `gbrain creds status --json` and re-run `gbrain creds set` (with `--replace` if overwriting).
+- **Fix:** Inspect `gbrain creds status --json` and re-run the same `gbrain creds set` command (with `--replace` if overwriting).
 
 <a id="vault_lock_busy"></a>
 ### `vault_lock_busy`

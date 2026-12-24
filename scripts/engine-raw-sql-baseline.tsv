@@ -516,11 +516,12 @@ src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	4	+2 #13031: filesLeftHolding reads which files a purge's mirror left alone and matches their lines against the purged claim's fingerprint; converts with the other two
-src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
+src/core/facts/purge.ts	execute_raw	43	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag; GST-7232: +4 the purge plan and its dry run read the text of what the purge deletes (fact, take, hold and proposal rows, and table rows of the affected pages), next to the raw reads that plan them
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	6	a relinked fact about a page a connector writes gets the page's name and no table row (one UPDATE guarded by the same pins)
 src/core/facts/relink.ts	execute_raw	5
 src/core/facts/retire.ts	execute_raw	1
+src/core/facts/settled-claims.ts	execute_raw	3	#13259: the purge tombstones of an extracted claim with who asked for them, and whether the user replaced that claim since its page was read; both convert with the withdrawal checks of single-prepare.ts and withdrawal.ts
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area
@@ -528,6 +529,7 @@ src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory 
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	4
+src/core/facts/withdrawal-files.ts	execute_raw	5	withdrawal files in Git: reads the ledger, finds the active facts a loaded file covers, inserts loaded rows, lists private pages and tells which rows may be named in Git; converts with the facts withdrawal area
 src/core/facts/withdrawal.ts	execute_raw	16	+1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
@@ -913,7 +915,7 @@ src/core/persistence/purge-deleted.ts	execute_raw	12	#9653: the automatic purge'
 src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
-src/core/persistence/purged-intent.ts	execute_raw	2
+src/core/persistence/purged-intent.ts	execute_raw	4
 src/core/persistence/put-page-screen.ts	execute_raw	1
 src/core/persistence/rebuildable-cache.ts	execute_raw	2
 src/core/persistence/receipt-true-up.ts	execute_raw	3
@@ -1149,7 +1151,7 @@ src/core/search/feedback-boost.ts	execute_raw	1
 src/core/search/frontmatter-where.ts	execute_raw	1
 src/core/search/image-vector-presence.ts	execute_raw	1
 src/core/search/private-visibility.ts	execute_raw	1
-src/core/search/projection-statistics.ts	execute_raw	11
+src/core/search/projection-statistics.ts	execute_raw	12	+1 #7338: gin_clean_pending_list right after this transaction's own full ANALYZE
 src/core/search/query-cache-gate.ts	execute_raw	2
 src/core/search/query-cache.ts	execute_raw	9
 src/core/search/relational-chain.ts	execute_raw	1

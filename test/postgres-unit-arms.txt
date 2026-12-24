@@ -194,6 +194,9 @@ test/embedding-bare-model-label-8533.test.ts
 test/embedding-completion-atomic.serial.test.ts
 test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
+test/enforced-member-commit-push.serial.test.ts
+test/enforced-member-receipts.serial.test.ts
+test/enforced-member-refusals.serial.test.ts
 test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
@@ -1085,6 +1088,7 @@ test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
 test/purge-pending-not-failed-9742.test.ts
+test/purge-preview-binding.test.ts
 test/purge-read-surfaces.test.ts
 test/purge-rederive-concept-hold-9653.test.ts
 test/purge-root-metafile-7613.test.ts
@@ -1094,6 +1098,7 @@ test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-unmanaged-redacts-managed-journal.test.ts
 test/purged-change-reason-8635.test.ts
 test/purged-change-reasons-repair-gst2886.test.ts
+test/purged-claim-leaves-file-13472.test.ts
 test/qm-attest-write-boundary.test.ts
 test/qm-memory-propose.test.ts
 test/qm-memory-tools.test.ts
@@ -1165,6 +1170,7 @@ test/repair-frontmatter-keys-sweep-6454.test.ts
 test/repair-frontmatter.test.ts
 test/repair-generations-managed-release-preview-9842.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
+test/repair-import-originals-13398.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
 test/repair-private-labels-batch.test.ts
@@ -1177,6 +1183,7 @@ test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
 test/repair-visibility-propose-gst2670.test.ts
 test/repair4-scoped-status-trust.test.ts
+test/replaced-and-expired-claims-13259.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
@@ -1189,6 +1196,7 @@ test/salience-enrich-parity.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
+test/scripts/postgres-arm-databases.test.ts
 test/scripts/test-stress-postgres.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
 test/search-entity-facts-eligibility.test.ts
@@ -1279,6 +1287,7 @@ test/sync-drift-history-gst3328.test.ts
 test/sync-drift-rescreen-progress-gst2515.test.ts
 test/sync-dry-run-drain-7167.test.ts
 test/sync-edited-rename-valve-13107.test.ts
+test/sync-exclude-spellings-13603.test.ts
 test/sync-exits-l4-6712.test.ts
 test/sync-extract-sparse-symlink-links-13032.test.ts
 test/sync-fence-trend-open-9646.test.ts
@@ -1366,6 +1375,7 @@ test/timeline-placement-drift.test.ts
 test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/transcripts-archive-long-sessions.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts
@@ -1398,6 +1408,9 @@ test/vector-manifest-probe-bound.test.ts
 test/visibility-fail-closed-derived-writes.test.ts
 test/visibility-repair-scale.test.ts
 test/wave6-concept-provenance-beliefs.test.ts
+test/withdrawal-files-load.test.ts
+test/withdrawal-files-write.test.ts
+test/withdrawal-files.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts

@@ -7,7 +7,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { join } from 'node:path';
 import { executeCreds } from '../src/commands/creds.ts';
 import * as atomic from '../src/core/atomic-write.ts';
-import { savedKeyReason, savedKeysRevision, savedKeyStatuses, savedProviderKeys } from '../src/core/ai/saved-provider-keys.ts';
+import { savedGitHubUse, savedKeyReason, savedKeysRevision, savedKeyStatuses, savedProviderKeys } from '../src/core/ai/saved-provider-keys.ts';
 import { atomicStagingPath } from '../src/core/atomic-write.ts';
 import * as seals from '../src/core/creds/vault-seal.ts';
 import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
@@ -137,6 +137,42 @@ describe('moving to the encrypted file and back', () => {
     expect(readable(m.gbrain)).toEqual([]);
     expect((await v.list()).length).toBe(10);
     expect((await v.get('google:alice@example.com'))!.secret).toEqual({ access_token: 'fake-access-444', refresh_token: REFRESH, expiry: at });
+  });
+
+  test('which GitHub sources may use the saved key is kept in the encrypted file', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    const v = vault(m);
+    const saved = 'fake-encrypted-github-key-555555';
+    const added = '2026-01-02T00:00:00.000Z';
+    const source = (id: string) => ({ id, created_at: added });
+    const yes = { source_created_at: added, private_repos: [{ id: 7, name: 'example/private-notes' }] };
+    const use = (id: string) => inEnv(m, () => savedGitHubUse(source(id)));
+    await v.put({ id: 'github:default', provider: 'github', kind: 'api_key', client_ref: 'byo', secret: { token: saved }, meta: { connected_at: at, grant_generation: 1 } });
+    const generation = async () => (await v.get('github:default'))!.meta.grant_generation!;
+    const first = await generation();
+
+    expect(await use('notes')).toBeNull();
+    await v.setGitHubSourceUse('notes', yes, first);
+    await expect(v.setGitHubSourceUse('late', yes, first)).rejects.toMatchObject({ code: 'vault_generation_changed' });
+    await v.setGitHubSourceUse('issues', yes);
+    expect(await use('notes')).toEqual({ token: saved, privateRepos: yes.private_repos });
+    expect(await use('issues')).toEqual({ token: saved, privateRepos: yes.private_repos });
+    expect(await use('late')).toBeNull();
+
+    await v.setGitHubSourceUse('notes', null);
+    expect(await use('notes')).toBeNull();
+    expect(await use('issues')).not.toBeNull();
+    await v.setProviderKeyUse('github:default', false);
+    expect(await use('issues')).toBeNull();
+    await v.setProviderKeyUse('github:default', true);
+    expect(await use('issues')).toBeNull();
+    expect(await generation()).toBe(first + 5);
+
+    expect(encrypted(m)).toBe(true);
+    expect(readable(m.gbrain)).toEqual([]);
+    expect(raw(m)).not.toContain(saved);
+    expect(raw(m)).not.toContain('private-notes');
   });
 
   test('a service sign-in is never in the clear, and keeps the newest refresh token when two programs refresh it at once', async () => {
