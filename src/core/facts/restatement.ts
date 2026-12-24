@@ -21,7 +21,7 @@ export interface FactDetails { valid_from?: Date; valid_until?: Date | null; cla
 export interface StatedDetails extends FactDetails {
   /** How far the end may lie from a saved end and still be the same one: a `ttl` counts from now, so each repeat ends a little later. */
   endToleranceMs?: number;
-  /** What a claim with no stated date is as of: the page's own fact date (#10288). Unset: now. */
+  /** What a claim with no stated date is as of: the page's own fact date (#10288), or when it was told. Unset: now. */
   asOf?: Date | null;
 }
 export type Restatement = 'repeat' | 'covers' | 'differs';
@@ -35,9 +35,9 @@ const second = (d: Date | string) => Math.floor(new Date(d).getTime() / 1000);
 const savedStart = (saved: Pick<SavedFact, 'valid_from' | 'created_at'>): Date | null =>
   saved.valid_from && new Date(saved.valid_from).getTime() !== new Date(saved.created_at).getTime() ? new Date(saved.valid_from) : null;
 
-/** The day a weekly, monthly, quarterly or annual figure with no stated date is as of: when it was saved. Null for any other fact. */
-export const figureDate = (claim: { claim_metric?: string | null; claim_period?: string | null } | null | undefined, savedAt: Date | string): Date | null =>
-  claim?.claim_metric && hasCadence(claim.claim_period) ? new Date(savedAt) : null;
+/** The start a weekly, monthly, quarterly or annual figure with no stated date is written with: the day it is as of. Null for any other fact, or when that day is past its end. */
+export const figureDate = (claim: { claim_metric?: string | null; claim_period?: string | null } | null | undefined, asOf: Date | string, end?: Date | string | null): Date | null =>
+  claim?.claim_metric && hasCadence(claim.claim_period) && !(end && new Date(end).getTime() <= new Date(asOf).getTime()) ? new Date(asOf) : null;
 
 /** The details a remember call or its stored intent states (`valid_until` is the parsed `ttl`). */
 export function statedDetails(p: Record<string, unknown>, asOf?: Date | null): StatedDetails {
@@ -123,7 +123,8 @@ export function carriedDetails(saved: SavedFact, stated: StatedDetails): StatedD
   const claim = stated.claim && old && sameMetric(stated.claim, old)
     ? { claim_metric: stated.claim.claim_metric, claim_value: stated.claim.claim_value ?? old.claim_value, claim_unit: stated.claim.claim_unit ?? old.claim_unit, claim_period: stated.claim.claim_period ?? old.claim_period }
     : stated.claim ?? old ?? undefined;
-  let from = stated.valid_from ?? (saved.valid_from ? new Date(saved.valid_from) : old && claim && sameMetric(claim, old) ? figureDate(claim, saved.created_at) ?? undefined : undefined);
+  let from = stated.valid_from ?? (saved.valid_from ? new Date(saved.valid_from) : undefined);
+  const asOf = !from && old && claim && sameMetric(claim, old) ? new Date(saved.created_at) : stated.asOf;
   let until = stated.valid_until !== undefined ? stated.valid_until : saved.valid_until ? new Date(saved.valid_until) : null;
   // A stated date on the far side of the saved fact's other date leaves that one behind, or the fact would never be true.
   if (from && until && until.getTime() <= from.getTime()) {
@@ -131,5 +132,5 @@ export function carriedDetails(saved: SavedFact, stated: StatedDetails): StatedD
     else from = undefined;
   }
   return { ...(from ? { valid_from: from } : {}), valid_until: until, ...(claim ? { claim } : {}),
-    ...(stated.endToleranceMs !== undefined ? { endToleranceMs: stated.endToleranceMs } : {}), asOf: stated.asOf };
+    ...(stated.endToleranceMs !== undefined ? { endToleranceMs: stated.endToleranceMs } : {}), asOf };
 }

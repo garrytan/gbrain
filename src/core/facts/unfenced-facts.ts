@@ -507,11 +507,13 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
     // legacy row cannot widen its visibility (a private cell never becomes
     // world), and it is re-rendered from the row: publication refreshes the
     // fact's kind, validity and metadata from its fence cell, so a stale
-    // cell would otherwise overwrite them.
+    // cell would otherwise overwrite them. A cell with another date, end or
+    // figure is another fact whose index row is still to come: it stays.
     const existingAt = existingFence.facts.findIndex(f => {
       const owner = occupied.get(f.rowNum);
       return f.active && !claimed.has(f.rowNum) && f.claim === oracle.claim && (f.entity ?? '') === cellEntity(row.entity_slug) &&
         (f.source ?? '') === (row.source ?? '') && (f.visibility === row.visibility || row.visibility === 'private') &&
+        saysAllOf(cellDetails(cell), cellDetails(f)) &&
         (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
     });
     if (existingAt >= 0) {

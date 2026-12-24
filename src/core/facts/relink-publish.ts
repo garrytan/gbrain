@@ -180,7 +180,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       continue;
     }
     seen.set(key, [...(seen.get(key) ?? []), { id: f.id, visibility, saved }]);
-    out.push({ id: f.id, action: 'link', value: { ...v, valid_from: v.valid_from ?? figureDate(saved, saved.created_at) }, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
+    out.push({ id: f.id, action: 'link', value: { ...v, valid_from: v.valid_from ?? figureDate(saved, saved.created_at, saved.valid_until) }, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
   }
   return out;
 }

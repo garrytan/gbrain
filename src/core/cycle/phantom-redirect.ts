@@ -523,8 +523,8 @@ export function mergePhantomFenceRows(
   // present at canonical doesn't get duplicated even if the strike-through
   // state differs between phantom and canonical (the operator can
   // reconcile manually after redirect).
-  // Its typed claim counts: one sentence can hold two figures.
-  const keyOf = (f: ParsedFact) => JSON.stringify([f.claim, f.validFrom ?? '', f.claimMetric ?? '', f.claimValue ?? null, f.claimUnit ?? '', f.claimPeriod ?? '']);
+  // Its typed claim counts, and an active row's end: one sentence can hold two figures.
+  const keyOf = (f: ParsedFact) => JSON.stringify([f.claim, f.validFrom ?? '', f.active ? f.validUntil ?? '' : '', f.claimMetric ?? '', f.claimValue ?? null, f.claimUnit ?? '', f.claimPeriod ?? '']);
   const existingByKey = new Map(existingFacts.map((f) => [keyOf(f), f.rowNum]));
   let nextRowNum = Math.max(dbMaxRowNum, 0, ...existingFacts.map((f) => f.rowNum)) + 1;
 

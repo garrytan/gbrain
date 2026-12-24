@@ -13,7 +13,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
-import { parseFactsFence, type ParsedFact } from '../src/core/facts-fence.ts';
+import { parseFactsFence, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { planFence, type UnfencedFactRow } from '../src/core/facts/unfenced-facts.ts';
 import { mergePhantomFenceRows } from '../src/core/cycle/phantom-redirect.ts';
 import { decideReplacement, decideSingleFact } from '../src/core/facts/single-prepare.ts';
@@ -327,11 +327,46 @@ for (const backend of testBackends()) {
       expect(plan.rejected.map(r => r.reason)).toEqual(['duplicate_claim']);
     });
 
+    test('a page row about another month that is not indexed yet is not overwritten', async () => {
+      const slug = `companies/later${n}-example`;
+      const text = `Later${n} Example MRR is $40k.`;
+      await engine.insertFact({ fact: text, kind: 'fact', visibility: 'world', entity_slug: slug, source: 'call notes', valid_from: new Date('2026-01-15'), ...mrr }, { source_id: 'default' });
+      const group = await engine.executeRaw<UnfencedFactRow>('SELECT f.*, f.id::text AS id FROM facts f WHERE entity_slug = $1 AND row_num IS NULL', [slug]);
+      const page = (claims: ParsedFact[]) => `# Later\n\n## Facts\n\n${renderFactsTable(claims)}\n`;
+      const feb = { rowNum: 1, active: true, claim: text, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', source: 'call notes', validFrom: '2026-02-15', claimMetric: 'mrr', claimValue: 41000, claimUnit: 'USD', claimPeriod: 'monthly' } as ParsedFact;
+      const plan = async (cell: ParsedFact) => {
+        const out = await planFence(engine, 'default', slug, page([cell]), group);
+        if ('warnings' in out) throw new Error(out.warnings.join());
+        return parseFactsFence(out.body).facts.map(f => [f.validFrom, f.claimValue]);
+      };
+      expect(await plan(feb)).toEqual([['2026-02-15', 41000], ['2026-01-15', 40000]]);
+      expect(await plan({ ...feb, validFrom: '2026-01-15', claimValue: 40000 })).toEqual([['2026-01-15', 40000]]);
+    });
+
+    test('saving and linking one undated figure again and again adds nothing', async () => {
+      const text = `${name} MRR is $40k.`;
+      await remember(text, mrr);
+      await Bun.sleep(1100);
+      for (let i = 0; i < 2; i++) {
+        await unlinked(text, mrr);
+        expect(await remember(text, mrr)).toMatchObject({ status: 'duplicate' });
+        await reconcile();
+      }
+      expect((await rows(text)).map(r => [r.entity_slug, r.active])).toEqual([[entity, true], [null, true]]);
+      const over = `${name} ran at $40k.`;
+      await remember(over, { ...mrr, ttl: '2026-01-01' });
+      expect((await rows(over)).map(r => [r.from, r.until!.slice(0, 10)])).toEqual([[null, '2026-01-01']]);
+    });
+
     test('recall shows two facts with one text and two dates', async () => {
       const text = `${name} office is closed.`;
       for (const valid_from of ['2026-01-15', '2026-02-15']) await remember(text, { valid_from });
       const res = await call('recall', { entity });
       expect(res.body.facts.filter((f: { fact: string }) => f.fact === text)).toHaveLength(2);
+      const open = `${name} shop is closed.`;
+      await remember(open);
+      await remember(open, { valid_from: '2099-01-01' });
+      expect((await call('recall', { entity })).body.facts.filter((f: { fact: string }) => f.fact === open)).toHaveLength(2);
     });
 
     test('forgetting one month ends the whole sentence, and the reply names the other months', async () => {

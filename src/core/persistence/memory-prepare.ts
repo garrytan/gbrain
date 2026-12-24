@@ -28,7 +28,7 @@ import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetireme
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { figureDate, matchCopies, sameWording, statedDetails } from '../facts/restatement.ts';
+import { figureDate, matchCopies, sameWording, savedDetails, statedDetails } from '../facts/restatement.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
 import { claimColumns, storedClaim } from '../facts/typed-claim.ts';
@@ -80,7 +80,13 @@ export async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, 
     ORDER BY id DESC`, [sourceId, input.visibility, input.fact, input.page_slug ?? null]);
   const rows = await (excludePrivate ? withEngineScope(engine, run) : run());
   const found = input.stated ? matchCopies(rows.filter(r => sameWording(r.fact, input.fact)), input.fact, input.stated)?.copy : rows[0];
-  return found ? Number(found.id) : null;
+  if (!found) return null;
+  // gbrain dated a figure told without a date to the second it was told. A linked figure of the same period is the same one: linking this one too would add a copy each time.
+  if (input.entity_slug !== null && input.stated && !input.stated.valid_from && figureDate(found, found.created_at)) {
+    const stated = { ...savedDetails(found), valid_from: undefined, asOf: new Date(found.valid_from ?? found.created_at) };
+    if ((await decideSingleFact(engine, sourceId, { ...input, stated }, null, undefined, undefined, { excludePrivate })).status === 'duplicate') return null;
+  }
+  return Number(found.id);
 }
 
 /** Every retry renders the semantic append from the latest coherent snapshot. */
@@ -219,7 +225,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // A fact that takes the place of a copy of itself keeps what the caller did not state again (restatement.ts).
   const details = decision.carried ?? input.stated;
   const validUntil = details.valid_until ?? null;
-  const validFrom = details.valid_from ?? pageDate ?? figureDate(details.claim, row.created_at);
+  const validFrom = details.valid_from ?? figureDate(details.claim, details.asOf!, validUntil) ?? pageDate;
   const typed = claimColumns(details.claim);
   const context = p.entity_inferred ? appendContextNote(null, inferenceNote(p.entity_inferred as InferredVia)) : undefined;
   const fact: NewFact & { valid_from: Date | null } = { ...input, source: String(p.provenance).trim(), valid_from: validFrom, valid_until: validUntil,
