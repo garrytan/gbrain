@@ -42,7 +42,10 @@
 import { execFileSync } from '../spawn.ts';
 import { GSTACK_LEARNING_NAMESPACE } from './gstack-coupling.ts';
 import type { BrainEngine } from '../engine.ts';
+import { randomUUID } from 'node:crypto';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { submitPageMutation } from '../persistence/page-mutations.ts';
 
 export interface UndoWaveOpts {
   /** Wave version to reverse. v0.36.1.0 ship state: 'v0.36.1.0'. */
@@ -60,6 +63,8 @@ export interface UndoWaveResult {
   dry_run: boolean;
   /** Number of take rows whose resolution was reverted. */
   resolutions_reverted: number;
+  /** Takes whose page could not be saved without the grade; `warnings` says why. They keep it, and a later run tries them again. */
+  resolutions_kept: number;
   /** Number of calibration_profiles rows deleted. */
   profiles_deleted: number;
   /** Number of take_nudge_log rows purged. */
@@ -90,6 +95,7 @@ export async function undoWave(
     wave_version: waveVersion,
     dry_run: dryRun,
     resolutions_reverted: 0,
+    resolutions_kept: 0,
     profiles_deleted: 0,
     nudges_purged: 0,
     grade_cache_unapplied: 0,
@@ -109,6 +115,7 @@ export async function undoWave(
   );
   // Postgres returns bigint ids as BigInt, which a `$1::bigint[]` parameter cannot bind.
   const targetTakeIds = targetTakeRows.map(r => Number(r.take_id));
+  let keptTakeIds: number[] = [];
 
   if (targetTakeIds.length > 0) {
     if (dryRun) {
@@ -119,6 +126,13 @@ export async function undoWave(
         [targetTakeIds, resolvedByLabel],
       );
       result.resolutions_reverted = counted[0]?.count ?? 0;
+    } else if (await managedPersistenceEnabled(engine)) {
+      const undone = await undoManagedGrades(engine, targetTakeIds, waveVersion, resolvedByLabel);
+      keptTakeIds = undone.kept.map(k => k.takeId);
+      result.resolutions_reverted = undone.reverted;
+      result.resolutions_kept = undone.kept.length;
+      result.grade_cache_unapplied = undone.unapplied;
+      result.warnings.push(...undone.kept.map(k => `take ${k.takeId} on ${k.slug} (source ${k.sourceId}) keeps its grade: ${k.reason}`));
     } else {
       const reverted = await maintenanceTransaction(engine, tx => tx.executeRaw<{ id: number }>(
         `UPDATE takes
@@ -146,11 +160,11 @@ export async function undoWave(
     const cacheUnset = await engine.executeRaw<{ take_id: number }>(
       `UPDATE take_grade_cache
          SET applied = false
-       WHERE wave_version = $1 AND applied = true
+       WHERE wave_version = $1 AND applied = true AND NOT (take_id = ANY($2::bigint[]))
        RETURNING take_id`,
-      [waveVersion],
+      [waveVersion, keptTakeIds],
     );
-    result.grade_cache_unapplied = cacheUnset.length;
+    result.grade_cache_unapplied += cacheUnset.length;
   } else {
     const cacheCount = await engine.executeRaw<{ count: number }>(
       `SELECT COUNT(*)::int AS count FROM take_grade_cache
@@ -207,4 +221,35 @@ export async function undoWave(
   }
 
   return result;
+}
+
+/**
+ * Managed brains hold a grade on the page as well as in the database, so each one is undone as a write of its page. The
+ * same transaction marks the take's verdicts as not applied. A page that refuses the write keeps the grade in both places.
+ */
+async function undoManagedGrades(engine: BrainEngine, takeIds: number[], wave: string, resolvedBy: string) {
+  const takes = await engine.executeRaw<{ id: number; page_id: number; row_num: number; slug: string; source_id: string; verdicts: number }>(
+    `SELECT t.id::int AS id, t.page_id::int AS page_id, t.row_num, p.slug, p.source_id,
+            (SELECT COUNT(*)::int FROM take_grade_cache g WHERE g.take_id = t.id AND g.wave_version = $3 AND g.applied) AS verdicts
+       FROM takes t JOIN pages p ON p.id = t.page_id
+      WHERE t.id = ANY($1::bigint[]) AND t.resolved_by = $2 ORDER BY t.id`,
+    [takeIds, resolvedBy, wave],
+  );
+  const kept: Array<{ takeId: number; slug: string; sourceId: string; reason: string }> = [];
+  let unapplied = 0;
+  for (const take of takes) {
+    try {
+      const page = await engine.readPageSnapshot(take.slug, { sourceId: take.source_id });
+      if (!page) throw new Error('the page is deleted');
+      if (page.page.id !== take.page_id) throw new Error('its page was renamed and another page has its name now');
+      await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: take.source_id,
+        dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
+        slug: take.slug, source_id: take.source_id, expected_revision: page.revision, row_num: take.row_num,
+        resolved_by: resolvedBy, undo_wave: wave, request_id: randomUUID() } });
+      unapplied += take.verdicts;
+    } catch (err) {
+      kept.push({ takeId: take.id, slug: take.slug, sourceId: take.source_id, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { reverted: takes.length - kept.length, unapplied, kept };
 }
