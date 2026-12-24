@@ -75,14 +75,15 @@ async function coreTrustIdentityWithPolicy(
       loadContextModule('src/core/context/compiled-withdrawal-digest.ts', () => import('./compiled-withdrawal-digest.ts')),
     ]);
     const sources = coreMod.sessionCoreSources(sourceId);
-    const [proactive, brainRef, wdDigest] = await Promise.all([
+    const [proactive, brainRef, wdDigest, members] = await Promise.all([
       genMod.proactiveCacheIdentity({ engine }, 'core_delivery'),
       brainMod.readBrainRef(engine),
       digestMod.readCoreWithdrawalDigest(engine, sources),
+      coreMod.coreMembersDigest(engine, sources),
     ]);
     if (!proactive.identity) return null;
     return {
-      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? 'none'}/sources=${sources.join(',')}/${proactive.identity}/wd=${wdDigest}`,
+      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? 'none'}/sources=${sources.join(',')}/${proactive.identity}/wd=${wdDigest}/pages=${members}`,
       policy: proactive.policy,
     };
   } catch { // silent-read-ok: fail-closed trust identity returns null so core block is neither delivered nor cached
@@ -90,9 +91,12 @@ async function coreTrustIdentityWithPolicy(
   }
 }
 
+/** A core identity without its set of always-loaded pages, to tell a changed trust policy or withdrawal from a page that was only added. */
+export const coreTrustOf = (identity: string | null | undefined): string | null => identity?.replace(/\/pages=[^/]*$/, '') ?? null;
+
 /**
  * The core_delivery cache identity (v2: brain + session core sources + trust
- * policy generation/eligibility + world withdrawal digest); null when any piece
+ * policy generation/eligibility + world withdrawal digest + the pages that aren't owner-only); null when any piece
  * cannot be read. Read before the core content.
  */
 export async function coreTrustIdentity(engine: BrainEngine, sourceId = 'default'): Promise<string | null> {

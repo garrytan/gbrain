@@ -5,7 +5,7 @@
  */
 
 import { isConfigTruthy, isEnvDisabled, loadConfigFileOnly } from '../config.ts';
-import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
+import { coreTrustOf, estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
 import { shownPageKey, type ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
 import {
@@ -718,7 +718,7 @@ function onlyAdds(before: string, after: string): boolean {
 function settleCore(session: KeptSession, core: OpenClawCoreParts, digests: readonly string[]): string | undefined {
   const updates = session.turns.filter((t) => t.parts.core).length;
   const newest = standing(session, 'core') ?? session.core?.text;
-  const sameTrust = core.identity !== null && core.identity === session.core?.identity;
+  const sameTrust = core.identity !== null && coreTrustOf(core.identity) === coreTrustOf(session.core?.identity);
   if (session.core && core.coreText === newest && (sameTrust || updates === 0)) {
     session.core.identity = core.identity;
     return undefined;
@@ -743,7 +743,7 @@ function confirmKept(session: KeptSession, core: OpenClawCoreParts, shown: Map<s
   let removed = 0;
   const remove = (turn: KeptSession['turns'][number], name: PartName) => { takeOut(session, turn, name, digests); removed++; };
   for (const turn of session.turns) {
-    const sameTrust = turn.identity !== null && turn.identity === core.identity;
+    const sameTrust = turn.identity !== null && coreTrustOf(turn.identity) === coreTrustOf(core.identity);
     if (turn.parts.atRisk && !core.failed && turn.parts.atRisk !== core.atRisk) remove(turn, 'atRisk');
     if (!turn.parts.reflex || shown === null) continue;
     const now = turn.pages.map((p) => shown.get(shownPageKey(p)));
