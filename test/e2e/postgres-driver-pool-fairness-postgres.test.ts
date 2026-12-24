@@ -153,4 +153,49 @@ describe.skipIf(!url)('a pool kept busy by readers over a 20 ms link', () => {
     expect(acknowledged.filter(id => stored.get(id) !== 1)).toEqual([]);
     expect(rows.filter(r => r.n !== 1)).toEqual([]);
   }, 90_000);
+
+  // A pool of one connection keeps a transaction its user opened with a plain BEGIN. The statement with a parameter is
+  // described first, so the ones after it wait in the pool's queue until it answers.
+  async function rawTransaction(body: (sql: postgres.Sql) => Promise<void>) {
+    const sql = postgres(url!, { max: 1, onnotice: () => {} });
+    try {
+      await sql.unsafe('SELECT 1');
+      await sql.unsafe('BEGIN');
+      await body(sql);
+    } finally {
+      await sql.end({ timeout: 2 });
+    }
+  }
+  const stored = async (id: string) => ((await admin.unsafe(`SELECT count(*)::int AS n FROM ${table} WHERE id = $1`, [id])) as unknown as [{ n: number }])[0].n;
+
+  test('on a pool of one connection, a rollback does not take another caller\'s acknowledged write with it', async () => {
+    const id = randomUUID();
+    await rawTransaction(async (sql) => {
+      const first = sql.unsafe('SELECT pg_sleep($1::float)', [0.06]).execute();
+      const last = sql.unsafe('SELECT pg_sleep(0.1)').execute();
+      // gstack-timing-ok: far less than the first statement runs, and enough for the driver to have sent it
+      await Bun.sleep(10);
+      const claim = sql.reserve().then(r => r.release());
+      const write = sql.unsafe(`INSERT INTO ${table} VALUES ('${id}')`).execute();
+      await first;
+      await Promise.all([sql.unsafe('ROLLBACK'), last, claim, write]);
+    });
+    expect(await stored(id)).toBe(1);
+  }, 30_000);
+
+  test('on a pool of one connection, an acknowledged COMMIT keeps the row while another caller waits', async () => {
+    const id = randomUUID();
+    await rawTransaction(async (sql) => {
+      await sql.unsafe(`INSERT INTO ${table} VALUES ('${id}')`);
+      const first = sql.unsafe('SELECT pg_sleep($1::float)', [0.06]).execute();
+      const last = sql.unsafe('SELECT pg_sleep(0.1)').execute();
+      // gstack-timing-ok: far less than the first statement runs, and enough for the driver to have sent it
+      await Bun.sleep(10);
+      const claim = sql.reserve().then(r => r.release());
+      const read = sql.unsafe('SELECT $1::int AS another_caller', [1]).execute();
+      await first;
+      await Promise.all([sql.unsafe('COMMIT'), last, claim, read]);
+    });
+    expect(await stored(id)).toBe(1);
+  }, 30_000);
 });

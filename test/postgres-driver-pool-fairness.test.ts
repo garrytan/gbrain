@@ -313,6 +313,60 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
     held.release();
   });
 
+  test('while a connection is held, a statement goes to a draining connection before a stalled one', async () => {
+    const { srv, sql, run } = await pool(driver, 3);
+    const held = await sql.reserve();
+    run('hold:a'); run('hold:b');
+    await settled();
+    // Three more leave one connection with two waiting and the other with one, which the next statement drains.
+    run('hold:c'); run('hold:d'); run('hold:e');
+    await settled();
+    const [slow, draining] = srv.behind('a').length === 2 ? ['a', 'b'] : ['b', 'a'];
+    const claim = sql.reserve();
+    run('select other');
+    await settled();
+    const [next] = srv.behind(draining).map(sql => sql.slice(5));
+    // gstack-timing-ok: the stall threshold is wall-clock time by contract
+    await Bun.sleep(STALL_MS + 100);
+    srv.answer(draining);
+    await settled();
+    const pooled = run('select for_holder');
+    await settled();
+    expect(srv.behind(slow)).not.toContain('select for_holder');
+    expect(srv.behind(next!)).toEqual(['select for_holder']);
+    srv.answer(next!);
+    await pooled.done;
+    (await claim).release();
+    held.release();
+  });
+
+  test('while a connection is held, a statement goes behind a draining connection that has stalled when no other is left', async () => {
+    const { srv, sql, run } = await pool(driver, 2);
+    run('hold:a'); run('hold:b');
+    await settled();
+    const holder = sql.begin(async (tx) => { await tx.unsafe('hold:holder'); });
+    // This drains one connection for the holder and goes to the other, which answers first and is handed over.
+    run('select other');
+    await settled();
+    const [draining, taking] = srv.behind('a').length === 0 ? ['a', 'b'] : ['b', 'a'];
+    srv.answer(taking);
+    await until(() => srv.order().includes('hold:holder'), 'the holder to start');
+    // gstack-timing-ok: the stall threshold is wall-clock time by contract
+    await Bun.sleep(STALL_MS + 100);
+    // The second claim would wait on a lock the holder has, while the holder waits on the statement.
+    const second = sql.begin(async (tx) => { await tx.unsafe('hold:second'); });
+    const pooled = run('select for_holder');
+    await settled();
+    expect(srv.behind(draining)).toEqual(['select for_holder']);
+    srv.answer(draining);
+    await pooled.done;
+    srv.answer('holder');
+    await holder;
+    await until(() => srv.order().includes('hold:second'), 'the second claim to start');
+    srv.answer('second');
+    await second;
+  });
+
   test('a claim is not overtaken by a statement that arrived after it', async () => {
     const { srv, sql, run } = await pool(driver, 2);
     const held = await sql.reserve();
@@ -445,6 +499,27 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
     srv.answer('work');
     await commit.done;
     await claim;
+    expect(new Set(srv.started.map(s => s.conn)).size).toBe(1);
+  });
+
+  test('on a pool of one connection another caller\'s waiting statement never lands inside a transaction opened with a plain BEGIN', async () => {
+    const { srv, sql, run } = await pool(driver, 1, { max_pipeline: 1 });
+    await run('begin').done;
+    // With one statement behind the running one, the connection takes no more and the rest wait in the pool's queue.
+    run('hold:first'); run('select second'); run('hold:third');
+    await settled();
+    const claim = sql.reserve().then(r => r.release());
+    const other = run('insert by_another_caller');
+    await settled();
+    expect(srv.order()).toEqual(['begin', 'hold:first']);
+    srv.answer('first');
+    await until(() => srv.order().includes('hold:third'), 'the last statement of the transaction to start');
+    const rollback = run('rollback');
+    await settled();
+    expect(srv.behind('third')).toEqual(['rollback']);
+    srv.answer('third');
+    await Promise.all([rollback.done, claim, other.done]);
+    expect(srv.order().slice(-2)).toEqual(['rollback', 'insert by_another_caller']);
     expect(new Set(srv.started.map(s => s.conn)).size).toBe(1);
   });
 

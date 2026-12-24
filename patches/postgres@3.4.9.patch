@@ -1156,7 +1156,7 @@ index 07f6716..2cb10e1 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c..7f6b3e1 100644
+index f09c61c..7d6fdb4 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -27,6 +27,7 @@ const largeObject = require('./large.js')
@@ -1572,7 +1572,7 @@ index f09c61c..7f6b3e1 100644
      }
    }
  
-@@ -330,15 +597,62 @@ function Postgres(a, b) {
+@@ -330,15 +597,65 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -1591,6 +1591,11 @@ index f09c61c..7f6b3e1 100644
 -    busy.length
 -      ? go(busy.shift(), query)
 -      : queries.push(query)
++    // GBrain (#12122): a pool of one connection may be inside a transaction its user opened with a plain BEGIN. Its next
++    // statement is sent at once, as in stock, and what other callers have waiting stays behind it.
++    if (connections.length === 1 && busy.length && !claimsConnection(query))
++      return go(busy.shift(), query)
++
 +    queries.push(query)
 +    claimsConnection(query) || dispatch()
 +  }
@@ -1618,28 +1623,26 @@ index f09c61c..7f6b3e1 100644
 +        , taking = among(busy)
 +
 +    if (held && !taking.length)
-+      return among(draining)[0] || among(busy, true)[0]
++      return among(draining)[0] || among(busy, true)[0] || among(draining, true)[0]
 +
 +    const leaving = among(draining).length + among(full).filter(c => !c.reserved).length
 +    let spare = held || leaving || taking.length > 1
 +      ? taking.length - 1
 +      : taking.length
 +
-+    // A pool of one connection may be inside a transaction its user opened with a plain BEGIN, so it is never drained.
-+    for (let owed = options.max > 1 ? queries.claims - leaving : 0; owed > 0 && spare > 0; owed--, spare--)
++    for (let owed = queries.claims - leaving; owed > 0 && spare > 0; owed--, spare--)
 +      move(taking.shift(), draining)
 +
 +    return taking[0]
 +  }
 +
-+  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip. A pool of
-+  // one connection has nowhere better to send a statement, so its connection never counts as stalled.
++  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip.
 +  function stalled(c, now) {
-+    return options.max > 1 && c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
++    return c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
    }
  
    function go(c, query) {
-@@ -351,7 +665,7 @@ function Postgres(a, b) {
+@@ -351,7 +668,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1648,7 +1651,7 @@ index f09c61c..7f6b3e1 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +676,25 @@ function Postgres(a, b) {
+@@ -362,6 +679,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -1674,7 +1677,7 @@ index f09c61c..7f6b3e1 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,33 +731,146 @@ function Postgres(a, b) {
+@@ -398,33 +734,146 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1825,7 +1828,7 @@ index f09c61c..7f6b3e1 100644
  }
  
  function parseOptions(a, b) {
-@@ -440,19 +886,29 @@ function parseOptions(a, b) {
+@@ -440,19 +889,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -1859,7 +1862,7 @@ index f09c61c..7f6b3e1 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +924,9 @@ function parseOptions(a, b) {
+@@ -468,6 +927,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -1869,7 +1872,7 @@ index f09c61c..7f6b3e1 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +943,26 @@ function parseOptions(a, b) {
+@@ -484,18 +946,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -1898,7 +1901,7 @@ index f09c61c..7f6b3e1 100644
      ...mergeUserTypes(o.types)
    }
  }
-@@ -558,6 +1025,34 @@ function parseUrl(url) {
+@@ -558,6 +1028,34 @@ function parseUrl(url) {
    }
  }
  
@@ -3173,7 +3176,7 @@ index 1b1cccd..3a16fd2 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/src/index.js
-index c7fba3d..99ce4e5 100644
+index c7fba3d..4d3b857 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -27,6 +27,7 @@ import largeObject from './large.js'
@@ -3589,7 +3592,7 @@ index c7fba3d..99ce4e5 100644
      }
    }
  
-@@ -330,15 +597,62 @@ function Postgres(a, b) {
+@@ -330,15 +597,65 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -3608,6 +3611,11 @@ index c7fba3d..99ce4e5 100644
 -    busy.length
 -      ? go(busy.shift(), query)
 -      : queries.push(query)
++    // GBrain (#12122): a pool of one connection may be inside a transaction its user opened with a plain BEGIN. Its next
++    // statement is sent at once, as in stock, and what other callers have waiting stays behind it.
++    if (connections.length === 1 && busy.length && !claimsConnection(query))
++      return go(busy.shift(), query)
++
 +    queries.push(query)
 +    claimsConnection(query) || dispatch()
 +  }
@@ -3635,28 +3643,26 @@ index c7fba3d..99ce4e5 100644
 +        , taking = among(busy)
 +
 +    if (held && !taking.length)
-+      return among(draining)[0] || among(busy, true)[0]
++      return among(draining)[0] || among(busy, true)[0] || among(draining, true)[0]
 +
 +    const leaving = among(draining).length + among(full).filter(c => !c.reserved).length
 +    let spare = held || leaving || taking.length > 1
 +      ? taking.length - 1
 +      : taking.length
 +
-+    // A pool of one connection may be inside a transaction its user opened with a plain BEGIN, so it is never drained.
-+    for (let owed = options.max > 1 ? queries.claims - leaving : 0; owed > 0 && spare > 0; owed--, spare--)
++    for (let owed = queries.claims - leaving; owed > 0 && spare > 0; owed--, spare--)
 +      move(taking.shift(), draining)
 +
 +    return taking[0]
 +  }
 +
-+  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip. A pool of
-+  // one connection has nowhere better to send a statement, so its connection never counts as stalled.
++  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip.
 +  function stalled(c, now) {
-+    return options.max > 1 && c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
++    return c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
    }
  
    function go(c, query) {
-@@ -351,7 +665,7 @@ function Postgres(a, b) {
+@@ -351,7 +668,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -3665,7 +3671,7 @@ index c7fba3d..99ce4e5 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +676,25 @@ function Postgres(a, b) {
+@@ -362,6 +679,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -3691,7 +3697,7 @@ index c7fba3d..99ce4e5 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,33 +731,146 @@ function Postgres(a, b) {
+@@ -398,33 +734,146 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -3842,7 +3848,7 @@ index c7fba3d..99ce4e5 100644
  }
  
  function parseOptions(a, b) {
-@@ -440,19 +886,29 @@ function parseOptions(a, b) {
+@@ -440,19 +889,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -3876,7 +3882,7 @@ index c7fba3d..99ce4e5 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +924,9 @@ function parseOptions(a, b) {
+@@ -468,6 +927,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -3886,7 +3892,7 @@ index c7fba3d..99ce4e5 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +943,26 @@ function parseOptions(a, b) {
+@@ -484,18 +946,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -3915,7 +3921,7 @@ index c7fba3d..99ce4e5 100644
      ...mergeUserTypes(o.types)
    }
  }
-@@ -558,6 +1025,34 @@ function parseUrl(url) {
+@@ -558,6 +1028,34 @@ function parseUrl(url) {
    }
  }
  

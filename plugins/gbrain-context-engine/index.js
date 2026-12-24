@@ -20577,6 +20577,8 @@ function Postgres(a, b) {
       return go(open.pop(), query);
     if (closed.length)
       return connect(closed.shift(), query);
+    if (connections.length === 1 && busy.length && !claimsConnection(query))
+      return go(busy.shift(), query);
     queries.push(query);
     claimsConnection(query) || dispatch();
   }
@@ -20587,15 +20589,15 @@ function Postgres(a, b) {
   function pipelineTarget() {
     const now = performance.now(), held = connections.some((c) => c.reserved), among = (queue, slow) => connections.filter((c) => c.queue === queue && (slow || !stalled(c, now))).sort((a, b) => a.waiting - b.waiting), taking = among(busy);
     if (held && !taking.length)
-      return among(draining)[0] || among(busy, true)[0];
+      return among(draining)[0] || among(busy, true)[0] || among(draining, true)[0];
     const leaving = among(draining).length + among(full).filter((c) => !c.reserved).length;
     let spare = held || leaving || taking.length > 1 ? taking.length - 1 : taking.length;
-    for (let owed = options.max > 1 ? queries.claims - leaving : 0;owed > 0 && spare > 0; owed--, spare--)
+    for (let owed = queries.claims - leaving;owed > 0 && spare > 0; owed--, spare--)
       move(taking.shift(), draining);
     return taking[0];
   }
   function stalled(c, now) {
-    return options.max > 1 && c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip;
+    return c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip;
   }
   function go(c, query) {
     return c.execute(query) ? move(c, busy) : move(c, full);

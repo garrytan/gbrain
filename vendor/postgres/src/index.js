@@ -608,6 +608,11 @@ function Postgres(a, b) {
     if (closed.length)
       return connect(closed.shift(), query)
 
+    // GBrain (#12122): a pool of one connection may be inside a transaction its user opened with a plain BEGIN. Its next
+    // statement is sent at once, as in stock, and what other callers have waiting stays behind it.
+    if (connections.length === 1 && busy.length && !claimsConnection(query))
+      return go(busy.shift(), query)
+
     queries.push(query)
     claimsConnection(query) || dispatch()
   }
@@ -635,24 +640,22 @@ function Postgres(a, b) {
         , taking = among(busy)
 
     if (held && !taking.length)
-      return among(draining)[0] || among(busy, true)[0]
+      return among(draining)[0] || among(busy, true)[0] || among(draining, true)[0]
 
     const leaving = among(draining).length + among(full).filter(c => !c.reserved).length
     let spare = held || leaving || taking.length > 1
       ? taking.length - 1
       : taking.length
 
-    // A pool of one connection may be inside a transaction its user opened with a plain BEGIN, so it is never drained.
-    for (let owed = options.max > 1 ? queries.claims - leaving : 0; owed > 0 && spare > 0; owed--, spare--)
+    for (let owed = queries.claims - leaving; owed > 0 && spare > 0; owed--, spare--)
       move(taking.shift(), draining)
 
     return taking[0]
   }
 
-  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip. A pool of
-  // one connection has nowhere better to send a statement, so its connection never counts as stalled.
+  // GBrain (#12134): a connection whose current statement has run for 250 ms beyond the network's round trip.
   function stalled(c, now) {
-    return options.max > 1 && c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
+    return c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
   }
 
   function go(c, query) {

@@ -207,9 +207,9 @@ With the patch:
   statement goes to a draining or a stalled connection when no other is left.
 
 Limits: with only one connection left that is neither held nor stalled, a claim
-waits for as long as statements keep arriving. A pool of one connection is never
-drained, because its user may have opened a transaction with a plain `BEGIN`; a
-claim there waits for a gap, as in stock. A pool with `max_pipeline: 0` never has a
+waits for as long as statements keep arriving. A pool of one connection
+keeps stock's routing, because its user may have opened a transaction with a plain
+`BEGIN`; a claim there waits for a gap. A pool with `max_pipeline: 0` never has a
 connection in `busy`, so none of this applies to it
 (`test/postgres-driver-pool-fairness.test.ts`,
 `test/e2e/postgres-driver-pool-fairness-postgres.test.ts`).
