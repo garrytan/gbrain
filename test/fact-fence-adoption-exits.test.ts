@@ -82,11 +82,19 @@ describe('planFence reuses a leftover cell without widening or overwriting it (#
   });
 
   test('a stale cell does not overwrite the legacy fact\'s kind, validity or confidence', async () => {
+    const reused = await planFence(noOccupiedRows, 'default', SLUG,
+      pageWithLeftover({ visibility: 'private', kind: 'belief', validFrom: '2026-02-05', confidence: 0.2 }), [legacyRow()]);
+    if ('warnings' in reused) throw new Error(reused.warnings.join('; '));
+    expect(parseFactsFence(reused.body).facts).toHaveLength(1);
+    expect(parseFactsFence(reused.body).facts[0]).toMatchObject({ rowNum: 3, kind: 'fact', validFrom: '2026-02-05', confidence: 0.9, visibility: 'private' });
+
+    // A cell with another start date is another fact: it stays as it is, and the legacy fact gets its own row.
     const plan = await planFence(noOccupiedRows, 'default', SLUG,
       pageWithLeftover({ visibility: 'private', kind: 'belief', validFrom: '2020-01-01', confidence: 0.2 }), [legacyRow()]);
     if ('warnings' in plan) throw new Error(plan.warnings.join('; '));
-    const [cell] = parseFactsFence(plan.body).facts;
-    expect(cell).toMatchObject({ rowNum: 3, kind: 'fact', validFrom: '2026-02-05', confidence: 0.9, visibility: 'private' });
+    const [other, cell] = parseFactsFence(plan.body).facts;
+    expect(other).toMatchObject({ rowNum: 3, kind: 'belief', validFrom: '2020-01-01', confidence: 0.2, visibility: 'private' });
+    expect(cell).toMatchObject({ rowNum: 4, kind: 'fact', validFrom: '2026-02-05', confidence: 0.9, visibility: 'private' });
   });
 
   test('a private cell is never reused for a world legacy fact: it stays private and the world row appends', async () => {
