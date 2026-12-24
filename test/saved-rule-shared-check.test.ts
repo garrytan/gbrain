@@ -150,14 +150,13 @@ for (const backend of testBackends()) {
       const save = () => captureScopedCorrection(engine, { source_id: 'default', claim, disposition: 'deny', provenance: 'owner', owner_confirmed: true, remote: false, create_new: true });
       const prepared = await prepareForgetMutation(engine, { intent: { id }, source_id: 'default', authority: { remote: false }, slug: 'memory/unattributed', page_id: null, operation: 'forget', worktree_id: null } as never, { engine: engine.kind } as never);
       await engine.transaction(tx => prepared.validate!(tx));
-      const seen = await shown(id);
       let saved: number | null = null;
       let checked = false;
       const late = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
         executeRaw: async (sql: string, params?: unknown[]) => { const rows = await engine.executeRaw(sql, params); checked ||= sql.includes('f.id = ANY($2::bigint[]) OR'); return rows; },
         transaction: async (fn: never) => { if (checked) saved ??= (await save()).fact_id!; return engine.transaction(fn); },
       }) as BrainEngine;
-      const purge = (await loadOperation('purge_fact'))!.handler({ engine: late, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id, ...seen, request_id: crypto.randomUUID() });
+      const purge = (await loadOperation('purge_fact'))!.handler({ engine: late, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id, ...await preview(id), request_id: crypto.randomUUID() });
       expect(await purge.then(() => null, (e: unknown) => e)).toMatchObject({ code: 'policy_confirm_required', reason: 'declined' });
       expect(saved).not.toBeNull();
       await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'policy_confirm_required' });
