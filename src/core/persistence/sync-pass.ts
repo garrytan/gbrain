@@ -48,6 +48,7 @@ import { faultPoint } from './fault-points.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { filterYielding, loopYield, progressYield, sortYielding, turnYield, whileActive, type LoopYield } from './sync-yield.ts';
 import { countsMatch, proveConfirm, readLevelMark, type ConfirmProof, type LevelMark } from './sync-pass-confirm.ts';
+import { readUppercaseMarkdown } from '../uppercase-markdown.ts';
 import { domainCache, levelDomain, narrowedWalk, walkAttestations, type LevelDomainCache } from './sync-pass-narrow.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { removalPendingField, type RemovalPending } from './sync-removal-pending.ts';
@@ -685,8 +686,16 @@ const timer = () => { const started = performance.now(); return () => Math.round
 
 /** #7130: an absent file is deletion evidence only when Git once committed it (sync-origin-evidence.ts); read for those paths alone. */
 async function reclassifyByOrigin(gitRoot: string, tips: Array<string | null | undefined>, paths: ShadowPath[], step: LoopYield, strict: boolean, pass?: PassLevelInput): Promise<boolean> {
-  const absent = await filterYielding(paths, entry => (entry.result.cls === 'delete' || entry.result.cls === 'delete_drift') && entry.state.originEvidence === undefined, step);
-  if (!absent.length) return false;
+  const gone = await filterYielding(paths, entry => (entry.result.cls === 'delete' || entry.result.cls === 'delete_drift') && entry.state.originEvidence === undefined, step);
+  if (!gone.length) return false;
+  // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays.
+  const uppercase = readUppercaseMarkdown(gitRoot), absent: ShadowPath[] = [];
+  for (const entry of gone) {
+    if (!uppercase.holds(entry.path)) { absent.push(entry); continue; }
+    const state = { ...entry.state, uppercaseNamed: true as const };
+    Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
+  }
+  if (!absent.length) return true;
   // A stopped pass leaves the shared walk running: the next pass joins it, or reads the history it cached.
   pass?.assertActive?.();
   const evidence = await whileActive(readOriginEvidence(gitRoot, tips, absent.map(entry => entry.path), { onCommit: pass?.onProgress }), pass?.assertActive);

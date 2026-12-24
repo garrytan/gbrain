@@ -104,7 +104,9 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
   const before = !record || record.trip === 'moved_files' ? level.reconcilable : record.scoped ? level.paths.filter(entry => entry.pageId !== null && old(entry)).length : record.reconcilable;
   const population = pagesBeforeArrivals(level.reconcilable, before);
   const ratio = population ? deletes.length / population : 0;
-  const trip = caps ? syncDeleteTripOf({ deletes: deletes.length, pages: level.reconcilable }, { deletes: deletes.filter(old).length, pages: before }, caps) : null;
+  // #13036: a page spared because its note is now named `.MD` counts, as in the pass.
+  const missing = deletes.length ? [...deletes, ...level.paths.filter(entry => entry.state.uppercaseNamed === true)] : [];
+  const trip = caps ? syncDeleteTripOf({ deletes: missing.length, pages: level.reconcilable }, { deletes: missing.filter(old).length, pages: before }, caps) : null;
   const tripped = trip !== null;
   const verdict = !tripped ? 'apply' : massReconcileAllowed() ? 'allowed_by_env' : 'withheld';
   // #14041: the pass keeps the old pages of moved files while a withheld record stands.

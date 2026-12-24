@@ -38,6 +38,7 @@ import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { explicitMarkdownTitle } from './markdown.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason, type RenameSideSource, type SyncManifest } from './sync.ts';
+import { followUppercaseMarkdown } from './uppercase-markdown.ts';
 import { computeSyncDelta, type SyncDeltaResult } from './sync-delta.ts';
 
 const HEAD_BYTES = 64 * 1024;
@@ -320,17 +321,19 @@ export interface ConfirmRenameOpts {
  * `decideRenameIdentities`. `target` null reads the target side from the working tree (the dirty-tree manifest,
  * whose base is HEAD).
  */
-export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, base: string, target: string | null,
-  manifest: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
-  if (!needsRenameConfirmation(manifest)) return manifest;
+export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugsByPaths' | 'getPage'>, repo: string, base: string, target: string | null,
+  given: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
+  const { manifest, blobs, pageIds } = await followUppercaseMarkdown(engine, repo, base, target, given, opts);
+  if (!needsRenameConfirmation(manifest) && !manifest.renamed.some(rename => blobs.has(rename.from))) return manifest;
   const readable = (path: string) => isMarkdownFilePath(path) && !path.includes('\n');
   const basePaths = [...new Set([...manifest.deleted, ...manifest.renamed.map(rename => rename.from)].filter(readable))];
   const targetPaths = [...new Set([...manifest.added, ...manifest.renamed.map(rename => rename.to)].filter(readable))];
-  const objects = [...basePaths.map(path => `${base}:${path}`), ...(target === null ? [] : targetPaths.map(path => `${target}:${path}`))];
+  const objects = [...basePaths.map(path => `${base}:${blobs.get(path) ?? path}`), ...(target === null ? [] : targetPaths.map(path => `${target}:${path}`))];
   const heads = await catFileHeads(repo, objects);
   const baseIdentity = new Map(basePaths.map((path, index) => [path, frontmatterIdentity(heads[index] ?? null)]));
   const targetHeads = new Map(targetPaths.map((path, index) => [path, target === null ? workingTreeHead(repo, path) : heads[basePaths.length + index] ?? null]));
   const targetIdentity = new Map(targetPaths.map(path => [path, frontmatterIdentity(targetHeads.get(path) ?? null)]));
+  for (const [path, id] of pageIds) if (explicitIdVeto(baseIdentity.get(path)?.id ?? null, id)) baseIdentity.set(path, { ...baseIdentity.get(path)!, id: queryable(id) });
   // The old side's title is the one its page row stores: a page whose title changed in the brain is compared as it is now.
   const titled = basePaths.filter(path => baseIdentity.get(path)!.title);
   const sourcePathOf = opts.sourcePathOf ?? ((path: string) => path);
@@ -376,7 +379,8 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
     const cause = rename.similarity !== undefined && rename.similarity < 100 ? unreadable.get(rename.from) ?? unreadable.get(rename.to) : undefined;
     if (cause !== undefined) held.push({ from: rename.from, to: rename.to, similarity: rename.similarity!, cause });
     return cause === undefined;
-  });
+    // #13036: a skipped `.MD` file rewritten as a document with another id does not take the page it was once the note of.
+  }).map(rename => explicitIdVeto(targetIdentity.get(rename.to)?.id ?? null, pageIds.get(rename.from) ?? null) ? { ...rename, from: blobs.get(rename.from)! } : rename);
   const decided: ConfirmedManifest = decideRenameIdentities({ ...manifest, renamed: pairs }, {
     base: path => baseIdentity.get(path) ?? NO_IDENTITY,
     target: path => targetIdentity.get(path) ?? NO_IDENTITY,
@@ -424,7 +428,7 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'executeRaw'>
 }
 
 /** `computeSyncDelta` of a commit range with its renames confirmed (the commit-range half of every incremental sync). */
-export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
+export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugsByPaths' | 'getPage'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
   const delta = computeSyncDelta(repo, from, to);
   return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, delta.manifest, opts) } : delta;
 }

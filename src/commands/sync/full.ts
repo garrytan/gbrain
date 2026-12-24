@@ -29,6 +29,7 @@ import {
   type MetafilePagesMode,
 } from '../../core/sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, metafilePagePredicate, recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
+import { readUppercaseMarkdown } from '../../core/uppercase-markdown.ts';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { autoConcurrency } from '../../core/sync-concurrency.ts';
 import { slog, serr } from '../../core/console-prefix.ts';
@@ -640,6 +641,10 @@ async function reconcileFullSyncDeletes(
       inScope,
     );
     const pathBySlugAll = new Map(rows.map(r => [r.slug, r.source_path]));
+    const toGitPath = (p: string): string => {
+      const norm = p.replace(/\\/g, '/');
+      return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
+    };
     let staleSlugs = rawPlan.staleSlugs;
     if (!company && staleSlugs.length > 0) {
       // #12104: gate deletion strictly on confirmed absence (ENOENT/ENOTDIR).
@@ -664,6 +669,13 @@ async function reconcileFullSyncDeletes(
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
     }
+    // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays. The delete limits below still
+    // count it, so sparing it never lets another delete through.
+    const spared: string[] = [];
+    if (!company && staleSlugs.length > 0) {
+      const uppercase = readUppercaseMarkdown(gitContextRoot);
+      staleSlugs = staleSlugs.filter(slug => !uppercase.holds(toGitPath(pathBySlugAll.get(slug)!)) || !spared.push(slug));
+    }
     // #13107: the limits also count the missing pages out of the pages there were before this sync's new files (or before those of
     // the sync that first withheld), so new files never make missing ones look few. There a file that only moved is not missing.
     const old = new Set(rows.filter(row => Number(row.id) <= baseline.newestPage && !baseline.wereDeleted.has(Number(row.id)) && inScope(row.source_path!.replace(/\\/g, '/'))).map(row => row.slug));
@@ -677,7 +689,7 @@ async function reconcileFullSyncDeletes(
     const plan = {
       staleSlugs,
       reconcilableCount: baseline.withheld ? were : pagesBeforeArrivals(all, were),
-      massDelete: overHalf({ deletes: staleSlugs.length, pages: all }) || overHalf(await missing(staleSlugs), baseline.withheld),
+      massDelete: overHalf({ deletes: staleSlugs.length + spared.length, pages: all }) || overHalf(await missing([...staleSlugs, ...spared]), baseline.withheld),
     };
     let withheld = false;
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
@@ -710,10 +722,6 @@ async function reconcileFullSyncDeletes(
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       const dbOnlySlugs: string[] = [];
-      const toGitPath = (p: string): string => {
-        const norm = p.replace(/\\/g, '/');
-        return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
-      };
       if (everCommitted) {
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {
@@ -729,7 +737,7 @@ async function reconcileFullSyncDeletes(
       }
       // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) brake a full reconcile below the 50% valve too.
       const caps = await readSyncDeleteCaps(engine, sid);
-      const trip = syncDeleteTripOf({ deletes: deletableSlugs.length, pages: all }, await missing(deletableSlugs), caps);
+      const trip = deletableSlugs.length === 0 ? null : syncDeleteTripOf({ deletes: deletableSlugs.length + spared.length, pages: all }, await missing([...deletableSlugs, ...spared]), caps);
       if (trip && !massReconcileAllowed()) {
         serr(`\n  WARNING: refusing to reconcile-delete ${deletableSlugs.length} of ${plan.reconcilableCount} file-backed page(s) for source '${sid}' (${syncDeleteTripText(trip, caps)}). ` +
           `No pages were deleted. Check the checkout first; if the removal is intended, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>) or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1.`);

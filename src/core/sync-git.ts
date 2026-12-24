@@ -8,7 +8,7 @@ import { execFileSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
-import { resolveSlugForPath, DEFAULT_SOURCE_ID } from './sync.ts';
+import { hasUppercaseMarkdownExtension, resolveSlugForPath, DEFAULT_SOURCE_ID } from './sync.ts';
 import { DELETE_BATCH_SIZE } from './engine-constants.ts';
 import { invalidateGitListingCache, knownOutsideGitRepo, noteGitFailure } from './git-visible-files.ts';
 import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig } from './storage-config.ts';
@@ -170,7 +170,8 @@ export async function resolveSlugsForRemovedPaths(
     if (claimants) { refused.push({ path: p, slug: claimants[0]!, originPath: p, claimants }); continue; }
     const hit = exact.get(p);
     if (hit !== undefined) slugs.set(p, hit);
-    else fallbacks.push({ path: p, slug: resolveSlugForPath(p) });
+    // #13036: a `.MD` file never had a page, so a page that only shares its name is not its to delete or move.
+    else if (!hasUppercaseMarkdownExtension(p)) fallbacks.push({ path: p, slug: resolveSlugForPath(p) });
   }
   if (fallbacks.length === 0) return { slugs, refused };
 

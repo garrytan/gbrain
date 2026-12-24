@@ -61,6 +61,7 @@ import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
+import { lazyUppercaseHolds } from '../../core/uppercase-markdown.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
@@ -1229,9 +1230,16 @@ async function computeFilteredDelta(
   // #12406: a rename whose from-path lies outside the source's folder carries no page of this source, so its destination is
   // imported as a new page. A pair whose identity could not be read needs no hold then either.
   const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
+  // #13036: a note renamed to `.MD` is skipped from then on, not gone: its page stays. Git can pair the old name with
+  // another new file, a copy; that file then gets its own page.
+  const uppercaseHolds = lazyUppercaseHolds(gitContextRoot), renamedToUppercase = (p: string) => !company && uppercaseHolds(p);
+  const copies = (pair: { from: string }) => !enters(pair) && renamedToUppercase(pair.from);
   const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const renames = [...manifest.renamed, ...heldPairs.filter(pair => enters(pair) || copies(pair))]
+    .filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts));
   const filtered: SyncManifest = {
-    added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+    added: unique([...manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+      ...renames.filter(copies).map(r => r.to)]),
     modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
@@ -1243,8 +1251,11 @@ async function computeFilteredDelta(
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
-    renamed: [...manifest.renamed, ...heldPairs.filter(enters)].filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
+    renamed: renames.filter(r => !copies(r)),
   };
+  // The delete limits below still count a spared page, so sparing it never lets another delete through.
+  let spared: string[] = [];
+  filtered.deleted = filtered.deleted.filter(p => !renamedToUppercase(p) || !spared.push(p));
 
   // Surface malformed-filename skips: they were silently dropped from the
   // `filtered` manifest above, and a skip nobody can see reads as "synced".
@@ -1272,6 +1283,7 @@ async function computeFilteredDelta(
     filtered.added = filtered.added.map(scopeRel);
     filtered.modified = filtered.modified.map(scopeRel);
     filtered.deleted = filtered.deleted.map(scopeRel);
+    spared = spared.map(scopeRel);
     // An outside from-path is spelled `../…`: its Git-root text can be another file's source path.
     filtered.renamed = filtered.renamed.map(r => enters(r) ? { from: posix.relative(syncScopeRelPath, r.from), to: scopeRel(r.to) }
       : { ...r, from: scopeRel(r.from), to: scopeRel(r.to) });
@@ -1293,9 +1305,9 @@ async function computeFilteredDelta(
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
     const read = await Promise.all([
       engine.executeRaw<{ count: number; before: number; gone: number }>(`SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before, (count(*) FILTER (WHERE id <= $2 AND source_path = ANY($3::text[])))::int AS gone
-        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid, baseline.newestPage, filtered.deleted]),
+        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid, baseline.newestPage, [...filtered.deleted, ...spared]]),
       readSyncDeleteCaps(engine, sid),
-    ]).then(([[row], caps]) => ({ all: { deletes: filtered.deleted.length, pages: Number(row?.count ?? 0) }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) }, caps }), (error: unknown) => ({ error }));
+    ]).then(([[row], caps]) => ({ all: { deletes: filtered.deleted.length + spared.length, pages: Number(row?.count ?? 0) }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) }, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];
@@ -1340,7 +1352,7 @@ async function computeFilteredDelta(
     filtered.deleted.length + filtered.renamed.length;
   // GBRA-133 S-51: pairs the identity confirmation could not read, in this run's scope, by the mode's page paths.
   const heldRenames = heldPairs
-    .filter(pair => !enters(pair) && inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
+    .filter(pair => !enters(pair) && !copies(pair) && inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
     .map(pair => ({ from: modePath(pair.from), to: modePath(pair.to), gitTo: pair.to, cause: pair.cause }));
   const bytePaths = company ? NO_BYTE_PATHS : selectBytePaths({
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],

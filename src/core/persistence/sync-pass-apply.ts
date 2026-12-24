@@ -876,16 +876,18 @@ async function applyDeleteValve(
     : entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
   if (!carried) state.waitingMoves = moves > 0;
   // The valve plans over every live page only when the round deletes something (no delete never trips it).
+  // #13036: a page spared because its note is now named `.MD` still counts here, so sparing it never lets another delete through.
+  const spared = deletes.length ? await filterYielding(level.paths, entry => entry.state.uppercaseNamed === true) : [];
   const earlier = new Map(state.letThrough);
   const plan = deletes.length ? await (async () => {
-    const deleting = new Set(deletes.map(entry => entry.path));
+    const deleting = new Set([...deletes, ...spared].map(entry => entry.path));
     const live = await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug);
     for (const entry of earlier.size ? live : []) earlier.delete(entry.path);
     const all = planReconcileDeletes([...live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), ...[...earlier].map(([path, page]) => ({ slug: page.slug, source_path: path }))],
       live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
     const gone = [...earlier.values()].filter(old).length;
     return { all: { deletes: all.staleSlugs.length, pages: all.reconcilableCount },
-      old: { deletes: deletes.filter(old).length + gone, pages: Math.min(start.pages, (await filterYielding(live, old)).length + gone) } };
+      old: { deletes: [...deletes, ...spared].filter(old).length + gone, pages: Math.min(start.pages, (await filterYielding(live, old)).length + gone) } };
   })() : null;
   // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) withhold too, below the 50% valve.
   const caps = plan || record ? await readSyncDeleteCaps(engine, level.sourceId) : null;

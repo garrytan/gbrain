@@ -293,6 +293,11 @@ export function isMarkdownFilePath(path: string): boolean {
   return path.endsWith('.md') || path.endsWith('.mdx');
 }
 
+/** Whether a Markdown extension is spelled with a capital letter (`.MD`, `.Mdx`): sync skips such a file (#13036). */
+export function hasUppercaseMarkdownExtension(path: string): boolean {
+  return /\.mdx?$/i.test(path) && !isMarkdownFilePath(path);
+}
+
 /** The image side of the brain is on: the sync walker admits images, managed sync imports them (#6529) and `embed --stale` sweeps them. */
 export function isMultimodalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GBRAIN_EMBEDDING_MULTIMODAL === 'true';
