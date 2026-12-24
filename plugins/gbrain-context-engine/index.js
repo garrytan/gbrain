@@ -24553,7 +24553,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
           AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug AND lp.deleted_at IS NOT NULL)))
         WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
         WHEN 'duplicate_to_confirm' THEN TRUE
-        ELSE FALSE END`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
+        ELSE FALSE END`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()], { jitOff: true });
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id)
     return null;
