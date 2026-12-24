@@ -146,6 +146,7 @@ impl Git {
             at: common::AT.into(),
             files,
             saves: self.0[was..].iter().flat_map(|c| c.1.clone()).collect(),
+            ..Head::default()
         }
     }
     /// The files of saves that landed, also where Git had the same before.
@@ -184,12 +185,12 @@ fn is_private(e: &Engine, path: &str) -> bool {
 }
 /// Opens the brain, and makes its store first if it isn't there.
 fn open(dir: &Path, git: &Git, o: &Options) -> Result<Engine> {
-    if let Some(r) = Rebuild::begin(dir, o)? {
+    if let Some(mut r) = Rebuild::begin(dir, o)? {
         if !git.0.is_empty() {
             let mut h = git.since(None);
             let files = std::mem::take(&mut h.files);
             for some in files.chunks(2) {
-                r.put("s", some, common::AT)?;
+                r.put("s", some.to_vec(), common::AT)?;
             }
             r.follow(&mut h)?;
         }

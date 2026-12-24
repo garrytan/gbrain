@@ -460,6 +460,37 @@ fn facts_keep_their_numbers_and_go_with_their_line() {
     assert!(!on_page(&b.e, p).values().any(|t| t.contains("hails")));
 }
 
+/// The file says which fact replaced another, and later that the older one holds after all.
+#[test]
+fn a_fact_that_holds_again_is_replaced_by_nothing() {
+    let b = Brain::with_people("holds-again");
+    let numbered = |n: u64, text: &str, by: u64| {
+        let mut f = facts(file("p", json!({}), "p", 0), &[text]).now.unwrap();
+        let (mut fact, about) = f.facts.remove(0);
+        fact.kept = json!({ "row_num": n });
+        if by != 0 {
+            (fact.superseded_by, fact.expired_at) = (by, common::AT.into());
+        }
+        (fact, about)
+    };
+    let mut replaced = Vec::new();
+    for by in [2, 0] {
+        let mut f = file("p", json!({}), "p", 0);
+        f.now.as_mut().unwrap().facts = vec![numbered(1, "one", by), numbered(2, "two", 0)];
+        go(&b.e, vec![f]);
+        let v = b.now();
+        let all = v.unchecked().facts_of(common::page_of(&b.e, "p")).unwrap();
+        let rows = all
+            .iter()
+            .map(|id| (*id, v.unchecked().get::<Fact>(*id, 0).unwrap().unwrap()));
+        let rows: Vec<_> = rows.collect();
+        let one = &rows.iter().find(|r| r.1.text == "one").unwrap().1;
+        let two = rows.iter().find(|r| r.1.text == "two").unwrap().0;
+        replaced.push((one.superseded_by == two, one.superseded_by == 0));
+    }
+    assert_eq!(replaced, [(true, false), (false, true)]);
+}
+
 /// The commit that the store was at is gone from the history, or it never was at one. What Git doesn't have stays.
 #[test]
 fn a_store_that_follows_from_nothing_has_what_git_has() {
@@ -776,6 +807,9 @@ fn the_store_ends_up_as_git_is() {
         let mut hidden: BTreeSet<String> = BTreeSet::new();
         // Names that a page had, or has now for another one.
         let mut moved_away: BTreeSet<String> = BTreeSet::new();
+        // The moves, and the old names that a page had after each.
+        let mut moves: Vec<(String, String)> = Vec::new();
+        let mut had: BTreeSet<(usize, String)> = BTreeSet::new();
         // Files of saves that aren't in Git yet, and commits that the store hasn't followed.
         let mut waiting: Vec<File> = Vec::new();
         let mut commits: Vec<Vec<File>> = Vec::new();
@@ -834,6 +868,7 @@ fn the_store_ends_up_as_git_is() {
                         let (n, _) = save(&e, &rename(&slug, &to));
                         waiting.push(moved(&slug, held.file(&to, n)));
                         saved.insert(to.clone(), held);
+                        moves.push((slug.clone(), to.clone()));
                         moved_away.extend([slug, to]);
                     }
                 }
@@ -932,6 +967,11 @@ fn the_store_ends_up_as_git_is() {
                 }
                 _ => {}
             }
+            for (i, (from, _)) in moves.iter().enumerate() {
+                if saved.contains_key(from) || hidden.contains(from) {
+                    had.insert((i, from.clone()));
+                }
+            }
             let now = said(read_all(&e), &moved_away);
             let there = |h: &Held| Held {
                 links: h
@@ -957,9 +997,26 @@ fn the_store_ends_up_as_git_is() {
             let p = v.unchecked().page_at("s", s).unwrap().unwrap();
             assert_eq!(v.unchecked().get::<Page>(p, 0).unwrap().unwrap().waits, 0);
         }
-        let end = said(end, &moved_away);
-        // From the files alone, in any order and any number of commits.
+        // A name that another page has had since the move leads there, if one goes by the files.
+        let mut unclear: BTreeSet<String> = BTreeSet::new();
+        for (i, (from, to)) in moves.iter().enumerate() {
+            let later = moves[i + 1..].iter().any(|m| m.0 == *from);
+            if later || had.contains(&(i, from.clone())) || unclear.contains(from) {
+                unclear.extend([from.clone(), to.clone()]);
+            }
+        }
+        let end = said(end, &unclear);
+        let (refused, others) = (
+            v.unchecked().refused(0).unwrap(),
+            v.unchecked().other_names().unwrap(),
+        );
+        // From the files and the pages' earlier names, in any order and any number of commits.
         let new = open(&dir.at("rebuilt"));
+        let begin = |w: &mut gbrain_records::store::Writer| {
+            w.refuse_again(&refused)?;
+            w.names_again(&others)
+        };
+        new.store.write(Durability::Immediate, begin).unwrap();
         for c in [common::member("bob"), common::open_source("s")] {
             new.commit(&c, None).unwrap();
         }
@@ -985,11 +1042,10 @@ fn the_store_ends_up_as_git_is() {
             }
             go(&new, some);
         }
-        assert_eq!(
-            said(read_all(&new), &moved_away),
-            end,
-            "seed {seed}: rebuilt"
-        );
+        new.store
+            .write(Durability::Immediate, |w| w.whole())
+            .unwrap();
+        assert_eq!(said(read_all(&new), &unclear), end, "seed {seed}: rebuilt");
         compared += end.len();
     }
     println!(

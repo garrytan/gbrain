@@ -157,7 +157,7 @@ pub struct Objects {
     folders: HashMap<String, Folder>,
 }
 /// The kind and id of what is in it.
-type Folder = HashMap<Vec<u8>, (bool, String)>;
+type Folder = HashMap<Vec<u8>, (Vec<u8>, String)>;
 impl Objects {
     pub fn open(dir: &Path) -> Result<Self> {
         let mut child = git(dir)
@@ -178,19 +178,34 @@ impl Objects {
     /// A file as it is in this commit. A folder, a link or another repository of that name is an error.
     pub fn file(&mut self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        match self.folder(commit, folder)?.get(name.as_bytes()).cloned() {
+            None => Ok(None),
+            Some((mode, id)) if mode.starts_with(b"100") => self.blob(&id).map(Some),
+            Some(_) => Err(Error::NotAFile(path.into())),
+        }
+    }
+    /// Empty if there is none. That one can't be read is an error, or a file would look as if it were gone.
+    fn folder(&mut self, commit: &str, folder: &str) -> Result<&Folder> {
         let at = format!("{commit}:{folder}");
         if !self.folders.contains_key(&at) {
             let entries = match self.ask(&at)? {
                 Some((id, kind, bytes)) if kind == "tree" => entries(&bytes, id.len() / 2),
-                _ => Folder::new(),
+                Some(_) => Folder::new(),
+                None => {
+                    let (above, name) = folder.rsplit_once('/').unwrap_or(("", folder));
+                    let is_there = folder.is_empty() || {
+                        let above = self.folder(commit, above)?.get(name.as_bytes());
+                        above.is_some_and(|(mode, _)| mode.starts_with(b"4"))
+                    };
+                    if is_there {
+                        return Err(Error::Git(format!("{at} can't be read")));
+                    }
+                    Folder::new()
+                }
             };
             self.folders.insert(at.clone(), entries);
         }
-        match self.folders[&at].get(name.as_bytes()).cloned() {
-            None => Ok(None),
-            Some((false, _)) => Err(Error::NotAFile(path.into())),
-            Some((true, id)) => self.blob(&id).map(Some),
-        }
+        Ok(&self.folders[&at])
     }
     pub fn blob(&mut self, id: &str) -> Result<Vec<u8>> {
         let it = self.get(id)?;
@@ -243,7 +258,7 @@ fn entries(mut all: &[u8], id: usize) -> Folder {
             let _ = write!(s, "{b:02x}");
             s
         });
-        out.insert(name[1..].to_vec(), (mode.starts_with(b"100"), hash));
+        out.insert(name[1..].to_vec(), (mode.to_vec(), hash));
         all = next;
     }
     out

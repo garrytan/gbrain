@@ -53,6 +53,7 @@ fn start(name: &str) -> Test {
 }
 fn there(from: &str, to: &str) -> Move {
     Move {
+        by: Caller::local(),
         from: from.into(),
         path: PATH.into(),
         to: to.into(),
@@ -492,6 +493,7 @@ fn child(dir: &Path) {
         b.save(from, s, Value::Null, &|_| Ok(())).unwrap();
         std::io::Write::write_all(&mut log, format!("saved {id}\n").as_bytes()).unwrap();
         let m = Move {
+            by: Caller::local(),
             from: from.into(),
             path: "page.md".into(),
             to: if from == "s" { "p" } else { "s" }.into(),

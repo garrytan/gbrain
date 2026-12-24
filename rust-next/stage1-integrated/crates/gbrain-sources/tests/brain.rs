@@ -757,10 +757,22 @@ fn a_save_that_a_person_committed_with_a_line_of_his_own_is_there_once() {
             let his = there.replacen(at, &format!("{at}HAND\n"), 1);
             t.by_hand("a.md", Some(&his));
             t.commits();
-            assert_eq!(t.in_git("a.md").unwrap(), his);
-            assert!(matches!(t.state("s1"), State::InGit { .. }));
-            assert!(t.engine().waiting("s").is_empty());
-            t.same_again();
+            for made_again in [false, true] {
+                if made_again {
+                    t.made_again();
+                    t.commits();
+                }
+                assert_eq!(t.in_git("a.md").unwrap(), his);
+                if at == "two\n" {
+                    let state = t.state("s1");
+                    assert!(matches!(state, State::InGit { .. }), "{made_again} {state:?}");
+                    assert!(t.engine().waiting("s").is_empty());
+                } else {
+                    // Right beside the save's line, his can change what that one means, so somebody looks at both.
+                    assert_eq!(t.state("s1"), State::Held(Held::Conflict));
+                    assert_eq!(t.text("a").unwrap(), his);
+                }
+            }
         }
     }
 }
@@ -784,7 +796,8 @@ fn a_persons_commit_that_a_power_cut_damaged_can_be_taken_back() {
     t.open();
     assert!(t.round("s").is_err());
     let now = t.now("s").unwrap();
-    assert!(now.trouble.unwrap().contains(his.trim()));
+    let why = now.trouble.unwrap();
+    assert!(why.contains(his.trim()), "{why}");
     assert!(t.file("s", "d.md").is_err());
     assert_eq!(t.state("s2"), State::Waiting(None));
     assert_eq!(

@@ -1,13 +1,12 @@
 //! What goes on by itself: saves go to Git, the store follows Git, and Git is pushed.
 
 use crate::{Inner, Push, Source, gone, itself};
-use gbrain_git::{Base, By, Bytes, File, InGit, Pushed, Remote, Save};
+use gbrain_git::{Base, By, Bytes, File, InGit, Pushed, Remote, Save, hash};
 use gbrain_records::beside;
 use gbrain_records::date_and_time;
 use gbrain_records::files::{Head, OnDisk};
 use gbrain_records::rows::{Change, Saving};
-use gbrain_records::store::Result;
-use serde_json::Value;
+use gbrain_records::store::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -136,6 +135,15 @@ impl Inner {
     fn try_round(&self, s: &Source) -> Result<bool> {
         loop {
             let at = self.catch_up(s)?;
+            self.read_unread(s, at.as_deref())?;
+            if let Err(Error::Refused(why)) = self.has_its_own(s) {
+                let all = self.engine.waiting(&s.place.source).into_values();
+                let all = all.filter(|w| w.held.is_none());
+                s.now.lock().unwrap().waits = all
+                    .map(|w| (w.saving.save.id.clone(), why.clone()))
+                    .collect();
+                return Ok(false);
+            }
             for id in self.stays_after_all(s) {
                 self.hold(s, &id, at.as_deref())?;
             }
@@ -167,6 +175,23 @@ impl Inner {
             s.now.lock().unwrap().waits = waits;
             return Ok(!pass.done.is_empty());
         }
+    }
+
+    /// Files that become pages now, because the one that had their name is gone.
+    fn read_unread(&self, s: &Source, at: Option<&str>) -> Result<()> {
+        let v = self.engine.store.snapshot()?;
+        let paths = v.unchecked().can_be_read_now(&s.place.source)?;
+        let Some(at) = at.filter(|_| !paths.is_empty()) else {
+            return Ok(());
+        };
+        let mut h = s.head(None, at, Vec::new());
+        for (path, bytes) in paths.iter().zip(s.repo.read_all(at, &paths)?) {
+            h.files.push(OnDisk {
+                bytes,
+                ..gone(path)
+            });
+        }
+        self.engine.read_files(&h)
     }
 
     /// Saves that take a page away whose new source has another one of that name in Git. So the page is back where it was, until somebody settles both.
@@ -246,6 +271,9 @@ impl Inner {
             let Some(saved) = texts.next().flatten() else {
                 continue;
             };
+            if self.was_purged(source, &f.path, &saved)? {
+                continue;
+            }
             let mut nearest = (lines_apart(&saved, new), None);
             for old in texts.flatten() {
                 let far = lines_apart(&old, new);
@@ -264,7 +292,7 @@ impl Inner {
                 id: format!(
                     "undone-{}-{}",
                     &to[..16.min(to.len())],
-                    &was[..16.min(was.len())]
+                    &hash(f.path.as_bytes())[..16]
                 ),
                 files: vec![file],
                 who: itself(),
@@ -279,16 +307,8 @@ impl Inner {
             };
             let id = save.id.clone();
             let it = Saving {
-                source: source.clone(),
-                save,
-                opens: Vec::new(),
-                private: Vec::new(),
-                purges: Vec::new(),
-                purged: Vec::new(),
                 undone: true,
-                moved_from: None,
-                after: String::new(),
-                answer: Value::Null,
+                ..Saving::new(source, save)
             };
             self.engine.commit(&Change::Save(it), Some(&id))?;
         }
@@ -299,16 +319,15 @@ impl Inner {
         let mut changed = s.repo.changed(at, to)?;
         let since = at.filter(|_| !changed.anew);
         let mut h = s.head(since, to, std::mem::take(&mut changed.saves));
-        let go = self.for_private();
-        self.engine.look(|all| {
-            h.saves
-                .retain(|i| beside::can_land(all, &h.source, &i.id, &go))
-        });
+        self.engine
+            .look(|all| h.saves.retain(|i| beside::can_land(all, &h.source, i)));
+        h.odd = changed.odd;
         if changed.anew {
-            s.repo.each_file(to, |some| {
+            let odd = s.repo.each_file(to, |some| {
                 h.files = on_disk(some, &mut h.all);
                 self.engine.read_files(&h)
             })?;
+            h.odd = odd.into_iter().map(|p| (p, true)).collect();
             h.files.clear();
             return self.engine.follow_head(&h).map(|_| ());
         }

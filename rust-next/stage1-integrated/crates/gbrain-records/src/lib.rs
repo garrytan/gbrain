@@ -16,6 +16,7 @@ mod facts;
 pub mod files;
 pub mod follow;
 mod log;
+mod names;
 mod reads;
 pub mod rebuild;
 pub mod rows;

@@ -3,15 +3,17 @@
 
 use crate::{Inner, Known, names, refuse};
 use gbrain_git::{Base, Bytes, File, Save, hash};
-use gbrain_records::access::Access;
+use gbrain_records::access::{Access, Caller};
 use gbrain_records::files::Text;
 use gbrain_records::rows::Saving;
-use gbrain_records::store::Result;
+use gbrain_records::store::{Error, Result};
 use serde_json::Value;
 
 /// Which page, and where it goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Move {
+    /// Whoever asks for it. Of a page that he may not read, he hears that there is none.
+    pub by: Caller,
     pub from: String,
     pub path: String,
     pub to: String,
@@ -47,6 +49,8 @@ impl Inner {
         else {
             return refuse("not_a_page: only pages go to another source");
         };
+        self.ask(check)?;
+        self.has_its_own(to)?;
         let what = (&m.from, &m.path, &m.to, &m.new_path, m.opens, &save.settles);
         save.asked = hash(&serde_json::to_vec(&what)?)[..16].into();
         // Otherwise a save of the old file could be on its way to Git, or be there and not in the store.
@@ -56,11 +60,11 @@ impl Inner {
         if let Some(known) = self.asked_before(&m.to, &save)? {
             return Ok(known);
         }
-        let out = format!("{}:out", save.id);
-        if self.known(&out)?.is_some() {
-            return refuse("idempotency_conflict");
-        }
-        let Some(mut bytes) = self.newest(from, &m.path)?.bytes else {
+        let v = self.engine.store.snapshot()?;
+        let page = v.unchecked().page_from(&m.from, &slug, &m.path)?;
+        let may_read = |p: &(u64, _)| Ok::<_, Error>(v.read_page(&m.by, p.0)?.is_some());
+        let may_read = page.as_ref().map(may_read).transpose()?.unwrap_or(false);
+        let (true, Some(mut bytes)) = (may_read, self.newest(from, &m.path)?.bytes) else {
             return refuse(format!("no_such_page: {} isn't in {}", m.path, m.from));
         };
         if self.newest(to, &m.new_path)?.bytes.is_some() {
@@ -87,7 +91,6 @@ impl Inner {
             return refuse(format!("is_held: settle {} first", k.id));
         }
 
-        let v = self.engine.store.snapshot()?;
         let is_private = |bytes: &[u8]| -> Result<(bool, Text)> {
             let text = self.pages.read(&m.to, &m.new_path, bytes);
             let text = text.or_else(|why| refuse(format!("unreadable: {why}")))?;
@@ -96,7 +99,6 @@ impl Inner {
         };
         let (mut is_marked, mut text) = is_private(&bytes)?;
         let of_one = self.for_private();
-        let page = v.unchecked().page_from(&m.from, &slug, &m.path)?;
         let was_private = of_one.contains(&m.from) || page.is_some_and(|p| p.1.is_private());
         if m.opens && is_marked {
             return refuse(format!("still_marked: {} says it's private", m.path));
@@ -118,61 +120,42 @@ impl Inner {
         };
         save.files
             .push(new(&m.new_path, Some(bytes), Base::Nothing));
-        for mut w in v
+        let all = v
             .unchecked()
-            .withdrawals_with(&m.from, &slug, &text.content)?
-        {
-            w.source.clone_from(&m.to);
-            if w.subject == slug {
-                w.subject.clone_from(&new_slug);
-            }
-            if !v.unchecked().is_withdrawn_in_file(&w)? {
-                save.files
-                    .push(new(&w.path(), Some(w.text().into()), Base::Nothing));
-            }
-        }
+            .withdrawals_with(&m.from, &slug, &text.content)?;
+        self.go_along(all, &slug, (&m.to, &new_slug), &mut save.files)?;
         save.check().or_else(refuse)?;
 
         let there = match at {
             Some(at) => from.repo.read_all(&at, &names)?,
             None => Vec::new(),
         };
-        let gone = names
+        let gone: Vec<File> = names
             .iter()
             .zip(there)
-            .filter_map(|(path, b)| Some(new(path, None, Base::Bytes(Bytes(b?)))));
+            .filter_map(|(path, b)| Some(new(path, None, Base::Bytes(Bytes(b?)))))
+            .collect();
         let left = Saving {
-            source: m.from.clone(),
-            save: Save {
-                id: out,
-                files: gone.collect(),
-                why: format!("{} is in another source now", m.path),
-                settles: Vec::new(),
-                asked: String::new(),
-                ..save.clone()
-            },
             opens: names,
-            private: Vec::new(),
-            purges: Vec::new(),
-            purged: Vec::new(),
-            undone: false,
-            moved_from: None,
             after: save.id.clone(),
-            answer: Value::Null,
+            ..Saving::new(
+                &m.from,
+                Save {
+                    id: format!("{}:out", save.id),
+                    files: gone,
+                    why: format!("{} is in another source now", m.path),
+                    settles: Vec::new(),
+                    ..save.clone()
+                },
+            )
         };
         let mut it = Saving {
-            source: m.to.clone(),
-            save,
-            opens: Vec::new(),
-            private: Vec::new(),
-            purges: Vec::new(),
-            purged: Vec::new(),
-            undone: false,
             moved_from: Some((m.from.clone(), m.path.clone())),
-            after: String::new(),
             answer,
+            ..Saving::new(&m.to, save)
         };
-        self.mark(to, &mut it)?;
-        self.write(&it, Some(&left), check)
+        let apart = self.mark(to, &mut it)?;
+        let with: Vec<Saving> = std::iter::once(left).chain(apart).collect();
+        self.write(&it, &with, check)
     }
 }

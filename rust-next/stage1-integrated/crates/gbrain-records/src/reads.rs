@@ -87,6 +87,11 @@ impl Look<'_> {
     fn page(&self, page: u64) -> Result<bool> {
         Ok(self.look(page)?.is_some())
     }
+    /// Whether it's the caller's own, so that he may read what is marked private in it.
+    fn owns(&self, page: u64) -> Result<bool> {
+        let source = self.now.saved(page)?.unwrap_or_default().source;
+        Ok(self.access.may_read(&self.rights, &source, true))
+    }
     /// What is on the page.
     fn on(&self, page: u64) -> Result<bool> {
         Ok(self.look(page)? == Some(false))
@@ -255,8 +260,21 @@ impl Snapshot<'_> {
             self.reader.get(id, 0)?.map(|p| look.give(p)).transpose()
         })
     }
+    /// Whoever doesn't own the page gets it without the lines of private facts, and can't see that there are any.
     pub fn read_body(&self, caller: &Caller, id: u64) -> Result<Option<Body>> {
-        self.of_page(caller, id, || self.reader.get(id, 0))
+        self.looking(caller, |look| {
+            if !look.page(id)? {
+                return Ok(None);
+            }
+            let mut body = self.reader.get::<Body>(id, 0)?;
+            if let Some(b) = &mut body
+                && let Some(open) = b.open.take()
+                && !look.owns(id)?
+            {
+                (b.truth, b.timeline) = open;
+            }
+            Ok(body)
+        })
     }
     pub fn read_chunks(&self, caller: &Caller, id: u64) -> Result<Vec<Chunk>> {
         self.of_page(caller, id, || {
@@ -269,10 +287,14 @@ impl Snapshot<'_> {
             if !look.page(id)? {
                 return Ok(Vec::new());
             }
-            let source = look.now.saved(id)?.unwrap_or_default().source;
-            let owns = look.access.may_read(&look.rights, &source, true);
+            let owns = look.owns(id)?;
             let mut all = self.reader.children::<Version>(id)?;
             all.retain(|(_, v)| owns || !v.is_private());
+            for (_, v) in &mut all {
+                if let Some(open) = v.open.take().filter(|_| !owns) {
+                    (v.truth, v.timeline) = open;
+                }
+            }
             Ok(all)
         })
     }

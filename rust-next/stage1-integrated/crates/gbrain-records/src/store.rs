@@ -6,7 +6,8 @@ use crate::files::Pages;
 use crate::follow::{Commit, File as InGit, Followed};
 use crate::log;
 use crate::rows::{
-    Body, Change, Chunk, Link, Loading, Member, Page, Row, Settings, Source, TimelineEntry,
+    Body, Change, Chunk, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
+    TimelineEntry,
 };
 use crate::saved::{self, Saved, State};
 use redb::{
@@ -38,7 +39,7 @@ pub(crate) const LINK_IN: u8 = 2;
 pub(crate) const FACT_OF_PAGE: u8 = 3;
 pub(crate) const FACT_TEXT: u8 = 4;
 pub(crate) const WITHDRAWN: u8 = 5;
-/// A purged text, for an import.
+/// A purged text, for an import or a file.
 pub(crate) const PURGED: u8 = 6;
 const REQUEST: u8 = 7;
 /// A page, and a row the brain made from its words.
@@ -56,10 +57,14 @@ pub(crate) const LINK_TO_NAME: u8 = 12;
 pub(crate) const WAITS: u8 = 13;
 /// What a file withdraws, and its row.
 pub(crate) const WITHDRAWN_IN_FILE: u8 = 14;
+/// A name of a private page, or what a fact says that stays private.
+pub(crate) const KEPT_PRIVATE: u8 = 15;
+/// A page that has other names.
+pub(crate) const HAS_NAMES: u8 = 16;
 
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
-const FORMAT: u64 = 9;
+const FORMAT: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -397,11 +402,11 @@ impl<T: Tables> Reader<T> {
     pub(crate) fn was_answered(&self, request: &str) -> Result<bool> {
         Ok(self.found(&request_key(&self.names, request))?.is_some())
     }
-    /// Keyed hashes of the words that were purged or withdrawn after this change. No file brings those back, nor in a new store that `Writer::refuse_again`
-    /// gave them.
+    /// Keyed hashes from after this change: of words that were purged or withdrawn, and of what stays private. In a new store that `Writer::refuse_again`
+    /// gave them, no file brings back or opens those either.
     pub fn refused(&self, after: u64) -> Result<Vec<Vec<u8>>> {
         let mut out = Vec::new();
-        for kind in [PURGED, WITHDRAWN] {
+        for kind in [PURGED, WITHDRAWN, KEPT_PRIVATE] {
             for item in self.t.lookup().range(&[kind][..]..&[kind + 1][..])? {
                 let (k, lsn) = item?;
                 if lsn.value() > after {
@@ -446,16 +451,34 @@ impl<T: Tables> Reader<T> {
         let live = live.filter(|_| live > deleted);
         Ok(live.or(deleted.filter(|_| also_deleted)))
     }
-    /// No page has this name now, and one that had it is private. Whoever still uses the name may not know that.
+    /// No page has this name now, and one that had it was private. Whoever still uses the name may not know that.
     pub fn was_private(&self, source: &str, slug: &str) -> Result<bool> {
-        let mut private = false;
-        for (p, how) in self.called(source, slug)? {
-            if how == Called::Now {
-                return Ok(false);
+        let known = self.found(&self.private_name(source, slug))?.is_some();
+        Ok(known && self.page_at(source, slug)?.is_none())
+    }
+    pub(crate) fn private_name(&self, source: &str, slug: &str) -> Vec<u8> {
+        key(
+            KEPT_PRIVATE,
+            &[&self.names.hash(&["private page", source, slug])],
+        )
+    }
+    pub(crate) fn names_at(&self, source: &str, slug: &str) -> u64 {
+        self.id_of(&["other names", source, slug])
+    }
+    /// The other names of all pages that have some, deleted ones too. No file says them, so a new store gets them with `Writer::names_again`.
+    pub fn other_names(&self) -> Result<Vec<OtherNames>> {
+        let all = self.children(STORE)?.into_iter();
+        let mut all: Vec<OtherNames> = all.map(|n| n.1).collect();
+        for page in self.under(&[HAS_NAMES])? {
+            if let Some(p) = self.get::<Page>(page, 0)? {
+                all.push(OtherNames {
+                    source: p.source,
+                    slug: p.slug,
+                    names: p.other_names,
+                });
             }
-            private |= self.saved(p)?.is_some_and(|s| s.private);
         }
-        Ok(private)
+        Ok(all)
     }
     /// The live page of that name.
     pub fn page_at(&self, source: &str, slug: &str) -> Result<Option<u64>> {
@@ -717,6 +740,8 @@ pub struct Snapshot<'a> {
     pub(crate) store: &'a Store,
     pub(crate) reader: Reader<ReadTables>,
     pub applied: u64,
+    /// The newest change that `Writer::only_here` was called for.
+    pub(crate) only_here: u64,
     access_version: u64,
     tx: ReadTransaction,
 }
@@ -801,6 +826,18 @@ impl Writer<'_> {
         self.r.t.lookup.insert(at, value)?;
         Ok(())
     }
+    /// The same, unless it's noted already.
+    pub(crate) fn note_once(&mut self, at: &[u8], value: u64) -> Result<()> {
+        if self.r.found(at)?.is_some() {
+            return Ok(());
+        }
+        self.note(at, value)
+    }
+    /// Something is only in this store that neither Git nor the log can give another one, so it has to be written beside it soon.
+    pub(crate) fn only_here(&mut self) -> Result<()> {
+        let now = self.applied()? + 1;
+        self.count("only_here", now)
+    }
     pub(crate) fn unnote(&mut self, at: &[u8]) -> Result<()> {
         self.wrote = true;
         self.r.t.lookup.remove(at)?;
@@ -829,7 +866,7 @@ impl Writer<'_> {
         if row.payload == payload {
             Ok(Some(row.result))
         } else {
-            refuse("idempotency_conflict")
+            refuse(IDEMPOTENCY_CONFLICT)
         }
     }
     pub(crate) fn add_to_answer(
@@ -864,6 +901,8 @@ impl Writer<'_> {
         self.note(&known, lsn)
     }
 }
+
+pub(crate) const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
 
 impl Store {
     pub fn open(dir: &Path, cache_bytes: usize) -> Result<Self> {
@@ -1026,6 +1065,7 @@ impl Store {
                 t: read_tables(&tx)?,
             },
             applied,
+            only_here: counter("only_here")?,
             access_version,
             tx,
         })

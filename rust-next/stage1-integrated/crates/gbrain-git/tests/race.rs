@@ -21,11 +21,14 @@ const PAGES: [&str; 6] = [
     "p5.md",
 ];
 
-fn change(text: &str, word: &str, r: &mut Random) -> String {
+/// The new text, and which word it replaced.
+fn change(text: &str, word: &str, r: &mut Random) -> (String, String) {
+    let mut gone = String::new();
     let mut lines: Vec<String> = text.lines().map(Into::into).collect();
     let n = r.below(lines.len() + 1);
     match lines.get_mut(n) {
         Some(l) => {
+            gone = l.split(' ').nth(2).unwrap_or_default().into();
             *l = format!(
                 "{} {word}",
                 l.split(' ').take(2).collect::<Vec<_>>().join(" ")
@@ -33,7 +36,7 @@ fn change(text: &str, word: &str, r: &mut Random) -> String {
         }
         None => lines.push(format!("added {word}")),
     }
-    lines.join("\n") + "\n"
+    (lines.join("\n") + "\n", gone)
 }
 
 fn person(repo: &Path, seed: u64, until: Instant) -> Vec<(String, String, bool)> {
@@ -44,7 +47,7 @@ fn person(repo: &Path, seed: u64, until: Instant) -> Vec<(String, String, bool)>
         }
         let (page, word) = (PAGES[r.below(6)], format!("o{seed}x{n}."));
         let at = repo.join(page);
-        let text = change(&std::fs::read_to_string(&at).unwrap(), &word, &mut r);
+        let text = change(&std::fs::read_to_string(&at).unwrap(), &word, &mut r).0;
         if r.below(2) == 0 {
             put(&at, &text);
         } else {
@@ -92,12 +95,14 @@ fn child(what: &str) {
                 _ => q.repo.read("main", page).unwrap().unwrap(),
             };
             let base = String::from_utf8(base).unwrap();
+            let (new, gone) = change(&base, &id, &mut r);
+            writeln!(log, "{id} {gone}").unwrap();
             q.save(&save(
                 &id,
                 ["alice", "bob"][k % 2],
-                &[(page, Some(&base), Some(&change(&base, &id, &mut r)))],
+                &[(page, Some(&base), Some(&new))],
             ));
-            writeln!(log, "{id}").unwrap();
+            writeln!(log, "{id} confirmed").unwrap();
         }
         std::thread::sleep(Duration::from_millis(r.below(30) as u64));
     }
@@ -111,6 +116,7 @@ fn a_person_and_saves_at_the_same_files() {
     let seconds: u64 = std::env::var("SECONDS").map_or(10, |n| n.parse().unwrap());
     let begin = Instant::now();
     let (mut kills, mut saves, mut edits, mut kept, mut waited) = (0, 0, 0, 0, 0);
+    let mut replaced = 0;
     for seed in 1.. {
         // On a slow machine less happens in that time.
         let enough = kills > 5 && saves > 50 && edits > 50;
@@ -170,10 +176,20 @@ fn a_person_and_saves_at_the_same_files() {
         q.pass();
         let in_git = q.in_git();
         let all = git(&repo, &["log", "-p", "-m", "--full-history", "--format="]);
-        for id in std::fs::read_to_string(d.0.join("saved")).unwrap().lines() {
+        let saved = std::fs::read_to_string(d.0.join("saved")).unwrap();
+        let saved: Vec<(&str, &str)> = saved.lines().filter_map(|l| l.split_once(' ')).collect();
+        // A save can be made from one that Git doesn't have yet, and replace its line. If a person then commits the file with both, that line never was in a
+        // commit.
+        let mut there: Vec<&str> = Vec::new();
+        for (id, gone) in saved.iter().rev() {
+            if there.contains(id) || all.contains(id) || q.waiting.iter().any(|s| s.id == *id) {
+                there.extend([*id, gone]);
+            }
+        }
+        for (id, _) in saved.iter().filter(|s| s.1 == "confirmed") {
             let (times, waits) = (
-                in_git.get(id).copied().unwrap_or(0),
-                q.waiting.iter().any(|s| s.id == id),
+                in_git.get(*id).copied().unwrap_or(0),
+                q.waiting.iter().any(|s| s.id == *id),
             );
             assert_eq!(
                 times + usize::from(waits),
@@ -181,10 +197,11 @@ fn a_person_and_saves_at_the_same_files() {
                 "{seed}: {id} is {times} times in Git, waits: {waits}"
             );
             assert!(
-                waits || all.contains(id),
+                there.contains(id),
                 "{seed}: {id} has its commit, and its text is nowhere"
             );
             saves += 1;
+            replaced += usize::from(!waits && !all.contains(id));
         }
         waited += q.waiting.len();
         let beside: String = q
@@ -209,7 +226,7 @@ fn a_person_and_saves_at_the_same_files() {
         assert_eq!(git(&repo, &["fsck", "--strict", "--no-dangling"]), "");
     }
     println!(
-        "{kills} kills, {saves} saves of which {waited} are held, {edits} edits by hand of which {kept} are beside the repository"
+        "{kills} kills, {saves} saves of which {waited} are held and {replaced} were replaced before Git had them, {edits} edits by hand of which {kept} are beside the repository"
     );
     assert!(kills > 5 && saves > 50 && edits > 50);
 }

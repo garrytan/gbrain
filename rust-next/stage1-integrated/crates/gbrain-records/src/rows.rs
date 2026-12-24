@@ -49,6 +49,10 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 // `waits` is the number of the page's newest save, until Git has it. For a private page that's for good, because Git never gets it. A page that is 0 is as Git has
 // it. `to_slug` is the name a link points at while there is no page of that name, and then `to` is 0.
 //
+// `opened` is the number of the save that opened it, until Git has that. Git's file still says that it's private.
+//
+// The `open` of a text is its truth and timeline without the lines that are only for whoever owns the page, if it has any.
+//
 // `path` is the file the page is from, in a brain that follows Git.
 //
 // `kept` is what the store has no field for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
@@ -57,11 +61,11 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
              trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
-             taken_from: Vec<Origin>, words_purged: bool, waits: u64, path: String, kept: Value }
-    2 Body { truth: String, timeline: String }
+             taken_from: Vec<Origin>, words_purged: bool, waits: u64, opened: u64, path: String, kept: Value }
+    2 Body { truth: String, timeline: String, open: Option<(String, String)> }
     3 Chunk { text: String, source: String }
     4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
-                truth: String, timeline: String }
+                truth: String, timeline: String, open: Option<(String, String)> }
     5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
              stated_on: String, origin: u64, to_slug: String, kept: Value }
     6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String,
@@ -91,6 +95,8 @@ rows! {
 //
 // `Withdrawal` is one of the files that say what nobody should see again.
 //
+// `OtherNames` are those of a page that isn't there yet, in a store that was made again.
+//
 // Who is in, and that the brain is still being built. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
 // One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
 // belongs to nobody else. A source without a row is nobody's: only the command line reads it. With `private_to`, a member's id or `owner` for the brain's owner, everything in the
@@ -104,6 +110,7 @@ rows! {
     36 Unread { source: String, path: String, slug: String, partly: bool, why: String }
     37 Before { source: String, path: String, texts: Vec<Older> }
     38 Withdrawal { source: String, visibility: String, subject: String, fingerprint: String, withdrawn_on: String }
+    39 OtherNames { source: String, slug: String, names: Vec<OtherName> }
 }
 
 /// What a file said in Git before a save went there: the text's id, and when that was.

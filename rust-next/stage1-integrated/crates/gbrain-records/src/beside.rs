@@ -5,9 +5,9 @@
 
 use crate::disk::{Io, open_private};
 use crate::files::{Head, OnDisk};
-use crate::rows::{Member, Saving, Settings, Source};
+use crate::rows::{Member, OtherNames, Saving, Settings, Source};
 use crate::store::{Error, Result, STORE, Store, hex, refuse};
-use gbrain_git::Base;
+use gbrain_git::{Base, InGit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,11 +55,7 @@ pub fn paths(s: &Saving) -> impl Iterator<Item = &String> {
 }
 /// Those of this source that stay out of Git because of a private page: they have its text, or are about a file that one of those is about as well.
 pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
-    private_until(all, source, u64::MAX)
-}
-fn private_until(all: &AllWaiting, source: &str, last: u64) -> BTreeSet<u64> {
-    let until = || all.iter().filter(move |(n, _)| **n <= last);
-    let ours = || until().filter(|(_, w)| w.saving.source == source);
+    let ours = || all.iter().filter(|(_, w)| w.saving.source == source);
     let mut files: BTreeSet<&String> = ours().flat_map(|(_, w)| &w.saving.private).collect();
     let mut out = BTreeSet::new();
     loop {
@@ -77,14 +73,11 @@ fn private_until(all: &AllWaiting, source: &str, last: u64) -> BTreeSet<u64> {
     }
 }
 
-/// Whether a commit that names this save can be the one it's in, if it waits: only in its own source, and not if it was private from the start. Somebody
-/// else's commit can say any name, and one repository can be a copy of another's. `go`: the sources whose private pages go to Git too.
-pub fn can_land(all: &AllWaiting, source: &str, id: &str, go: &BTreeSet<String>) -> bool {
-    let it = all.iter().find(|(_, w)| w.saving.save.id == id);
-    it.is_none_or(|(n, w)| {
-        w.saving.source == source
-            && (go.contains(source) || !private_until(all, source, *n).contains(n))
-    })
+/// Whether a commit that names this save is the one it's in, if it waits: in its own source, and with what it asks for. Another machine can use the same
+/// name for something else, and one repository can be a copy of another's.
+pub fn can_land(all: &AllWaiting, source: &str, i: &InGit) -> bool {
+    let it = all.values().find(|w| w.saving.save.id == i.id);
+    it.is_none_or(|w| w.saving.source == source && w.saving.save.asked() == i.asked)
 }
 /// Whether the page this one takes away isn't in its new source's Git yet and will be. `go`: the sources whose private pages go to Git too. If it stays
 /// out because it's private, nothing has to be waited for.
@@ -117,6 +110,8 @@ pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
     for w in all.values_mut().filter(|w| w.saving.source == s.source) {
         if paths(&w.saving).any(goes) {
             let w = Arc::make_mut(&mut w.saving);
+            // Without these files it still answers to what was asked.
+            w.save.asked = w.save.asked();
             w.save
                 .files
                 .retain(|f| !goes(&f.path) && !f.from.as_ref().is_some_and(goes));
@@ -145,6 +140,9 @@ pub(crate) struct Beside {
     pub sources: Vec<Source>,
     /// Keyed hashes of what was purged or withdrawn.
     pub refused: Vec<Vec<u8>>,
+    /// The names that pages had before.
+    #[serde(default)]
+    pub names: Vec<OtherNames>,
     pub waiting: AllWaiting,
     /// Of a new brain that isn't whole yet, so there is nothing of it to lose.
     #[serde(default)]
@@ -162,6 +160,7 @@ impl Beside {
             members: Vec::new(),
             sources: Vec::new(),
             refused: Vec::new(),
+            names: Vec::new(),
             waiting: AllWaiting::new(),
             begun: false,
         }
@@ -178,6 +177,7 @@ impl Beside {
             members: r.children(STORE)?.into_iter().map(|m| m.1).collect(),
             sources: r.children(STORE)?.into_iter().map(|s| s.1).collect(),
             refused: r.refused(0)?,
+            names: r.other_names()?,
             waiting,
             ..Self::new(store.id(), *store.salt())
         })

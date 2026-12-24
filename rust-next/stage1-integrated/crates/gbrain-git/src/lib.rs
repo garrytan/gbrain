@@ -153,6 +153,13 @@ impl Save {
         if !paths.iter().all(|p| is_plain(p)) {
             return Err("bad_path");
         }
+        if paths.iter().any(|p| p.split('/').any(|n| n.len() > 255)) {
+            return Err("name_too_long");
+        }
+        // Git calls a commit with a much later time broken. In milliseconds it's a mistake too.
+        if self.at > 253_402_300_799 {
+            return Err("bad_time");
+        }
         let all = paths.len();
         paths.sort_unstable();
         paths.dedup();

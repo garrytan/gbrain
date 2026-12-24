@@ -3,7 +3,7 @@
 //! GBrain's own saves are here before Git has them. `Page::waits` says so. Their commit then finds the rows as they are to be. A commit from outside
 //! replaces them, because Git's version counts.
 
-use crate::change::purged_text;
+use crate::change::stay_private;
 use crate::facts::exactly;
 use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry,
@@ -232,6 +232,12 @@ impl Writer<'_> {
         for f in files {
             found.push(self.r.page_of(source, f, &moved, in_git)?);
         }
+        if in_git {
+            self.moved_unmarked(files, &mut found)?;
+            if files.iter().any(|f| f.from.is_some()) {
+                self.only_here()?;
+            }
+        }
         for (i, f) in files.iter().enumerate() {
             if let Some(page) = found[i]
                 && let Some(over) = self.r.put_over(source, f, page, &found)?
@@ -271,6 +277,29 @@ impl Writer<'_> {
             }
         }
         Ok(done)
+    }
+
+    /// A private page's file is gone, and a new one says the same without the mark: somebody moved it, and that opens nothing.
+    fn moved_unmarked(&mut self, files: &[File], found: &mut [Option<u64>]) -> Result<()> {
+        for i in 0..files.len() {
+            let Some(page) = found[i].filter(|_| files[i].now.is_none()) else {
+                continue;
+            };
+            let row = self.loaded(page)?;
+            if !row.is_private() || row.deleted_at.is_some() {
+                continue;
+            }
+            let body = self.r.get::<Body>(page, 0)?.unwrap_or_default();
+            let to = (0..files.len()).find(|n| {
+                let now = files[*n].now.as_ref().filter(|_| found[*n].is_none());
+                now.is_some_and(|c| !c.page.is_private() && c.body == body)
+            });
+            if let Some(to) = to {
+                (found[i], found[to]) = (None, Some(page));
+                self.only_here()?;
+            }
+        }
+        Ok(())
     }
 
     fn file_gone(
@@ -323,19 +352,20 @@ impl Writer<'_> {
             && f.save != 0
             && o.waits > f.save
         {
+            self.marked_in_git(page, o, now, f.save, lsn)?;
             return Ok(Followed {
                 page,
                 outcome: Outcome::HasNewerSave,
             });
         }
-        let texts = |p: &Page, b: &Body| purged_text(&self.r.names, p, &b.truth, &b.timeline);
-        let had = match (found, there) {
-            (Some(id), Some(o)) => texts(o, &self.r.get::<Body>(id, 0)?.unwrap_or_default()),
-            _ => Vec::new(),
-        };
-        for k in texts(&now.page, &now.body) {
-            // What the page says already was saved again on purpose, as a save does.
-            if in_git && !had.contains(&k) && self.r.found(&k)?.is_some() {
+        if in_git && !self.r.purged_as(&now.page, &now.body)?.is_empty() {
+            // What the page says already was saved again on purpose.
+            let body = found.map_or(Ok(None), |id| self.r.get::<Body>(id, 0))?;
+            let same = there.is_some_and(|o| o.title == now.page.title)
+                && body.is_some_and(|b| {
+                    (&b.truth, &b.timeline) == (&now.body.truth, &now.body.timeline)
+                });
+            if !same {
                 return Ok(Followed {
                     page: 0,
                     outcome: Outcome::WasPurged,
@@ -361,11 +391,48 @@ impl Writer<'_> {
         };
         let (page, new) = self.put_text(there, &page, &now.body, &now.chunks, at, lsn)?;
         let outcome = if new.is_private() && !now.page.is_private() {
+            self.only_here()?;
             Outcome::StaysPrivate
         } else {
             Outcome::AsInGit
         };
         Ok(Followed { page, outcome })
+    }
+
+    /// A newer save waits, so the page stays as that has it. What Git's file says is private is so from now on, unless the save is what opened it.
+    fn marked_in_git(
+        &mut self,
+        id: u64,
+        row: &Page,
+        now: &Content,
+        save: u64,
+        lsn: u64,
+    ) -> Result<()> {
+        if now.page.is_private() && !row.is_private() && row.opened <= save {
+            let mut new = Page {
+                updated_lsn: lsn,
+                ..row.clone()
+            };
+            stay_private(&mut new);
+            self.save_page(id, Some(row), &new)?;
+        }
+        let private = now.facts.iter().filter(|(f, _)| f.is_private());
+        let private: BTreeSet<String> = private.map(|(f, _)| exactly(&f.text)).collect();
+        for fact in self.r.facts_of(id)? {
+            if let Some(f) = self.r.get::<Fact>(fact, 0)?
+                && f.page == id
+                && !f.is_private()
+                && private.contains(&exactly(&f.text))
+            {
+                let new = Fact {
+                    visibility: "private".into(),
+                    updated_lsn: lsn,
+                    ..f
+                };
+                self.put(fact, 0, &new)?;
+            }
+        }
+        Ok(())
     }
 
     fn what_is_on_it(&mut self, page: u64, now: &Content, lsn: u64) -> Result<()> {
@@ -404,6 +471,12 @@ impl Writer<'_> {
             let new = self.as_saved(&fact, on, about.as_deref())?;
             let words = exactly(&new.text);
             let subject = self.r.subject_said(&new, about.as_deref())?;
+            if new.is_private() && !fact.is_private() {
+                for k in self.r.private_words(&new.source, &subject, &new.text) {
+                    self.note_once(&k, lsn.max(1))?;
+                }
+                self.only_here()?;
+            }
             let mut same = None;
             for (id, f) in &had {
                 if exactly(&f.text) == words && self.r.subject_of(f)?.is(&subject) {
@@ -433,7 +506,11 @@ impl Writer<'_> {
                 about_name: old.about_name.clone(),
                 on: old.on.clone(),
                 subject: old.subject.clone(),
-                superseded_by: old.superseded_by,
+                superseded_by: if by == 0 && new.expired_at.is_empty() {
+                    0
+                } else {
+                    old.superseded_by
+                },
                 taken_from: old.taken_from.clone(),
                 updated_lsn: old.updated_lsn,
                 ..new

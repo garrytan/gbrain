@@ -3,8 +3,10 @@
 use common::*;
 use gbrain_git::{Bytes, Pushed, Repo, Save};
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::Ordering::SeqCst;
 
 mod common;
 
@@ -141,9 +143,18 @@ fn a_reason_can_name_no_other_save_and_no_hook_runs() {
     q.save(&s);
     q.pass();
     assert_eq!(q.in_git().keys().collect::<Vec<_>>(), ["s1"]);
-    q.save(&new("s2", "y.md", "y\n"));
+    // Neither of these ends the message for Git.
+    let line = "-".repeat(24);
+    let mut s = new("s2", "y.md", "y\n");
+    s.why = format!("one\0two\n# {line} >8 {line}\nmore\n\n---\nand more");
+    q.save(&s);
     q.pass();
     assert_eq!(q.in_git().len(), 2);
+    s.id = "s3".into();
+    s.at = u64::MAX;
+    assert_eq!(s.check(), Err("bad_time"));
+    let long = new("s4", &format!("{}.md", "\u{4f1a}".repeat(100)), "x\n");
+    assert_eq!(long.check(), Err("name_too_long"));
     assert!(!repo.join("hook-ran").exists() && !repo.join(".git/hook-ran").exists());
     clean(&repo);
 }
@@ -540,9 +551,8 @@ fn whoever_commits_all_the_time_does_not_hold_up_the_saves() {
 
 #[test]
 fn what_a_dead_pass_left_of_saves_that_are_gone_is_taken_back() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::AtomicUsize;
     let all = [
         change("s1", ALICE, A, "one\n"),
         save("s2", "alice", &[(BOB, Some(B), None)]),
@@ -584,4 +594,296 @@ fn what_a_dead_pass_left_of_saves_that_are_gone_is_taken_back() {
         }
     }
 }
+
+/// A person changes the line that a waiting save changes. A second save, made from that one, adds a line elsewhere and goes in. It doesn't show that the
+/// first is in as well.
+#[test]
+fn a_later_save_does_not_take_the_one_before_it_along() {
+    let (_d, repo) = brain("later");
+    let at = repo.join(ALICE);
+    let (base, first) = ("a\n\nb\n\nc\n", "a\n\nb first\n\nc\n");
+    put(&at, base);
+    git(&repo, &["commit", "-qam", "base"]);
+    let all = [
+        change("s1", ALICE, base, first),
+        change("s2", ALICE, first, "a\n\nb first\n\nc\n\nsecond\n"),
+    ];
+    put(&at, "a\n\nb by hand\n\nc\n");
+    git(&repo, &["commit", "-qam", "by hand"]);
+    let step = |s: &str| assert_ne!(s, "files written");
+    let r = Repo::open(&repo, "main", std::sync::Arc::new(step)).unwrap();
+    let go = |r: &Repo| {
+        let head = r.head().unwrap();
+        r.pass(&all, head.as_deref(), |_| false, |_, _| true, KEEP)
+            .unwrap()
+            .unwrap()
+    };
+    assert!(catch_unwind(AssertUnwindSafe(|| go(&r))).is_err());
+    drop(r);
+    assert_eq!(text(&at), "a\n\nb by hand\n\nc\n\nsecond\n");
+    put(&at, "a, and more\n\nb by hand\n\nc\n\nsecond\n");
+    git(&repo, &["commit", "-qam", "all of it"]);
+    let pass = go(&Repo::open(&repo, "main", no_step()).unwrap());
+    let ids = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        pass.held.iter().map(|h| h.id.clone()).collect::<Vec<_>>(),
+        ids(&["s1"])
+    );
+    assert_eq!(
+        pass.done.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+        ids(&["s2"])
+    );
+}
+
+/// Somebody has the save's lines at another place, or only those of a later save. Git's version stays, and nobody calls the save done.
+#[test]
+fn a_save_is_only_done_if_all_of_it_is_there() {
+    let ends = |killed: bool, base: &str, all: &[Save], theirs: &str| {
+        let (d, repo) = brain("done");
+        put(&repo.join(ALICE), base);
+        git(&repo, &["commit", "-qam", "base"]);
+        if killed {
+            let step = |s: &str| assert_ne!(s, "files written");
+            let r = Repo::open(&repo, "main", std::sync::Arc::new(step)).unwrap();
+            assert!(catch_unwind(AssertUnwindSafe(|| go(&r, all))).is_err());
+        }
+        put(&repo.join(ALICE), theirs);
+        git(&repo, &["commit", "-qam", "by hand"]);
+        let pass = go(&Repo::open(&repo, "main", no_step()).unwrap(), all);
+        let held: Vec<String> = pass.held.into_iter().map(|h| h.id).collect();
+        drop(d);
+        (held, git_text(&pass.done))
+    };
+    let one = |base, new| [change("s1", ALICE, base, new)];
+    // Under another heading.
+    let base = "# Yes\n# Notes\n";
+    let all = one(base, "# Yes\n- ship\n# Notes\n");
+    let (held, _) = ends(false, base, &all, "# Yes\n# No\n- ship\n# Notes\n");
+    assert_eq!(held, ["s1"]);
+    // About somebody else.
+    let base = "## Alice\nmember\n\n\n## Bob\nmember\n";
+    let all = one(base, "## Alice\nadmin\n\n\n## Bob\nmember\n");
+    let theirs = "## Alice\nmember\n\n\n## Bob\nadmin\n";
+    let (_, text) = ends(true, base, &all, theirs);
+    assert_eq!(text, "## Alice\nadmin\n\n\n## Bob\nadmin\n");
+    // Only the later one of two.
+    let all = [
+        change("s1", ALICE, "a\n", "a\nfirst\n"),
+        change("s2", ALICE, "a\nfirst\n", "a\nfirst\nsecond\n"),
+    ];
+    let (held, text) = ends(true, "a\n", &all, "a\nsecond\n");
+    assert!(held.contains(&"s1".into()) && text.is_empty(), "{held:?}");
+    // Both, with more of his own. The later one replaced a line of the first.
+    let all = [
+        change("s1", ALICE, "a\n\n\nz\n", "a\nfirst\n\n\nz\n"),
+        change("s2", ALICE, "a\nfirst\n\n\nz\n", "a\nsecond\n\n\nz\n"),
+    ];
+    let theirs = "a\nsecond\n\n\nz, and more\n";
+    let (held, text) = ends(true, "a\n\n\nz\n", &all, theirs);
+    assert_eq!((held.len(), &*text), (0, theirs));
+}
+fn go(r: &Repo, all: &[Save]) -> gbrain_git::Pass {
+    let head = r.head().unwrap();
+    let pass = r.pass(all, head.as_deref(), |_| false, |_, _| true, KEEP);
+    pass.unwrap().unwrap()
+}
+/// What the last save that's done left.
+fn git_text(done: &[gbrain_git::Done]) -> String {
+    let last = done.last().and_then(|d| d.files[0].1.clone());
+    String::from_utf8(last.unwrap_or_default()).unwrap()
+}
+
+#[test]
+fn what_the_repository_ignores_or_encrypts_stays_out_of_it() {
+    let (_d, repo) = brain("ignored");
+    put(&repo.join(".gitignore"), "diary/\n");
+    put(&repo.join(".gitattributes"), "vault/** filter=crypt\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "rules"]);
+    let all = [
+        new("s1", "diary/today.md", "dear diary\n"),
+        new("s2", "vault/key.md", "words\n"),
+        change(
+            "s3",
+            "diary/today.md",
+            "dear diary\n",
+            "dear diary, and more\n",
+        ),
+        new("s4", "notes/open.md", "open\n"),
+    ];
+    let pass = go(&Repo::open(&repo, "main", no_step()).unwrap(), &all);
+    let held: Vec<_> = pass.held.iter().map(|h| (&*h.id, h.for_now)).collect();
+    assert_eq!(held, [("s1", true), ("s2", true), ("s3", true)]);
+    assert!(pass.held[0].why.contains("ignores") && pass.held[1].why.contains("crypt"));
+    assert_eq!(pass.done.len(), 1);
+    assert!(!repo.join("diary").exists());
+    // A person has put the file into Git all the same.
+    put(&repo.join("diary/today.md"), "dear diary\n");
+    git(&repo, &["add", "-f", "diary/today.md"]);
+    git(&repo, &["commit", "-qm", "mine"]);
+    let pass = go(&Repo::open(&repo, "main", no_step()).unwrap(), &all[2..3]);
+    assert_eq!(pass.done.len(), 1);
+}
+
+#[test]
+fn a_program_stays_a_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, repo) = brain("program");
+    fs::set_permissions(repo.join(ALICE), fs::Permissions::from_mode(0o755)).unwrap();
+    git(&repo, &["commit", "-qam", "runs"]);
+    let r = Repo::open(&repo, "main", no_step()).unwrap();
+    go(&r, &[change("s1", ALICE, A, "new\n")]);
+    assert!(git(&repo, &["ls-tree", "main", ALICE]).starts_with("100755"));
+    clean(&repo);
+}
+
+/// A push takes in what others have pushed, and is killed. The source is a folder of the repository.
+#[test]
+fn a_push_that_was_cut_short_loses_no_edit_and_goes_on() {
+    for (stop, edits) in [("a file swapped", true), ("files written", false)] {
+        let (d, there) = brain("pushed");
+        git(&there, &["config", "receive.denyCurrentBranch", "ignore"]);
+        let here = d.0.join("here");
+        git(&d.0, &["clone", "-q", "repo", "here"]);
+        let theirs = |text: &str, also: &str| {
+            put(&there.join(ALICE), text);
+            put(&there.join(also), text);
+            git(&there, &["add", "-A"]);
+            git(&there, &["commit", "-qm", text]);
+        };
+        theirs("theirs\n", "outside.md");
+        let (at, once) = (here.join(ALICE), std::sync::atomic::AtomicBool::new(edits));
+        let edited = at.clone();
+        let step = move |s: &str| {
+            if s == "new files beside the old" && once.swap(false, SeqCst) {
+                put(&edited, "by hand\n");
+            }
+            assert_ne!(s, stop);
+        };
+        let folder = here.join("people");
+        let open = |step| Repo::open(&folder, "main", step).unwrap();
+        let r = open(std::sync::Arc::new(step));
+        let remote = r.upstream().unwrap().unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| r.push(&remote))).is_err());
+        drop(r);
+        let r = open(no_step());
+        // The next one leaves the other file alone.
+        theirs("theirs too\n", "another.md");
+        put(&there.join("outside.md"), "");
+        git(&there, &["commit", "-qam", "empty"]);
+        let head = r.head().unwrap();
+        for _ in 0..3 {
+            let _ = r.pass(&[], head.as_deref(), |_| false, |_, _| true, KEEP);
+        }
+        if edits {
+            assert_eq!(text(&at), "by hand\n");
+        } else {
+            clean(&here);
+            assert!(matches!(
+                r.push(&remote).unwrap(),
+                gbrain_git::Pushed::Done(_)
+            ));
+            assert_eq!(text(&at), "theirs too\n");
+            clean(&here);
+        }
+    }
+}
+
+/// An old file is replaced while an editor has it open.
+#[test]
+fn a_replaced_file_is_kept_from_when_it_was_replaced() {
+    use std::io::Write;
+    use std::time::{Duration, SystemTime};
+    let (_d, repo) = brain("replaced");
+    let mut open = fs::File::options()
+        .append(true)
+        .open(repo.join(ALICE))
+        .unwrap();
+    open.set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let r = Repo::open(&repo, "main", no_step()).unwrap();
+    let long = |all: &[Save]| {
+        let head = r.head().unwrap();
+        let keep = Duration::from_secs(600);
+        r.pass(all, head.as_deref(), |_| false, |_, _| true, keep)
+    };
+    long(&[change("s1", ALICE, A, "new\n")]).unwrap();
+    long(&[]).unwrap();
+    open.write_all(b"by hand\n").unwrap();
+    assert!(long(&[]).is_err() || text(&repo.join(ALICE)).contains("by hand"));
+    assert_eq!(text(&repo.join(ALICE)), format!("{A}by hand\n"));
+}
+
+/// A person stages a file and changes it again in the same second, to a text as long as the one before. Git has to see that after a save, too.
+#[test]
+fn an_edit_right_after_it_was_staged_is_seen() {
+    for n in 0..5 {
+        let (_d, repo) = brain(&format!("staged-{n}"));
+        put(&repo.join(ALICE), "one\n");
+        git(&repo, &["add", ALICE]);
+        fs::write(repo.join(ALICE), "two\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let r = Repo::open(&repo, "main", no_step()).unwrap();
+        let head = r.head().unwrap();
+        let all = [new("s1", "notes/new.md", "new\n")];
+        r.pass(&all, head.as_deref(), |_| false, |_, _| true, KEEP)
+            .unwrap();
+        assert_eq!(git(&repo, &["diff", "--name-only"]).trim(), ALICE);
+    }
+}
+
+/// The power failed while a person committed. The branch isn't at his commit, and an object of it is empty. A save with the same text is whole.
+#[test]
+fn an_object_that_a_power_cut_emptied_is_written_again() {
+    let (_d, repo) = brain("emptied");
+    put(&repo.join("same"), "the same words\n");
+    let id = git(&repo, &["hash-object", "-w", "same"]);
+    fs::remove_file(repo.join("same")).unwrap();
+    let object = repo.join(format!(".git/objects/{}/{}", &id[..2], id[2..].trim()));
+    fs::remove_file(&object).unwrap();
+    put(&object, "");
+    let r = Repo::open(&repo, "main", no_step()).unwrap();
+    let head = r.head().unwrap();
+    let all = [new("s1", "notes/new.md", "the same words\n")];
+    r.pass(&all, head.as_deref(), |_| false, |_, _| true, KEEP)
+        .unwrap();
+    git(&repo, &["fsck", "--full", "--strict"]);
+    assert_eq!(
+        git(&repo, &["show", "main:notes/new.md"]).trim(),
+        "the same words"
+    );
+}
 const KEEP: std::time::Duration = std::time::Duration::ZERO;
+
+/// What another checkout has encrypted would be there as it is in Git, and look like an edit.
+#[test]
+fn a_file_that_git_decrypts_is_left_to_the_person() {
+    let (d, there) = brain("filtered");
+    git(&there, &["config", "receive.denyCurrentBranch", "ignore"]);
+    put(&there.join(".gitattributes"), "vault/** filter=turn\n");
+    git(&there, &["add", "-A"]);
+    git(&there, &["commit", "-qm", "attributes"]);
+    git(&d.0, &["clone", "-q", "repo", "here"]);
+    let here = d.0.join("here");
+    for repo in [&there, &here] {
+        for how in ["clean", "smudge"] {
+            git(repo, &["config", &format!("filter.turn.{how}"), "rev"]);
+        }
+    }
+    put(&there.join("vault/a.md"), "secret\n");
+    git(&there, &["add", "-A"]);
+    git(&there, &["commit", "-qm", "vault"]);
+    let r = Repo::open(&here, "main", no_step()).unwrap();
+    let remote = r.upstream().unwrap().unwrap();
+    let Pushed::Waits(why) = r.push(&remote).unwrap() else {
+        panic!()
+    };
+    assert_eq!(why, "vault/a.md goes through a filter of Git; run git pull");
+    git(&here, &["pull", "-q"]);
+    assert_eq!(text(&here.join("vault/a.md")), "secret\n");
+    clean(&here);
+    assert!(matches!(
+        r.push(&remote).unwrap(),
+        Pushed::Done(_) | Pushed::Nothing
+    ));
+}

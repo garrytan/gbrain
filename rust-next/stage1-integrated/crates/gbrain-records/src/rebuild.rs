@@ -9,8 +9,9 @@ use crate::files::{self, Head, OnDisk, Pages};
 use crate::log::{self, Log};
 use crate::rows::{Change, Saving};
 use crate::store::{New, Result, Store, Writer, random, refuse, rows_in};
+use gbrain_git::InGit;
 use redb::Durability;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,8 +23,8 @@ pub struct Rebuild {
     /// What came after that, but for the saves that wait.
     later: Vec<Logged>,
     waiting: AllWaiting,
-    /// The sources that are for one person alone.
-    private: BTreeSet<String>,
+    /// Files whose names pages have that wait. Git had them later, so they are read last.
+    later_files: Vec<(String, Vec<OnDisk>, String)>,
     /// Whether there was a brain.
     pub was_there: bool,
 }
@@ -97,21 +98,12 @@ impl Rebuild {
                 None => sources.push(s.clone()),
             }
         }
-        let private = beside.sources.iter().filter(|s| !s.private_to.is_empty());
-        let mut private: BTreeSet<String> = private.map(|s| s.id.clone()).collect();
         // What waits is as later saves left it. The rest doesn't depend on that.
         let (mut waiting, mut n) = (beside.waiting.clone(), u64::MAX / 2);
         for (_, at, c) in &later {
             n += 1;
-            match c {
-                Change::Save(s) => took(&mut waiting, n, *at, s.clone()),
-                Change::PutSource(s) if !s.private_to.is_empty() => {
-                    private.insert(s.id.clone());
-                }
-                Change::OpenPrivateSource { source } => {
-                    private.remove(source);
-                }
-                _ => {}
+            if let Change::Save(s) = c {
+                took(&mut waiting, n, *at, s.clone());
             }
         }
         let mut store = Store::rebuild(dir, o.cache_bytes, o.io.clone(), &new)?;
@@ -126,11 +118,40 @@ impl Rebuild {
                 w.apply(&Change::PutMember(m.clone()), applied, 0)?;
             }
             w.refuse_again(&beside.refused)?;
+            w.names_again(&beside.names)?;
+            // Git may have a file under the name before or after a save that waits.
+            let moves = waiting.values().flat_map(|v| {
+                let s = &v.saving;
+                let of = |f: &gbrain_git::File| {
+                    let from = pages.slug(f.from.as_ref()?)?;
+                    Some((s.source.clone(), from, pages.slug(&f.path)?))
+                };
+                s.save.files.iter().filter_map(of).collect::<Vec<_>>()
+            });
+            let moves: Vec<_> = moves.collect();
+            for (source, from, to) in moves.iter().rev() {
+                w.has_names_of(source, from, to)?;
+            }
+            for (source, from, to) in &moves {
+                w.has_names_of(source, to, from)?;
+            }
             // Words that were purged and then saved again on purpose may be in Git by now.
             let mut purged = BTreeSet::new();
             for (_, _, c) in later.iter().rev() {
                 let Change::Save(s) = c else { continue };
-                for r in files::read(&*pages, &s.source, &files::on_disk(s)) {
+                // What was opened or purged since isn't kept private any more.
+                for path in s.opens.iter().chain(&s.purges) {
+                    if let Some(slug) = pages.slug(path) {
+                        w.may_open(&s.source, &slug)?;
+                    }
+                }
+                // Nobody said those again.
+                let said = if s.undone {
+                    Vec::new()
+                } else {
+                    files::on_disk(s)
+                };
+                for r in files::read(&*pages, &s.source, &said) {
                     if let Some(Ok(t)) = r.now
                         && !purged.contains(&(s.source.clone(), r.path))
                     {
@@ -148,7 +169,7 @@ impl Rebuild {
             beside,
             later,
             waiting,
-            private,
+            later_files: Vec::new(),
             was_there,
         }))
     }
@@ -181,15 +202,33 @@ impl Rebuild {
     }
 
     /// Some of the files of a source, in the order of their paths, before `follow` with a head that has none of its own.
-    pub fn put(&self, source: &str, files: &[OnDisk], at: &str) -> Result<()> {
+    pub fn put(&mut self, source: &str, mut files: Vec<OnDisk>, at: &str) -> Result<()> {
+        let ours =
+            (self.waiting.values()).filter(|w| w.held.is_none() && w.saving.source == source);
+        let ours = ours.flat_map(|w| &w.saving.save.files);
+        let names: BTreeMap<String, &String> = ours
+            .filter(|f| f.bytes.is_some())
+            .filter_map(|f| Some((self.pages.slug(&f.path)?, &f.path)))
+            .collect();
+        let has_other = |f: &mut OnDisk| {
+            let slug = self.pages.slug(&f.path);
+            slug.is_some_and(|s| names.get(&s).is_some_and(|p| **p != f.path))
+        };
+        let last: Vec<OnDisk> = files.extract_if(.., has_other).collect();
+        if !last.is_empty() {
+            self.later_files.push((source.into(), last, at.into()));
+        }
+        self.read(source, &files, at)
+    }
+    fn read(&self, source: &str, files: &[OnDisk], at: &str) -> Result<()> {
         let read = files::read(&*self.pages, source, files);
         self.store
             .with_git(|w, lsn| w.read_files(source, read, |_| 0, at, lsn).map(Some))?;
         Ok(())
     }
     pub fn follow(&self, h: &mut Head) -> Result<()> {
-        let can = |id: &str| can_land(&self.waiting, &h.source, id, &self.private);
-        h.saves.retain(|s| can(&s.id));
+        let can = |i: &InGit| can_land(&self.waiting, &h.source, i);
+        h.saves.retain(can);
         let h = &*h;
         let read = files::read(&*self.pages, &h.source, &h.files);
         self.store
@@ -198,19 +237,19 @@ impl Rebuild {
     }
 
     /// All that Git doesn't have. The brain is whole afterwards.
-    pub fn finish(self) -> Result<()> {
-        for (_, at, change) in self.later {
+    pub fn finish(mut self) -> Result<()> {
+        for (request, at, change) in std::mem::take(&mut self.later) {
             match change {
                 Change::Save(s) if s.save.files.is_empty() => {
                     let again = |w: &mut Writer| w.answers_again(&s);
                     self.store.write(Durability::None, again)?;
                 }
                 Change::Save(_) => {}
-                change => apply(&self.store, &(None, at, change))?,
+                change => apply(&self.store, &(request, at, change))?,
             }
         }
         let mut waiting = AllWaiting::new();
-        for w in self.waiting.into_values() {
+        for w in std::mem::take(&mut self.waiting).into_values() {
             let id = w.saving.save.id.clone();
             if self.store.snapshot()?.unchecked().was_answered(&id)? {
                 // Git has it.
@@ -224,6 +263,9 @@ impl Rebuild {
                 apply(&self.store, &(Some(id), w.at, change))?;
             }
             waiting.insert(self.store.snapshot()?.applied, w);
+        }
+        for (source, files, at) in std::mem::take(&mut self.later_files) {
+            self.read(&source, &files, &at)?;
         }
         // First in the store's file, then beside it, and only then it's whole.
         self.store.write(Durability::Immediate, |_| Ok(()))?;

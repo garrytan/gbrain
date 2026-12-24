@@ -50,7 +50,7 @@ fn block(text: &str) -> Result<Option<Block<'_>>, String> {
         body: &text[end + last.len()..],
     }))
 }
-fn is_mark(line: &str) -> bool {
+pub fn is_mark(line: &str) -> bool {
     let key = line
         .split_once(':')
         .map(|(k, _)| trim(k).trim_matches(['"', '\'']));

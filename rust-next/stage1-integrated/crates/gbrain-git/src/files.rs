@@ -15,8 +15,10 @@ use std::time::{Duration, SystemTime};
 pub type Contents = BTreeMap<String, Option<Vec<u8>>>;
 
 pub struct Files {
-    /// The source's folder.
-    pub root: PathBuf,
+    /// The checkout.
+    pub top: PathBuf,
+    /// The source's folder in it, with a slash at its end unless it's empty.
+    pub prefix: String,
     /// Our own, inside Git's and on the same disk.
     pub own: PathBuf,
     pub step: Step,
@@ -39,8 +41,15 @@ fn side_by_side<T: Sync>(all: &[T], one: impl Fn(&T) -> Result<()> + Sync) -> Re
             .try_for_each(|r| r.join().expect("doesn't panic"))
     })
 }
-/// Has the loose objects that somebody has written since then on the disk.
-pub fn sync_objects(objects: &Path, since: SystemTime) -> Result<()> {
+/// `None`: somebody who tidied up, such as `git gc`, was quicker.
+fn if_there<T>(r: std::io::Result<T>) -> Result<Option<T>> {
+    match r {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        r => Ok(Some(r?)),
+    }
+}
+/// Has the loose objects that somebody has written since then on the disk. `clean`: takes empty ones away, whose content a power cut has lost.
+pub fn sync_objects(objects: &Path, since: SystemTime, clean: bool) -> Result<()> {
     let (mut files, mut dirs) = (Vec::new(), Vec::new());
     for dir in fs::read_dir(objects)? {
         let dir = dir?;
@@ -48,10 +57,15 @@ pub fn sync_objects(objects: &Path, since: SystemTime) -> Result<()> {
             continue;
         }
         let had = files.len();
-        for f in fs::read_dir(dir.path())? {
+        for f in if_there(fs::read_dir(dir.path()))?.into_iter().flatten() {
             let f = f?;
-            // Somebody can be tidying up.
-            if f.metadata().and_then(|m| m.modified()).is_ok_and(|m| m >= since) {
+            let Ok(m) = f.metadata() else {
+                continue;
+            };
+            let is_object = !f.file_name().to_string_lossy().starts_with("tmp_");
+            if clean && m.len() == 0 && is_object {
+                if_there(fs::remove_file(f.path()))?;
+            } else if m.modified()? >= since {
                 files.push(f.path());
             }
         }
@@ -59,11 +73,10 @@ pub fn sync_objects(objects: &Path, since: SystemTime) -> Result<()> {
             dirs.push(dir.path());
         }
     }
-    side_by_side(&files, |f| match File::open(f) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        f => Ok(f?.sync_all()?),
-    })?;
-    side_by_side(&dirs, |d| sync_dir(d))
+    files.extend(dirs);
+    side_by_side(&files, |f| {
+        Ok(if_there(File::open(f))?.map_or(Ok(()), |f| f.sync_all())?)
+    })
 }
 /// A whole file, on disk when this returns.
 pub fn write_new(at: &Path, bytes: &[u8]) -> Result<()> {
@@ -100,14 +113,23 @@ fn swap(a: &Path, b: &Path, there: bool) -> Result<()> {
     })
 }
 
+fn nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
 impl Files {
     fn aside(&self) -> PathBuf {
         self.own.join("aside")
     }
+    pub fn at(&self, path: &str) -> PathBuf {
+        self.top.join(&self.prefix).join(path)
+    }
 
     /// Why nothing can be put at this path, if so. A link in the way could lead out of the source's folder.
     pub fn blocked(&self, path: &str) -> Result<Option<String>> {
-        let mut at = self.root.clone();
+        let mut at = self.top.join(&self.prefix);
         let mut parts = path.split('/').peekable();
         while let Some(p) = parts.next() {
             at.push(p);
@@ -132,12 +154,10 @@ impl Files {
         all: &Contents,
         known: &BTreeMap<String, Vec<Option<Vec<u8>>>>,
     ) -> Result<()> {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let nanos = nanos();
         let mut todo = Vec::new();
         for (n, (path, new)) in all.iter().enumerate() {
-            let seen = read(&self.root.join(path))?;
+            let seen = read(&self.at(path))?;
             if seen == *new {
                 continue;
             }
@@ -152,12 +172,13 @@ impl Files {
         }
         side_by_side(&todo, |(aside, path, new, _)| {
             let marks: Vec<String> = known[*path].iter().map(|k| mark(k.as_deref())).collect();
-            let note = serde_json::to_vec(&(path, marks)).unwrap_or_default();
+            let note =
+                serde_json::to_vec(&(format!("{}{path}", self.prefix), marks)).unwrap_or_default();
             write_new(&aside.with_extension("known"), &note)?;
             if let Some(new) = new {
                 let whole = aside.with_extension("new");
                 write_new(&whole, new)?;
-                if let Ok(m) = fs::metadata(self.root.join(path)) {
+                if let Ok(m) = fs::metadata(self.at(path)) {
                     fs::set_permissions(&whole, m.permissions())?;
                 }
                 fs::rename(&whole, aside)?;
@@ -168,7 +189,7 @@ impl Files {
         (self.step)("new files beside the old");
         let mut folders = BTreeSet::new();
         for (aside, path, new, is_there) in &todo {
-            let at = self.root.join(path);
+            let at = self.at(path);
             let folder = at.parent().expect("inside the source").to_path_buf();
             if new.is_some() {
                 self.make_folder(&folder)?;
@@ -201,8 +222,8 @@ impl Files {
         sync_dir(above)
     }
 
-    /// Looks at the files that were taken away. One that is no version we know goes back. One that is, and that nobody has written to for `old`,
-    /// is removed: an editor may have had it open.
+    /// Looks at the files that were taken away. One that is no version we know goes back. One that is, and that was taken away and last written to
+    /// longer than `old` ago, is removed: an editor may have had it open.
     pub fn look_aside(&self, old: Duration) -> Result<()> {
         let mut names: Vec<PathBuf> = fs::read_dir(self.aside())?
             .map(|e| e.map(|e| e.path()))
@@ -228,8 +249,12 @@ impl Files {
             };
             let known = |b: Option<&[u8]>| marks.contains(&mark(b));
             if known(Some(&bytes)) {
-                let age = fs::metadata(&aside)?.modified()?.elapsed();
-                if age.unwrap_or_default() >= old {
+                let written = fs::metadata(&aside)?.modified()?.elapsed();
+                let name = aside.file_name().unwrap_or_default().to_string_lossy();
+                let taken = name.split('-').next().and_then(|n| n.parse().ok());
+                let taken = nanos().saturating_sub(taken.unwrap_or(0));
+                let taken = Duration::from_nanos(u64::try_from(taken).unwrap_or(u64::MAX));
+                if taken.min(written.unwrap_or_default()) >= old {
                     fs::remove_file(&aside)?;
                 }
                 continue;
@@ -238,10 +263,14 @@ impl Files {
             let kept = self.own.join("kept");
             fs::create_dir_all(&kept)?;
             let when = aside.file_name().unwrap_or_default().to_string_lossy();
-            let copy = kept.join(format!("{when}-{}", path.replace('/', "%2F")));
+            let (_, name) = path.rsplit_once('/').unwrap_or(("", &path));
+            // A name can't be longer than 255 bytes.
+            let short: String = name.chars().rev().take(50).collect();
+            let short: String = short.chars().rev().collect();
+            let copy = kept.join(format!("{when}-{short}"));
             write_new(&copy, &bytes)?;
             sync_dir(&kept)?;
-            let at = self.root.join(&path);
+            let at = self.top.join(&path);
             let there = read(&at)?;
             if known(there.as_deref()) {
                 swap(&aside, &at, there.is_some())?;
@@ -264,5 +293,38 @@ impl Files {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn somebody_tidies_up_while_objects_are_synced() {
+        let objects = std::env::temp_dir().join(format!("gbrain-tidied-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&objects);
+        fs::create_dir_all(&objects).unwrap();
+        std::thread::scope(|s| {
+            let other = s.spawn(|| {
+                for _ in 0..300 {
+                    for n in 16..48 {
+                        let dir = objects.join(format!("{n:x}"));
+                        fs::create_dir(&dir).unwrap();
+                        fs::write(dir.join("an-object"), "").unwrap();
+                    }
+                    for n in 16..48 {
+                        let _ = fs::remove_file(objects.join(format!("{n:x}/an-object")));
+                        fs::remove_dir(objects.join(format!("{n:x}"))).unwrap();
+                    }
+                }
+            });
+            let mut clean = false;
+            while !other.is_finished() {
+                sync_objects(&objects, SystemTime::UNIX_EPOCH, clean).unwrap();
+                clean = !clean;
+            }
+        });
+        let _ = fs::remove_dir_all(&objects);
     }
 }

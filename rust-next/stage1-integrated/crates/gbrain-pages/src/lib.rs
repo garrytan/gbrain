@@ -39,6 +39,15 @@ impl Pages for Files {
         let start = &text[..text.len() - bare.len()];
         Ok([start, &head::marked_private(bare)?].concat().into())
     }
+    fn says_private(&self, bytes: &[u8]) -> Result<Option<bool>, String> {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        match head::split(text) {
+            Ok((fields, _)) => visibility(&fields),
+            Err(why) if text::lines(text).any(|(_, l)| head::is_mark(l)) => Err(why),
+            Err(_) => Ok(None),
+        }
+    }
     fn withdrawal(
         &self,
         source: &str,
@@ -88,6 +97,23 @@ fn is_holding(slug: &str) -> bool {
 /// A day long gone, for a claim that is struck out and says nowhere since when.
 const LONG_AGO: &str = "0001-01-01";
 
+/// Whether its fields say that it's private or for everybody.
+fn visibility(fields: &Map<String, Value>) -> Result<Option<bool>, String> {
+    let mut all = fields
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("visibility"));
+    match all.next().map(|(k, v)| (&k[..], v.as_str(), v)) {
+        None => Ok(None),
+        Some(("visibility", Some(v @ ("private" | "world")), _)) if all.next().is_none() => {
+            Ok(Some(v == "private"))
+        }
+        // Taking it for "not private" would open the page.
+        Some((_, _, v)) => Err(format!(
+            "its visibility is {v}, and only `visibility: private` and `visibility: world` say who may read it"
+        )),
+    }
+}
+
 fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> {
     let whole = String::from_utf8_lossy(bytes);
     let whole = whole
@@ -109,15 +135,7 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
     {
         return Ok(None);
     }
-    if let Some((_, v)) = fields.iter().find(|(k, v)| {
-        k.eq_ignore_ascii_case("visibility")
-            && !(*k == "visibility" && matches!(v.as_str(), Some("private" | "world")))
-    }) {
-        // Taking it for "not private" would open the page.
-        return Err(format!(
-            "its visibility is {v}, and only `visibility: private` and `visibility: world` say who may read it"
-        ));
-    }
+    visibility(&fields)?;
     if let Some(tags) = fields
         .remove("tags")
         .map(|t| tags(&t))
@@ -145,23 +163,37 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
     let day = day_of(&fields, &slug);
     // What is on the page and not for everybody is in no passage and no link.
     let mut hidden: Vec<Range<usize>> = Vec::new();
+    // The part of it that whoever doesn't own the page isn't given at all.
+    let mut private: Vec<Range<usize>> = Vec::new();
     let mut table = |kind: &tables::Kind| {
+        let is_facts = kind.columns == FACTS.columns;
+        let mut unreadable = |line: &str| {
+            let says = |c: &str| trim(c).eq_ignore_ascii_case("private");
+            if is_facts && line.split('|').any(says) {
+                out.private.push(trim(line).into());
+            }
+        };
         let all = tables::read(body, &seen, kind).unwrap_or_else(|why| {
-            hidden.extend(around(body, kind));
+            let it = around(body, kind);
+            body[it.clone().unwrap_or_default()]
+                .lines()
+                .for_each(&mut unreadable);
+            private.extend(it.clone().filter(|_| is_facts));
+            hidden.extend(it);
             out.skipped.push(why);
             Vec::new()
         });
-        let is_facts = kind.columns == FACTS.columns;
         let mut rows = Vec::new();
         for t in all {
             if is_facts {
-                hidden.extend(
-                    t.rows
-                        .iter()
-                        .filter(|r| !is_open(r))
-                        .map(|r| r.line.clone()),
-                );
-                hidden.extend(t.skipped.iter().map(|s| s.0.clone()));
+                t.skipped
+                    .iter()
+                    .for_each(|s| unreadable(&body[s.0.clone()]));
+                let closed = t.rows.iter().filter(|r| !is_open(r));
+                let closed = closed
+                    .map(|r| &r.line)
+                    .chain(t.skipped.iter().map(|s| &s.0));
+                private.extend(closed.cloned());
             } else {
                 hidden.push(t.all);
             }
@@ -171,6 +203,9 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         rows
     };
     let (fact_rows, take_rows) = (table(&FACTS), table(&TAKES));
+    let is_private = |r: &&Row| !r.get("visibility").eq_ignore_ascii_case("world");
+    let closed = fact_rows.iter().filter(is_private);
+    out.private.extend(closed.map(|r| r.claim().0.to_string()));
     let mut head = fields.clone();
     head.insert("type".into(), kind.as_str().into());
     let trust = trust::of_page(&head).to_string();
@@ -182,6 +217,10 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         &mut out.skipped,
     );
     let takes = takes(&take_rows, &mut out.skipped);
+    hidden.extend(private.iter().cloned());
+    if !private.is_empty() {
+        out.content.body.open = Some(text::halves(&without(body, private)));
+    }
     let open = without(body, hidden);
     out.content.takes = Some(takes);
     out.content.links = links::all(
@@ -200,9 +239,9 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
             .chain(of(&timeline, "timeline"))
             .collect();
     }
-    let (truth, timeline) = text::halves(body);
+    let (truth, timeline) = text::halves(&open);
     out.content.entries = entries(&format!("{truth}\n{timeline}"));
-    (out.content.body.truth, out.content.body.timeline) = (truth, timeline);
+    (out.content.body.truth, out.content.body.timeline) = text::halves(body);
     out.content.page = Page {
         source: source.into(),
         slug,

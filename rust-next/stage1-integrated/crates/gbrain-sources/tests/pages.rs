@@ -274,7 +274,8 @@ fn what_somebody_else_wrote_is_no_more_the_users_own_after_a_rebuild() {
         "---\ntype: note\ncaptured_via: put_page\n---\n{}",
         &ALICE[ALICE.find("## Facts").unwrap()..]
     );
-    t.put("s2", "notes/call.md", Some(&by_agent));
+    t.by_hand("notes/call.md", Some(&by_agent));
+    t.commits();
     for made_again in [false, true] {
         if made_again {
             same_again(&mut t);
@@ -337,10 +338,13 @@ fn a_withdrawn_claim_stays_away_in_every_copy() {
 
     // It's about her and what everybody could see. The same words elsewhere, or kept private, are another claim.
     let table = &ALICE[ALICE.find("## Facts").unwrap()..];
-    t.put("s1", "people/carol-example.md", Some(table));
+    // One of them is private, so only a person can have put it there.
+    t.by_hand("people/carol-example.md", Some(table));
+    t.commits();
     assert_eq!(claims(&t, "people/carol-example").len(), 3);
     let private = ALICE.replace("| 1.0 | world |", "| 1.0 | private |");
-    t.put("s2", &format!("{alice}.md"), Some(&private));
+    t.by_hand(&format!("{alice}.md"), Some(&private));
+    t.commits();
     assert!(bergen(&t));
 
     // For everybody, in a save. It counts before Git has it, and also if the store is lost then. Another day is another file and changes nothing.

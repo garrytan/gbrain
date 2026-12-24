@@ -126,7 +126,7 @@ pub fn put_text(slug: &str, fields: Value, text: &str) -> Change {
         },
         body: Body {
             truth: text.into(),
-            timeline: String::new(),
+            ..Body::default()
         },
         chunks: vec![Chunk {
             text: text.into(),

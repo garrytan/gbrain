@@ -5,11 +5,14 @@
 
 use crate::beside::Held;
 use crate::change::{date_and_time, purged_text};
-use crate::follow::{Commit, Content, File, Followed, Since};
+use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
 use crate::rows::{Before, Older, Page, Saving, Unread, Withdrawal};
-use crate::store::{Called, Reader, Result, STORE, Tables, WAITS, Writer, hex, key, refuse};
+use crate::store::{
+    Called, Error, IDEMPOTENCY_CONFLICT, Reader, Result, STORE, Tables, WAITS, Writer, hex, key,
+    refuse,
+};
 use crate::withdrawals::FOLDER;
-use gbrain_git::InGit;
+use gbrain_git::{InGit, Save};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +31,10 @@ pub trait Pages: Send + Sync {
     fn marked_private(&self, _bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
         Err("nobody knows how to mark it".into())
     }
+    /// Whether a file that is no page by its name says that it's private or for everybody, or why nobody can tell what it says.
+    fn says_private(&self, _bytes: &[u8]) -> std::result::Result<Option<bool>, String> {
+        Ok(None)
+    }
     /// What is withdrawn in this file. `None` if it's something else.
     fn withdrawal(
         &self,
@@ -43,6 +50,8 @@ pub struct Text {
     pub content: Content,
     /// Lines that should be a fact or something else, and can't be read.
     pub skipped: Vec<String>,
+    /// Facts that aren't for everybody who reads the page, by what they claim.
+    pub private: Vec<String>,
 }
 
 /// A file as Git has it, or will have it.
@@ -58,6 +67,7 @@ pub struct OnDisk {
 }
 /// How many older texts of a file are kept in mind, and for how many days.
 const OLDER: (usize, u64) = (10, 7);
+const HAS_THE_NAME: &str = " has the name ";
 /// What Git has since the commit that the store is at.
 #[derive(Clone, Debug, Default)]
 pub struct Head {
@@ -69,6 +79,8 @@ pub struct Head {
     pub at: String,
     /// What changed, and also every file of a save in `saves` that waited here: somebody may have put back what it changed.
     pub files: Vec<OnDisk>,
+    /// Files whose names aren't UTF-8, and whether they are there. They are only noted.
+    pub odd: BTreeMap<String, bool>,
     pub saves: Vec<InGit>,
 }
 
@@ -125,6 +137,24 @@ pub(crate) fn on_disk(s: &Saving) -> Vec<OnDisk> {
     s.save.files.iter().map(one).chain(left).collect()
 }
 
+impl Saving {
+    /// One that only brings these files to Git.
+    pub fn new(source: &str, save: Save) -> Self {
+        Self {
+            source: source.into(),
+            save,
+            opens: Vec::new(),
+            private: Vec::new(),
+            undone: false,
+            answer: Value::Null,
+            purges: Vec::new(),
+            purged: Vec::new(),
+            moved_from: None,
+            after: String::new(),
+        }
+    }
+}
+
 impl<T: Tables> Reader<T> {
     /// Files of this source that should be pages and aren't, or not wholly.
     pub fn unread(&self, source: &str) -> Result<Vec<Unread>> {
@@ -133,6 +163,16 @@ impl<T: Tables> Reader<T> {
         all.sort_by(|a, b| a.1.path.cmp(&b.1.path));
         Ok(all.into_iter().map(|u| u.1).collect())
     }
+    /// Files that aren't pages because another one had the name, which nobody has any more.
+    pub fn can_be_read_now(&self, source: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for u in self.unread(source)? {
+            if u.why.contains(HAS_THE_NAME) && self.page_at(source, &u.slug)?.is_none() {
+                out.push(u.path);
+            }
+        }
+        Ok(out)
+    }
     /// What a purge notes of this text.
     pub fn prints(&self, now: &Content) -> Vec<Vec<u8>> {
         let (page, body) = (&now.page, &now.body);
@@ -140,10 +180,7 @@ impl<T: Tables> Reader<T> {
     }
     /// Whether this text was purged from the page of this file.
     pub fn was_purged(&self, now: &Content) -> Result<bool> {
-        Ok(self
-            .prints(now)
-            .iter()
-            .any(|k| matches!(self.found(k), Ok(Some(_)))))
+        Ok(!self.purged_as(&now.page, &now.body)?.is_empty())
     }
     /// The ids of what this file said in Git before the saves of the last days, the newest first.
     pub fn before(&self, source: &str, path: &str) -> Result<Vec<String>> {
@@ -241,6 +278,7 @@ impl Writer<'_> {
                 // Only now, so the version before stays private.
                 let new = Page {
                     frontmatter: now.page.frontmatter.clone(),
+                    opened: lsn,
                     ..row.clone()
                 };
                 self.save_page(d.page, Some(&row), &new)?;
@@ -266,8 +304,7 @@ impl Writer<'_> {
         let Some(slug) = pages.slug(path) else {
             return Ok(0);
         };
-        let at = self.r.id_of(&["unread", source, path]);
-        self.drop_row::<Unread>(STORE, at)?;
+        self.read_again(source, path)?;
         let Some((page, row)) = self.r.page_from(source, &slug, path)? else {
             return Ok(0);
         };
@@ -276,8 +313,7 @@ impl Writer<'_> {
     }
     /// Words that were purged and are saved again on purpose may come from Git too from now on.
     pub(crate) fn said_again(&mut self, now: &Content) -> Result<()> {
-        let (page, body) = (&now.page, &now.body);
-        let all = purged_text(&self.r.names, page, &body.truth, &body.timeline);
+        let all = self.r.purged_as(&now.page, &now.body)?;
         all.iter().try_for_each(|k| self.unnote(k))
     }
     /// For one that was held when the store was lost.
@@ -314,22 +350,13 @@ impl Writer<'_> {
         strict: bool,
     ) -> Result<Vec<File>> {
         for r in read.extract_if(.., |r| r.withdrawal.is_some()) {
-            let at = self.r.id_of(&["unread", source, &r.path]);
             match r.withdrawal {
                 Some(Err(why)) if strict => {
                     return refuse(format!("unreadable: {}: {why}", r.path));
                 }
-                Some(Err(why)) => {
-                    let row = Unread {
-                        source: source.into(),
-                        path: r.path,
-                        why,
-                        ..Unread::default()
-                    };
-                    self.put(STORE, at, &row)?;
-                }
+                Some(Err(why)) => self.unread(source, &r.path, "", false, why)?,
                 Some(Ok(w)) => {
-                    self.drop_row::<Unread>(STORE, at)?;
+                    self.read_again(source, &r.path)?;
                     match w {
                         Some(w) => self.withdrawn_in_file(&w)?,
                         // A later save of it may wait.
@@ -376,19 +403,11 @@ impl Writer<'_> {
             }
         }
         for r in read {
-            let at = self.r.id_of(&["unread", source, &r.path]);
             let unread = |w: &mut Self, partly: bool, why: String| {
-                let row = Unread {
-                    source: source.into(),
-                    path: r.path.clone(),
-                    slug: r.slug.clone(),
-                    partly,
-                    why,
-                };
-                w.put(STORE, at, &row)
+                w.unread(source, &r.path, &r.slug, partly, why)
             };
             let Some(now) = r.now else {
-                self.drop_row::<Unread>(STORE, at)?;
+                self.read_again(source, &r.path)?;
                 // If another file has the name now, its page goes on.
                 let was = self.r.page_from(source, &r.slug, &r.path)?;
                 if was.is_some() && !moved.contains(&r.path) && !has.contains_key(&r.slug) {
@@ -401,7 +420,7 @@ impl Writer<'_> {
                 continue;
             };
             if has[&r.slug] != r.path {
-                let why = format!("{} has the name {}", has[&r.slug], r.slug);
+                let why = format!("{}{HAS_THE_NAME}{}", has[&r.slug], r.slug);
                 if strict {
                     return refuse(format!("name_taken: {why}"));
                 }
@@ -413,7 +432,7 @@ impl Writer<'_> {
                 Err(why) => unread(self, false, why)?,
                 Ok(text) => {
                     if text.skipped.is_empty() {
-                        self.drop_row::<Unread>(STORE, at)?;
+                        self.read_again(source, &r.path)?;
                     } else {
                         unread(self, true, text.skipped.join("\n"))?;
                     }
@@ -455,6 +474,8 @@ impl Writer<'_> {
         let olds: Vec<_> = saved
             .filter_map(|f| Some((f.path.clone(), f.was.clone()?)))
             .collect();
+        let files = self.as_pages(&h.source, read, save, false)?;
+        let names = file_names(&files);
         let commit = Commit {
             source: h.source.clone(),
             id: h.id.clone(),
@@ -463,7 +484,7 @@ impl Writer<'_> {
                 Since::Commit,
             ),
             at: h.at.clone(),
-            files: self.as_pages(&h.source, read, save, false)?,
+            files,
             answers: Vec::new(),
         };
         let done = self.follow(&commit, lsn)?;
@@ -491,24 +512,34 @@ impl Writer<'_> {
                 }
             }
         }
+        self.not_taken_over(&h.source, &names, done.as_deref().unwrap_or_default())?;
+        for (path, is_there) in &h.odd {
+            if *is_there {
+                self.unread(&h.source, path, "", false, "its name isn't UTF-8".into())?;
+            } else {
+                self.read_again(&h.source, path)?;
+            }
+        }
         for s in &h.saves {
             self.in_git(&h.source, s, lsn)?;
         }
         Ok(done)
     }
     fn in_git(&mut self, source: &str, s: &InGit, lsn: u64) -> Result<()> {
-        self.lands(&s.id)?;
-        let commit = Value::from(s.commit.clone());
-        if self.r.was_answered(&s.id)? {
-            self.add_to_answer(&s.id, "commit", commit)
-        } else {
-            let payload = asked(&self.r, &s.asked);
-            self.answer(
-                &s.id,
-                &payload,
-                lsn,
-                &json!({ "commit": commit, "source": source, "asked": s.asked }),
-            )
+        let payload = asked(&self.r, &s.asked);
+        match self.answered(&s.id, &payload) {
+            // Another one of this name, from elsewhere.
+            Err(Error::Refused(why)) if why == IDEMPOTENCY_CONFLICT => Ok(()),
+            Err(Error::Refused(_)) => self.lands(&s.id),
+            Err(e) => Err(e),
+            Ok(Some(_)) => {
+                self.lands(&s.id)?;
+                self.add_to_answer(&s.id, "commit", s.commit.clone().into())
+            }
+            Ok(None) => {
+                let answer = json!({ "commit": s.commit, "source": source, "asked": s.asked });
+                self.answer(&s.id, &payload, lsn, &answer)
+            }
         }
     }
     pub(crate) fn read_files(
@@ -520,10 +551,62 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<Vec<Followed>> {
         let files = self.as_pages(source, read, save, false)?;
-        self.put_files(source, &files, at, true, lsn)
+        let done = self.put_files(source, &files, at, true, lsn)?;
+        self.not_taken_over(source, &file_names(&files), &done)?;
+        Ok(done)
+    }
+    /// Notes the files that Git has in another way than the store wants them, so that somebody hears of it.
+    fn not_taken_over(
+        &mut self,
+        source: &str,
+        files: &[(String, String)],
+        done: &[Followed],
+    ) -> Result<()> {
+        for ((path, slug), d) in files.iter().zip(done) {
+            let (partly, why) = match d.outcome {
+                Outcome::WasPurged => (false, "its text was purged here"),
+                Outcome::StaysPrivate => (
+                    true,
+                    "it says no more that it's private, and the page stays private",
+                ),
+                _ => continue,
+            };
+            let at = self.r.id_of(&["unread", source, path]);
+            let had = self.r.get::<Unread>(STORE, at)?.map(|u| u.why);
+            let why: Vec<String> = had.into_iter().chain([why.into()]).collect();
+            self.unread(source, path, slug, partly, why.join("\n"))?;
+        }
+        Ok(())
+    }
+    fn unread(
+        &mut self,
+        source: &str,
+        path: &str,
+        slug: &str,
+        partly: bool,
+        why: String,
+    ) -> Result<()> {
+        let row = Unread {
+            source: source.into(),
+            path: path.into(),
+            slug: slug.into(),
+            partly,
+            why,
+        };
+        self.put(STORE, self.r.id_of(&["unread", source, path]), &row)
+    }
+    fn read_again(&mut self, source: &str, path: &str) -> Result<()> {
+        let at = self.r.id_of(&["unread", source, path]);
+        self.drop_row::<Unread>(STORE, at).map(|_| ())
     }
 }
 
+/// Path and name of each that is there.
+fn file_names(files: &[File]) -> Vec<(String, String)> {
+    let path = |f: &File| f.now.as_ref().map(|n| n.page.path.clone());
+    let one = |f: &File| (path(f).unwrap_or_default(), f.slug.clone());
+    files.iter().map(one).collect()
+}
 /// In the form in which the next request with the same number is compared.
 pub(crate) fn asked<T: Tables>(r: &Reader<T>, hash: &str) -> String {
     hex(&r.names.hash(&["asked", hash]))

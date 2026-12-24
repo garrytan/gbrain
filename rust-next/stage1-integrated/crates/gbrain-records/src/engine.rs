@@ -74,6 +74,8 @@ pub struct Inner {
     log: Log,
     /// Where `beside` goes, in a brain that follows Git, and the saves that wait for it.
     beside: Option<PathBuf>,
+    /// The newest change that is in there.
+    beside_has: AtomicU64,
     waiting: Mutex<AllWaiting>,
     queue: Mutex<Queue>,
     saved: Condvar,
@@ -124,15 +126,15 @@ impl Engine {
             ));
         }
         let at = o.pages.as_ref().map(|_| dir.join(beside::NAME));
-        let (mut from, mut waiting) = (applied, AllWaiting::new());
+        let (mut from, mut waiting, mut beside_has) = (applied, AllWaiting::new(), 0);
         if let Some(at) = &at {
             let Some(b) = Beside::read(at)? else {
                 return refuse(format!(
-                    "{}_missing: it holds the saves that Git doesn't have yet. Put it back, or delete records.redb to go on without them",
+                    "{}_missing: it holds the saves that Git doesn't have yet. Put it back. Without it, only what is in Git can be read again, into an empty folder",
                     beside::NAME
                 ));
             };
-            (from, waiting) = (from.min(b.applied), b.waiting);
+            (from, waiting, beside_has) = (from.min(b.applied), b.waiting, b.applied);
         }
         let (log, saves) = Log::open(dir, store.id(), from, o.log_bytes, o.io.clone())?;
         // The files are this long by now, and nothing makes one shorter before this is on disk.
@@ -171,6 +173,7 @@ impl Engine {
             store,
             log,
             beside: at,
+            beside_has: beside_has.into(),
             waiting: waiting.into(),
             queue: Mutex::default(),
             saved: Condvar::new(),
@@ -286,8 +289,11 @@ impl Inner {
         if self.beside.is_some() && !goes_along {
             return refuse("not_in_a_file: this brain follows Git, so save the page's file");
         }
-        let mut answer = self.log(&[(change, request)], check)?;
-        if change.is_purge() {
+        self.log_and_note(&[(change, request)], check)
+    }
+    fn log_and_note(&self, all: &[(&Change, Option<&str>)], check: Option<Check>) -> Result<Value> {
+        let mut answer = self.log(all, check)?;
+        if all.iter().any(|c| c.0.is_purge()) {
             // What it said is known beside the store too from then on, so it stays away also if the store is lost.
             if let Some(to) = &self.beside {
                 let _one = self.checkpointing.lock().unwrap();
@@ -299,10 +305,13 @@ impl Inner {
         Ok(answer)
     }
 
-    /// A page goes to another source: `to` brings it there, and `from` is `after` that. Both are on disk or neither.
-    pub fn commit_move(&self, to: &Saving, from: &Saving, check: Option<Check>) -> Result<Value> {
-        let both = [to, from].map(|s| (Change::Save(s.clone()), &*s.save.id));
-        self.log(&both.each_ref().map(|(c, id)| (c, Some(*id))), check)
+    /// Saves that belong together, like the two of a page that goes to another source: all of them are on disk or none. The answer is that of the first.
+    pub fn commit_together(&self, all: &[&Saving], check: Option<Check>) -> Result<Value> {
+        let all: Vec<_> = (all.iter())
+            .map(|s| (Change::Save((*s).clone()), &*s.save.id))
+            .collect();
+        let all: Vec<_> = all.iter().map(|(c, id)| (c, Some(*id))).collect();
+        self.log_and_note(&all, check)
     }
 
     /// Saves that arrive while another is being written go together as one write. `check` is for the first of `all`, and the answer is its.
@@ -381,15 +390,14 @@ impl Inner {
         if self.stopped.load(SeqCst) {
             return Err(Error::Storage("stopped after a disk error".into()));
         }
-        // A change that was refused after it had written something. Nothing of it may stay, so the others are saved without it.
+        // One that was refused after it, or one it belongs to, had written something. Nothing of that may stay, so the others are saved without them.
         let mut refused = HashMap::<usize, String>::new();
-        let mut again = None;
         let done = loop {
-            let done = self.save_without(group, &refused, &mut again);
-            match again.take() {
-                Some((i, why)) => refused.insert(i, why),
-                None => break done,
-            };
+            let before = refused.len();
+            match self.save_without(group, &mut refused) {
+                Err(Error::Refused(_)) if refused.len() > before => {}
+                done => break done,
+            }
         };
         let (answers, last) = done?;
         self.applied.store(last, SeqCst);
@@ -401,8 +409,7 @@ impl Inner {
     fn save_without(
         &self,
         group: &[Waiting],
-        refused: &HashMap<usize, String>,
-        again: &mut Option<(usize, String)>,
+        refused: &mut HashMap<usize, String>,
     ) -> Result<(Vec<std::result::Result<Value, String>>, u64)> {
         self.store.write(Durability::None, |w| {
             let (mut answers, mut new) = (Vec::new(), Vec::new());
@@ -430,11 +437,15 @@ impl Inner {
                 };
                 answers.push(match answer {
                     Ok(v) => Ok(v),
-                    Err(Error::Refused(why)) if w.wrote => {
-                        *again = Some((i, why.clone()));
-                        return refuse(why);
+                    Err(Error::Refused(why)) => {
+                        let first = (0..=i).rfind(|n| !group[*n].goes_along).unwrap_or(i);
+                        let more = group[i + 1..].iter().take_while(|w| w.goes_along).count();
+                        refused.extend((first..=i + more).map(|n| (n, why.clone())));
+                        if w.wrote || first < i {
+                            return refuse(why);
+                        }
+                        Err(why)
                     }
-                    Err(Error::Refused(why)) => Err(why),
                     Err(e) => return Err(e),
                 });
             }
@@ -482,7 +493,11 @@ impl Inner {
     }
     fn write_beside(&self, to: &Path) -> Result<()> {
         let all = Beside::of(&self.store, || self.waiting.lock().unwrap().clone())?;
-        all.write(to, &self.store.io)
+        all.write(to, &self.store.io)?;
+        if self.beside.as_deref() == Some(to) {
+            self.beside_has.fetch_max(all.applied, SeqCst);
+        }
+        Ok(())
     }
     /// Everything of a brain following Git that Git doesn't have, in one file: the saves that wait, private pages among them, who is in, and what was
     /// purged. With it and the repositories, `Rebuild::from_copy` makes the brain again.
@@ -599,6 +614,13 @@ impl Inner {
         })?;
         let applied = self.store.snapshot()?.applied;
         self.applied.fetch_max(applied, SeqCst);
+        if let Some(to) = &self.beside
+            && self.store.snapshot()?.only_here > self.beside_has.load(SeqCst)
+        {
+            // The log doesn't have it, so it would be gone with the store.
+            self.write_beside(to)
+                .inspect_err(|_| self.stopped.store(true, SeqCst))?;
+        }
         Ok(done)
     }
 

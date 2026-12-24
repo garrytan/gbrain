@@ -3,14 +3,14 @@
 use crate::files::{Files, read, sync_dir, sync_objects};
 use crate::run::{Going, Objects, git, line, output, run};
 use crate::{Error, Result, Save, Step, Who};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// Names the saves in a commit: number and hash of each.
@@ -22,18 +22,17 @@ const NEXT: &str = "refs/worktree/gbrain/next";
 const OLD_LOCK: Duration = Duration::from_secs(60);
 /// After this, a system has written a file to the disk by itself, with a lot to spare.
 const LEFT_IN_MEMORY: Duration = Duration::from_secs(600);
+/// Files have the time of a clock that ticks less often.
+const CLOCK: Duration = Duration::from_secs(2);
 
 pub struct Repo {
     pub(crate) files: Files,
-    /// The checkout, and the source's folder in it, with a slash at its end unless it's empty.
-    top: PathBuf,
-    pub(crate) prefix: String,
     /// Git's folder for this checkout, and the one all checkouts of the repository share.
     own: PathBuf,
     shared: PathBuf,
     branch: String,
     /// The last commit that is known to be on the disk with all before it, and until when every object is.
-    on_disk: Mutex<(Option<String>, Option<SystemTime>)>,
+    on_disk: Arc<Mutex<(Option<String>, Option<SystemTime>)>>,
 }
 
 /// What is to become one commit.
@@ -49,7 +48,7 @@ impl Commit<'_> {
         names.sort();
         names.dedup();
         let mut m = match self.saves[..] {
-            [s] if !s.why.trim().is_empty() => s.why.replace('\r', "").trim().into(),
+            [s] if !s.why.trim().is_empty() => reason(&s.why),
             [_] => match self.files.len() {
                 1 => format!("Save {}", self.files.keys().next().expect("one")),
                 n => format!("Save {n} files"),
@@ -78,6 +77,15 @@ impl Commit<'_> {
             OURS.into()
         }
     }
+}
+/// Without what would end the message for Git. It wouldn't find the names of the saves then.
+fn reason(why: &str) -> String {
+    let why = why.replace('\r', "").replace('\0', " ");
+    let lines = why.trim().lines().map(|l| {
+        let ends = l.contains("------------------------ >8 ------------------------");
+        if ends { l.replace('-', "") } else { l.into() }
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 /// As Git names somebody.
 fn person(w: &Who) -> String {
@@ -127,6 +135,8 @@ pub struct Changed {
     /// The commit it was asked for is no part of the branch's history any more, there was none, or too much has changed to have it in memory at once.
     /// `files` is empty then, and `each_file` gives all there are.
     pub anew: bool,
+    /// Files that are left out because their names aren't UTF-8, and whether they are there now.
+    pub odd: BTreeMap<String, bool>,
 }
 
 /// Git's lock on the index, as long as this lives.
@@ -151,6 +161,46 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 /// As fast-import reads a name.
+/// One file of a commit that Git's raw output names.
+#[derive(Default)]
+struct Difference {
+    commit: String,
+    mode: String,
+    was: String,
+    id: String,
+    how: String,
+    from: String,
+    to: String,
+}
+fn differences(out: &[u8]) -> Vec<Difference> {
+    let mut parts = out.split(|b| *b == 0).map(text);
+    let mut commit = String::new();
+    let mut all = Vec::new();
+    while let Some(part) = parts.next() {
+        let Some(head) = part.trim_start().strip_prefix(':') else {
+            commit = part.trim().into();
+            continue;
+        };
+        let mut h = head.split(' ').skip(1).map(Into::into);
+        let mut next = || h.next().unwrap_or_default();
+        let mut d = Difference {
+            commit: commit.clone(),
+            mode: next(),
+            was: next(),
+            id: next(),
+            how: next(),
+            from: parts.next().unwrap_or_default(),
+            ..Difference::default()
+        };
+        d.to = if d.how.starts_with(['R', 'C']) {
+            parts.next().unwrap_or_default()
+        } else {
+            d.from.clone()
+        };
+        all.push(d);
+    }
+    all
+}
 fn quoted(path: &str) -> String {
     format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -175,6 +225,10 @@ impl Remote {
 fn is_old(lock: &Path) -> bool {
     let at = fs::metadata(lock).and_then(|m| m.modified());
     at.is_ok_and(|t| t.elapsed().unwrap_or_default() > OLD_LOCK)
+}
+/// A name that isn't UTF-8. Two of them can look the same here, so nothing is done with such a file.
+fn is_odd(path: &str) -> bool {
+    path.contains('\u{fffd}')
 }
 fn is_file(mode: &str) -> bool {
     matches!(mode, "100644" | "100755")
@@ -201,33 +255,56 @@ impl Repo {
             )));
         }
         let repo = Self {
-            files: Files { root, own, step },
-            top,
-            prefix,
+            files: Files {
+                top,
+                prefix,
+                own,
+                step,
+            },
             own: git_dir,
             shared,
             branch: format!("refs/heads/{branch}"),
-            on_disk: Mutex::default(),
+            on_disk: Arc::default(),
         };
         drop(repo.alone()?);
         Ok(repo)
     }
+    /// The same with the whole checkout as its folder.
+    pub(crate) fn whole(&self) -> Self {
+        Self {
+            files: Files {
+                top: self.files.top.clone(),
+                prefix: String::new(),
+                own: self.files.own.clone(),
+                step: self.files.step.clone(),
+            },
+            own: self.own.clone(),
+            shared: self.shared.clone(),
+            branch: self.branch.clone(),
+            on_disk: self.on_disk.clone(),
+        }
+    }
+    /// Git's folder. Two sources with the same one are in one repository.
+    pub fn repository(&self) -> &Path {
+        &self.shared
+    }
 
     pub(crate) fn git(&self) -> Command {
-        git(&self.top)
+        git(&self.files.top)
     }
     /// Held by whoever changes the checkout: a pass, or a push that takes in the other side's commits.
     pub(crate) fn alone(&self) -> Result<fs::File> {
         let f = fs::File::create(self.files.own.join("lock"))?;
         f.lock()?;
         self.left_locks()?;
+        self.after_a_start()?;
         Ok(f)
     }
     pub(crate) fn step(&self, name: &'static str) {
         (self.files.step)(name);
     }
     pub(crate) fn objects(&self) -> Result<Objects> {
-        Objects::open(&self.top)
+        Objects::open(&self.files.top)
     }
 
     /// The newest commit, or none if nothing was ever committed.
@@ -252,7 +329,7 @@ impl Repo {
         commit: &str,
         path: &str,
     ) -> Result<Option<Vec<u8>>> {
-        objects.file(commit, &format!("{}{path}", self.prefix))
+        objects.file(commit, &format!("{}{path}", self.files.prefix))
     }
 
     /// Why saves have to wait for now, if so.
@@ -282,7 +359,76 @@ impl Repo {
         let mut c = git(&self.files.own);
         c.args(["merge-file", "-p", "now", "base", "theirs"]);
         let (ok, out, _) = run(&mut c, b"")?;
+        for name in ["now", "base", "theirs"] {
+            fs::remove_file(self.files.own.join(name))?;
+        }
         Ok(ok.then_some(out))
+    }
+
+    /// Files that a person has told Git not to take as they are, and why: new ones that it ignores, and those that go through a filter, for example to be
+    /// encrypted. `new`: whether Git has none yet.
+    pub(crate) fn kept_out(
+        &self,
+        all: &BTreeMap<String, bool>,
+    ) -> Result<BTreeMap<String, String>> {
+        let (full, new): (Vec<String>, Vec<String>) = {
+            let of = |p: &String| format!("{}{p}\0", self.files.prefix);
+            let new = all.iter().filter(|(_, new)| **new);
+            (
+                all.keys().map(of).collect(),
+                new.map(|(p, _)| of(p)).collect(),
+            )
+        };
+        let mut out = BTreeMap::new();
+        let mut note = |path: &str, why: String| {
+            if let Some(p) = path.strip_prefix(&self.files.prefix) {
+                out.insert(p.to_string(), why);
+            }
+        };
+        let mut c = self.git();
+        c.args(["check-attr", "-z", "--stdin", "filter"]);
+        let said = text(&output(&mut c, full.concat().as_bytes())?);
+        let said: Vec<&str> = said.split('\0').collect();
+        for one in said.as_chunks::<3>().0 {
+            if !matches!(one[2], "unspecified" | "unset") {
+                note(
+                    one[0],
+                    format!(
+                        "Git changes it with the filter {}, which only a person's commit does",
+                        one[2]
+                    ),
+                );
+            }
+        }
+        if !new.is_empty() {
+            let mut c = self.git();
+            // This one knows no literal names, and takes them as they are.
+            c.env_remove("GIT_LITERAL_PATHSPECS").args([
+                "check-ignore",
+                "-z",
+                "--stdin",
+                "--no-index",
+            ]);
+            let (some, said, why) = run(&mut c, new.concat().as_bytes())?;
+            if !some && !why.is_empty() {
+                return Err(Error::Git(why));
+            }
+            for path in text(&said).split('\0').filter(|p| !p.is_empty()) {
+                note(path, "the repository ignores it".into());
+            }
+        }
+        Ok(out)
+    }
+    /// Which of these files can be run as programs.
+    fn programs(&self, at: &str, paths: impl Iterator<Item = String>) -> Result<BTreeSet<String>> {
+        let mut c = self.git();
+        c.args(["ls-tree", "-z", "--full-tree", at, "--"])
+            .args(paths);
+        let all = text(&output(&mut c, b"")?);
+        let all = all.split('\0').filter(|l| l.starts_with("100755 "));
+        Ok(all
+            .filter_map(|l| Some(l.split_once('\t')?.1.into()))
+            .collect())
     }
 
     /// Whether the file in the checkout and the one that is staged are `known` ones. If not, a person is at work there.
@@ -294,7 +440,7 @@ impl Repo {
         let mut staged = BTreeMap::<String, Vec<(String, String)>>::new();
         let paths: Vec<_> = known
             .keys()
-            .map(|p| format!("{}{p}", self.prefix))
+            .map(|p| format!("{}{p}", self.files.prefix))
             .collect();
         for some in paths.chunks(500) {
             let mut c = self.git();
@@ -318,7 +464,7 @@ impl Repo {
                 }
                 _ => false,
             };
-            let file = read(&self.files.root.join(path))?;
+            let file = read(&self.files.at(path))?;
             if !in_index {
                 busy.push(path.clone());
             } else if !known.contains(&file) {
@@ -349,6 +495,19 @@ impl Repo {
     /// Makes the commits, on no branch yet. Gives the last one and what the index needs to know of each file.
     pub(crate) fn make(&self, on: Option<&str>, all: &[Commit]) -> Result<(String, Vec<u8>)> {
         let (mut to, mut n) = (Vec::from(&b"feature done\n"[..]), 0);
+        let paths = all.iter().flat_map(|c| c.files.keys());
+        let paths = paths.map(|p| format!("{}{p}", self.files.prefix));
+        let runs = on
+            .map(|on| self.programs(on, paths))
+            .transpose()?
+            .unwrap_or_default();
+        let mode = |full: &str| {
+            if runs.contains(full) {
+                "100755"
+            } else {
+                "100644"
+            }
+        };
         let mut marks = BTreeMap::new();
         for c in all {
             for (path, bytes) in &c.files {
@@ -375,10 +534,15 @@ impl Repo {
                 );
             }
             for (path, bytes) in &c.files {
-                let full = quoted(&format!("{}{path}", self.prefix));
+                let full = format!("{}{path}", self.files.prefix);
+                let name = quoted(&full);
                 let what = match bytes {
-                    Some(_) => format!("M 100644 :{} {full}\n", marks[path].unwrap_or_default()),
-                    None => format!("D {full}\n"),
+                    Some(_) => format!(
+                        "M {} :{} {name}\n",
+                        mode(&full),
+                        marks[path].unwrap_or_default()
+                    ),
+                    None => format!("D {name}\n"),
                 };
                 to.extend(what.bytes());
             }
@@ -396,9 +560,10 @@ impl Repo {
         let mut index = Vec::new();
         for (path, mark) in marks {
             let id = mark.and_then(|m| made.get(m - 1));
+            let full = format!("{}{path}", self.files.prefix);
             let entry = match id {
-                Some(id) => format!("100644 {id}\t{}{path}\0", self.prefix),
-                None => format!("0 {}\t{}{path}\0", "0".repeat(last.len()), self.prefix),
+                Some(id) => format!("{} {id}\t{full}\0", mode(&full)),
+                None => format!("0 {}\t{full}\0", "0".repeat(last.len())),
             };
             index.extend(entry.bytes());
         }
@@ -426,7 +591,7 @@ impl Repo {
         )?;
         let ours = |p: &[u8]| {
             text(p)
-                .strip_prefix(&self.prefix)
+                .strip_prefix(&self.files.prefix)
                 .is_some_and(|p| files.contains_key(p))
         };
         if names.split(|b| *b == 0).any(ours) {
@@ -515,9 +680,8 @@ impl Repo {
                 let now = SystemTime::now();
                 let long_ago = now - LEFT_IN_MEMORY;
                 let since = on_disk.1.map_or(long_ago, |t| t.max(long_ago));
-                sync_objects(&self.shared.join("objects"), since)?;
-                // Files have the time of a clock that ticks less often.
-                *on_disk = (was.clone(), Some(now - Duration::from_secs(2)));
+                sync_objects(&self.shared.join("objects"), since, false)?;
+                *on_disk = (was.clone(), Some(now - CLOCK));
             }
             let Some(branch) = self.lock_branch(was.as_deref(), &new)? else {
                 continue;
@@ -557,6 +721,17 @@ impl Repo {
             self.branch
         )))
     }
+    /// After a power cut, objects that a person's Git had just written can be empty. Git takes such a file for the object and wouldn't write it again, so
+    /// they go before the first pass.
+    pub(crate) fn after_a_start(&self) -> Result<()> {
+        let mut on_disk = self.on_disk.lock().unwrap();
+        if on_disk.1.is_none() {
+            let now = SystemTime::now();
+            sync_objects(&self.shared.join("objects"), now - LEFT_IN_MEMORY, true)?;
+            on_disk.1 = Some(now - CLOCK);
+        }
+        Ok(())
+    }
     /// Waits a moment for somebody else's Git. `git commit -a` keeps the index locked until its message is written, so a file that is changed in that
     /// time could still get into that commit.
     pub(crate) fn wait_for_others(&self) -> Result<()> {
@@ -583,6 +758,11 @@ impl Repo {
         let before = match fs::metadata(index) {
             Ok(m) => {
                 fs::copy(index, next)?;
+                // Git sees a file that was changed right after it was staged only if the index has the time it was written.
+                fs::File::options()
+                    .write(true)
+                    .open(next)?
+                    .set_modified(m.modified()?)?;
                 Some((m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
             }
             Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -629,9 +809,11 @@ impl Repo {
         let branch = self.shared.join(format!("{}.lock", self.branch));
         let next = self.own.join(format!("{NEXT}.lock"));
         let going = fs::read(self.files.own.join("going")).unwrap_or_default();
-        let is_ours =
-            || !going.is_empty() && fs::read(&branch).is_ok_and(|b| b.starts_with(&going));
-        // Its Git may have outlived it, and takes them away by itself.
+        let is_ours = || {
+            !going.is_empty()
+                && fs::read(&branch).is_ok_and(|b| b.is_empty() || b.starts_with(&going))
+        };
+        // Its Git may have outlived it, and takes them away by itself. One that is still empty after that is from a Git that was killed, too.
         for _ in 0..10 {
             if is_ours() || next.exists() {
                 std::thread::sleep(Duration::from_millis(20));
@@ -652,13 +834,11 @@ impl Repo {
         const MOST: usize = 20_000;
         let mut anew = match since {
             None => true,
-            Some(s) => {
-                let mut c = self.git();
-                !run(c.args(["merge-base", "--is-ancestor", s, to]), b"")?.0
-            }
+            Some(s) => !self.is_part_of(s, to),
         };
         let since = since.filter(|_| !anew);
         let (mut files, mut moved, mut had) = (Vec::new(), Vec::new(), BTreeMap::new());
+        let mut odd = BTreeMap::new();
         if let Some(since) = since {
             let mut c = self.git();
             c.args(["diff-tree", "-r", "-z", "--raw", "-M90%", "--no-abbrev"])
@@ -668,16 +848,25 @@ impl Repo {
             let out = if anew { &[][..] } else { &out[..] };
             let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
             let mut objects = self.objects()?;
-            let short = |p: String| p.strip_prefix(&self.prefix).map(String::from);
+            let mut short = |p: String, is_there: bool| {
+                let p = p.strip_prefix(&self.files.prefix)?;
+                if is_odd(p) {
+                    odd.insert(p.to_string(), is_there);
+                    return None;
+                }
+                Some(p.to_string())
+            };
             // `:mode mode id id status`, then the path, or both paths if it was moved.
             while let Some(head) = parts.next() {
                 let mut h = head.split(' ');
                 let mode = h.nth(1).unwrap_or_default();
                 let (was, id) = (h.next().unwrap_or_default(), h.next().unwrap_or_default());
-                let mut path = short(parts.next().unwrap_or_default());
-                if h.next().is_some_and(|how| how.starts_with('R')) {
+                let is_moved = h.next().is_some_and(|how| how.starts_with('R'));
+                let is_there = is_file(mode);
+                let mut path = short(parts.next().unwrap_or_default(), is_there && !is_moved);
+                if is_moved {
                     let from = path;
-                    path = short(parts.next().unwrap_or_default());
+                    path = short(parts.next().unwrap_or_default(), is_there);
                     if let Some(from) = from {
                         files.push((from.clone(), None));
                         moved.extend(path.clone().map(|to| (from, to)));
@@ -685,7 +874,7 @@ impl Repo {
                 }
                 if let Some(path) = path {
                     // Links and other repositories are no files of this one.
-                    let bytes = is_file(mode).then(|| objects.blob(id)).transpose()?;
+                    let bytes = is_there.then(|| objects.blob(id)).transpose()?;
                     if was.bytes().any(|b| b != b'0') {
                         had.insert(path.clone(), was.into());
                     }
@@ -718,6 +907,7 @@ impl Repo {
             moved,
             saves,
             anew,
+            odd,
         })
     }
     /// Who made what came after `since`, and up to which commit, in order. One entry for as many commits in a row as somebody made.
@@ -756,6 +946,12 @@ impl Repo {
             None => all.push((to.into(), By::Others)),
         }
         Ok(all)
+    }
+    /// Whether the history of `to` has this commit.
+    pub fn is_part_of(&self, commit: &str, to: &str) -> bool {
+        let mut c = self.git();
+        c.args(["merge-base", "--is-ancestor", commit, to]);
+        run(&mut c, b"").is_ok_and(|r| r.0)
     }
     /// Whether this commit is there and whole.
     pub(crate) fn has(&self, commit: &str) -> Result<bool> {
@@ -803,8 +999,9 @@ impl Repo {
     }
     /// Hooks that `git commit` would run and a pass doesn't.
     pub fn skipped_hooks(&self) -> Result<Vec<String>> {
-        let mut c = crate::run::with_hooks(&self.top);
+        let mut c = crate::run::with_hooks(&self.files.top);
         let at = self
+            .files
             .top
             .join(line(c.args(["rev-parse", "--git-path", "hooks"]))?);
         let all = [
@@ -821,34 +1018,40 @@ impl Repo {
     }
 
     fn here(&self) -> &str {
-        if self.prefix.is_empty() {
+        if self.files.prefix.is_empty() {
             "."
         } else {
-            &self.prefix
+            &self.files.prefix
         }
     }
 
-    /// Every file of the source in this commit, in the order of their paths, some at a time. They don't have to fit into memory together.
+    /// Every file of the source in this commit, in the order of their paths, some at a time. They don't have to fit into memory together. Gives the
+    /// names that aren't UTF-8. Those files are left out.
     pub fn each_file<E: From<Error>>(
         &self,
         commit: &str,
         mut some: impl FnMut(Vec<(String, Vec<u8>)>) -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), E> {
+    ) -> std::result::Result<Vec<String>, E> {
         const MOST: usize = 16 << 20;
         let mut c = self.git();
         c.args(["ls-tree", "-r", "-z", "--full-tree", commit])
-            .args((!self.prefix.is_empty()).then_some(&self.prefix));
+            .args((!self.files.prefix.is_empty()).then_some(&self.files.prefix));
         let out = output(&mut c, b"")?;
         let mut objects = self.objects()?;
-        let (mut all, mut size) = (Vec::new(), 0);
+        let (mut all, mut size, mut odd) = (Vec::new(), 0, Vec::new());
         for one in out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text) {
             // `mode kind id<tab>path`
             let (h, path) = one.split_once('\t').unwrap_or_default();
             let mut h = h.split(' ');
             let (mode, id) = (h.next().unwrap_or_default(), h.nth(1).unwrap_or_default());
-            let Some(path) = path.strip_prefix(&self.prefix).filter(|_| is_file(mode)) else {
+            let path = path.strip_prefix(&self.files.prefix);
+            let Some(path) = path.filter(|_| is_file(mode)) else {
                 continue;
             };
+            if is_odd(path) {
+                odd.push(path.into());
+                continue;
+            }
             let bytes = objects.blob(id)?;
             size += bytes.len();
             all.push((path.to_string(), bytes));
@@ -857,7 +1060,10 @@ impl Repo {
                 size = 0;
             }
         }
-        if all.is_empty() { Ok(()) } else { some(all) }
+        if !all.is_empty() {
+            some(all)?;
+        }
+        Ok(odd)
     }
     /// These files in this commit.
     pub fn read_all(&self, commit: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
@@ -868,10 +1074,55 @@ impl Repo {
         };
         paths.iter().map(one).collect()
     }
+    /// All that a file ever said up to this commit, also under the names it had before, with the name it had then. A copy of it is another file.
+    pub fn versions(&self, commit: &str, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut all = BTreeSet::new();
+        let mut asked = BTreeSet::new();
+        let mut names = vec![(commit.to_string(), format!("{}{path}", self.files.prefix))];
+        while let Some((commit, name)) = names.pop() {
+            if !asked.insert((commit.clone(), name.clone())) {
+                continue;
+            }
+            let mut c = self.git();
+            c.args(["log", "-m", "--raw", "-z", "--no-abbrev", "--no-renames"])
+                .args(["--full-history", "--format=%H", &commit, "--", &name]);
+            let mut made = String::new();
+            for d in differences(&output(&mut c, b"")?) {
+                for id in [&d.was, &d.id] {
+                    if d.mode != "160000" && id.bytes().any(|b| b != b'0') {
+                        all.insert((name.clone(), id.clone()));
+                    }
+                }
+                if d.how == "A" {
+                    made += &format!("{}\n", d.commit);
+                }
+            }
+            if made.is_empty() {
+                continue;
+            }
+            // It may have had another name before.
+            let mut c = self.git();
+            c.args(["diff-tree", "--stdin", "-m", "-r", "-M", "--raw", "-z"])
+                .args(["--no-abbrev", "--diff-filter=R"]);
+            for d in differences(&output(&mut c, made.as_bytes())?) {
+                if d.to == name {
+                    names.push((d.commit, d.from));
+                }
+            }
+        }
+        let mut objects = self.objects()?;
+        let mut out = Vec::new();
+        for (name, id) in all {
+            if let Some(name) = name.strip_prefix(&self.files.prefix) {
+                out.extend(objects.get(&id)?.map(|o| (name.to_string(), o.1)));
+            }
+        }
+        Ok(out)
+    }
     /// What a file last said before it was deleted, up to this commit.
     pub fn last(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let mut c = self.git();
-        let whole = format!("{}{path}", self.prefix);
+        let whole = format!("{}{path}", self.files.prefix);
         c.args([
             "log",
             "-1",
@@ -949,7 +1200,7 @@ impl Repo {
                 return Err(Error::Git(format!("diff-tree said {head:?}")));
             };
             let plain = |m| matches!(m, "000000" | "100644" | "100755");
-            if !plain(was) || !plain(mode) {
+            if !plain(was) || !plain(mode) || is_odd(&path) {
                 return Ok(None);
             }
             let bytes = match mode {
@@ -1013,7 +1264,7 @@ impl Repo {
                     continue;
                 }
             }
-            let mut c = crate::run::with_hooks(&self.top);
+            let mut c = crate::run::with_hooks(&self.files.top);
             let spec = format!("{head}:{}", remote.branch);
             let (ok, said, why) = run(c.args(["push", "--porcelain", name, &spec]), b"")?;
             if ok {
@@ -1081,28 +1332,31 @@ impl Repo {
         };
         let Some((files, index)) = self.between(Some(head), &new)? else {
             return Ok(Some(Pushed::Waits(
-                "a link or another repository changed there; run git pull".into(),
+                "a link, another repository or a file whose name isn't UTF-8 changed there; run git pull".into(),
             )));
         };
         // The whole checkout can change, not only the source's folder.
-        let all = Repo {
-            files: Files {
-                root: self.top.clone(),
-                own: self.files.own.clone(),
-                step: self.files.step.clone(),
-            },
-            prefix: String::new(),
-            top: self.top.clone(),
-            own: self.own.clone(),
-            shared: self.shared.clone(),
-            branch: self.branch.clone(),
-            on_disk: Mutex::default(),
-        };
+        let all = self.whole();
+        all.wait_for_others()?;
+        // Git would change it on its way into the checkout, for example decrypt it.
+        let paths = files.keys().map(|p| (p.clone(), false)).collect();
+        if let Some(path) = all.kept_out(&paths)?.keys().next() {
+            return Ok(Some(Pushed::Waits(format!(
+                "{path} goes through a filter of Git; run git pull"
+            ))));
+        }
+        let (left, cut_short) = all.cut_short()?;
+        all.take_back(
+            Some(head),
+            cut_short.iter().filter(|(p, _)| !files.contains_key(*p)),
+        )?;
         let mut known = BTreeMap::new();
         let mut objects = self.objects()?;
         for (path, (_, new)) in &files {
             let now = all.read_in(&mut objects, head, path)?;
-            known.insert(path.clone(), vec![now, new.clone()]);
+            let mut any = vec![now, new.clone()];
+            any.extend(cut_short.get(path).into_iter().flatten().cloned());
+            known.insert(path.clone(), any);
             if let Some(why) = all.files.blocked(path)? {
                 return Ok(Some(Pushed::Waits(why)));
             }
@@ -1112,17 +1366,19 @@ impl Repo {
                 "{path} has an edit that isn't committed"
             ))));
         }
+        all.note_doing(&[&left[..], &index].concat())?;
         let want = files.iter().map(|(p, (_, b))| (p.clone(), b.clone()));
         all.files.put(&want.collect(), &known)?;
         for (path, (runs, _)) in &files {
             if *runs {
-                let at = self.top.join(path);
+                let at = all.files.at(path);
                 let mut mode = fs::metadata(&at)?.permissions();
                 mode.set_mode(mode.mode() | 0o111);
                 fs::set_permissions(&at, mode)?;
             }
         }
         self.swap(&index, Some(head), new, None)?;
+        all.note_doing(b"")?;
         Ok(None)
     }
 

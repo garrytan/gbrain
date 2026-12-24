@@ -3,8 +3,8 @@
 use crate::files::{Contents as Files, read, write_new};
 use crate::repo::Commit;
 use crate::run::output;
-use crate::{Base, Bytes, Error, File, Repo, Result, Save};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::{Base, Error, File, Repo, Result, Save};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -74,6 +74,10 @@ impl Repo {
                         return Ok(None);
                     }
                 }
+                Err(Error::Git(why)) if head.is_some_and(|h| !self.has(h).unwrap_or(true)) => {
+                    let head = head.unwrap_or_default();
+                    return Err(Error::Git(format!("{head} can't be read: {why}")));
+                }
                 other => return other,
             }
         }
@@ -97,9 +101,14 @@ impl Repo {
             done,
             held,
         };
-        let left = read(&self.doing())?.unwrap_or_default();
-        let cut_short = self.cut_short(&left)?;
-        if open.is_empty() && cut_short.is_empty() {
+        // A push that was cut short can have left something in the whole checkout.
+        let whole = self.whole();
+        let (left, all_cut_short) = whole.cut_short()?;
+        let in_ours = |p: &String| p.strip_prefix(&self.files.prefix).map(String::from);
+        let cut_short: Versions = (all_cut_short.iter())
+            .filter_map(|(p, v)| Some((in_ours(p)?, v.clone())))
+            .collect();
+        if open.is_empty() && all_cut_short.is_empty() {
             return Ok(Some(pass(Vec::new(), head, Vec::new())));
         }
         if let Some(why) = self.in_the_middle()? {
@@ -114,10 +123,13 @@ impl Repo {
         self.wait_for_others()?;
         let plan = self.plan(open, head, check, &cut_short)?;
         // Saves can be gone since, with the page they were for.
-        let ours = |p: &String| plan.ready.iter().any(|(_, out)| out.contains_key(p));
-        self.take_back(head, cut_short.iter().filter(|(p, _)| !ours(p)))?;
+        let ours = |p: &String| {
+            let p = in_ours(p);
+            p.is_some_and(|p| plan.ready.iter().any(|(_, out)| out.contains_key(&p)))
+        };
+        whole.take_back(head, all_cut_short.iter().filter(|(p, _)| !ours(p)))?;
         if plan.ready.is_empty() {
-            if !cut_short.is_empty() {
+            if !all_cut_short.is_empty() {
                 self.note_doing(b"")?;
             }
             return Ok(Some(pass(plan.held, head, Vec::new())));
@@ -143,16 +155,16 @@ impl Repo {
     fn doing(&self) -> PathBuf {
         self.files.own.join("doing")
     }
-    fn note_doing(&self, what: &[u8]) -> Result<()> {
+    pub(crate) fn note_doing(&self, what: &[u8]) -> Result<()> {
         let new = self.doing().with_extension("new");
         write_new(&new, what)?;
         Ok(fs::rename(new, self.doing())?)
     }
-    /// What a pass was about to put into the checkout and didn't get to the end, and those that tried again after it.
-    fn cut_short(&self, doing: &[u8]) -> Result<Versions> {
-        let mut all = Versions::new();
+    /// What was about to be put into the checkout and didn't get to the end, as it was noted and by file. Also what tried again after it.
+    pub(crate) fn cut_short(&self) -> Result<(Vec<u8>, Versions)> {
+        let (doing, mut all) = (read(&self.doing())?.unwrap_or_default(), Versions::new());
         if doing.is_empty() {
-            return Ok(all);
+            return Ok((doing, all));
         }
         let mut objects = self.objects()?;
         for entry in doing.split(|b| *b == 0) {
@@ -164,14 +176,14 @@ impl Repo {
             let bytes = objects.get(id)?.map(|o| o.1);
             // One that isn't there any more is from long ago.
             let is_known = bytes.is_some() || id.bytes().all(|b| b == b'0');
-            if let Some(path) = path.strip_prefix(&self.prefix).filter(|_| is_known) {
+            if let Some(path) = path.strip_prefix(&self.files.prefix).filter(|_| is_known) {
                 all.entry(path.into()).or_default().push(bytes);
             }
         }
-        Ok(all)
+        Ok((doing, all))
     }
     /// These were put into the checkout, or staged, and never got into a commit. Nobody else has touched them, so they're as Git has them again.
-    fn take_back<'a>(
+    pub(crate) fn take_back<'a>(
         &self,
         head: Option<&str>,
         all: impl Iterator<Item = (&'a String, &'a Vec<Option<Vec<u8>>>)>,
@@ -196,8 +208,19 @@ impl Repo {
         }
         self.files.put(&now, &known)?;
         let mut c = self.git();
-        let full = now.keys().map(|p| format!("{}{p}", self.prefix));
-        output(c.args(["reset", "-q", "--"]).args(full), b"").map(|_| ())
+        let full = now.keys().map(|p| format!("{}{p}", self.files.prefix));
+        let Some(head) = head else {
+            return output(c.args(["reset", "-q", "--"]).args(full), b"").map(|_| ());
+        };
+        // Not with `git reset`: killed in it, Git would leave a lock that nobody can tell from a person's.
+        c.args(["ls-tree", "-z", "--full-tree", head, "--"])
+            .args(full);
+        let mut index = output(&mut c, b"")?;
+        for path in now.iter().filter(|(_, b)| b.is_none()).map(|(p, _)| p) {
+            let none = "0".repeat(head.len());
+            index.extend(format!("0 {none}\t{}{path}\0", self.files.prefix).bytes());
+        }
+        self.swap(&index, Some(head), head.into(), None).map(|_| ())
     }
 
     fn plan<'a>(
@@ -247,18 +270,9 @@ impl Repo {
                 let was = f.from.as_ref().unwrap_or(&f.path);
                 let new = f.bytes.as_ref().map(|b| b.0.clone());
                 let taken = f.from.is_some() && now(&f.path).is_some() && now(&f.path) != new;
-                let was_put = f.from.is_none() && cut_short.contains_key(&f.path);
                 let result = match base {
-                    Some(base)
-                        if !taken
-                            && now(was).is_some_and(|now| {
-                                is_in(&now, base.as_deref(), f, &open[n + 1..], !was_put)
-                            }) =>
-                    {
-                        Some(now(was))
-                    }
                     Some(base) if !taken => {
-                        self.on_top(now(was), base, new.clone(), |b| check(&f.path, b))?
+                        self.on_top(now(was), base, f, &open[n + 1..], |b| check(&f.path, b))?
                     }
                     // It may be there already, from a pass that was cut short or by another way.
                     _ if now(&f.path) == new => Some(new.clone()),
@@ -293,21 +307,31 @@ impl Repo {
                 known.extend(left.clone());
             }
         }
-        let mut busy: BTreeSet<String> = self
-            .untouched(&mut objects, &mut known)?
-            .into_iter()
+        let comes = go
+            .iter()
+            .flat_map(|(_, out)| out)
+            .filter(|(_, b)| b.is_some());
+        let comes = comes
+            .map(|(p, _)| (p.clone(), known[p][0].is_none()))
             .collect();
+        let mut busy = self.kept_out(&comes)?;
+        for path in self.untouched(&mut objects, &mut known)? {
+            busy.insert(path, "has an edit that isn't committed".into());
+        }
         let mut ready = Vec::new();
         for (s, out) in go {
-            if let Some(path) = out.keys().find(|p| busy.contains(*p)) {
+            let stop = out.keys().find_map(|p| Some((p, busy.get(p)?.clone())));
+            if let Some((path, why)) = stop {
                 held.push(Held {
                     id: s.id.clone(),
                     path: path.clone(),
-                    why: "has an edit that isn't committed".into(),
+                    why: why.clone(),
                     for_now: true,
                 });
                 // What comes after it was made with it in mind.
-                busy.extend(out.into_keys());
+                for path in out.into_keys() {
+                    busy.entry(path).or_insert_with(|| why.clone());
+                }
             } else {
                 ready.push((s, out));
             }
@@ -315,32 +339,68 @@ impl Repo {
         Ok(Plan { ready, held, known })
     }
 
-    /// What the file is with the save on top of Git's version. `None` if both changed the same lines.
+    /// What the file is with the save on top of Git's version. `None` if both changed the same lines, or if somebody has put the save's lines there at
+    /// another place. `later`: the saves after it.
     fn on_top(
         &self,
         now: Option<Vec<u8>>,
         base: Option<Vec<u8>>,
-        new: Option<Vec<u8>>,
+        f: &File,
+        later: &[&Save],
         check: impl Fn(&[u8]) -> bool,
     ) -> Result<Option<Option<Vec<u8>>>> {
+        let new = f.bytes.as_ref().map(|b| b.0.clone());
         if now == base || now == new {
             return Ok(Some(new));
         }
         let (Some(now), Some(base), Some(new)) = (now, base, new) else {
             return Ok(None);
         };
-        let both = self.merge(&now, &base, &new)?;
-        Ok(both.filter(|b| check(b)).map(Some))
+        let is_there = match self.merge(&now, &base, &new)? {
+            Some(both) if both == now => true,
+            Some(both) if !has_lines(&now, &base, &new) => {
+                return Ok(check(&both).then_some(Some(both)));
+            }
+            Some(_) => false,
+            None => self.is_in_a_later_one(&now, &base, f, later)?,
+        };
+        Ok(is_there.then_some(Some(now)))
+    }
+    /// Whether Git has a later save that was made from this one and replaced some of its lines.
+    fn is_in_a_later_one(
+        &self,
+        now: &[u8],
+        base: &[u8],
+        f: &File,
+        later: &[&Save],
+    ) -> Result<bool> {
+        /// More have come since only if the brain wasn't running for long.
+        const MOST: usize = 10;
+        let mut versions = vec![f.bytes.as_ref()];
+        let mut made_from_it = Vec::new();
+        for g in later.iter().flat_map(|s| &s.files) {
+            if let (Base::Bytes(was), Some(next)) = (&g.base, &g.bytes)
+                && g.path == f.path
+                && versions.contains(&Some(was))
+            {
+                versions.push(Some(next));
+                made_from_it.push((was, next));
+            }
+        }
+        for (was, next) in made_from_it.into_iter().rev().take(MOST) {
+            let has = |from: &[u8]| -> Result<bool> {
+                Ok(now == next.0 || self.merge(now, from, &next.0)?.is_some_and(|b| b == now))
+            };
+            if has(&was.0)? {
+                return has(base);
+            }
+        }
+        Ok(false)
     }
 }
 
-/// Whether somebody has committed what this save made of the file, with more of his own: he read it here, or a pass that put it into the checkout was cut
-/// short. A line that's only gone says nothing: he can have changed it. `later`: a save made from this one can have replaced its lines. `whole`: every
-/// line has to be there, in the same order.
-fn is_in(now: &[u8], base: Option<&[u8]>, f: &File, later: &[&Save], whole: bool) -> bool {
-    let Some(Bytes(new)) = &f.bytes else {
-        return false;
-    };
+/// Whether `now` has the lines that `new` adds to `base`, in their order.
+fn has_lines(now: &[u8], base: &[u8], new: &[u8]) -> bool {
     let count = |b: &[u8]| {
         let mut all = HashMap::<Vec<u8>, isize>::new();
         for line in b.split(|c| *c == b'\n') {
@@ -348,26 +408,16 @@ fn is_in(now: &[u8], base: Option<&[u8]>, f: &File, later: &[&Save], whole: bool
         }
         all
     };
-    let (now_has, had, has) = (count(now), count(base.unwrap_or_default()), count(new));
-    let n = |all: &HashMap<Vec<u8>, isize>, line| all.get(line).copied().unwrap_or(0);
-    let mut has_new = false;
-    let all = had.keys().chain(has.keys()).all(|line| {
-        let (his, ours) = (
-            n(&now_has, line) - n(&had, line),
-            n(&has, line) - n(&had, line),
-        );
-        has_new |= ours > 0 && !line.trim_ascii().is_empty();
-        ours == 0 || ours > 0 && his >= ours || ours < 0 && his <= ours
+    let (now_has, had, has) = (count(now), count(base), count(new));
+    let mut adds = false;
+    let all = has.keys().all(|line| {
+        let n = |all: &HashMap<Vec<u8>, isize>| all.get(line).copied().unwrap_or(0);
+        let more = n(&has) - n(&had);
+        adds |= more > 0 && !line.trim_ascii().is_empty();
+        more <= 0 || n(&now_has) - n(&had) >= more
     });
-    let made_from_it =
-        |g: &&File| g.path == f.path && matches!(&g.base, Base::Bytes(b) if b.0 == *new);
     let mut his = now.split(|c| *c == b'\n');
-    let mut in_order = || new.split(|c| *c == b'\n').all(|l| his.any(|h| h == l));
-    all && has_new && (!whole || in_order())
-        || later.iter().enumerate().any(|(i, s)| {
-            let mut next = s.files.iter().filter(made_from_it);
-            next.any(|g| is_in(now, Some(new), g, &later[i + 1..], whole))
-        })
+    all && adds && new.split(|c| *c == b'\n').all(|l| his.any(|h| h == l))
 }
 
 /// Everything goes into one commit, unless a file has two versions: then the second is in the next one, so every version is in Git.

@@ -447,6 +447,10 @@ fn no_save_lifts_the_mark() {
     assert_eq!(who(new), [true; 3]);
     b.go(set("q", "visibility", "private".into()));
     assert_eq!(who(new), mine);
+    // Deleted as an open page, and written again: it can be the older one's text.
+    b.save(&lift(new));
+    b.go(delete("q"));
+    assert_eq!(who(b.go(put("q", json!({})))), mine);
 
     let say = |visibility: &str| Fact {
         source: "s".into(),

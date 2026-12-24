@@ -1,10 +1,10 @@
 //! How facts are saved and removed, and what is kept for a purge: which rows the brain made from the words of which page.
 
-use crate::rows::{Fact, Link, Origin, Page, Row, Take, TimelineEntry, Withdrawal};
+use crate::rows::{Fact, Link, Origin, OtherNames, Page, Row, Take, TimelineEntry, Withdrawal};
 use crate::store::{
-    Called, Error, FACT_ABOUT_NAME, FACT_OF_PAGE, FACT_ON_NAME, FACT_TEXT, LINK_TO_NAME, MADE_FROM,
-    MADE_FROM_NAME, Names, Reader, Result, STORE, Tables, WITHDRAWN, Writer, hex, key, link_key,
-    number, refuse,
+    Called, Error, FACT_ABOUT_NAME, FACT_OF_PAGE, FACT_ON_NAME, FACT_TEXT, KEPT_PRIVATE,
+    LINK_TO_NAME, MADE_FROM, MADE_FROM_NAME, Names, Reader, Result, STORE, Tables, WITHDRAWN,
+    Writer, hex, key, link_key, number, refuse,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -123,6 +123,15 @@ fn fact_print(names: &Names, source: &str, fingerprint: &str) -> Vec<u8> {
     let hash = names.hash(&["fact", source, fingerprint]);
     key(FACT_TEXT, &[&hash])
 }
+/// A withdrawal in a file can have the newer print of the words or the older one.
+fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> {
+    let both = [fingerprint(&f.text), first_fingerprint(&f.text)];
+    let note = |print: &String| {
+        let text = fact_print(names, &f.source, print);
+        key(text[0], &[&text[1..], &id.to_be_bytes()])
+    };
+    both.iter().map(note).collect()
+}
 /// What a fact is about: a page, by its number, and all names of it.
 pub(crate) struct Subject {
     /// Also deleted ones of the same name.
@@ -175,7 +184,7 @@ impl<T: Tables> Reader<T> {
             }
         }
         all.extend(page.map(|p| p.0));
-        self.subject_and(&[subject], &all)
+        self.subject_and(source, &[subject], &all)
     }
     /// Everybody a fact that isn't saved yet may be about: also the page that the row the caller took names.
     pub(crate) fn subject_said(&self, f: &Fact, about: Option<&str>) -> Result<Subject> {
@@ -191,9 +200,9 @@ impl<T: Tables> Reader<T> {
         Ok(all)
     }
     pub(crate) fn subject_of(&self, f: &Fact) -> Result<Subject> {
-        self.subject_and(&[&f.subject, f.about_whom()], &[f.about])
+        self.subject_and(&f.source, &[&f.subject, f.about_whom()], &[f.about])
     }
-    fn subject_and(&self, subjects: &[&str], pages: &[u64]) -> Result<Subject> {
+    fn subject_and(&self, source: &str, subjects: &[&str], pages: &[u64]) -> Result<Subject> {
         let mut all = Subject {
             pages: BTreeSet::new(),
             names: subjects.iter().map(|s| (*s).to_owned()).collect(),
@@ -207,8 +216,12 @@ impl<T: Tables> Reader<T> {
             }
         }
         if all.pages.is_empty() {
-            all.names
-                .extend(subjects.iter().flat_map(|s| names_of_subject(s)));
+            for name in subjects.iter().flat_map(|s| names_of_subject(s)) {
+                let known = self.get::<OtherNames>(STORE, self.names_at(source, &name))?;
+                all.names
+                    .extend(known.into_iter().flat_map(|k| k.names).map(|n| n.slug));
+                all.names.insert(name);
+            }
         }
         Ok(all)
     }
@@ -226,7 +239,7 @@ impl<T: Tables> Reader<T> {
     }
     /// Whether these words were withdrawn for what this fact is about. About a bare name without a page nobody can say who that is, so then it's enough
     /// that they were for anybody.
-    fn is_withdrawn(&self, f: &Fact) -> Result<bool> {
+    pub(crate) fn is_withdrawn(&self, f: &Fact) -> Result<bool> {
         let text = &f.text;
         let (now, first) = (fingerprint(text), first_fingerprint(text));
         let is_bare = f.about == 0 && !f.about_whom().contains('/');
@@ -258,6 +271,40 @@ impl<T: Tables> Reader<T> {
                 if is(&s)? {
                     return Ok(true);
                 }
+            }
+        }
+        Ok(false)
+    }
+    /// The facts that this takes away.
+    pub fn facts_withdrawn_by(&self, w: &Withdrawal) -> Result<Vec<(u64, Fact)>> {
+        let subject = self.subject(&w.source, &w.subject)?;
+        let mut all = Vec::new();
+        for id in self.under(&fact_print(&self.names, &w.source, &w.fingerprint))? {
+            if let Some(f) = self.get::<Fact>(id, 0)?
+                && f.visibility == w.visibility
+                && (w.subject == "*" || self.subject_of(&f)?.is(&subject))
+            {
+                all.push((id, f));
+            }
+        }
+        Ok(all)
+    }
+    /// The notes that say that these words stay private.
+    pub(crate) fn private_words(
+        &self,
+        source: &str,
+        subject: &Subject,
+        text: &str,
+    ) -> Vec<Vec<u8>> {
+        let print = fingerprint(text);
+        let at = |s| self.names.hash(&["private fact", source, s, &print]);
+        let names = subject.names.iter();
+        names.map(|s| key(KEPT_PRIVATE, &[&at(s)])).collect()
+    }
+    pub(crate) fn stays_private(&self, f: &Fact, subject: &Subject) -> Result<bool> {
+        for k in self.private_words(&f.source, subject, &f.text) {
+            if self.found(&k)?.is_some() {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -433,7 +480,7 @@ impl Writer<'_> {
             on: String::new(),
             ..fact.clone()
         };
-        if was || same.iter().any(|s| s.1.is_private()) {
+        if was || same.iter().any(|s| s.1.is_private()) || self.r.stays_private(fact, &subject)? {
             f.visibility = "private".into();
         }
         Ok(f)
@@ -487,8 +534,9 @@ impl Writer<'_> {
         for p in [f.page, f.about].into_iter().filter(|p| *p != 0) {
             self.note(&fact_of(p, id), 0)?;
         }
-        let text = fact_text(&self.r.names, &f.source, &f.text);
-        self.note(&key(text[0], &[&text[1..], &id.to_be_bytes()]), 0)?;
+        for k in text_notes(&self.r.names, &f, id) {
+            self.note(&k, 0)?;
+        }
         if f.page == 0 && !f.on.is_empty() {
             let name = self.r.names.name(&f.source, &f.on);
             self.note(&key(FACT_ON_NAME, &[&name, &id.to_be_bytes()]), 0)?;
@@ -531,8 +579,9 @@ impl Writer<'_> {
     }
     pub(crate) fn drop_fact(&mut self, id: u64) -> Result<()> {
         if let Some(f) = self.r.get::<Fact>(id, 0)? {
-            let text = fact_text(&self.r.names, &f.source, &f.text);
-            self.unnote(&key(text[0], &[&text[1..], &id.to_be_bytes()]))?;
+            for k in text_notes(&self.r.names, &f, id) {
+                self.unnote(&k)?;
+            }
             for p in [f.page, f.about] {
                 self.unnote(&fact_of(p, id))?;
             }
@@ -584,19 +633,7 @@ impl Writer<'_> {
     }
     /// A file says so, from a save or from Git.
     pub(crate) fn withdrawn_in_file(&mut self, w: &Withdrawal) -> Result<()> {
-        let subject = self.r.subject(&w.source, &w.subject)?;
-        let about =
-            |f: &Fact| Ok::<_, Error>(w.subject == "*" || self.r.subject_of(f)?.is(&subject));
-        let mut gone = Vec::new();
-        for id in (self.r).under(&fact_print(&self.r.names, &w.source, &w.fingerprint))? {
-            if let Some(f) = self.r.get::<Fact>(id, 0)?
-                && f.visibility == w.visibility
-                && about(&f)?
-            {
-                gone.push(id);
-            }
-        }
-        for id in gone {
+        for (id, _) in self.r.facts_withdrawn_by(w)? {
             self.drop_fact(id)?;
         }
         let at = self.r.withdrawal_at(&w.source, &w.path());
