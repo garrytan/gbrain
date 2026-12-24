@@ -326,6 +326,7 @@ if [ $violations -gt 0 ]; then
   echo "Or, if this is a baseline file from before the lint shipped,"
   echo "add it to scripts/check-test-isolation.allowlist (with a TODO"
   echo "comment naming the sweep PR that will remove it)."
+  echo "GBRAIN_CHECK_SHOWN: use withEnv()/afterAll cleanup or rename the file to *.serial.test.ts, then bun run check:test-isolation"
   exit 1
 fi
 
