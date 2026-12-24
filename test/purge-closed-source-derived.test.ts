@@ -77,9 +77,19 @@ for (const kind of testBackends()) {
       };
       return Object.entries(answers).filter(([, said]) => /QUARTZTOKEN|blue locker/i.test(said)).map(([name]) => name);
     };
+    const ASKS = 'AS marks FROM access_pending_coverage';
+    /** The same brain, with `on` in front of each plain statement. */
+    const withRaw = (on: (sql: string, read: () => Promise<unknown[]>) => Promise<unknown[]>) => new Proxy(engine, { get: (target, key) => {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const run = () => Reflect.apply(value, target, args);
+        return key === 'executeRaw' ? on(String(args[0]), run) : run();
+      };
+    } });
     /** Which of the pushes at the start of a session and of a turn give the words. `from` stands in for a connection that can't ask whether a source is closed. */
-    const pushing = async (from = engine) => {
-      const at = { sourceId: 'team', sessionId: `push-${++pushes}` };
+    const pushing = async (from = engine, sessionId = `push-${++pushes}`) => {
+      const at = { sourceId: 'team', sessionId };
       const answers = {
         pack: await assembleTurnContext(from, { ...at, mode: 'pack', entities: [TEAM, ERIN] }),
         turn: await assembleTurnContext(from, { ...at, window: [{ role: 'user', text: 'What does Erin say about the Blue locker?' }] }),
@@ -124,7 +134,13 @@ for (const kind of testBackends()) {
         const taken = await dispatchToolCall(engine, 'extract_facts', { turn_text: `The answer was: ${FACT}`, source_slug: answer, visibility: 'world' }, { remote: false, sourceId: 'team' });
         expect(JSON.parse(taken.content[0]!.text)).toMatchObject({ inserted: 1 });
       } finally { __setChatTransportForTests(null); }
-      await closeAfterReplay(engine, 'run', { default: { at: '2026-01-01T00:00:00.000Z', purges: {} } });
+      const close = () => closeAfterReplay(engine, 'run', { default: { at: '2026-01-01T00:00:00.000Z', purges: {} } });
+      // The source closes right after a push asked, so that push may still give the words. It may not keep them for the next one.
+      await engine.setConfig('context.hot_memory.ranking', 'recent');
+      const during = withRaw(async (sql, read) => { const rows = await read(); if (sql.includes(ASKS)) await close(); return rows; });
+      expect(await pushing(during, 'during')).toEqual(['pack']);
+      expect(await pushing(during, 'during')).toEqual([]);
+      await engine.unsetConfig('context.hot_memory.ranking');
       // As this version saves it, it's private: once the source is open, only its owner's logins read it.
       const meanwhile = await runThink(engine, { question: 'Which locker does Devon use now?', remote: false, allowedSources: ['default', 'team'],
         stubResponse: { answer: FACT, citations: [], gaps: [] } });
@@ -155,14 +171,7 @@ for (const kind of testBackends()) {
       }
       expect(await pushing()).toEqual([]);
       let asked = 0;
-      expect(await pushing(new Proxy(engine, { get: (target, key) => {
-        const value = Reflect.get(target, key, target) as unknown;
-        if (typeof value !== 'function') return value;
-        return (...args: unknown[]) => {
-          if (key === 'executeRaw' && String(args[0]).includes('AS marks FROM access_pending_coverage') && ++asked) return Promise.reject(new Error('no answer'));
-          return Reflect.apply(value, target, args);
-        };
-      } }))).toEqual([]);
+      expect(await pushing(withRaw((sql, read) => sql.includes(ASKS) && ++asked ? Promise.reject(new Error('no answer')) : read()))).toEqual([]);
       expect(asked).toBe(2);
       for (const slug of [answer, later]) expect(JSON.stringify((await dispatchToolCall(engine, 'get_page', { slug }, { remote: false, sourceId: 'team' })).content)).toContain('QUARTZTOKEN');
 
