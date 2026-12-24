@@ -291,7 +291,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/page-state/rename-alias.ts` (2): the fact slug rewrite runs inside its caller's `updateSlug` transaction, and `movePageIdReferences` (#5431: every record of the page, through `src/core/engine-sql/page-move.ts`, moved to the row that materialized under a fallback rename) runs inside `carryRenameIdentity`'s `maintenanceTransaction`; every caller is attributed.
 - `src/core/page-state/versions.ts` (2): `createVersion` itself and its segmented-page twin (pruned-history marks delegate to `engine-sql/version-prune.ts`); the caller's scope supplies the actor.
 - `src/core/people/moves.ts` (2): an owner-approved people promote or undo moves fact rows between entity keys in its `maintenanceTransaction`, or through the managed `managed_maintenance_people_move` request on a managed brain.
-- `src/core/persistence/canonical-projections.ts` (8): fence projection inside the request's publication.
+- `src/core/persistence/canonical-projections.ts` (7): fence projection inside the request's publication.
 - `src/core/persistence/change-reason.ts` (1): stamps a page write's `reason` on the snapshot its publication archived, inside that request's publication apply.
 - `src/core/persistence/connector-fact-retirement.ts` (1): the `retire_connector_facts` preparer expires a connector's own facts rows inside the page's coordinated publication.
 - `src/core/persistence/connector-google-receipts.ts` (2): request preparer.
@@ -302,6 +302,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/fast-import-head.ts` (1): `fast_import_head` request preparer (GST-5715); imports a single committed Git HEAD blob into the database inside its coordinated publication, attributed to the fast-import request.
 - `src/core/persistence/file-repair.ts` (3): `managed_file_repair` request preparer (#5988); a GST-1601 adoption tags the page_versions rows its import wrote with `change_reason = 'adopted_local_edit'` inside the same coordinated publication, attributed to the adoption request.
 - `src/core/persistence/forget-prepare.ts` (1): `forget` / `forget_fact` request preparer; the struck page files publish first, then the withdrawal's rows in the same publication.
+- `src/core/persistence/kept-pages.ts` (1): `putKeptPageBack` puts a kept copy's rows back for `gbrain pages kept restore` and sets the page's `content_hash`; inside the `managed_maintenance_restore_kept_page` request's coordinated publication on managed brains, and `maintenanceTransaction` on unmanaged ones.
 - `src/core/persistence/links-maintenance.ts` (1): coordinated maintenance.
 - `src/core/persistence/loop-fact-retirement.ts` (1): request preparer.
 - `src/core/persistence/memory-prepare.ts` (2): `remember` request preparer; the fence row and its facts row go through `prepareFenceFactAppend`.

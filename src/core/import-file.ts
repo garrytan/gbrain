@@ -74,7 +74,7 @@ import { runGuardrails } from './guardrails.ts';
 import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
 import { isImportDbOnlySlug } from './persistence/source-storage.ts';
-import { mergeHiddenFactRows } from './import-hidden-rows.ts';
+import { keepWithheldRows, mergeHiddenFactRows } from './import-hidden-rows.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealAppliedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
 import type { SegmentedStagingOwner } from './page-body/ingest.ts';
@@ -459,8 +459,7 @@ export async function importFromContent(
     // The same hazard covers the `timeline` column (#4546): a Facts fence
     // below the `<!-- timeline -->` sentinel is a normal placement, and #4547
     // strips its non-'world' rows for remote readers too — so a round-trip
-    // write-back arrives missing those rows as well. Each column merges
-    // against its own stored counterpart (splitBody keeps fences in place).
+    // write-back arrives missing those rows as well. Each column merges against its own stored counterpart (splitBody keeps fences in place).
     // #6188 (E7): Tier 1 in place before the hidden-row merge and withdrawal preservation; the hash covers the normalized body.
     const sent = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
     const fences = await applyImportFences({ engine, sourceId: sourceId ?? 'default', slug, mode: opts.fences ?? 'lenient', screened: opts.fenceScreen, screen, parsed, activePack: opts.activePack, remote: opts.remote === true, existing });
@@ -473,6 +472,7 @@ export async function importFromContent(
     const kept = opts.remote === true && existing && (!opts.preserveStoredFactsVerbatim || bodyUnread(existing)) && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
+    if (opts.sourcePath !== undefined || opts.remote === true) await keepWithheldRows(engine, slug, parsed, existing);
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug)).trim();
 
