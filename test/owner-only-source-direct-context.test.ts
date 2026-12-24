@@ -18,6 +18,7 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import { withLocalScope } from '../src/core/engine-scope.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { buildReflexAdditionWithMeta, disposeReflex, getDirectPostgresEngine } from '../src/core/context/reflex.ts';
+import { resolveKnownPages } from '../src/core/context/retrieval-reflex.ts';
 import { openClawCoreLane } from '../src/core/context/openclaw-core.ts';
 import { runWatch } from '../src/commands/watch.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -112,6 +113,12 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
     const ctx = { engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never;
     const volunteered = await withEnv(env(), () => operationsByName.volunteer_context!.handler(ctx, { window: `user: ${ASK}` }));
     onlyOrdinary(JSON.stringify(volunteered), 'people/alice-example');
+  }, 120_000);
+
+  test('a page an earlier turn pointed at is still found by its slug, and nothing of the owner-only source', async () => {
+    await connectOwnerOnlySource();
+    const known = await withLocalScope(() => resolveKnownPages(engine, 'default', ['people/alice-example', 'people/dora-derived', 'rules/phone']));
+    expect(known?.pointers.map(p => p.slug)).toEqual(['people/alice-example']);
   }, 120_000);
 
   test('gbrain trust release still files a held fact on an ordinary page', () => managedBrain(async ({ engine: managed, ctx }) => {

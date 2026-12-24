@@ -590,6 +590,20 @@ async function resolveInScope(
   return { pointers, text: renderPointerBlock(pointers) };
 }
 
+/** The pointers of pages already known by slug, through the same scope, privacy filter, trust gate and synopsis as above; a page left out may not be shown now. */
+export async function resolveKnownPages(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'> = {}): Promise<PointerBlock | null> {
+  return withEngineScope(engine, () => knownPagesInScope(engine, sourceId, slugs, opts));
+}
+
+async function knownPagesInScope(engine: BrainEngine, sourceId: string, slugs: readonly string[], opts: Pick<ResolvePointersOpts, 'eligibility'>): Promise<PointerBlock | null> {
+  const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'floor' }, { kind: 'slugs', slugs });
+  const trust = await gatePointerCandidates(engine, rows, opts);
+  const shown = rows.filter((r) => trust.has(pageKey(r)));
+  if (!shown.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, shown, { excludePrivate: true });
+  return { text: '', pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]!), arm: 'slug-suffix', confidence: ARM_CONFIDENCE['slug-suffix'], ...trust.get(pageKey(r)) })) };
+}
+
 /**
  * #5575 (CEO-20, A6): one query over every resolved candidate page. Returns
  * the label fields of the pages a pointer may name; pages below the floor or

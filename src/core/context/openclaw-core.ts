@@ -91,6 +91,9 @@ async function coreTrustIdentityWithPolicy(
   }
 }
 
+/** A core identity without its set of always-loaded pages, to tell a changed trust policy or withdrawal from a page that was only added. */
+export const coreTrustOf = (identity: string | null | undefined): string | null => identity?.replace(/\/pages=[^/]*$/, '') ?? null;
+
 /**
  * The core_delivery cache identity (v2: brain + session core sources + trust
  * policy generation/eligibility + world withdrawal digest + the pages that aren't owner-only); null when any piece
@@ -202,6 +205,8 @@ export interface OpenClawCoreParts {
   identity: string | null;
   /** Volatile per-turn one-shot notices (learned, atRisk, pressureNotice). */
   dynamicNotices: string[];
+  /** The at_risk block as it reads now, when this fetch asked for it. */
+  atRisk?: string | null;
   /** True when the underlying fetch failed or timed out (callers must never cache a failed build). */
   failed: boolean;
 }
@@ -210,7 +215,7 @@ export interface OpenClawCoreLane {
   /** Parts to append after the live context block: the core block and, when due, the pressure notice. */
   additions(input: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string> }): Promise<string[]>;
   /** Split static core block vs volatile one-shot notices for frozen-prefix tail-ephemeral mode. */
-  parts(input: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string> }): Promise<OpenClawCoreParts>;
+  parts(input: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string>; recheckAtRisk?: boolean }): Promise<OpenClawCoreParts>;
   /** A compaction starts a new segment: the session may be warned again. */
   compacted(sessionId: string | null): void;
 }
@@ -275,8 +280,8 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
     }
   }
 
-  async function fetchCore(sessionId: string | null, memoIdentity: string | null): Promise<CoreRefresh> {
-    const wantAtRisk = !atRiskShown.has(sessionId ?? 'default');
+  async function fetchCore(sessionId: string | null, memoIdentity: string | null, recheckAtRisk: boolean): Promise<CoreRefresh> {
+    const wantAtRisk = recheckAtRisk || !atRiskShown.has(sessionId ?? 'default');
     let timedOut = false;
     const deadlineHit = () => timedOut;
     const work = opts.fetcher ? opts.fetcher(sessionId, memoIdentity).catch(() => null) : (async (): Promise<CoreRefresh> => {
@@ -354,9 +359,9 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
     return res;
   }
 
-  async function getCore(sessionId: string | null): Promise<{ value: CoreFetch; identity: string | null; failed: boolean }> {
+  async function getCore(sessionId: string | null, recheckAtRisk = false): Promise<{ value: CoreFetch; identity: string | null; failed: boolean }> {
     const live = memo && nowFn() - memo.at < CORE_MEMO_TTL_MS ? memo : null;
-    const refresh = await fetchCore(sessionId, live?.identity ?? null);
+    const refresh = await fetchCore(sessionId, live?.identity ?? null, recheckAtRisk);
     if (
       refresh === null ||
       (refresh.kind === 'unchanged' && (!isV2CoreIdentity(refresh.identity) || refresh.identity !== live?.identity))
@@ -376,13 +381,13 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
     return { value: refresh.value, identity: v2Identity, failed: false };
   }
 
-  async function buildParts({ sessionId, messages, tokenBudget, availableTools }: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string> }): Promise<OpenClawCoreParts> {
+  async function buildParts({ sessionId, messages, tokenBudget, availableTools, recheckAtRisk }: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string>; recheckAtRisk?: boolean }): Promise<OpenClawCoreParts> {
     const estimatedTokens = estimateMessageTokens(messages);
     let core: CoreFetch = { text: '', pressure: null };
     let identity: string | null = null;
     let failed = false;
     try {
-      const res = await getCore(sessionId);
+      const res = await getCore(sessionId, recheckAtRisk);
       core = res.value;
       identity = res.identity;
       failed = res.failed;
@@ -412,7 +417,7 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
       warned.add(key);
       dynamicNotices.push(pressureNotice(Math.min(99, Math.round((estimatedTokens / window) * 100))));
     }
-    return { coreText, identity, dynamicNotices, failed };
+    return { coreText, identity, dynamicNotices, atRisk: core.atRisk ?? null, failed };
   }
 
   const lane: OpenClawCoreLane = {
