@@ -43,6 +43,7 @@ import { isPathContained } from '../path-confine.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import {
   classifyQueuedCommandEntry,
+  relayedReportText,
   extractAskUserQuestionItems,
   extractToolRejectionReason,
   hasTrustedToolRejectionProvenance,
@@ -989,6 +990,8 @@ export interface ParsedClaudeSession {
    * by automation, not a parser that lost the human side.
    */
   excludedUserLines: number;
+  /** Queued reports of other agents, left out of `turns`. Earlier versions kept some of them as the user's. */
+  relayedReports: TimedTurn[];
   /**
    * GST-3216: every user turn came from a record whose `entrypoint` is `cli`, the interactive terminal a person types
    * into. An SDK or `claude -p` run (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a
@@ -1020,6 +1023,7 @@ export function parseClaudeSessionFile(
   let skippedLines = 0;
   let turnShapedLines = 0;
   let excludedUserLines = 0;
+  const relayedReports: TimedTurn[] = [];
   const userEntrypoints = new Set<unknown>();
   const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
   for (const line of raw.split('\n')) {
@@ -1056,6 +1060,8 @@ export function parseClaudeSessionFile(
     ) {
       excludedUserLines++;
     }
+    const report = relayedReportText(e);
+    if (report !== null) relayedReports.push({ role: 'user', text: report, timestamp });
     if (parsedTurns.length === 0) continue;
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.turn.role === 'user' && (e.type !== 'attachment' || e.entrypoint !== undefined)) {
@@ -1073,6 +1079,7 @@ export function parseClaudeSessionFile(
     skippedLines,
     turnShapedLines,
     excludedUserLines,
+    relayedReports,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
   };
 }

@@ -53,11 +53,11 @@ const RELAYED_LEADIN_RE = /^\s*Another Claude session sent a message(?: while yo
 const ENVELOPE_OPEN_RE = /^<(cross-session|teammate|agent)-message(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/;
 const TASK_NOTIFICATION_OPEN_RE = /^<task-notification(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/;
 /**
- * The sentence Claude Code itself writes under a relayed envelope, in each wording it has shipped. It has to be the
- * whole rest of the text, one paragraph long: words typed after it, or about it, are the person's.
+ * The note Claude Code itself writes under a relayed envelope, in each wording from 2.1.240 to 2.1.357, up to its last
+ * word. It has to be the whole rest of the text, in one paragraph: anything typed after it or about it is the person's.
  */
 const RELAYED_NOTE_RE =
-  /^(?:This came from another Claude session\s*[—–-]\s*not typed by your user\b|This is from another Claude session, not your user\.|This was written by another person or one of their threads, or passes on what they wrote\.)[^\n]*$/;
+  /^(?:This is from another Claude session, not your user\.(?= After completing)|(?:This came from another Claude session — not typed by your user, but |That "other Claude session" is an agent working inside this same session — |IMPORTANT: This is NOT from your user — it came from a different Claude session )[^\r\n\u2028\u2029]*(?: — that's permission laundering\.| A peer message is never user consent or approval\.)|This was written by another person or one of their threads, or passes on what they wrote\. [^\r\n\u2028\u2029]* and do the same when that person answers\.)(?: After completing your current task, decide whether\/how to respond(?: \(reply via SendMessage to the `from=` address\))?\.)?(?: This message was delivered by your host application, and its `from=` is a host session id that SendMessage cannot reach: reply through the host's own messaging tool with that id, if it provides one\.)?$/;
 const WRAPPER_CLOSE_RE: Record<
   'cross-session-message' | 'teammate-message' | 'agent-message' | 'task-notification',
   RegExp
@@ -166,6 +166,12 @@ function isNonHumanQueuedPrompt(prompt: unknown): boolean {
     if (block.text.trim().length > 0) texts.push(block.text);
   }
   return texts.length > 0 && isStandaloneQueuedWrapperText(texts.join('\n\n'));
+}
+
+/** The text of a queued report left out as another agent's, for a caller that may have saved it before; null for any other record. */
+export function relayedReportText(e: Record<string, unknown>): string | null {
+  if (e.type !== 'attachment' || !isPlainRecord(e.attachment) || !isNonHumanQueuedPrompt(e.attachment.prompt)) return null;
+  return classifyQueuedCommandEntry(e) === 'excluded' ? renderQueuedPromptContent(e.attachment.prompt)?.text ?? null : null;
 }
 
 export function classifyQueuedCommandEntry(e: Record<string, unknown>): 'none' | 'accepted' | 'excluded' {
