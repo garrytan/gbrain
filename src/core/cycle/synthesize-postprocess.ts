@@ -24,6 +24,7 @@ import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import { transcriptDerivation } from './dream-taint.ts';
+import { PRIVATE_MARK, privateTranscripts, writtenPrivate } from './dream-visibility.ts';
 import { declareDerivation, readDerivationDeclaration } from '../trust/taint.ts';
 import { addGroundingCounts, addVerifyStats, type ChildVerification } from './synthesize-child-verify.ts';
 import { storedPageTier } from '../trust/page-write.ts';
@@ -374,7 +375,9 @@ export async function postprocessManagedSynthesis(
     /** The child outputs slug discovery already loaded (loadCommittedOutputsOrDefer). */
     committedOutputs?: CommittedOutputs;
     /** #5575 I2: files under it are third-party speech; their outputs publish external_untrusted. */
-    meetingTranscriptsDir?: string | null },
+    meetingTranscriptsDir?: string | null;
+    /** Transcripts whose outputs were submitted private; one marked private since is added here. */
+    privatePaths?: ReadonlySet<string> },
 ) {
   const stats = emptyQuoteVerifyStats();
   const writtenRefs: OutputRef[] = [];
@@ -428,6 +431,7 @@ export async function postprocessManagedSynthesis(
         ...(p.first_write_at ? { first_write_at: new Date(p.first_write_at) } : {}) }, output, path: p.raw_source, transcript, hash: p.transcript_hash });
     }
   }
+  const privatePaths = new Set([...opts.privatePaths ?? [], ...await privateTranscripts(engine, items.flatMap(i => i.transcript ? [i.transcript] : []), { missing: 'private' })]);
   // #6757: a statement timeout on this request's own read defers it and every output after it.
   let readsFrom = 0;
   const readPrior = async (index: number, requestId: string): Promise<WriteRequest | null | undefined> => {
@@ -513,9 +517,10 @@ export async function postprocessManagedSynthesis(
       }
     }
     let restrictedOutput = false;
+    // A page the child itself saved private is closed to a member connection because of this step, not because someone else closed it.
     try { await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request)); } catch (error) {
       if (error instanceof OperationError && error.code === 'page_not_found'
-        && isLocalDreamChild(output.request, authority) && !await hasLiveStdioMemberBinding(engine)) {
+        && isLocalDreamChild(output.request, authority) && (privatePaths.has(transcript.filePath) || writtenPrivate(output.request) || !await hasLiveStdioMemberBinding(engine))) {
         await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request, false, { pageVisibility: false }));
         await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, { ...output.request, operation: 'submit_job', authority: authority.writer }));
         restrictedOutput = true;
@@ -549,6 +554,7 @@ export async function postprocessManagedSynthesis(
       const child = output.verification?.transcript_hash === hash && snapshot.revision === revision ? output.verification : undefined;
       let page = !child && isDreamOwnedPage(snapshot.page, since) ? { ...snapshot.page, frontmatter: { ...snapshot.page.frontmatter, dream_generated: true,
         dream_cycle_date: firstDate, dream_created_cycle_date: firstDate, raw_source: path, ...(transcript.seat ? { seat: transcript.seat } : {}) } } : snapshot.page;
+      if (privatePaths.has(transcript.filePath)) page = { ...page, frontmatter: { ...page.frontmatter, ...PRIVATE_MARK } };
       if (opts.quoteVerify) {
         const prior = child?.quote_verify ? 'child' : since ? await resolveVerifyPrior(engine, snapshot.page, ref.source_id, since) : null;
         if (prior === 'child') {

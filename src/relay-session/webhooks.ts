@@ -925,7 +925,7 @@ export async function deliverDueWebhooksOnce(
     };
 
     // Re-sanitize final payload bytes before signing so no newly added secret needle can leak while preserving original event type.
-    const sanOpts = store.getSanitizeOptsForSession(item.session_id ?? undefined);
+    const sanOpts = { ...store.getSanitizeOptsForSession(item.session_id ?? undefined), blockLikelyKeys: item.mailbox_message_id !== null };
     const finalSan = relayV2Sanitize(item.payload_json, sanOpts);
     let preservedType = 'notice';
     if (!finalSan.ok) {
