@@ -23,10 +23,11 @@ import { withoutOffPeriodTurns } from '../context/capture-consent.ts';
 import { readSeatSidecar } from '../context/seat.ts';
 import { corpusFileSpeaker } from '../context/session-speaker.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
+import { unreadTurns, type SegmentText, type UnreadTurns } from './repeated-turns.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 
-export interface DiscoveredTranscript {
+export interface DiscoveredTranscript extends Partial<UnreadTurns> {
   /** Absolute path to the transcript file. */
   filePath: string;
   /** sha256(content), full hex; callers slice as needed. */
@@ -83,6 +84,11 @@ export interface DiscoverOpts extends TranscriptDateFilter {
    * sessions (`corpusFileSessionId`) is a self-capture and is skipped.
    */
   selfCaptureSessionIds?: ReadonlySet<string>;
+  /**
+   * #10883: set `unread` (and `earlier`) on a segment whose turns partly come from an earlier segment this walk also returns,
+   * and leave out one that adds none. `content` and `contentHash` always stay the whole file's.
+   */
+  skipRepeatedTurns?: boolean;
 }
 
 const DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
@@ -335,6 +341,28 @@ function listTextFiles(dir: string): string[] {
   return out.sort();
 }
 
+interface InspectedFile { raw: string; content: string; inferredDate: string | null; dreamOutput: boolean; excludeHits: string[] }
+
+/** One corpus file as the walk judges it; null when it is unreadable, switched off, too short or outside the dates. */
+function inspectFile(filePath: string, minChars: number, excludes: CompiledExclude[], bypass: boolean, opts: TranscriptDateFilter): InspectedFile | null {
+  const ext = filePath.endsWith('.md') ? '.md' : '.txt';
+  const nameDate = DATE_RE.exec(transcriptBaseName(filePath, ext))?.[1] ?? null;
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch { // silent-read-ok: a corpus file that can't be read is left out of this walk
+    return null;
+  }
+  // #6091: turns captured under memory.auto_writeback off never feed synthesis.
+  const content = ext === '.txt' ? withoutOffPeriodTurns(filePath, raw) : raw;
+  if (content === null || content.length < minChars) return null;
+  const fm = !nameDate || opts.sinceMs !== undefined ? transcriptFrontmatter(content) : {};
+  const inferredDate = nameDate ?? frontmatterDay(fm);
+  if (!passesFileDates(filePath, nameDate, fm, inferredDate, opts)) return null;
+  const dreamOutput = isDreamOutput(content, bypass);
+  return { raw, content, inferredDate, dreamOutput, excludeHits: dreamOutput ? [] : matchingExcludeLabels(content, excludes) };
+}
+
 /**
  * Discover transcripts from the configured corpus dirs, applying filters.
  *
@@ -363,6 +391,16 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
   const outputDirs = (opts.excludeDirs ?? []).map(realpathOrResolve);
   let outputSkips = 0;
   let selfCaptureSkips = 0;
+  let repeatedSkips = 0;
+  const inspected = new Map<string, InspectedFile | null>();
+  const inspect = (filePath: string): InspectedFile | null => {
+    if (!inspected.has(filePath)) inspected.set(filePath, inspectFile(filePath, minChars, excludes, bypass, opts));
+    return inspected.get(filePath)!;
+  };
+  const readable = (filePath: string): SegmentText | null => {
+    const file = inspect(filePath);
+    return file && !file.dreamOutput && file.excludeHits.length === 0 ? { raw: file.raw, visible: file.content } : null;
+  };
 
   const results: DiscoveredTranscript[] = [];
   for (const dir of dirs) {
@@ -383,25 +421,20 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
         }
       }
 
-      let content: string | null;
-      try {
-        content = readFileSync(filePath, 'utf8');
-      } catch {
-        continue;
-      }
-      // #6091: turns captured under memory.auto_writeback off never feed synthesis.
-      if (ext === '.txt') content = withoutOffPeriodTurns(filePath, content);
-      if (content === null || content.length < minChars) continue;
-      const fm = !nameDate || opts.sinceMs !== undefined ? transcriptFrontmatter(content) : {};
-      const inferredDate = nameDate ?? frontmatterDay(fm);
-      if (!passesFileDates(filePath, nameDate, fm, inferredDate, opts)) continue;
-      if (isDreamOutput(content, bypass)) {
+      const file = inspect(filePath);
+      if (!file) continue;
+      const { content, inferredDate, excludeHits } = file;
+      if (file.dreamOutput) {
         process.stderr.write(`[dream] skipped ${baseName}: dream_generated marker (self-consumption guard)\n`);
         continue;
       }
-      const excludeHits = matchingExcludeLabels(content, excludes);
       if (excludeHits.length > 0) {
         tally.record(excludeHits);
+        continue;
+      }
+      const rest = opts.skipRepeatedTurns ? unreadTurns(filePath, { raw: file.raw, visible: content }, minChars, readable) : null;
+      if (rest?.unread === '') {
+        repeatedSkips += 1;
         continue;
       }
 
@@ -412,6 +445,7 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
         content,
         basename: baseName,
         inferredDate,
+        ...rest,
         ...(seat ? { seat } : {}),
         ...transcriptSpeaker(filePath),
       });
@@ -421,6 +455,9 @@ export function discoverTranscripts(opts: DiscoverOpts): DiscoveredTranscript[] 
   tally.report();
   if (selfCaptureSkips > 0) {
     process.stderr.write(`[dream] skipped ${selfCaptureSkips} corpus file(s) captured from gbrain's own claude-cli sessions\n`);
+  }
+  if (repeatedSkips > 0) {
+    process.stderr.write(`[dream] skipped ${repeatedSkips} session segment(s) whose turns are all in an earlier segment\n`);
   }
   if (outputSkips > 0) {
     process.stderr.write(`[dream] skipped ${outputSkips} file(s) under dream output directories (self-consumption guard)\n`);

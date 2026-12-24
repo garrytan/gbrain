@@ -21,6 +21,7 @@ import { rederiveHiddenSql } from '../core/eligibility/sql.ts';
 import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../core/export-snapshot.ts';
 import { RestoreTargetError, restoreFilePath } from '../core/restore-target.ts';
 import { privacyPartSql, readHonorAliases } from '../core/search/private-visibility.ts';
+import { isPrivateSource } from '../core/access/private-source.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { sourceMirrorReadOnly } from '../core/persistence/mirror-read-only.ts';
 import { isSourceDbOnlySlug } from '../core/persistence/source-storage.ts';
@@ -45,6 +46,8 @@ export interface GitGapPage { id: string; slug: string; revision: string | null;
   declared?: DeclaredClass; worktree?: WorktreeState; headBlob?: string; databaseAlsoMoved?: boolean; unparseable?: UnparseableReason;
   /** A declared page: whether its row records a file (`source_path`), and the size of its committed blob. */
   recordsFile?: boolean; headSize?: number;
+  /** A page with no file whose own private transition took the file it had (`withheld_source_path`), so no one deleted it in Git. */
+  withheld?: boolean;
   /** A page that differs from its committed file with no import record, read with `evidence`: which side moved (persistence/git-gap.ts readDirectionEvidence). */
   evidence?: Evidence }
 
@@ -181,7 +184,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   census.rederive_hidden = hiddenCount;
   const pending: Unrecorded[] = [];
   // G7a: a source with no checkout is a database-only source, one declared class for all its pages (outside strict mode).
-  const policy = { mirror, databaseOnlySource: root === null, dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
+  const policy = { mirror, databaseOnlySource: root === null, privateSource: await isPrivateSource(engine, sourceId), dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
   let newest: string[] | null = null;
   if (opts.newest !== undefined) {
     const { rows, unread } = await engine.transaction(async tx => {
@@ -224,7 +227,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
 
 export type GitGapCollect = (page: GitGapPage, snapshot?: ExportSnapshot) => void;
 
-interface BatchContext { checkout: Checkout | null; policy: { mirror: boolean; databaseOnlySource: boolean; dbOnly: (slug: string) => boolean; ignored: Set<string> }; incarnation: string; sample: number;
+interface BatchContext { checkout: Checkout | null; policy: { mirror: boolean; databaseOnlySource: boolean; privateSource: boolean; dbOnly: (slug: string) => boolean; ignored: Set<string> }; incarnation: string; sample: number;
   collect?: GitGapCollect; pending?: Unrecorded[] }
 
 /** A page that differs from its committed file with no import record, kept for the evidence read after the scan. */
@@ -315,7 +318,7 @@ async function censusBatch(tx: BrainEngine, batch: Key[], census: GitGapCensus, 
       const state: PageState = oid === null ? 'undeclared_database_only' : 'worktree_only';
       census.worktree![oid === null ? 'absent' : 'untracked']++;
       census.states[state]++;
-      ctx.collect?.(collected(key, rel, state, { worktree: oid === null ? 'absent' : 'untracked' }));
+      ctx.collect?.(collected(key, rel, state, { worktree: oid === null ? 'absent' : 'untracked', ...(!key.source_path && key.withheld_source_path ? { withheld: true } : {}) }));
       noFile.undeclared.push(key);
       note(census, ctx.sample, { slug: key.slug, path: rel, state, worktree: oid === null ? 'absent' : 'untracked' });
       continue;

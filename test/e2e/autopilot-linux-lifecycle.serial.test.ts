@@ -359,9 +359,10 @@ describe('autopilot linux lifecycle (PATH-shimmed crontab/systemctl)', () => {
     // comment and all — with the autopilot line (and nothing else) gone.
     expect(readCronState()).toBe(FOREIGN);
 
-    // The rewrite went through the same -l → temp-file replace sequence.
+    // The rewrite went through the same -l → temp-file replace sequence, with a second -l
+    // right before it: a table someone changed meanwhile is not replaced.
     const appended = readLines(cronArgvLog).slice(callsBefore);
-    expect(appended).toEqual(['-l', join(home, '.gbrain', 'crontab.tmp')]);
+    expect(appended).toEqual(['-l', '-l', join(home, '.gbrain', 'crontab.tmp')]);
 
     // The shared wrapper is removed too.
     expect(existsSync(wrapperPath())).toBe(false);
