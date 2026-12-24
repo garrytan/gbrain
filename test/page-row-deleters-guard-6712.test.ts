@@ -38,6 +38,8 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/core/transcripts/archive.ts': { count: 1, why: 'repo-less database mode only; a managed brain deletes stale day parts through the coordinator and a repo brain removes the files and syncs' },
   'src/core/persistence/purge-deleted.ts': { count: 1, why: 'unmanaged retention (expireRecordedTombstones); a managed brain purges through delete_page --purge' },
   'src/commands/migrate-engine.ts': { count: 1, why: 'engine migration copy, outside any source write' },
+  'src/commands/migrate-access.ts': { count: 1, why: 'engine migration copy: a page purged on the source while it was copied to the target' },
+  'src/commands/migrate-takes.ts': { count: 1, why: 'engine migration retry: a page the earlier run copied into the trash of the target and the source has purged since' },
   'src/core/github-source.ts': { count: 2, why: 'GitHub connector source, not a managed Git checkout' },
   'src/core/google/google-source.ts': { count: 1, why: 'Google connector source' },
   'src/core/google/sweep-shared.ts': { count: 1, why: 'Google connector sweep' },
