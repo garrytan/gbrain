@@ -11,5 +11,6 @@
 ### Known limits
 - An older GBrain version on the same brain can't ask the reader to leave. It waits up to 30 seconds for the brain and then refuses, until the reader has had no question for ten minutes or OpenClaw is closed.
 - A brain that no GBrain server has opened since it was created, replaced or upgraded gets no pointers until one has.
+- Close OpenClaw before you replace a brain's folder by hand, as you would stop a server. The reader notices a replaced folder and leaves it alone, but not in the first moments of a copy over the same folder.
 - If the reader needs more than 20 seconds to open a very large brain, a command that wants it in that time can be refused once. Run it again.
 - If OpenClaw's GBrain server entry names another brain than the gateway itself uses, the reader stays off.

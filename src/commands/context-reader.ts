@@ -54,10 +54,14 @@ async function assertMayOpen(cfg: GBrainConfig | null): Promise<string> {
   return dataDir;
 }
 const canonicalOf = (dataDir: string): string => dirname(pgliteLockDirFor(dataDir));
-/** The control file as it is on disk. Nothing but a close writes it while a brain is open. */
-function controlFile(canonical: string): string {
-  try { const { ino, mtimeMs } = statSync(join(canonical, 'global', 'pg_control')); return `${ino}:${mtimeMs}`; }
-  catch { return 'gone'; }
+/**
+ * Files that tell whether another brain was copied over this one. PGLite never rewrites the version files; the control
+ * file it writes at a close, or after more write log than this process makes (it then only ends early).
+ */
+function filesInPlace(canonical: string): string {
+  return ['PG_VERSION', 'base/1/PG_VERSION', 'base/5/PG_VERSION', 'global/pg_control'].map(name => {
+    try { const { ino, ctimeMs } = statSync(join(canonical, name)); return `${ino}:${ctimeMs}`; } catch { return 'gone'; }
+  }).join(' ');
 }
 
 export async function runContextReader(reply: (word: ReaderReply) => Promise<void> = word => new Promise(done => { process.stdout.write(`${word}\n`, () => done()); })): Promise<number> {
@@ -92,8 +96,8 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
     const token = heldLockFor(canonical)?.ownerToken ?? '';
     // PGLite writes by path. Once the owner puts another brain in this place, one more write or a close would mix the old
     // brain into it, so the reader ends without either. That loses nothing but its last statistics.
-    const control = controlFile(canonical);
-    const endIfReplaced = (): void => { if (brainFolder(canonical) !== folder || controlFile(canonical) !== control) process.exit(1); };
+    const placed = filesInPlace(canonical);
+    const endIfReplaced = (): void => { if (brainFolder(canonical) !== folder || filesInPlace(canonical) !== placed) process.exit(1); };
     const poll = setInterval(() => {
       endIfReplaced();
       if (askedToLeave(canonical, token)) leaving.resolve('another gbrain process asked for the brain');
@@ -119,7 +123,9 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       await Promise.race([answered, Bun.sleep(READER_ANSWER_CAP_MS)]);
       setTimeout(() => process.exit(1), READER_CLOSE_CAP_MS);
       endIfReplaced();
+      const closing = setInterval(() => { if (brainFolder(canonical) !== folder) process.exit(1); }, 20);
       await engine.disconnect();
+      clearInterval(closing);
     }
     return 0;
   } catch (error) {

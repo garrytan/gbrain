@@ -316,7 +316,8 @@ describe('when the owner puts another brain in its place', () => {
     ['moved away and replaced', () => sh(`mv ${brain} ${brain}.old && cp -a ${brain}.backup ${brain}`)],
     ['deleted and replaced', () => sh(`rm -rf ${brain} && cp -a ${brain}.backup ${brain}`)],
     ['copied over', () => sh(`cp -a ${brain}.backup/. ${brain}/`)],
-  ])('%s: the reader writes nothing into it', async (_how, replace) => {
+    ['copied over, the rest only after the reader ended', () => sh(`cp -a ${brain}.backup/base ${brain}/`), () => sh(`cp -a ${brain}.backup/[!b]* ${brain}/`)],
+  ] as [string, () => void, (() => void)?][])('%s: the reader writes nothing into it', async (_how, replace, finish) => {
     sh(`rm -rf ${brain}.backup ${brain}.old && cp -a ${brain} ${brain}.backup`);
     const put = await cli(['put', `notes/${crypto.randomUUID()}`], `---\ntitle: Newer\n---\n\n${'Newer than the backup. '.repeat(200)}\n`);
     expect(put.code, put.err).toBe(0);
@@ -326,6 +327,7 @@ describe('when the owner puts another brain in its place', () => {
     const placed = files(`${brain}.backup`);
     reader.stdin.end();
     await reader.exited;
+    finish?.();
     expect(files(brain)).toMatchObject(placed);
     const read = await cli(['get', 'companies/amber-kiln']);
     expect(read.code, read.err).toBe(0);
