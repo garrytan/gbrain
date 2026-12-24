@@ -31,6 +31,7 @@ import { normalizeSlug, validateSlug, contentHash, isBlankBody, rowToPage, rowTo
 import { DELETE_BATCH_SIZE } from '../engine-constants.ts';
 import { derivedOriginPurgeHold, OWED_PURGE_OP } from '../persistence/derived-origin-hold.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
+import { refreshEventProjection } from './event-projection.ts';
 import { HOLD_BIND_CTE } from './hold-binding.ts';
 import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
@@ -207,6 +208,7 @@ export async function putPage(
       ), ${HOLD_BIND_CTE}
       SELECT * FROM ins
     `);
+    if (page.type === 'event') await refreshEventProjection(exec, sourceId, slug);
     if (rows.length === 0 && rereadOnEmptyReturning) {
       // The row WAS written; re-read instead of crashing in rowToPage(undefined).
       const reread = await rereadOnEmptyReturning(slug, sourceId);

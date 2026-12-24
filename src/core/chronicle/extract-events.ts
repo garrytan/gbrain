@@ -9,6 +9,8 @@
 // real gateway. The default judge calls the chat gateway and classifies every
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
+import { isoDay } from './event-day.ts';
+export { isoDay } from './event-day.ts';
 import type { BrainEngine } from '../engine.ts';
 import { matchingCloseBracket } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
@@ -86,21 +88,6 @@ const KIND_VOCAB = new Set([
 function normalizeKind(k: string): string {
   const n = (k || '').trim().toLowerCase();
   return KIND_VOCAB.has(n) ? n : 'event';
-}
-
-/** Resolve a when value to a stable YYYY-MM-DD at the pinned timezone. */
-export function isoDay(when: string, tz: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(when)) return when;
-  const d = new Date(when);
-  if (Number.isNaN(d.getTime())) return when.slice(0, 10);
-  if (tz === 'UTC') return d.toISOString().slice(0, 10);
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(d);
-  } catch {
-    return d.toISOString().slice(0, 10);
-  }
 }
 
 /** PARSE BARRIER: a proposal must fully validate before ANY DB write. */
