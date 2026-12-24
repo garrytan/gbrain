@@ -11,6 +11,7 @@
  * Decisions stay with the callers.
  */
 import type { LegacyUnscopedRead } from './brands.ts';
+import type { SqlExecutor } from './executor.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /**
@@ -113,6 +114,27 @@ export const CLAIMABLE_EFFECT_SQL = `SELECT e.* FROM persistence_effects e
  * an unsettled withdrawal mirror of its request. Oldest due first. A host id that is not a uuid refuses, as `::uuid` does.
  */
 export async function selectClaimableEffect<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
-  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
+  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]], { jitOff: true });
   return row ?? null;
+}
+
+/** #13794: `selectClaimableEffect`, only for the effects that bring a checkout up to date (Git and withdrawal mirrors), never one that calls a provider. */
+export async function selectClaimableCheckoutEffect<R = Record<string, unknown>>(exec: Pick<SqlExecutor, 'executeRaw'>, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
+  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL.replace('ORDER BY e.next_attempt_at', `AND e.kind IN ('git','withdrawal-mirror') ORDER BY e.next_attempt_at`), [hostId, [...deadOwners]]);
+  return row ?? null;
+}
+
+export interface CheckoutEffects { open: number; soon: number; waiting: number; parked: number }
+/**
+ * #13794: the checkout effects this host still owes. `open`: queued or running; `soon`: queued and due within a second,
+ * but not yet; `waiting`: queued, or running under a claim that ran out; `parked`: given up on.
+ */
+export async function readOpenCheckoutEffects(exec: Pick<SqlExecutor, 'executeRaw'>, hostId: string): Promise<CheckoutEffects> {
+  const [row] = await exec.executeRaw<CheckoutEffects>(`SELECT count(*) FILTER (WHERE e.state IN ('queued','running'))::int AS open,
+      count(*) FILTER (WHERE e.state='queued' AND e.next_attempt_at>now() AND e.next_attempt_at<=now()+interval '1 second')::int AS soon,
+      count(*) FILTER (WHERE e.state='queued' OR e.state='running' AND e.claim_expires_at<now())::int AS waiting,
+      count(*) FILTER (WHERE e.state='failed')::int AS parked
+    FROM persistence_effects e JOIN persistence_worktrees w ON w.id=e.worktree_id AND w.owner_host_id=$1::uuid
+    WHERE e.kind IN ('git','withdrawal-mirror') AND e.state IN ('queued','running','failed')`, [hostId]);
+  return row!;
 }

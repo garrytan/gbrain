@@ -1308,8 +1308,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
 
   /** Duplicate finder: live, unretired pages of these types in unarchived sources with only the named frontmatter keys, keyset-paged by (source_id, slug) (SQL in engine-sql/entity-keys.ts). */
   listEntityKeyRows(opts: EntityKeyRowsOpts): Promise<EntityKeyRow[]>;
-  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet (SQL in engine-sql/identity-decisions.ts). */
-  listIdentityDecisions(): Promise<IdentityDecisionsRead>;
+  /** The owner's identity decisions (migration v325) and the members a "same" decision could not link yet; `renamesOf` adds the renames away from these names (SQL in engine-sql/identity-decisions.ts). */
+  listIdentityDecisions(renamesOf?: ReadonlyArray<IdentityMemberRef>): Promise<IdentityDecisionsRead>;
   /** The given pages that not every reader may read: readers named, a folder rule or a private label (SQL in engine-sql/identity-decisions.ts). */
   listRestrictedIdentityMembers(members: ReadonlyArray<IdentityMemberRef>): Promise<IdentityMemberRef[]>;
   /** Writes and removes identity decisions and reconciles their 'dedupe:confirm' identity rows, in one transaction. */
@@ -3383,7 +3383,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]>;
 
   /**

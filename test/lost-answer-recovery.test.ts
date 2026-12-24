@@ -738,6 +738,24 @@ describe('import', () => {
     expect(second.imported).toBe(0);
     expect((await links()).length).toBe(1);
   }), 120_000);
+
+  test('a folder imported again through a dropped connection keeps what the brain added to its pages', () => brain(async b => {
+    const dir = join(b.root, '..', 'notes'); mkdirSync(dir, { recursive: true });
+    const file = (text: string) => writeFileSync(join(dir, 'alice-example.md'), `---\ntype: person\ntitle: Alice Example\n---\n\n${text}\n`);
+    file('Alice runs sales.');
+    await runImport(b.engine, [dir, '--no-embed'], { sourceId: 'default' });
+    await operationsByName.add_timeline_entry!.handler(b.ctx, { slug: 'alice-example', date: DAY, summary: 'Signed the renewal' });
+    for (const [drop, role] of [['before', 'marketing'], ['after', 'finance']] as const) {
+      file(`Alice runs ${role}.`);
+      const lost = lossy(b.engine);
+      lost.drops.push(drop);
+      expect(await runImport(lost.engine, [dir, '--no-embed', '--workers', '1'], { sourceId: 'default' })).toMatchObject({ imported: 1, errors: 0 });
+      expect(lost.drops).toEqual([]);
+      const { page } = (await b.engine.readPageSnapshot('alice-example', { sourceId: 'default' }))!;
+      expect(page.compiled_truth).toContain(`Alice runs ${role}.`);
+      expect(`${page.compiled_truth}\n${page.timeline}`.split('Signed the renewal')).toHaveLength(2);
+    }
+  }), 120_000);
 });
 
 describe('import of a file with paid output', () => {
