@@ -9,9 +9,7 @@
 //
 // Three modes, plus --propose (src/commands/onboard-propose.ts: bring mail, calendar and agent sessions in, then rank jobs):
 //   --check    (default): print plan, no submission
-//   --auto:               run the plan's job steps (asks, or needs --yes or --max-usd,
-//                         unless embedding is the only paid work and it stays at or
-//                         below sync.cost_gate_min_usd); a
+//   --auto:               run the plan's job steps (requires --yes or --max-usd); a
 //                         manual-only step (unify-types, takes bootstrap) is
 //                         never submitted and is reported with the user's
 //                         own command instead
@@ -24,13 +22,8 @@ import type { CliDispatchContext } from '../cli/command-table.ts';
 import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
-import { isConsentRefusal, parseConsentFlags, requireConsent } from '../core/consent.ts';
-import { askAboveFor } from '../core/ask-above.ts';
-import { formatUsdAmount } from '../core/budget/format-usd.ts';
-import { isManualOnlyStep } from '../core/remediation/manual-only.ts';
-import type { RemediationPlan } from '../core/remediation/types.ts';
+import { parseConsentFlags } from '../core/consent.ts';
 import { unpricedPlan } from '../core/unpriced-work.ts';
-import { planIsFree } from './doctor/remediate-consent.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 
 function parseInt10(args: string[], flag: string): number | null {
@@ -116,18 +109,27 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     return;
   }
 
-  // --auto needs --yes or --max-usd (cron-safety per A12 + A20) unless approveOnboardRun below finds nothing to ask.
+  // --auto refuses without --yes or --max-usd (cron-safety per A12 + A20).
   // v0.42.42.0 (#2139, D15A): spend.posture=tokenmax lifts the refusal —
   // --auto runs UNCAPPED (maxUsd stays undefined), spend still ledgered by the
   // remediation budget tracker. An explicit --max-usd always wins.
-  let needsApproval = false;
+  let approvedByYes = false;
   if (auto && maxUsd === undefined) {
     const { resolveSpendPosture } = await import('../core/spend-posture.ts');
     const tokenmax = (await resolveSpendPosture(engine)) === 'tokenmax';
     if (maxUsdOff || tokenmax) {
       process.stderr.write(`${maxUsdOff ? '--max-usd off' : 'spend.posture=tokenmax'}: onboard --auto running uncapped, spend ledgered. docs: docs/operations/spend-controls.md\n`);
+    } else if (parseConsentFlags(args).yes) {
+      approvedByYes = true;
     } else {
-      needsApproval = true;
+      process.stderr.write(
+        `gbrain onboard --auto refuses without --yes or --max-usd N, because its steps can spend money.\n` +
+        `See the plan and its estimate first: gbrain onboard --check\n` +
+        `Then run it for that estimate: gbrain onboard --auto --yes\n` +
+        `Or set the amount yourself: gbrain onboard --auto --max-usd 5\n` +
+        `Or pass --max-usd off / set spend.posture=tokenmax to run uncapped. docs: docs/operations/spend-controls.md\n`,
+      );
+      process.exit(2);
     }
   }
 
@@ -160,7 +162,11 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     return;
   }
 
-  if (needsApproval) await approveOnboardRun(engine, args, await computeRemediationPlan(engine, { targetScore, extraRemediations }));
+  if (approvedByYes) {
+    const plan = await computeRemediationPlan(engine, { targetScore, extraRemediations });
+    const unpriced = await unpricedPlan(engine, plan);
+    process.stderr.write(`[onboard] --yes: running the plan, ${unpriced ? `whose cost is unknown. ${unpriced}` : `estimated at $${plan.est_total_usd_cost.toFixed(2)}.`} No limit is set. Set one with --max-usd N.\n`);
+  }
 
   // --auto path: runs through the T2 library orchestrator. Hooks emit CLI
   // progress to stderr; the final result lands as JSON on stdout (or human
@@ -171,7 +177,7 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   // a manual-only step; it returns them as `manual_only_skipped`.
   const result = await runRemediation(
     engine,
-    { targetScore, maxUsd, extraRemediations, inlineJobs: true, showSpend: true },
+    { targetScore, maxUsd, extraRemediations, showSpend: true },
     {
       onTargetUnreachable: (target, ceiling) => {
         process.stderr.write(
@@ -231,34 +237,6 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
     (s) => s.status !== 'completed' && s.status !== 'submitted' && s.status !== 'dry_run',
   );
   if (result.budget_exhausted || anyFailed) process.exit(1);
-}
-
-/** The yes `--auto` needs when no cap was given and a step can spend; an approved run has no limit. Exits 2 without one. */
-async function approveOnboardRun(engine: BrainEngine, args: string[], plan: RemediationPlan): Promise<void> {
-  const unpriced = await unpricedPlan(engine, plan);
-  const free = await planIsFree(plan);
-  const est = free ? 0 : unpriced ? null : plan.plan.reduce((sum, step) => sum + (isManualOnlyStep(step) ? 0 : step.est_usd_cost ?? 0), 0);
-  const cost = est === null ? `whose cost is unknown. ${unpriced ?? 'GBrain has no price for a model it uses.'}` : `estimated at ${formatUsdAmount(est)}.`;
-  const running = `[onboard] ${parseConsentFlags(args).yes ? '--yes: ' : ''}running the plan, ${cost} No limit is set. Set one with --max-usd N.\n`;
-  try {
-    await requireConsent({
-      command: 'onboard --auto', effects: ['paid'], actor: 'agent', what: 'Improve this brain',
-      why: 'Its steps can send text to the configured model providers and cost money.', risk: 'Spends money with the configured providers.',
-      user_message: `Run the plan's steps, ${cost} See them first with gbrain onboard --check. Run them now?`,
-      argv: ['gbrain', 'onboard', ...args], est_usd: est, args,
-    }, { preapprovals: {}, ...(free ? { askAbove: await askAboveFor(engine) } : {}) });
-  } catch (e) {
-    if (!isConsentRefusal(e)) throw e;
-    process.stderr.write(
-      `gbrain onboard --auto needs --yes or --max-usd N, because its steps can spend money (${est === null ? 'unknown price' : `estimated at ${formatUsdAmount(est)}`}). Nothing ran.\n` +
-      `See the plan and its estimate first: gbrain onboard --check\n` +
-      `Then run it: gbrain onboard --auto --yes\n` +
-      `Or set the amount yourself: gbrain onboard --auto --max-usd 5\n` +
-      `Or pass --max-usd off / set spend.posture=tokenmax to run uncapped. docs: docs/operations/spend-controls.md\n`,
-    );
-    process.exit(2);
-  }
-  process.stderr.write(running);
 }
 
 /**

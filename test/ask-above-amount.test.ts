@@ -3,7 +3,7 @@
  *
  * 1. Protects: an embedding run at or below the amount starts without a question; above it, or without a price, it asks,
  *    and with nobody there it stops and names the setting. A model change counts: every vector it re-embeds is in the
- *    estimate, so re-embedding a whole brain still asks. `--all`, held pages, queued jobs and paid plans always ask.
+ *    estimate, so re-embedding a whole brain still asks. `--all`, held pages, queued jobs, `doctor --remediate` and `onboard --auto` always ask.
  * 2. Fails when the estimate leaves out what `--stale` really embeds, when an unknown price counts as cheap, or when
  *    "don't ask again" is not saved.
  * 3. consent.test.ts pins the consent matrix without the amount; sync-cost-gate.serial.test.ts pins sync without a terminal.
@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as runEmbedCli } from '../src/cli/commands/embed.ts';
-import { planIsFree, remediateConsent, remediateFlags } from '../src/commands/doctor/remediate-consent.ts';
+import { remediateConsent, remediateFlags } from '../src/commands/doctor/remediate-consent.ts';
 import { runFeatures } from '../src/commands/features.ts';
 import { runJobs } from '../src/commands/jobs.ts';
 import { runOnboard } from '../src/commands/onboard.ts';
@@ -102,7 +102,6 @@ async function outcome(run: () => Promise<unknown>): Promise<{ exit: string; tex
   }
 }
 const embed = (...args: string[]) => outcome(() => runEmbedCli(engine, args, { SELECTED_CONFIG_BY_ENGINE: new WeakMap() } as never));
-const onboard = (...args: string[]) => outcome(() => runOnboard(engine, args));
 
 /** Below what re-embedding the page of `embeddedWithOldModel` costs. */
 const TINY_USD = 0.0005;
@@ -316,38 +315,15 @@ describe('gbrain embed', () => {
   });
 });
 
-describe('doctor --remediate and onboard --auto', () => {
-  const step = (job: string, usd = 0) => makeRemediationStep({ id: `x.${job}`, job, params: {}, severity: 'medium', est_seconds: 1, est_usd_cost: usd, rationale: 'synthetic', status: 'remediable' });
-  const plan = (...steps: ReturnType<typeof step>[]) => ({
-    brain_score_current: 50, est_total_seconds: 1, est_total_usd_cost: steps.reduce((sum, s) => sum + (s.est_usd_cost ?? 0), 0), plan: steps.map((s, i) => ({ step: i + 1, ...s })),
-  }) as unknown as RemediationPlan;
-
-  test('a plan is free only when no step it runs can spend', async () => {
-    expect(await planIsFree(plan(step('extract-ner'), step('backlinks')))).toBe(true);
-    expect(await planIsFree(plan(step('extract-takes-from-pages', 5)))).toBe(true);
-    for (const paidStep of [step('embed'), step('autopilot-cycle'), step('unknown-job', 0.01)]) {
-      expect(await planIsFree(plan(step('extract-ner'), paidStep))).toBe(false);
-    }
-  });
-
-  test('doctor --remediate: a free plan runs; an embedding step, repairs and a resumed run ask', async () => {
-    const via = async (job: string, ...args: string[]) => {
-      let auth: Awaited<ReturnType<typeof remediateConsent>> = null;
-      await outcome(async () => { auth = await remediateConsent(engine, ['--remediate', ...args], remediateFlags(args), plan(step(job))); });
-      return (auth as { via?: string } | null)?.via ?? 'asks';
-    };
-    expect([await via('extract-ner'), await via('embed')]).toEqual(['below_ask_amount', 'asks']);
-    expect([await via('extract-ner', '--include-repairs'), await via('extract-ner', '--resume')]).toEqual(['asks', 'asks']);
-  });
-
-  test('onboard --auto asks when its plan embeds, and runs the jobs itself after a yes', async () => {
-    const refused = await onboard('--auto', '--target-score', '0');
-    expect(refused.exit).toBe('2');
-    expect(refused.text).toContain('gbrain onboard --auto --yes');
-    expect(embedCalls).toBe(0);
-    expect((await onboard('--auto', '--yes', '--target-score', '0')).exit).toBe('0');
-    expect(await engine.executeRaw('SELECT name, status FROM minion_jobs ORDER BY id')).toContainEqual({ name: 'embed-catch-up', status: 'completed' });
-  }, 120_000);
+test('doctor --remediate and onboard --auto always ask: their plan can grow while it runs', async () => {
+  await engine.setConfig(ASK_ABOVE_KEY, 'off');
+  expect((await outcome(() => runOnboard(engine, ['--auto', '--target-score', '0']))).exit).toBe('2');
+  const free = { brain_score_current: 50, est_total_seconds: 1, est_total_usd_cost: 0, plan: [{ step: 1, ...makeRemediationStep({
+    id: 'x.extract-ner', job: 'extract-ner', params: {}, severity: 'medium', est_seconds: 1, est_usd_cost: 0, rationale: 'synthetic', status: 'remediable' }) }] } as unknown as RemediationPlan;
+  let auth: unknown;
+  expect((await outcome(async () => { auth = await remediateConsent(engine, ['--remediate'], remediateFlags([]), free); })).exit).toBe('3');
+  expect(auth).toBeNull();
+  expect(embedCalls).toBe(0);
 });
 
 test('doctor does not report a paid run that stopped to ask, and still reports a refused install', () => {

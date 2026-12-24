@@ -181,13 +181,7 @@ describe('gbrain onboard --auto and MCP run_onboard', () => {
     expect(await op.handler(ctx(), { mode: 'auto', target_score: 0, yes: true })).toMatchObject({ approved_max_usd: 0.25 });
   }, 120_000);
 
-  /** With a page to embed the plan has a paid step to ask about. */
-  const somethingToAsk = async () => {
-    await importFromContent(engine, 'notes/ask', '---\ntype: note\ntitle: Ask\n---\n# Ask\n\nA synthetic paragraph.\n', { noEmbed: true });
-  };
-
   test('without a yes or an amount nothing starts, and the refusal names both', async () => {
-    await somethingToAsk();
     const before = await jobs();
     const run = await onboard();
     expect(run.result).toBe('exit 2');
@@ -199,7 +193,6 @@ describe('gbrain onboard --auto and MCP run_onboard', () => {
   }, 120_000);
 
   test('a --yes after -- is no yes, and a mode run_onboard does not know starts nothing', async () => {
-    await somethingToAsk();
     const before = await jobs();
     expect((await onboard('--', '--yes')).result).toBe('exit 2');
     for (const mode of ['check ', 'Auto', 'preview', 1]) await expect(op.handler(ctx(), { mode, target_score: 0, yes: true })).rejects.toMatchObject({ code: 'invalid_params' });

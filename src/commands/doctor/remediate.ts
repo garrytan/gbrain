@@ -47,8 +47,7 @@ plus one combined command. Read-only.
 
 --remediate runs job steps; with --include-repairs it also runs the repair
 steps (the user's agreement; local brain host only). Without it, repair steps
-are listed as skipped. It asks before any work (and before schema migrations),
-unless every step is free:
+are listed as skipped. It asks before any work (and before schema migrations):
   --yes              Authorizes the paid job steps. Without --max-usd
                      nothing stops the run at an amount.
   --expect <hash>    With --include-repairs, --yes must name the plan the user

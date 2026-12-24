@@ -8,7 +8,6 @@
  *
  * - `paid`: `--yes`, `--max-usd`, `spend.posture=tokenmax` or a per-run
  *   preapproval authorizes it. `--yes` without `--max-usd` has no limit.
- *   A plan with only free steps starts without a question.
  * - `destructive` (repairs): `--yes --expect <plan_hash>`, where plan_hash
  *   binds the brain, the repair kinds and their pending counts, the job
  *   steps and the parameters. A changed plan re-asks (`preview_changed`).
@@ -24,9 +23,7 @@ import { computePlanHash } from '../../core/consent.ts';
 import { consentGate, engineConsentEnv } from '../../core/consent-cli.ts';
 import type { Effect } from '../../core/agent-output.ts';
 import { brainRoutingArgs } from '../../core/brain-resolver.ts';
-import { askAboveFor } from '../../core/ask-above.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { isManualOnlyStep } from '../../core/remediation/manual-only.ts';
 import type { RemediationPlan } from '../../core/remediation/types.ts';
 import { repairSpec } from '../../core/repair/registry.ts';
 import { unpricedPlan } from '../../core/unpriced-work.ts';
@@ -68,13 +65,6 @@ export function remediationEstimateUsd(plan: RemediationPlan | null, includeRepa
   if (repairs.some(step => step.paid && step.est_usd_cost === null)) return null;
   const total = plan.est_total_usd_cost + repairs.reduce((sum, step) => sum + (step.est_usd_cost ?? 0), 0);
   return Math.ceil(total * 100) / 100;
-}
-
-/** No step this plan runs by itself can spend. */
-export async function planIsFree(plan: RemediationPlan): Promise<boolean> {
-  const { paidJobNames } = await import('../jobs/shared.ts');
-  const steps = plan.plan.filter(step => !isManualOnlyStep(step));
-  return steps.every(step => (step.est_usd_cost ?? 0) === 0) && (await paidJobNames(steps.map(step => step.job))).length === 0;
 }
 
 /** The persisted selection a `--include-repairs` approval binds. */
@@ -135,8 +125,7 @@ export async function remediationPlanHash(engine: BrainEngine, args: readonly st
 export async function remediateConsent(engine: BrainEngine, args: readonly string[], flags: RemediateFlags, plan: RemediationPlan | null): Promise<Authorization | null> {
   const effects: Effect[] = flags.includeRepairs ? ['paid', 'destructive'] : ['paid'];
   const unpriced = await unpricedPlan(engine, plan);
-  const free = plan !== null && !flags.includeRepairs && !flags.resumeMode && await planIsFree(plan);
-  const estUsd = free ? 0 : unpriced ? null : remediationEstimateUsd(plan, flags.includeRepairs);
+  const estUsd = unpriced ? null : remediationEstimateUsd(plan, flags.includeRepairs);
   const selection = flags.includeRepairs && !flags.resumeMode ? await boundSelection(engine, plan, flags) : undefined;
   const planHash = selection ? computePlanHash(selection) : undefined;
   const summary = planSummary(plan, flags, estUsd);
@@ -159,5 +148,5 @@ export async function remediateConsent(engine: BrainEngine, args: readonly strin
     ...(planHash ? { plan_hash: planHash, selection } : {}),
     args,
     zero_cap_runs_free_steps: true,
-  }, { json: flags.json, env: engineConsentEnv(engine, free ? { askAbove: await askAboveFor(engine) } : {}) });
+  }, { json: flags.json, env: engineConsentEnv(engine) });
 }
