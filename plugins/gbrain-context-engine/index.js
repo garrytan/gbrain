@@ -21849,6 +21849,59 @@ var init_reflex_reads = __esm(() => {
   init_bounded_lead();
 });
 
+// src/core/pg-address.ts
+function addressKey(url) {
+  const [, login = "", rest] = /^postgres(?:ql)?:\/\/(?:([^/?#]*)@)?(.*)$/is.exec(url) ?? [];
+  if (rest === undefined)
+    return url;
+  const user = login.split(":")[0];
+  return user ? `//${user}@${rest}` : `//${rest}`;
+}
+function addressOf(pool) {
+  const { host, port, path, database, user, connection } = pool.options ?? {};
+  const startup = connection ?? {};
+  return { host, port, path, database: startup.database ?? database, user: startup.user ?? user };
+}
+function keepAddress(url, pool, beside = new Map) {
+  const key = addressKey(url);
+  const place = addressOf(pool);
+  const first = kept.get(key);
+  if (!first) {
+    kept.set(key, { place, beside });
+    return;
+  }
+  if (JSON.stringify(first.place) !== JSON.stringify(place))
+    throw addressMismatchError();
+  for (const [direct, led] of beside)
+    if (!first.beside.has(direct))
+      first.beside.set(direct, led);
+}
+function atUnchangedAddress(url, opts, now) {
+  const place = namesAPlace(opts) ? undefined : kept.get(addressKey(url))?.place;
+  if (!place)
+    return opts;
+  const today = addressOf(now());
+  if (JSON.stringify(today) !== JSON.stringify(place))
+    throw addressChangedError(place, today);
+  return { ...opts, ...place };
+}
+function written({ host, port, path, database, user }) {
+  const hosts = [host].flat().map((name, i) => `${name || "localhost"}:${[port].flat()[i] ?? [port].flat()[0]}`);
+  return `${path || hosts.join(",")}/${database} as ${user}`;
+}
+function addressChangedError(before, now) {
+  return new GBrainError("Database connection address mismatch", `the brain's address first connected to ${written(before)}, and now leads to ${written(now)}, because it leaves a part out and a PG variable changed`, "Put the host, port, database and user in the address of each brain. To move this brain instead, restart gbrain", undefined, "database_url_mismatch");
+}
+function addressMismatchError() {
+  return new GBrainError("Database connection address mismatch", "the shared connection leads to another host, port, database or user than this brain, or has other startup options, because the address of the brain leaves one out and a PG variable changed, or because the connection was opened again", "Name the host, port, database and user in the brain's address, then start gbrain again", undefined, "database_url_mismatch");
+}
+var kept, NAMES_A_PLACE, namesAPlace = (opts) => NAMES_A_PLACE.some((name) => opts[name]);
+var init_pg_address = __esm(() => {
+  init_types();
+  kept = new Map;
+  NAMES_A_PLACE = ["host", "hostname", "port", "path", "database", "db", "user", "username"];
+});
+
 // src/core/pg-tls-roots.ts
 import tls2 from "node:tls";
 function getDefaultCaCerts() {
@@ -21913,7 +21966,7 @@ function pgConnectHosts(url, opts = {}, env = processEnv2()) {
     return [opts.path];
   const optHost = opts.hostname || opts.host;
   if (Array.isArray(optHost))
-    return optHost.map(String).map(stripPort);
+    return optHost.map((host) => stripPort(String(host)) || "localhost");
   let urlHost = "";
   const afterScheme = url.indexOf("://") >= 0 ? url.slice(url.indexOf("://") + 3) : "";
   const authority = afterScheme.split(/[?/#]/)[0] ?? "";
@@ -21986,8 +22039,11 @@ function resolveHostTls(host, parsed) {
   }
   return { source: "default", mode: "require", caSource: "none", ...policy, sslOption: "require", needsOverride: true };
 }
-function withPgTls(url, opts, env = processEnv2()) {
-  if (opts[GBRAIN_PG_TLS_META] || opts.ssl?.[GBRAIN_PG_TLS_META] || typeof opts.ssl_for_host === "function")
+function withPgTls(url, given, env = processEnv2()) {
+  if (given[GBRAIN_PG_TLS_META])
+    return given;
+  const opts = atUnchangedAddress(url, given, () => src_default(url, withPgTls(url, AS_WRITTEN)));
+  if (opts.ssl?.[GBRAIN_PG_TLS_META] || typeof opts.ssl_for_host === "function")
     return opts;
   const parsed = src_default.parseSecurityOptions(opts, urlQuery(url), env);
   const hosts = pgConnectHosts(url, opts, env);
@@ -22011,13 +22067,15 @@ function withPgTls(url, opts, env = processEnv2()) {
   const ssl_for_host = (dialedHost) => resolveHostTls(dialedHost, parsed).sslOption;
   return Object.defineProperty({ ...opts, ...primary.needsOverride ? { ssl } : {}, ssl_for_host }, GBRAIN_PG_TLS_META, { value: meta });
 }
-var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, NOT_A_TLS_REFUSAL, CERT_ERRORS;
+var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, AS_WRITTEN, NOT_A_TLS_REFUSAL, CERT_ERRORS;
 var init_pg_tls = __esm(() => {
   init_src();
+  init_pg_address();
   init_pg_tls_roots();
   GBRAIN_PG_TLS_META = Symbol("GBRAIN_PG_TLS_META");
   supabase = new RegExp(`^(?:(?:${label}\\.)+pooler\\.supabase\\.(?:com|co)|db\\.${label}\\.supabase\\.co)\\.?$`, "i");
   neon = new RegExp(`^(?:${label}\\.)+neon\\.tech\\.?$`, "i");
+  AS_WRITTEN = Object.defineProperty({}, GBRAIN_PG_TLS_META, { value: {} });
   NOT_A_TLS_REFUSAL = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "CONNECT_TIMEOUT", "ENETUNREACH", "EHOSTUNREACH"]);
   CERT_ERRORS = new Set([
     "SELF_SIGNED_CERT_IN_CHAIN",
@@ -22274,6 +22332,7 @@ class SlimPostgresContextEngine {
     const sql = src_default(url, opts);
     try {
       await sql.unsafe("SELECT 1");
+      keepAddress(url, sql);
     } catch (err) {
       await sql.end({ timeout: 1 }).catch(() => {});
       throw err;
@@ -22472,6 +22531,7 @@ var init_openclaw_slim_postgres = __esm(() => {
   init_sources();
   init_page_snapshot_batch();
   init_snapshot();
+  init_pg_address();
   init_pg_tls();
   init_read_enrichment();
   TRANSACTION_POOLER_PORTS = new Set(["6543"]);
