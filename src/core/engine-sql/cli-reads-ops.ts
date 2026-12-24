@@ -117,7 +117,7 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
   FROM ROWS FROM (jsonb_to_recordset(${JSON.stringify(incoming)}::text::jsonb) AS (row_num integer, claim text, visibility text, fp text)) WITH ORDINALITY AS i(row_num, claim, visibility, fp, ord)
   CROSS JOIN v
   ORDER BY i.ord`);
-  const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower_cand: boolean }>(text, params);
+  const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower_cand: boolean }>(text, params, { jitOff: true });
   const candIdxs = opts.hideHeld ? rows.flatMap((r, idx) => (r.narrower_cand === true ? [idx] : [])) : [];
   const narrowerByRow = new Set<number>();
   const narrowerByClaim = new Set<number>();
