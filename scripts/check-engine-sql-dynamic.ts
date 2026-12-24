@@ -66,6 +66,8 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  factVisibilityCandidateSql: 'src/core/access/member-facts.ts: own-column visibility predicate over a caller alias; the member id (ACCESS_ID_RE) and source ids (isValidSourceId) carry no quote',
+  trustFloorSql: 'src/core/eligibility/sql.ts: trust_tier IN list over a caller alias, built from the code-constant TRUST_TIERS; the floor is checked by isTrustTier, which throws on anything else',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
   privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
   ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
@@ -134,7 +136,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   temporalLinkJoinSql: 'src/core/link-validity.ts: constant LEFT JOIN onto link_relationships over a caller alias; scope is one of two literals',
   projectionEligibleSql: 'src/core/eligibility/sql.ts: read-eligibility predicate over a caller alias; splices only closed tier and reason-family vocabularies (no values)',
   pageEligibleSql: 'src/core/eligibility/sql.ts: page trust-floor and activation predicate over a caller alias; closed vocabularies only',
-  relationshipFilterSql: 'src/core/link-validity.ts: relationship-state probe over a caller alias; dates pass isCalendarDate and inline as DATE literals, status/scope are literals',
+  relationshipFilterSql: 'src/core/link-validity.ts: relationship-state probe over a caller alias; dates pass isCalendarDate and are bound to the params the caller hands on, status/scope are literals',
   tokenGrantSelectList: 'src/core/engine-sql/persistence-journal.ts: the constant TOKEN_GRANT_ROW_COLUMNS names (grants/model.ts) this brain\'s access_tokens has, joined by commas; no values',
   projectionClassSql: 'src/core/page-state/projection-class.ts: constant projection class CASE over caller page/source aliases (module constants only, no values)',
   remoteReadFloorSql: 'src/core/search/private-visibility.ts: privatePagesFilterFragment, plus the constant labelledOnlySql conjunct for a labelled-only caller, over a caller page alias; no values',
@@ -154,6 +156,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   heldWorldEligibleClaimSql: 'src/core/eligibility/fence-overlay.ts: world-eligible fence-claim sibling check over constant key column aliases, composed from projectionEligibleSql and factOriginAllowedInSourceSql; no values',
   embeddingCandidateWhere: 'src/core/engine-sql/persistence-effect-scans.ts: the constant stale-embedding-effect predicate; its error codes pass assertCandidateCodes (each code must match /^[a-z0-9_]+$/) before they are spliced into the text[] literal; no caller values',
   outcomeMarkerSql: 'src/core/facts/audit-sources.ts: constant checkpoint-row predicate over a caller facts alias; the source and fact lists are module constants',
+  notAuditRowSql: 'src/core/facts/audit-sources.ts: constant audit-row filter over the facts table; the source list is a module constant, and no value is spliced',
   unbackedEntitySql: 'src/core/facts/withdrawal-schema.ts: constant unbacked-name-key predicate over a caller facts alias; the callers pass constant aliases',
   remoteProvenanceFloorSql: 'src/core/search/private-visibility.ts: constant remote provenance floor (private-provenance filter plus labelled-only) over a caller facts alias',
   remoteEntityFloorSql: 'src/core/access/member-facts.ts: callerless strict entity-page floor (readPolicyFragment with empty identity, hidePrivate=true, restricted=true) over a caller facts alias; no values',

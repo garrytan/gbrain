@@ -31,6 +31,7 @@ import { frontmatterBodyOffset } from '../markdown.ts';
 import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
 import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
 import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
+import { assertNoHiddenText } from './hidden-text.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
@@ -144,7 +145,9 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
+  if (remote && snapshot) await authorizePageVisibility(engine, row.authority, row.slug);
   if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  if (remote && snapshot) await assertNoHiddenText(engine, row, snapshot);
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);
