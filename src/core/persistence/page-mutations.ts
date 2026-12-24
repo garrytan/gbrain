@@ -561,6 +561,9 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+const sourceNotActive = (sourceId: string): OperationError => new OperationError('source_changed', 'The write source is not active.',
+  `Source ${sourceId} is archived or not registered, so nothing was written. Write to an active source (sources_list shows them).`);
+
 function assertSourceNotReplaced(ctx: OperationContext, sourceId: string, incarnation: string): void {
   if (!ctx.expectedSourceIncarnation || incarnation === ctx.expectedSourceIncarnation) return;
   throw new OperationError('source_changed', 'The write source was replaced.',
@@ -692,10 +695,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   const storedKey = EXISTING_PAGE_OPERATIONS.includes(input.operation) && typeof p.slug === 'string' ? await storedWriteSlug(ctx.engine, sourceId, p.slug, normalizeSlug(p.slug)) : null;
   if (input.operation === 'delete_page') assertPurgeParams(p, ctx.remote);
   if (guest && input.operation === 'delete_page' && ctx.remote !== false && typeof p.slug === 'string') await refuseRemoteGuestDelete(ctx.engine, sourceId, storedKey ?? normalizeSlug(p.slug), principal);
-  if (!source || source.archived) {
-    throw new OperationError('source_changed', 'The write source is not active.',
-      `Source ${sourceId} is archived or not registered, so nothing was written. Write to an active source (sources_list shows them).`);
-  }
+  if (!source || source.archived) throw sourceNotActive(sourceId);
   assertSourceNotReplaced(ctx, sourceId, source.incarnation);
   // GST-1943: the storage manifest takes page writes only from the storage verbs (and the owner's import of its own commits).
   assertStorageSourceWriter(ctx, sourceId, source.role, { managedFileImport: input.managedFileImport });
