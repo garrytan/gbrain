@@ -470,6 +470,7 @@ src/core/entities/resolve-on-save.ts	execute_raw	1	GBRA-574 F #9674 (opened befo
 src/core/entities/resolve.ts	execute_raw	12
 src/core/entity-identity.ts	execute_raw	6
 src/core/entity-views.ts	execute_raw	7	GST-4444: the zero-LLM Conflict and Timeline views read pages, facts and timeline rows under the caller read gates; no typed engine methods for these derived views yet; the timeline reads each cited page body once
+src/core/episodes/personal-default.ts	execute_raw	1	one read of access_members, access_tokens and oauth_clients: whether another person holds access, not counting audience members with no credential; it replaces the brainServes member read here and moves with the access area
 src/core/eval-contradictions/cost-prompt.ts	execute_raw	1
 src/core/export-publish.ts	driver_call	3
 src/core/export-stage.ts	driver_call	3
