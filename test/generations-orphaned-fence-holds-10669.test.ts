@@ -12,6 +12,11 @@ import { generationHeldCheck } from '../src/commands/doctor/checks/generations.t
 import { generationsRepair, generationsSelectionRefusal } from '../src/core/generations/repair.ts';
 import { runRepair } from '../src/core/repair/core.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { fenceHoldEntries, listFenceHolds } from '../src/core/generations/fence.ts';
+import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { extractTakes } from '../src/core/cycle/extract-takes.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -129,5 +134,83 @@ for (const kind of backends) {
       const afterCheck = await generationHeldCheck(engine, ['default']);
       expect(afterCheck.details?.orphaned_fence_holds ?? 0).toBe(0);
     }, 120_000);
+
+    const PLAIN = '# Alice Example\n\nNo section here.\n';
+    const FACTS = '# Alice Example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Alice Example founded acme-example. | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |\n<!--- gbrain:facts:end -->\n';
+    const TAKES = '# Alice Example\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n| 1 | Acme will ship in June | bet | people/bob-example | 0.7 | 2026-01 | test |\n<!--- gbrain:takes:end -->\n';
+    const extract = (genKind: 'fact_fence' | 'take_fence', slug: string) => genKind === 'fact_fence'
+      ? runExtractFacts(engine, { slugs: [slug] }) : extractTakes(engine, { source: 'db', slugs: [slug] });
+    const put = (slug: string, body: string) => maintenanceTransaction(engine, tx => tx.putPage(slug, { type: 'person', title: slug, compiled_truth: body, frontmatter: {} }, { sourceId: 'default' }));
+    const rows = (genKind: 'fact_fence' | 'take_fence') => genKind === 'fact_fence'
+      ? engine.executeRaw('SELECT id, fact AS text, expired_at IS NULL AS active, source_markdown_slug FROM facts ORDER BY id')
+      : engine.executeRaw('SELECT id, claim AS text, active FROM takes ORDER BY id');
+    const renameOntoPurged = async (genKind: 'fact_fence' | 'take_fence', reason: 'no_proof' | 'fence_absent', body: string) => {
+      await put('people/alice-old', body);
+      await extract(genKind, 'people/alice-old');
+      await seedHold(genKind, 'people/alice-new', reason);
+      expect(await renamePageOntoSlug(engine, { sourceId: 'default', oldSlug: 'people/alice-old', newSlug: 'people/alice-new', to: 'people/alice-new.md' })).toBe('renamed');
+    };
+
+    for (const [genKind, body] of [['fact_fence', FACTS], ['take_fence', TAKES]] as const) for (const reason of ['fence_absent', 'no_proof'] as const) {
+      test(`a purged page's held ${genKind} (${reason}) asks nothing about the page renamed onto its name, and the next extraction clears it`, async () => {
+        await renameOntoPurged(genKind, reason, body);
+        const before = await rows(genKind);
+        expect(before).toHaveLength(1);
+        expect(before[0]).toMatchObject({ active: true });
+        expect(await listFenceHolds(engine, ['default'], 'people/alice-new')).toHaveLength(1);
+
+        expect(await fenceHoldEntries(engine, ['default'], { slug: 'people/alice-new' })).toEqual([]);
+        expect(await generationHeldCheck(engine, ['default'])).toMatchObject({ status: 'ok', details: { count: 0, answered_fence_holds: 1 } });
+
+        await extract(genKind, 'people/alice-new');
+        expect(await listFenceHolds(engine, ['default'], 'people/alice-new')).toEqual([]);
+        expect(await rows(genKind)).toEqual(before);
+      }, 120_000);
+
+      test(`a purged page's held ${genKind} (${reason}) under a renamed page without that section is offered for cleanup, not for a decision`, async () => {
+        await renameOntoPurged(genKind, reason, PLAIN);
+        expect(await fenceHoldEntries(engine, ['default'], { slug: 'people/alice-new' })).toEqual([]);
+        const check = await generationHeldCheck(engine, ['default']);
+        expect(check.details?.orphaned_fence_holds).toBe(1);
+        expect(check.details?.fence_holds).toBeUndefined();
+
+        const scope = { brain_id: 'test-brain', source_ids: ['default'], source_names: { default: 'default' } };
+        const generations = { kind: genKind, mode: 'cleanup' as const, held: true };
+        const preview = await runRepair(ctx(), generationsRepair, scope, { apply: false, explicit: true, generations });
+        const applied = await runRepair(ctx(), generationsRepair, scope, { apply: true, explicit: true, expect: preview.preview_hash, generations });
+        expect(applied.outcome_items).toEqual([expect.objectContaining({ item: 'default:people/alice-new', outcome: 'dropped' })]);
+        expect(await generationHeldCheck(engine, ['default'])).toMatchObject({ status: 'ok' });
+      }, 120_000);
+    }
+
+    test("a purged page's hold whose section could not be read asks nothing about the page renamed onto its name", async () => {
+      await renameOntoPurged('fact_fence', 'no_proof', FACTS);
+      await engine.executeRaw(`UPDATE derived_generations SET held_context = held_context || '{"read":"unread"}'::jsonb WHERE state = 'held'`);
+      expect(await fenceHoldEntries(engine, ['default'], { slug: 'people/alice-new' })).toEqual([]);
+      expect(await generationHeldCheck(engine, ['default'])).toMatchObject({ status: 'ok', details: { count: 0, answered_fence_holds: 1 } });
+      expect(await rows('fact_fence')).toMatchObject([{ active: true }]);
+    }, 120_000);
+
+    for (const [genKind, body, lost] of [['fact_fence', FACTS, PLAIN], ['take_fence', TAKES, `# Alice Example\n\n\`\`\`\n${TAKES}\`\`\`\n`]] as const) {
+      test(`a renamed page that really lost its ${genKind} section still asks, and its hold can't be cleaned up, also once the section is back`, async () => {
+        await put('people/alice-old', body);
+        await extract(genKind, 'people/alice-old');
+        expect(await renamePageOntoSlug(engine, { sourceId: 'default', oldSlug: 'people/alice-old', newSlug: 'people/alice-new', to: 'people/alice-new.md' })).toBe('renamed');
+        await put('people/alice-new', lost);
+        await extract(genKind, 'people/alice-new');
+        expect(await rows(genKind)).toMatchObject([{ active: true }]);
+
+        expect(await fenceHoldEntries(engine, ['default'], { slug: 'people/alice-new' })).toMatchObject([{ kind: genKind, reason: 'fence_absent', read: 'absent', rows: 1 }]);
+        const check = await generationHeldCheck(engine, ['default']);
+        expect(check.message).toContain('whether to restore the section or retire its rows');
+        expect(check.details?.orphaned_fence_holds).toBeUndefined();
+
+        await put('people/alice-new', body);
+        const scope = { brain_id: 'test-brain', source_ids: ['default'], source_names: { default: 'default' } };
+        const preview = await runRepair(ctx(), generationsRepair, scope, { apply: false, explicit: true, generations: { kind: genKind, mode: 'cleanup', held: true } });
+        expect(preview.listing ?? []).toEqual([]);
+        expect(await listFenceHolds(engine, ['default'], 'people/alice-new')).toHaveLength(1);
+      }, 120_000);
+    }
   });
 }

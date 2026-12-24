@@ -219,15 +219,29 @@ export async function listOrphanedFenceHolds(db: BrainEngine, sources: readonly 
   }));
 }
 
-/** `listFenceHolds` with each hold's fix; a page without a recorded file gets the put_page/edit_page form. At most `limit`. */
-export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number; excludeOrphaned?: boolean } = {}): Promise<FenceHoldEntry[]> {
+const holdId = (hold: { source_id: string; kind: string; slug: string }) => `${hold.source_id}\u0000${hold.kind}\u0000${hold.slug}`;
+
+/**
+ * Holds for an absent section, or for a deleted page, on a page that has the section: it is back, or the hold is a purged
+ * page's and another page was renamed onto the slug. There is nothing to ask the user; the next write or extraction of the page clears the hold,
+ * and until then it stays, because it still protects rows a restored section leaves out.
+ */
+export async function answeredFenceHolds(db: BrainEngine, holds: readonly FenceHold[]): Promise<FenceHold[]> {
+  const answered: FenceHold[] = [];
+  for (const hold of holds) {
+    if (hold.read !== 'absent' && hold.writer !== 'deleted_page') continue;
+    const page = await db.getPage(hold.slug, { sourceId: hold.source_id });
+    if (page && readFenceBlocks(page, fenceName(hold.kind)).state === 'parsed') answered.push(hold);
+  }
+  return answered;
+}
+
+/** The holds that wait for the user (`listFenceHolds` without the orphaned and the answered ones), each with its fix; a page without a recorded file gets the put_page/edit_page form. At most `limit`. */
+export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number } = {}): Promise<FenceHoldEntry[]> {
   let allHolds = await listFenceHolds(db, sources, opts.slug);
-  if (opts.excludeOrphaned && allHolds.length) {
-    const orphans = await listOrphanedFenceHolds(db, sources, opts.slug);
-    if (orphans.length) {
-      const orphanKeys = new Set(orphans.map(o => `${o.source_id}\u0000${o.kind}\u0000${o.slug}`));
-      allHolds = allHolds.filter(h => !orphanKeys.has(`${h.source_id}\u0000${h.kind}\u0000${h.slug}`));
-    }
+  if (allHolds.length) {
+    const settled = new Set([...await listOrphanedFenceHolds(db, sources, opts.slug), ...await answeredFenceHolds(db, allHolds)].map(holdId));
+    allHolds = allHolds.filter(hold => !settled.has(holdId(hold)));
   }
   const holds = allHolds.slice(0, opts.limit ?? 20);
   if (!holds.length) return [];
