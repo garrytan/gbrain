@@ -176,7 +176,7 @@ for (const backend of testBackends()) describe(`[${backend}] G4: forget is a fen
         expect(readFileSync(join(root, 'notes/a.md'), 'utf8')).toContain(`~~${CLAIM}~~`);
         execFileSync('git', ['clone', '-q', root, join(copy, 'repo')]);
         git(join(copy, 'repo'), 'rm', '-rq', '.gbrain/withdrawals');
-        git(join(copy, 'repo'), 'commit', '-qm', 'struck rows only');
+        git(join(copy, 'repo'), '-c', 'user.name=Example Writer', '-c', 'user.email=writer@example.invalid', 'commit', '-qm', 'struck rows only');
       }, { databaseUrl, setup });
       await managedBrain(async ({ engine, root }) => {
         expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
