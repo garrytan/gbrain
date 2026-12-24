@@ -3,21 +3,25 @@
  * several times slower, so a caller whose environment drifted from the serve's pays that on every call. The serve
  * counts each refusal by the identity part that differed (never its value) and keeps the counts in
  * `<run dir>/cli-socket-refusals.json` (0600, written at most once per FLUSH_MS and when the serve closes); doctor
- * reads that file. Best-effort: a write that fails is retried at the next refusal and never affects an answer.
+ * reads that file. A serve starts its own count as it opens the socket, so the file never holds an earlier serve's.
+ * Best-effort: a write that fails is retried at the next refusal and never affects an answer.
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isPidAlive } from '../autopilot-lock.ts';
+import { processStartTime } from '../pglite-lock.ts';
 
 export const REFUSALS_FILE = 'cli-socket-refusals.json';
 const FLUSH_MS = 5_000;
 
 export interface RefusalPart { count: number; first_at: string; last_at: string }
-export interface RefusalRecord { v: 1; pid: number; started_at: string; parts: Record<string, RefusalPart> }
+/** `pid_start`: the kernel's start time of `pid` (null where the platform does not say), so another process that got the same pid is told apart. */
+export interface RefusalRecord { v: 1; pid: number; pid_start?: string | null; started_at: string; parts: Record<string, RefusalPart> }
 
-export interface RefusalCounter { record(part: string): void; flush(): void }
+export interface RefusalCounter { record(part: string): void; flush(): void; /** Replaces an earlier serve's file with this serve's empty count. */ reset(): void }
 
 export function refusalCounter(dir: string, now: () => Date = () => new Date()): RefusalCounter {
-  const state: RefusalRecord = { v: 1, pid: process.pid, started_at: now().toISOString(), parts: {} };
+  const state: RefusalRecord = { v: 1, pid: process.pid, pid_start: processStartTime(process.pid), started_at: now().toISOString(), parts: {} };
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
@@ -40,14 +44,16 @@ export function refusalCounter(dir: string, now: () => Date = () => new Date()):
       if (!timer) { timer = setTimeout(flush, FLUSH_MS); timer.unref(); }
     },
     flush,
+    reset() { dirty = true; flush(); },
   };
 }
 
-/** The newest serve's counts, or null when no serve recorded a refusal (or the file is unreadable). */
+/** The running serve's counts, or null when the serve that wrote them has exited or none did (or the file is unreadable). */
 export function readRefusals(dir: string): RefusalRecord | null {
   try {
     const value = JSON.parse(readFileSync(join(dir, REFUSALS_FILE), 'utf8')) as RefusalRecord;
-    if (value?.v !== 1 || typeof value.parts !== 'object' || value.parts === null) return null;
+    if (value?.v !== 1 || typeof value.parts !== 'object' || value.parts === null || !isPidAlive(value.pid)) return null;
+    if (value.pid_start && value.pid_start !== (processStartTime(value.pid) ?? value.pid_start)) return null;
     return value;
   } catch {
     return null;

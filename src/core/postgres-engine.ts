@@ -238,7 +238,7 @@ import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { holdSchemaMigrationSessionLock, holdSchemaMigrationTransactionLock } from './postgres-engine/init-schema-lock.ts';
 import { readSchemaReplayState, schemaReplayFingerprint, stampSchemaReplayIfAtHead, trySkipSchemaReplay } from './postgres-engine/schema-replay.ts';
 import { retryReadOnlyOnDeadlock } from './deadlock-retry.ts';
-import { deadlineReadSettings, isPipelinableSearchRead, SEARCH_JIT_OFF, withSearchJitOff, withSearchSettings, type SearchSettings } from './postgres-engine/search-settings.ts';
+import { deadlineReadSettings, isPipelinableSearchRead, policyRead, SEARCH_JIT_OFF, withSearchJitOff, withSearchSettings, type SearchSettings } from './postgres-engine/search-settings.ts';
 import { loadKeywordStatementTimeout } from './postgres-engine/keyword-statement-timeout.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
 import * as factsImpl from './engine-sql/facts.ts';
@@ -1167,7 +1167,7 @@ export class PostgresEngine implements BrainEngine {
     // #6276: the remote alias-resolving read's visibility subplans cross the JIT thresholds on larger brains; run it with JIT off.
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx =>
       readCanonicalPageSnapshot(async (query, params) => Array.from(await tx.unsafe(query, params as never, { prepare: true })) as never, slug, opts),
-    opts?.resolveAlias && opts.excludePrivate ? { alwaysTransaction: true, jitOff: true } : undefined);
+    opts?.resolveAlias ? policyRead(opts) : undefined);
   }
 
   async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
@@ -2469,23 +2469,23 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getTimeline(slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
-    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getTimeline(scopedRead(this.engineSqlOn(tx)), slug, opts));
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getTimeline(scopedRead(this.engineSqlOn(tx)), slug, opts), policyRead(opts));
   }
 
   async getTimelineForDate(date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
-    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getTimelineForDate(scopedRead(this.engineSqlOn(tx)), date, opts));
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getTimelineForDate(scopedRead(this.engineSqlOn(tx)), date, opts), policyRead(opts));
   }
 
   async getSince(date: string, opts?: ChronicleTimelineOpts): Promise<ChronicleTimelineRow[]> {
-    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getSince(scopedRead(this.engineSqlOn(tx)), date, opts));
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getSince(scopedRead(this.engineSqlOn(tx)), date, opts), policyRead(opts));
   }
 
   async getOnThisDay(opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
-    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getOnThisDay(scopedRead(this.engineSqlOn(tx)), opts));
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getOnThisDay(scopedRead(this.engineSqlOn(tx)), opts), policyRead(opts));
   }
 
   async getLastSeen(entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
-    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getLastSeen(scopedRead(this.engineSqlOn(tx)), entitySlug, opts));
+    return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => timelineImpl.getLastSeen(scopedRead(this.engineSqlOn(tx)), entitySlug, opts), policyRead(opts));
   }
 
   async upsertEventProjection(opts: { depthSlug: string; eventSlug: string; date: string; summary: string; detail?: string; sourceId?: string }): Promise<{ projected: boolean }> {

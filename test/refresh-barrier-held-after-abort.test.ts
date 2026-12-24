@@ -144,6 +144,9 @@ test('GST-1853: writes held behind a refresh killed at fenced are decided once -
   const ids = await killedAtFenced(f);
   const resumed = await refreshWorktree(f.engine, f.alpha, { resume: true });
   expect(resumed.status).toBe('abandoned');
+  // #8853: a reader may split `next` and run each part.
+  expect(resumed.next!.split(' ; ')[0]).toBe(`gbrain sources refresh ${f.alpha}`);
+  expect(resumed.next!.split(' ; ').filter(part => !part.startsWith('gbrain '))).toEqual([]);
   const rows = await f.refreshRows();
   expect(rows.map(r => r.state)).toEqual(['aborted']);
   await expectDecided(f, ids);
