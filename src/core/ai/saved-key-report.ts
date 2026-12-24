@@ -10,12 +10,12 @@ import { getGatewayModelSource } from './gateway-model-sources.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { getRecipe } from './recipes/index.ts';
 import { mergedProviderEnv, providerKeySource, type ProviderKeySource } from './provider-env.ts';
-import { savedKeyReason, savedKeyStatuses, savedProviderKeys, SAVED_KEY_PROVIDERS, type SavedKeyProvider, type SavedKeyState, type SavedKeyStatus } from './saved-provider-keys.ts';
+import { ALL_SAVED_KEY_PROVIDERS, savedKeyReason, savedKeyStatuses, savedProviderKeys, savedServiceKey, SERVICE_KEY_PROVIDERS, type SavedKeyProvider, type SavedKeyState, type SavedKeyStatus } from './saved-provider-keys.ts';
 
 type Env = Record<string, string | undefined>;
 export type KeyInUse = 'environment' | 'config_file' | 'saved' | 'none';
 export type SavedKeySwitch = 'none' | 'on' | 'off' | 'removed' | 'expired' | 'unavailable';
-export interface KeyUse { feature: 'search_index' | 'images' | 'image_text' | 'query_expansion' | 'chat' | 'chat_fallback' | 'ranking'; model: string }
+export interface KeyUse { feature: 'search_index' | 'images' | 'image_text' | 'query_expansion' | 'chat' | 'chat_fallback' | 'ranking' | 'duplicate_search'; model: string }
 /** `usd` null means no limit. */
 export interface SpendingLimit { label: string; usd: number | null; per: string; setting: string }
 
@@ -28,7 +28,8 @@ export interface ProviderKeyReport {
   saved_key_note: string | null;
   used_for: KeyUse[];
   background_jobs: Array<{ name: string; label: string }>;
-  sources: 'all';
+  /** 'all': any source may cause a call. null: a key outside AI calls. */
+  sources: 'all' | null;
   spending_limits: SpendingLimit[];
 }
 
@@ -64,7 +65,13 @@ const fileConfig = (): GBrainConfig | null => {
   try { return loadConfig(); } catch { return null; } // silent-read-ok: a config that can't be read supplies no key, as for the calls themselves
 };
 
+const isService = (p: SavedKeyProvider): p is SavedKeyProvider & { provider: 'exa' | 'github' } => SERVICE_KEY_PROVIDERS.some(s => s.provider === p.provider);
+
 function sourceOf(p: SavedKeyProvider, env: Env, cfg: GBrainConfig | null): ProviderKeySource {
+  if (isService(p)) {
+    if (env[p.env]?.trim()) return { kind: 'env', variable: p.env, shadows_config: false };
+    return savedServiceKey(p.provider) ? { kind: 'saved', variable: p.env, credential_id: `${p.provider}:default` } : { kind: 'missing', variable: p.env };
+  }
   return providerKeySource(cfg, env, p.env, savedProviderKeys());
 }
 
@@ -80,7 +87,7 @@ function winner(source: ProviderKeySource): string | null {
   return source.kind === 'config' ? `${source.config_key} in config.json` : null;
 }
 
-const find = (provider: string): SavedKeyProvider | undefined => SAVED_KEY_PROVIDERS.find(p => p.provider === provider);
+const find = (provider: string): SavedKeyProvider | undefined => ALL_SAVED_KEY_PROVIDERS.find(p => p.provider === provider);
 
 /** After a save: which other key is still in use, or why the new one is not. Null when the saved key is in use. */
 export function savedKeyWarning(provider: string, env: Env = process.env): string | null {
@@ -88,13 +95,18 @@ export function savedKeyWarning(provider: string, env: Env = process.env): strin
   if (!p) return null;
   const other = winner(sourceOf(p, env, fileConfig()));
   if (other) return `Saved, but ${other} is in use.`;
-  return savedKeyReason(savedKeyStatuses().find(s => s.provider === provider)!);
+  return savedKeyReason(statusOf(provider));
 }
+
+const SERVICE_SAVED: Readonly<Record<string, string>> = {
+  exa: 'GBrain now searches the web with it when you run gbrain dedupe with --exa and dedupe.exa is on. To stop that and keep the key: gbrain creds use exa off',
+  github: 'A GitHub source reads with it once you allow that source. To see which repositories one would read, and decide: gbrain creds use github on --source <id>',
+};
 
 /** The line `gbrain creds set` prints: the warning, or that GBrain now spends with the key and how to stop it. */
 export function savedKeySavedNotice(provider: string, env: Env = process.env): string {
   return savedKeyWarning(provider, env)
-    ?? `GBrain now calls ${find(provider)?.name ?? provider} with it, background jobs included. To stop that and keep the key: gbrain creds use ${provider} off`;
+    ?? SERVICE_SAVED[provider] ?? `GBrain now calls ${find(provider)?.name ?? provider} with it, background jobs included. To stop that and keep the key: gbrain creds use ${provider} off`;
 }
 
 /** After a removal or a switch: the other key that is still in use, or null when none is. */
@@ -103,6 +115,8 @@ export function otherKeyInUseNotice(provider: string, env: Env = process.env): s
   const other = p && winner(sourceOf(p, env, fileConfig()));
   return other ? `GBrain still calls ${p!.name} with ${other}.` : null;
 }
+
+const statusOf = (provider: string): SavedKeyStatus => savedKeyStatuses(ALL_SAVED_KEY_PROVIDERS).find(s => s.provider === provider)!;
 
 const callsWith = (model: string | null | undefined, envName: string): model is string => {
   const provider = model ? splitProviderModelId(model).provider : null;
@@ -180,17 +194,36 @@ function noteFor(status: SavedKeyStatus, source: ProviderKeySource): string | nu
   return savedKeyReason(status);
 }
 
+const reportOf = (p: SavedKeyProvider, source: ProviderKeySource, status: SavedKeyStatus) => ({
+  provider: p.provider, display_name: p.name, key_in_use: IN_USE[source.kind], env_var_name: source.kind === 'env' ? source.variable : null,
+  saved_key: SWITCH[status.state], saved_key_note: noteFor(status, source),
+});
+
+/** Exa is called only by `gbrain dedupe --exa`, and only while dedupe.exa is on. */
+async function exaUse(engine: BrainEngine | undefined): Promise<Partial<ProviderKeyReport>> {
+  if (!engine) return {};
+  const { exaSettings, EXA_COST_PER_QUERY_USD, EXA_RUN_CAP_KEY, EXA_SEARCH_TYPE, EXA_TOTAL_CAP_KEY } = await import('../entities/evidence/exa.ts');
+  const settings = await exaSettings(engine, {});
+  if (!settings.enabled) return {};
+  return {
+    used_for: [{ feature: 'duplicate_search', model: `exa:${EXA_SEARCH_TYPE}` }],
+    spending_limits: [
+      { label: 'Searching the web for duplicate people, in one run', usd: settings.runCap * EXA_COST_PER_QUERY_USD, per: 'run', setting: EXA_RUN_CAP_KEY },
+      { label: 'Searching the web for duplicate people, in total', usd: settings.totalCapUsd, per: 'brain', setting: EXA_TOTAL_CAP_KEY },
+    ],
+  };
+}
+
 export async function providerKeyReport(provider: string, env: Env, engine?: BrainEngine): Promise<ProviderKeyReport | null> {
   const p = find(provider);
   if (!p) return null;
   const cfg = fileConfig();
   const source = sourceOf(p, env, cfg);
-  const status = savedKeyStatuses().find(s => s.provider === provider)!;
+  const status = statusOf(provider);
+  if (isService(p)) return { ...reportOf(p, source, status), used_for: [], background_jobs: [], sources: null, spending_limits: [], ...(p.provider === 'exa' ? await exaUse(engine) : {}) };
   const used_for = await usesOf(p, cfg, engine);
-  const saved_key = SWITCH[status.state];
   return {
-    provider, display_name: p.name, key_in_use: IN_USE[source.kind], env_var_name: source.kind === 'env' ? source.variable : null,
-    saved_key, saved_key_note: noteFor(status, source),
+    ...reportOf(p, source, status),
     used_for, background_jobs: jobsOf(used_for), sources: 'all', spending_limits: await limitsOf(used_for, engine),
   };
 }

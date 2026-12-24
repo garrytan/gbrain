@@ -1,4 +1,5 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from './persistence/connector-sync.ts';
+import { allowedRepos, gitHubTokenFor } from './github-saved-key.ts';
 import { resolveGitHubAccount } from './persistence/connector-account.ts';
 import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
@@ -327,7 +328,8 @@ export function linkNextUrl(link: string): string | null {
 
 // ── Scope resolution ─────────────────────────────────────────────────────────
 
-interface RawRepo {
+export interface RawRepo {
+  id?: number;
   full_name: string;
   private: boolean;
   archived: boolean;
@@ -1077,16 +1079,12 @@ export async function runGitHubSync(
 async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: GitHubSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, fetchImpl?: FetchImpl): Promise<import('../commands/sync.ts').SyncResult> {
   // Credential source: a GitHub App (auto-minted hourly installation tokens)
-  // wins when configured; otherwise cfg.tokenEnv is the single source of
-  // truth (the default is GH_TOKEN; a custom --token-env that is unset fails
-  // loudly instead of silently using a different token scope, codex LOW).
-  if (!cfg.app && !process.env[cfg.tokenEnv]) {
-    throw new Error(
-      `GitHub source "${sourceId}" has no token. Set ${cfg.tokenEnv} in the environment or configure a GitHub App (gh_app_id + gh_app_pem_path).`,
-    );
-  }
+  // wins when configured; otherwise cfg.tokenEnv, and for GH_TOKEN the saved key
+  // its owner allowed for this source. A custom --token-env that is unset fails
+  // loudly instead of silently using a different token scope (codex LOW).
+  const own = cfg.app ? null : await gitHubTokenFor(engine, sourceId, cfg);
   const appTokens = cfg.app ? new AppTokenProvider(cfg.app, fetchImpl ?? fetch) : null;
-  const client = new GitHubClient(appTokens ?? process.env[cfg.tokenEnv] ?? '', fetchImpl, (message) => console.error(message));
+  const client = new GitHubClient(appTokens ?? own!.token, fetchImpl, (message) => console.error(message));
   if (managed) await managed.assertAccount(await resolveGitHubAccount(cfg, client, appTokens, opts.signal)); // #5686 installation/login pin
   const deps: GitHubSyncDeps = { engine, sourceId, cfg, opts, client, managed };
   const summary: GitHubSyncSummary = {
@@ -1130,7 +1128,9 @@ async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: Gi
     const stopScopeHb = startHeartbeat(progress, 'resolving repo scope');
     let repos: string[];
     try {
-      repos = await resolveScopeRepos(cfg, client, opts.signal);
+      const item = opts.githubItem?.repo.toLowerCase();
+      repos = own?.allowed ? await allowedRepos(sourceId, item && cfg.scope === 'repos' ? { ...cfg, repos: cfg.repos.filter(r => r === item) } : cfg, client, own.allowed, opts.signal)
+        : await resolveScopeRepos(cfg, client, opts.signal);
     } finally {
       stopScopeHb();
     }
