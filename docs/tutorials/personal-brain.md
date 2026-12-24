@@ -174,7 +174,7 @@ gbrain init --supabase
 gbrain config set voyage_api_key "$VOYAGE_API_KEY"
 ```
 
-`gbrain init --supabase` walks a short wizard that asks for your Supabase connection string and creates the schema. You'll get that connection string in Step 7 — read 7a, 7b and 7c first so you paste the right one (the transaction pooler, not the direct connection). If you'd rather try things locally before paying for a database, `gbrain init --pglite` gives you a zero-config embedded engine instead; you can move it to Supabase later with `gbrain migrate --to postgres` ([guide](../guides/move-to-postgres.md)). On PGLite, finish 6b before 6c: once OpenClaw has the brain open, commands in the shell can't open it as well.
+`gbrain init --supabase` walks a short wizard that asks for your Supabase connection string and creates the schema. You'll get that connection string in Step 7 — read 7a, 7b and 7c first so you paste the right one (the transaction pooler, not the direct connection). If you'd rather try things locally before paying for a database, `gbrain init --pglite` gives you a zero-config embedded engine instead; you can move it to Supabase later with `gbrain migrate --to postgres` ([guide](../guides/move-to-postgres.md)). PGLite is only for a first look: one process at a time can open the brain, so only one OpenClaw conversation can use it and a second one is told it's locked. Finish 6b before 6c for the same reason, because commands in the shell can't open it either once OpenClaw has.
 
 The second line matters because OpenClaw starts GBrain without your Render variables. Keys saved with `gbrain config set` reach it either way. For OpenAI embeddings, set `openai_api_key` instead.
 
