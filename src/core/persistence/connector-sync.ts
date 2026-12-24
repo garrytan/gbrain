@@ -34,7 +34,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import { persistenceFileHash, type PreparedMutation } from './coordinator.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
-import { materializedSnapshot } from './segmented-apply.ts';
+import { materializedSnapshot } from './segmented-apply.ts'; import { assertInlineBody, bodyUnread } from '../page-body/page-shape.ts';
 import { orKeepUnreadableFile } from './connector-kept-file.ts'; import { sourceCanonicalGit } from './git-door.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
@@ -764,7 +764,7 @@ export class ManagedConnectorSync {
     const reads = callReads(this.engine);
     await this.recover(slug, reads);
     const snapshot = await materializedSnapshot(this.engine, await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId }));
-    const row = { source_id: this.sourceId, worktree_id: this.binding?.worktree_id ?? null, slug };
+    const row = { source_id: this.sourceId, worktree_id: this.binding?.worktree_id ?? null, slug }; if (snapshot && this.binding && bodyUnread(snapshot.page)) assertInlineBody(snapshot.page, 'connector page');
     if (snapshot && this.binding) await orKeepUnreadableFile(reads, row, snapshot, undefined, null, this.canonicalRoot, prepareFileTarget(reads, row, snapshot, null));
     return snapshot?.page ?? null;
   }
