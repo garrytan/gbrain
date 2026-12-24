@@ -39,7 +39,7 @@ import { CONVERSION_GROUP_MAX } from '../src/core/persistence/git-conversion.ts'
 import { sweepSegmentStorage } from '../src/core/persistence/journal.ts';
 import { withEnv } from './helpers/with-env.ts';
 import {
-  Brain as HarnessBrain, SOURCE, StdioServe, as, fileHash, lastJson, noteMarker, noteSlug, noteText, oracleTests, until,
+  Brain as HarnessBrain, SOURCE, StdioServe, as, classifyMcpWriteResult, fileHash, lastJson, noteMarker, noteSlug, noteText, oracleTests, until,
   type Fault, type HarnessKnobs, type SyncRun,
 } from './helpers/convergence-brain.ts';
 
@@ -687,10 +687,11 @@ scenario('m', 'a file-writing cron and an MCP writer racing on one page lose no 
   const agentEdit = async (marker: string, rev: string): Promise<string> => {
     const requestId = randomUUID();
     const r = await mcp('edit_page', { slug: BOARD, source_id: SOURCE, expected_revision: rev, request_id: requestId, edits: [{ old_text: '\nEND\n', new_text: `\n- ${marker}\nEND\n` }] });
-    if (r.isError) return String(r.body.code ?? r.body.error ?? 'unknown');
-    if (r.body.status === 'pending') {
-      await until(async () => TERMINAL.has((await receipt(b, requestId))?.state ?? ''), `the agent edit ${marker} to settle`, 300_000);
-      const settled = await receipt(b, requestId);
+    const classified = classifyMcpWriteResult(r, requestId);
+    if (classified.kind === 'refused') return classified.code;
+    if (classified.kind === 'pending') {
+      await until(async () => TERMINAL.has((await receipt(b, classified.requestId))?.state ?? ''), `the agent edit ${marker} to settle`, 300_000);
+      const settled = await receipt(b, classified.requestId);
       if (settled?.state !== 'committed') return settled?.error_code ?? settled?.state ?? 'unknown';
     }
     return 'committed';
@@ -734,7 +735,8 @@ scenario('m', 'a file-writing cron and an MCP writer racing on one page lose no 
     forced.A = await agentEdit('agent forced A', staleRev);
     // Forced order B: the cron reads the blob, the agent's edit commits through the door, then the cron commits on its stale read.
     const staleRead = cronRead();
-    if (await agentEdit('agent forced B', await revision()) !== 'committed') throw new Error(`forced B: the agent edit was refused\n${b.context()}`);
+    const agentB = await agentEdit('agent forced B', await revision());
+    if (agentB !== 'committed') throw new Error(`forced B: the agent edit ended ${agentB}\n${b.context()}`);
     acked.push({ writer: 'agent', marker: 'agent forced B' });
     await until(() => b.git('rev-parse', `HEAD:${PATH}`) !== staleRead.base, 'the agent edit\'s door commit', 120_000);
     forced.B = await cronCommit('cron forced B', staleRead);

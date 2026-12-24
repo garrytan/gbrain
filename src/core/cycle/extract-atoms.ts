@@ -71,6 +71,7 @@ import { emptySessionSourceRouting, keepSessionSourceTranscripts, withSessionSou
 import { serializeMarkdown } from '../markdown.ts';
 import { buildExtractedAtomFrontmatter, extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, shouldSkipUserDeletedAtom } from '../persistence/atom-preservation.ts';
 import { deriveTrust } from '../trust/taint.ts';
+import { clipLongMessages } from '../google/google-render.ts';
 import { DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
 import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
@@ -101,7 +102,7 @@ import type { WriteReceipt } from '../persistence/types.ts';
 import { atomBatchAnswered, atomBatchApplied, atomBatchChat, atomBatchKeepsTranscript, atomBatchDetails, atomBatchOrigin, atomBatchSummary, discoverAroundAtomBatches, openAtomBatchLane, startAtomBatchRun, submitAtomBatch } from './extract-atoms-batch-route.ts';
 import type { BatchLaneDeps } from '../ai/batch/lane.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
-import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
+import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, storedAtomVisibility, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { atomGenerationOrigin, atomInputPin, heldAtomInputExclusionSql, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, transcriptRoot } from './extract-atoms-generation.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
@@ -1092,13 +1093,14 @@ export async function runPhaseExtractAtoms(
     let origin: AtomOrigin | null = null;
     try {
       const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }) : undefined;
+      const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
+      const mailThread = sourcePage?.type === 'email' && typeof sourcePage.frontmatter?.thread_id === 'string';
       const input = item.kind === 'page'
-        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows)
+        ? extractAtomsInput(item, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows, mailThread ? clipLongMessages : undefined)
         : extractAtomsInput(item, maxInputChars);
       const { promptContent, truncated } = input;
       origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
         ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
-      const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const contentDate = await (item.kind === 'page' ? atomSourceDate(engine, sourcePage) : transcriptAtomSourceDate(engine, item.content, sourceDate(item.filePath, ''))); // #6720, #7268: captured with the input, before inference
       const visibility = origin?.visibility ?? effectiveVisibility(item.kind === 'transcript' ? { kind: 'transcript' } // #5525
         : { kind: 'page', page: sourcePage && { ...sourcePage, folder_restricted: await folderRestricted(engine, sourceId, item.slug) } });
@@ -1208,6 +1210,7 @@ export async function runPhaseExtractAtoms(
         const originTrust = atoms.length
           ? (await deriveTrust(engine, item.kind === 'page' ? [{ table: 'pages', sourceId, slug: item.slug }] : [], { channel: 'derive:atoms' })).trust
           : undefined;
+        const storedVisibility = item.kind === 'page' && visibility !== 'private' ? await storedAtomVisibility(engine, sourceId, item) : undefined;
         for (const atom of atoms) {
           const slug =
             item.kind === 'page'
@@ -1262,6 +1265,7 @@ export async function runPhaseExtractAtoms(
           const atomFrontmatter = await buildExtractedAtomFrontmatter(engine, sourceId, slug, {
             atom, originFrontmatter, contentDate, hash16, visibility, managed: Boolean(origin), quoteFields, writeTrust: originTrust,
           });
+          if (storedVisibility?.(slug, atom.title) === 'private') atomFrontmatter.visibility = 'private';
           const md = serializeMarkdown(atomFrontmatter, atom.body, '', { type: 'atom', title: atom.title, tags: [] });
           const heldVis = visibility !== 'private' && atomFrontmatter.visibility === 'private' ? visibility : undefined;
           if (managed) managedAtoms.push({ slug, content: md, links: [], ...(heldVis ? { requestedVisibility: heldVis } : {}) });

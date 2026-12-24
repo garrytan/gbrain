@@ -15,11 +15,12 @@
  * automatic session-pooler fallback for this operation.
  */
 import postgres from '#postgres';
+import { atKeptAddress, keepAddress } from '../pg-address.ts';
 import { withPgTls } from '../pg-tls.ts';
 import { createHash, randomInt } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { PostgresEngine } from '../postgres-engine.ts';
-import { normalizeDirectUrl, isNetworkUnreachableError } from '../connection-manager.ts';
+import { directPlaces, normalizeDirectUrl, isNetworkUnreachableError } from '../connection-manager.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { MIN_VECTOR_HALFVEC_VERSION } from '../vector-index.ts';
 import type { EmbeddingColumn, GraduationBlocker, TargetIdentity, TargetProbe, TargetRoutes, TriggerBypass } from './engine-graduation.types.ts';
@@ -89,8 +90,9 @@ function classifyConnectError(error: unknown): { reachable: boolean; auth: boole
   return { reachable: true, auth: true, error: { code, message } };
 }
 
-function probeClient(url: string, timeoutSeconds: number) {
-  return postgres(url, withPgTls(url, { max: 1, prepare: false, connect_timeout: timeoutSeconds, idle_timeout: 1, onnotice: () => {} }));
+function probeClient(url: string, timeoutSeconds: number, main?: string) {
+  const opts = { max: 1, prepare: false, connect_timeout: timeoutSeconds, idle_timeout: 1, onnotice: () => {} };
+  return postgres(url, withPgTls(url, main === undefined ? opts : atKeptAddress(url, opts, main)));
 }
 
 function versionAtLeast(version: string | null, min: string): boolean {
@@ -194,11 +196,13 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
     replicaRole: false, ownsTables: false, triggerBypass: null, gbrainSchema: false, empty: false, nonEmptyTables: [],
     embeddingColumns: [], otherSessions: 0,
   };
+  const direct = directPlaces(routes.mainUrl);
   const main = probeClient(routes.mainUrl, timeout);
   try {
     await main.begin('read only', async tx => {
       const query: Query = async <T>(sql: string, params: unknown[] = []) => await tx.unsafe(sql, params as never[]) as unknown as T[];
       probe.reachable = true; probe.auth = true;
+      keepAddress(routes.mainUrl, main, direct);
       const [server] = await query<{ version: string; num: string; db_create: boolean; schema_create: boolean; sessions: number }>(`SELECT
           current_setting('server_version') AS version, current_setting('server_version_num') AS num,
           has_database_privilege(current_user, current_database(), 'CREATE') AS db_create,
@@ -216,13 +220,15 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
       const [owned] = await query<{ ok: boolean }>(`SELECT COALESCE(bool_and(pg_has_role(current_user, c.relowner, 'USAGE')), true) AS ok
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')`);
       probe.ownsTables = owned?.ok === true;
-      const [role] = await query<{ name: string; superuser: boolean; bypass: boolean; trigger: boolean; owner: string | null }>(`SELECT current_user AS name,
+      const [role] = await query<{ name: string; superuser: boolean; bypass: boolean; data_api: boolean; trigger: boolean; owner: string | null }>(`SELECT current_user AS name,
           (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser,
           EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) AS bypass,
+          EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role')) AS data_api,
           EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'auto_rls_on_create_table') AS trigger,
           (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public' AND p.proname = 'auto_enable_rls' LIMIT 1) AS owner`);
       probe.role = { name: role!.name, superuser: role!.superuser === true, bypassRls: role!.bypass === true };
+      probe.dataApi = role!.data_api !== false;
       probe.autoRls = { eventTrigger: role!.trigger === true, functionOwner: role!.owner ?? null };
       Object.assign(probe, await targetEmptiness(query));
       probe.embeddingColumns = await embeddingColumns(query);
@@ -242,7 +248,7 @@ export async function probeTarget(routes: ResolvedTargetRoutes, opts: { timeoutS
     probe.ddl = { reachable: probe.reachable, auth: probe.auth, ...(probe.error ? { error: probe.error } : {}) };
     return probe;
   }
-  const ddl = probeClient(routes.ddlUrl, timeout);
+  const ddl = probeClient(routes.ddlUrl, timeout, routes.mainUrl);
   try {
     await ddl.begin('read only', async tx => { await tx.unsafe('SELECT 1'); });
     probe.ddl = { reachable: true, auth: true };
@@ -275,13 +281,15 @@ export function targetProbeBlockers(probe: TargetProbe, routes: Pick<TargetRoute
   if (!probe.vector.installed && (!probe.createPrivilege.database || (probe.role && !superuser))) {
     blockers.push(unsupported('vector_extension', 'the vector extension is not installed and only a superuser can install it; a DBA runs in the target database: CREATE EXTENSION IF NOT EXISTS vector;'));
   }
-  if (probe.role && !superuser && !probe.role.bypassRls) {
+  // Without a Data API role the migrations leave row-level security off instead of stopping (v24, v29, v31, v35).
+  const rlsNeeded = !superuser && probe.dataApi !== false;
+  if (probe.role && rlsNeeded && !probe.role.bypassRls) {
     blockers.push(unsupported('bypassrls', `role ${probe.role.name} lacks BYPASSRLS, which the schema's RLS backfill needs; a DBA runs: ALTER ROLE ${role} BYPASSRLS;`));
   }
-  if (probe.autoRls && !superuser && !probe.autoRls.eventTrigger) {
+  if (probe.autoRls && rlsNeeded && !probe.autoRls.eventTrigger) {
     blockers.push(unsupported('auto_rls_event_trigger', `the auto-RLS event trigger is missing and only a superuser can create it; a DBA runs in the target database: ${AUTO_RLS_DBA_SQL(role)}`));
-  } else if (probe.autoRls && !superuser && probe.autoRls.functionOwner && probe.role && probe.autoRls.functionOwner !== probe.role.name) {
-    blockers.push(unsupported('auto_rls_owner', `public.auto_enable_rls() is owned by ${probe.autoRls.functionOwner}, so schema setup fails with "must be owner of function"; a DBA runs: ALTER FUNCTION public.auto_enable_rls() OWNER TO ${role};`));
+  } else if (probe.autoRls && rlsNeeded && probe.autoRls.functionOwner && probe.role && probe.autoRls.functionOwner !== probe.role.name) {
+    blockers.push(unsupported('auto_rls_owner', `public.auto_enable_rls() is owned by ${probe.autoRls.functionOwner}, so schema setup cannot pin its search_path; a DBA runs: ALTER FUNCTION public.auto_enable_rls() OWNER TO ${role};`));
   }
   if (!probe.triggerBypass) blockers.push(unsupported('trigger_bypass', 'the role may neither set session_replication_role = replica nor owns the existing tables (needed for DISABLE TRIGGER)'));
   if (!probe.empty) blockers.push({ kind: 'target_not_empty', id: 'target', detail: `target already holds rows in ${probe.nonEmptyTables.slice(0, 10).join(', ')}`, argv, needsUser: true });

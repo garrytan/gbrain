@@ -506,7 +506,7 @@ async function main(argv: string[]): Promise<number> {
   if (parsed === 'help') { console.log(USAGE); return 0; }
   if (typeof parsed === 'string') { console.error(`test:stress: ${parsed}\n${USAGE}`); return 2; }
   const args = parsed;
-  const sha = process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim() || 'unknown';
+  const sha = process.env.GBRAIN_STRESS_SHA || process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim() || 'unknown';
   const bun = Bun.version;
   const setupStarted = Date.now();
   const selection = selectFiles(args, sha);

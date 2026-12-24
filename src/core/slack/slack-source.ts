@@ -32,8 +32,8 @@ import { heldItems } from '../connectors/item-holds.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
@@ -42,7 +42,7 @@ import {
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -194,7 +194,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   let listing: Map<string, SlackUser> | null = null;
   const ensureUsers = async (messages: SlackMessage[]) => {
     const ids = new Set<string>();
-    for (const m of messages) {
+    for (const m of messages.flatMap(message => [message, ...forwardedMessages(message)])) {
       if (m.user) ids.add(m.user);
       for (const match of (m.text ?? '').matchAll(MENTION_RE)) ids.add(match[1]!);
     }
@@ -248,9 +248,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const relPath = slackPagePath(channelId, day);
       const slug = slugifyPath(relPath);
       await handle(`${channelId}/${day}`, async () => {
-        const page = await engine.getPage(slug, { sourceId });
+        const page = await storedConnectorPage(engine, sourceId, slug, 'slack private re-stamp');
         if (!page) return;
-        assertInlineBody(page, 'slack private re-stamp');
         const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
         await publishConnectorPage(ctx, { relPath, markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
           commitMessage: `slack(${sourceId}): ${channelId} ${day} is private`, privateMessage: `slack(${sourceId}): ${channelId} ${day} is private; database only`,

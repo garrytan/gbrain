@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * First step of e2e.yml's coverage-full-report (#6040): decide whether the
- * four full E2E shards are complete, were cancelled with their run, or failed.
+ * full E2E shards are complete, were cancelled with their run, or failed.
  *
  * A run cancelled by a newer run in its concurrency group or by a user is
  * reported as cancelled (no coverage, not a test failure). Any other
@@ -39,7 +39,7 @@ export interface RunRef { repo: string; runId: string; attempt: string; serverUr
 export function classifyShards(result: string, shards: ShardJob[] | Error, run: RunRef): Classification {
   const url = `${run.serverUrl}/${run.repo}/actions/runs/${run.runId}`;
   const rerun = `Next: gh run view ${run.runId} --log-failed, fix the failing shard, then gh run rerun ${run.runId} --failed. Docs: ${DOCS}`;
-  if (result === 'success') return { state: 'complete', title: 'Full E2E shards complete', message: 'All four full E2E shards succeeded.' };
+  if (result === 'success') return { state: 'complete', title: 'Full E2E shards complete', message: 'All full E2E shards succeeded.' };
   if (shards instanceof Error) {
     return {
       state: 'failed',
