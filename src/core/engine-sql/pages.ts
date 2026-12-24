@@ -52,7 +52,7 @@ import * as factsPurge from './facts-purge.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
 import { EXACT_AUTHOR_MARK } from '../persistence/content-author-schema.ts';
-import { followRename } from './moved-on.ts';
+import { followRename } from '../persistence/moved-on.ts';
 
 /**
  * PGLite can return zero rows from `INSERT ... ON CONFLICT DO UPDATE ...

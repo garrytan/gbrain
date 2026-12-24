@@ -25,7 +25,7 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import { bindOrigin } from './origin-guard.ts';
-import { markMovedOn } from '../engine-sql/moved-on.ts';
+import { markMovedOn } from './moved-on.ts';
 
 /** The frozen intent fields of an image entry: the bytes as base64 and their hash (`rawHash` and `content` agree on a committed, clean file). */
 export function frozenImageIntent(bytes: Buffer): { content: string; contentHash: string } {

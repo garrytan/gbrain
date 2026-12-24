@@ -42,7 +42,7 @@ import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthorit
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { lockPhantomPageRow, movePhantomWithdrawals, recordPhantomRedirectTombstone } from '../engine-sql/phantom-residue.ts';
 import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
-import { markMovedOn } from '../engine-sql/moved-on.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
   try {

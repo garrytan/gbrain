@@ -19,7 +19,7 @@ import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
-import { followRename, keptOfPagesSql, OTHER_PAGES, readMovedOn } from '../engine-sql/moved-on.ts';
+import { followRename, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -70,7 +70,7 @@ const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')
 /**
  * Copies the deleted pages `ids`, inside the transaction that erases them. Throws when one can't be copied. A failed
  * cleanup's reason is stored where other callers can read it, so the error says only that nothing was erased. A page
- * whose records GBrain moved to another page belongs to that page (engine-sql/moved-on.ts).
+ * whose records GBrain moved to another page belongs to that page (moved-on.ts).
  */
 export async function keepPages(tx: BrainEngine, ids: readonly number[]): Promise<void> {
   if (!ids.length) return;
