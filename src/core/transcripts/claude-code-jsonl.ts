@@ -37,12 +37,13 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isPathContained } from '../path-confine.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import {
   classifyQueuedCommandEntry,
+  relayedReportText,
   extractAskUserQuestionItems,
   extractToolRejectionReason,
   hasTrustedToolRejectionProvenance,
@@ -57,7 +58,7 @@ import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
-import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -246,6 +247,13 @@ export interface ParsedTranscript {
    */
   genuineUserTurnIndexes: number[];
   /**
+   * Claude Code only: the genuine user turns that opened a turn. A message
+   * queued while a turn runs, an answer to a question card and the reason for
+   * a rejected tool call are genuine too, but the request they belong to came
+   * before them.
+   */
+  openingUserTurnIndexes?: number[];
+  /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
    * as a structured `{"type":"attachment","attachment":{"type":
@@ -358,10 +366,11 @@ export interface TranscriptWriteMeta {
 }
 
 /**
- * Parse a transcript file. When the file exceeds `maxBytes`, the NEWEST tail
- * is read (recent turns are the valuable ones for both the per-turn window
- * and the corpus) and the partial first line is dropped as skipped. Throws
- * only on filesystem errors — callers confine + fail-open.
+ * Parse a transcript file, in pieces, so `maxBytes: Infinity` reads one of any
+ * size. When the file exceeds `maxBytes`, the NEWEST tail is read (recent
+ * turns are the valuable ones for the per-turn window) and the partial first
+ * line is dropped as skipped. Throws only on filesystem errors — callers
+ * confine + fail-open.
  */
 export function parseTranscript(
   path: string,
@@ -386,30 +395,15 @@ export function parseTranscript(
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
 
-  let raw: string;
-  let bytesRead: number;
-  if (size <= maxBytes) {
-    raw = readFileSync(path, 'utf8');
-    bytesRead = size;
-  } else {
-    // Tail read: the newest turns are the valuable ones. The partial first
-    // line lands in skippedLines below.
-    const fd = openSync(path, 'r');
-    try {
-      const buf = Buffer.alloc(maxBytes);
-      const n = readSync(fd, buf, 0, maxBytes, size - maxBytes);
-      raw = buf.subarray(0, n).toString('utf8');
-      bytesRead = n;
-    } finally {
-      closeSync(fd);
-    }
-  }
+  // Tail read: the newest turns are the valuable ones. The partial first
+  // line lands in skippedLines below.
+  const bytesRead = Math.min(size, maxBytes);
 
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
-  const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
+  const openingUserTurnIndexes: number[] = [];
   const injectedContextBlocks: string[] = [];
   const boundaryTurnIndexes: number[] = [];
   const toolCalls: ToolCallWithId[] = [];
@@ -436,8 +430,10 @@ export function parseTranscript(
   const candidateWriteToolUseIds = new Set<string>();
   const writeResultPayloads = new Map<string, { isError: boolean; oversize?: boolean; resultText?: string }>();
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const t = lines[lineIdx]!.trim();
+  let lineIdx = -1;
+  for (const line of jsonlLines(path, size - bytesRead)) {
+    lineIdx++;
+    const t = line.trim();
     if (!t) continue;
     let entry: unknown;
     try {
@@ -477,7 +473,8 @@ export function parseTranscript(
     if (collectToolCalls) {
       for (const c of entryToToolCalls(entry)) {
         const callIndex = toolCalls.length;
-        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput({ ...c, input: capToolCallInput(c.input) }) : c);
+        const capped = { ...c, input: capToolCallInput(c.input) };
+        toolCalls.push(library.marked && opts.checkSkippedForLibraries === true ? withholdInput(capped) : capped);
         toolCallTurnIndexes.push(turns.length);
         if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
           candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });
@@ -494,6 +491,7 @@ export function parseTranscript(
     const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
+      if (parsedTurn.genuineUser && !parsedTurn.midTurn) openingUserTurnIndexes.push(turns.length);
       turns.push(keepParsedTurn(library, parsedTurn.turn, parsedTurn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
@@ -507,7 +505,7 @@ export function parseTranscript(
   // stays free of transcript-internal identifiers.
   const joinedToolCalls: ToolCallRecord[] = toolCalls.map((c) => {
     const ok = c.id !== undefined ? toolResults.get(c.id) : undefined;
-    return carryWithheld(c, { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) });
+    return carryWithheld(c, { name: c.name, input: c.input, ...(ok !== undefined ? { result: { ok } } : {}) });
   });
   const recognizedOnly = size <= maxBytes && parsedLines > 0 && skippedLines === 0 && turns.length === 0 && messageRecords === 0 && scaffoldRecords > 0;
   const writeMeta: TranscriptWriteMeta | undefined = collectWriteResultMeta
@@ -539,6 +537,7 @@ export function parseTranscript(
   return {
     turns,
     genuineUserTurnIndexes,
+    openingUserTurnIndexes,
     injectedContextBlocks,
     bytesRead,
     parsedLines,
@@ -655,6 +654,8 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
 interface ParsedEntryTurn {
   turn: WindowTurn;
   genuineUser: boolean;
+  /** Said while a turn ran, so it didn't open one. */
+  midTurn?: true;
   withhold?: boolean;
   withheldTexts?: string[];
 }
@@ -685,7 +686,7 @@ function entryToTurns(
   if (classifyQueuedCommandEntry(e) === 'accepted') {
     const rendered = renderQueuedPromptContent((e.attachment as Record<string, unknown>).prompt);
     if (!rendered) return [];
-    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser }];
+    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser, midTurn: true }];
   }
 
   const type = e.type;
@@ -779,7 +780,7 @@ function entryToTurns(
     const out: ParsedEntryTurn[] = [];
     for (const item of items) {
       if (item.kind === 'turn') {
-        out.push({ turn: item.turn, genuineUser: item.genuineUser });
+        out.push({ turn: item.turn, genuineUser: item.genuineUser, midTurn: true });
       } else {
         pairOrdinal++;
         const prefix = numberPairs ? `${pairOrdinal}. ` : '';
@@ -789,6 +790,7 @@ function entryToTurns(
         out.push({
           turn: { role: 'user', text: `${prefix}${item.answer}` },
           genuineUser: item.answerWithheld ? false : isGenuineUserText(item.answer),
+          midTurn: true,
           ...(item.answerWithheld ? { withhold: true } : {}),
           ...(item.withheldAnswerTexts?.length ? { withheldTexts: item.withheldAnswerTexts } : {}),
         });
@@ -976,6 +978,8 @@ export interface ParsedClaudeSession {
    * by automation, not a parser that lost the human side.
    */
   excludedUserLines: number;
+  /** Queued reports of other agents, left out of `turns`. Earlier versions kept some of them as the user's. */
+  relayedReports: TimedTurn[];
   /**
    * GST-3216: every user turn came from a record whose `entrypoint` is `cli`, the interactive terminal a person types
    * into. An SDK or `claude -p` run (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a
@@ -986,20 +990,20 @@ export interface ParsedClaudeSession {
 
 /**
  * Full-file parse for imports: unlike `parseTranscript`, this NEVER
- * tail-reads (the slug date needs the session start) — a file over
- * `maxBytes` throws so the caller can reject it loudly. One .jsonl file is
- * one Claude Code session.
+ * tail-reads (the slug date needs the session start). The file is read in
+ * pieces, so without `maxBytes` its size has no limit; over an explicit
+ * `maxBytes` it throws, so the caller can reject the file loudly. One .jsonl
+ * file is one Claude Code session.
  */
 export function parseClaudeSessionFile(
   path: string,
   opts: { maxBytes?: number } = {},
 ): ParsedClaudeSession {
-  const cap = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_HARD_CAP_BYTES));
+  const cap = opts.maxBytes === undefined ? Infinity : Math.max(1, Math.floor(opts.maxBytes));
   const size = statSync(path).size;
   if (size > cap) {
     throw new Error(`transcript too large for import: ${size} bytes (cap ${cap})`);
   }
-  const raw = readFileSync(path, 'utf8');
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   const turns: TimedTurn[] = [];
   let sessionId = '';
@@ -1007,9 +1011,10 @@ export function parseClaudeSessionFile(
   let skippedLines = 0;
   let turnShapedLines = 0;
   let excludedUserLines = 0;
+  const relayedReports: TimedTurn[] = [];
   const userEntrypoints = new Set<unknown>();
   const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
-  for (const line of raw.split('\n')) {
+  for (const line of jsonlLines(path)) {
     const t = line.trim();
     if (!t) continue;
     let entry: unknown;
@@ -1043,6 +1048,8 @@ export function parseClaudeSessionFile(
     ) {
       excludedUserLines++;
     }
+    const report = relayedReportText(e);
+    if (report !== null) relayedReports.push({ role: 'user', text: report, timestamp });
     if (parsedTurns.length === 0) continue;
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.turn.role === 'user' && (e.type !== 'attachment' || e.entrypoint !== undefined)) {
@@ -1060,6 +1067,7 @@ export function parseClaudeSessionFile(
     skippedLines,
     turnShapedLines,
     excludedUserLines,
+    relayedReports,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
   };
 }
