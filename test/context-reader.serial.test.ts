@@ -12,8 +12,8 @@
  * Serial: real processes on one temp GBRAIN_HOME.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { connect } from 'node:net';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -49,6 +49,7 @@ async function firstLine(child: ReturnType<typeof start>): Promise<string> {
   reader.releaseLock();
   return new TextDecoder().decode(value).trim();
 }
+const holder = () => { try { return JSON.parse(readFileSync(join(pgliteLockDirFor(brain), 'lock'), 'utf8')).pid; } catch { return undefined; } };
 async function openReader() {
   const child = start(['context-reader']);
   const said = await firstLine(child);
@@ -124,7 +125,6 @@ describe('when the reader opens the brain', () => {
     const config = join(home, '.gbrain', 'config.json'), before = readFileSync(config, 'utf8'), other = join(home, '.gbrain', 'other.pglite');
     const child = start(['context-reader']);
     try {
-      const holder = () => { try { return JSON.parse(readFileSync(join(pgliteLockDirFor(brain), 'lock'), 'utf8')).pid; } catch { return undefined; } };
       while (holder() !== child.pid && child.exitCode === null) await Bun.sleep(2);
       writeFileSync(config, JSON.stringify({ ...JSON.parse(before), database_path: other }));
       expect(await firstLine(child)).toBe('ready');
@@ -133,18 +133,23 @@ describe('when the reader opens the brain', () => {
     } finally { writeFileSync(config, before); }
   }, 60_000);
 
-  test('it leaves when the configured path starts to lead to another folder', async () => {
-    const config = join(home, '.gbrain', 'config.json'), before = readFileSync(config, 'utf8'), link = join(home, 'current'), other = join(home, 'other');
-    mkdirSync(join(other, 'brain.pglite'), { recursive: true });
+  test.each(['while the brain opens', 'later'])('a configured link that is switched to another brain %s: it touches nothing there and leaves', async when => {
+    const config = join(home, '.gbrain', 'config.json'), before = readFileSync(config, 'utf8'), at = mkdtempSync(join(home, 'link-')), link = join(at, 'current'), other = join(at, 'other', 'brain.pglite');
+    mkdirSync(other, { recursive: true });
+    const live = createServer(socket => socket.end()).listen(resolveSocketPath(other));
     symlinkSync(join(home, '.gbrain'), link);
+    symlinkSync(join(at, 'other'), `${link}.new`);
     writeFileSync(config, JSON.stringify({ ...JSON.parse(before), database_path: join(link, 'brain.pglite') }));
     try {
-      const reader = await openReader();
-      symlinkSync(other, `${link}.new`);
+      const reader = when === 'later' ? await openReader() : start(['context-reader']);
+      if (when === 'later') expect(JSON.stringify(await ask())).toContain('companies/amber-kiln');
+      while (holder() !== reader.pid && reader.exitCode === null) await Bun.sleep(2);
       renameSync(`${link}.new`, link);
       expect(await reader.exited).toBe(0);
+      expect(readdirSync(other)).toEqual(['.gbrain-resolve.sock']);
+      expect(await socketHasLiveListener(resolveSocketPath(other))).toBe(true);
       expect(existsSync(pgliteLockDirFor(brain))).toBe(false);
-    } finally { writeFileSync(config, before); }
+    } finally { writeFileSync(config, before); live.close(); }
   }, 60_000);
 
   test('it only reads: a compaction and a hook find nobody, as when no server runs', async () => {

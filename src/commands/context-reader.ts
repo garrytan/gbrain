@@ -65,10 +65,12 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
     const { ONE_SHOT_READ_SHARED_BUFFERS } = await import('../core/engine-connect.ts');
     const { installPgliteCreateGuard } = await import('../core/pglite-create-guard.ts');
     const { servedBrainUnchanged } = await import('./serve-brain-ref.ts');
-    // The configured path can start to lead somewhere else (a switched link), so the folder it names now is the brain.
+    // The configured path can start to lead somewhere else (a switched link), so the folder it names now is
+    // the brain for all of this: the open, the lock, the socket and its secret.
     const canonical = canonicalOf(dataDir);
     const moved = (): boolean => { try { return canonicalOf(dataDir) !== canonical; } catch { return true; } };
-    const config = { ...toEngineConfig(cfg!), database_path: canonical, pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
+    const fixed: GBrainConfig = { ...cfg!, database_path: canonical };
+    const config = { ...toEngineConfig(fixed), pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
     const engine = await constructEngine(config);
     // Runs under the brain's lock, before anything is written: what the checks above saw must still hold.
     const removeGuard = installPgliteCreateGuard(() => {
@@ -89,10 +91,9 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       if (await hasPendingMigrations(engine) || schemaVersionSeen(engine) !== LATEST_SCHEMA_VERSION) throw new StayClosed('closed', 'the brain\'s schema is not the one this gbrain needs');
       const { resolveMcpStdioSourceScope } = await import('../mcp/server.ts');
       const { bindResolveIpcForServe } = await import('../mcp/resolve-ipc-binding.ts');
-      const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true, config: cfg!, accepts: answers });
+      const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true, config: fixed, accepts: answers });
       ({ server, close } = { server: binding.server, close: binding.close });
       if (!server) throw new StayClosed('busy', 'the brain\'s socket is taken');
-      if (moved()) throw new StayClosed('busy', 'the configured path leads to another folder');
       server.on('connection', () => { lastAsked = Date.now(); });
       await reply('ready');
       process.stderr.write(`[context-reader] leaving: ${await leaving.promise}\n`);
