@@ -167,13 +167,13 @@ export function saveKeepsFact(save: { origin: unknown; named: boolean; sameClaim
   const target = storedContentOrigin(targetWriteOrigin);
   return !isGuessOrigin(save.origin) && !isGuessOrigin(target) && !save.named && !(save.sameClaim && target === null);
 }
-/** The same between two stored rows, for the nightly consolidation: a row gbrain derived or synced itself still dates the older one's end. */
+/** The same between two stored rows, for the nightly consolidation. A row of a page's own table, or one gbrain derived or synced, still dates the older one's end. */
 export function laterRowKeepsFact(laterWriteOrigin: unknown, targetWriteOrigin: unknown): boolean {
   const later = storedContentOrigin(laterWriteOrigin);
   if (guessKeepsFact(later, targetWriteOrigin)) return true;
   const stored = typeof laterWriteOrigin === 'string' ? safeJson(laterWriteOrigin) : laterWriteOrigin;
   const channel = (stored as { channel?: unknown } | null | undefined)?.channel;
-  return later === null && typeof channel === 'string' && /^(?:mcp|cli):/.test(channel) && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
+  return later === null && typeof channel === 'string' && /^(?:mcp|cli):remember$/.test(channel) && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
 }
 function safeJson(text: string): unknown { try { return JSON.parse(text); } catch { return null; } }
 /** `guessKeepsFact` in SQL for row `alias`, with the writer's origin read from the transaction's declared write origin. */

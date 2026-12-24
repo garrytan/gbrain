@@ -3,7 +3,6 @@
  * (trust/tier.ts saveKeepsFact). A pending `supersede_fact` proposal links each pair; what the user says next settles it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { noteBelief } from '../belief/ledger.ts';
 import { pendingTrustProposalsFor, transitionTrustProposal } from '../trust/proposals.ts';
 import { supersessionGuarded } from '../trust/supersede-handlers.ts';
 import type { TrustTier } from '../trust/tier.ts';
@@ -22,14 +21,7 @@ export async function disagreeingFacts(engine: BrainEngine, q: { sourceId: strin
   return rows.filter(r => !supersessionGuarded(q.writerTier, r.trust_tier)).map(r => ({ id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num), valid_from: r.valid_from, valid_until: r.valid_until }));
 }
 
-/** Ends `facts` with the replaced fact `id` in favor of `newId`, and closes the proposals of every fact that ended. */
-export async function settleDisagreement(tx: BrainEngine, s: { sourceId: string; id: number; newId: number; facts: ReadonlyArray<{ id: number; until: Date | null }> }): Promise<void> {
-  for (const fact of s.facts) {
-    await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
-      WHERE id=$1 AND source_id=$2 AND expired_at IS NULL`, [fact.id, s.sourceId, s.newId, fact.until]);
-    noteBelief({ kind: 'superseded', oldId: fact.id, newId: s.newId });
-  }
-  for (const id of [s.id, ...s.facts.map(f => f.id)]) {
-    for (const p of await pendingTrustProposalsFor(tx, 'facts', id)) if (p.action === 'supersede_fact') await transitionTrustProposal(tx, p.id, 'pending', 'superseded');
-  }
+/** Closes the open proposals to end fact `id` or keep it beside another, once it has ended. */
+export async function closeDisagreements(tx: BrainEngine, id: number): Promise<void> {
+  for (const p of await pendingTrustProposalsFor(tx, 'facts', id)) if (p.action === 'supersede_fact') await transitionTrustProposal(tx, p.id, 'pending', 'superseded');
 }

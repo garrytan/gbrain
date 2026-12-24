@@ -21,7 +21,7 @@ import { decideFactWrite, recordFlaggedRow, recordWriteGateHold } from '../write
 import { writeGateRejectedError } from '../write-gate.ts';
 import { lexicalContestCandidate, recordContestedFact, recordHeldShare, restatedPrivateCopy, supersessionGuarded } from '../trust/supersede-handlers.ts';
 import { isGuessOrigin, saveKeepsFact, storedContentOrigin, storedTrustTier } from '../trust/tier.ts';
-import { disagreeingFacts, settleDisagreement } from '../facts/disagreeing.ts';
+import { closeDisagreements, disagreeingFacts } from '../facts/disagreeing.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
@@ -248,10 +248,12 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
       id = inserted.id;
     }
     if (status === 'superseded') {
-      await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
-      WHERE id=$1 AND source_id=$2 AND expired_at IS NULL`, [decision.candidate!.id, row.source_id, id, retiredUntil]);
-      noteBelief({ kind: 'superseded', oldId: Number(decision.candidate!.id), newId: id });
-      await settleDisagreement(tx, { sourceId: row.source_id, id: decision.candidate!.id, newId: id, facts: settledRows });
+      for (const ended of [{ id: decision.candidate!.id, until: retiredUntil }, ...settledRows]) {
+        await tx.executeRaw(`UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
+        WHERE id=$1 AND source_id=$2 AND expired_at IS NULL`, [ended.id, row.source_id, id, ended.until]);
+        noteBelief({ kind: 'superseded', oldId: Number(ended.id), newId: id });
+        await closeDisagreements(tx, Number(ended.id));
+      }
     }
     const contestedBy = contestedOld ? await recordContestedFact(tx, { sourceId: row.source_id, oldId: contestedOld.id,
       oldTier: storedTrustTier(contestedOld.trust_tier), newId: id, newTier: writerTier,
