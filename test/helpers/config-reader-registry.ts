@@ -107,6 +107,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
 export const ENUMERATED_TEMPLATE_PREFIXES: readonly { prefix: string; reason: string }[] = [
   { prefix: 'shared_skills.inventory.', reason: 'inventoryLimitKey(name): the four shared_skills.inventory.* leaves are registered' },
   { prefix: 'propose.minutes_per_unit.', reason: 'minutesKey(signal): one leaf per PROPOSE_SIGNALS entry is registered in config-runtime-keys.ts' },
+  { prefix: 'messages.', reason: 'messages.<app>.source and .groups are registered for all three chat apps; messages.<app>.last_report is the time of the last good report, which gbrain writes itself (messages/source.ts)' },
 ];
 
 export interface UnresolvedConfigRead {
