@@ -5063,7 +5063,7 @@ More: [docs/guides/agent-policy.md#policy_approval_invalid](../../docs/guides/ag
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Enforcement is on and the agent policy needs the owner's approval for this outside action, so it did not run; the error names an approval request id. | Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With no policy set, send, publish and delete ask first too, except in host mode. | Ask the user to run gbrain policy approve <id>, then retry the same call with approval_id <id>. Do not retry before they approve. | user | `repeat the read that failed` | 3 | no |
+| Enforcement is on and the agent policy needs the owner's approval for this outside action, so it did not run; the error names an approval request id. | Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With enforcement on and no policy set, a delete asks first too. | Ask the user to run gbrain policy approve <id>, then retry the same call with approval_id <id>. Do not retry before they approve. | user | `repeat the read that failed` | 3 | no |
 
 More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/agent-policy.md#policy_approval_required)
 
@@ -5979,7 +5979,7 @@ More: [docs/guides/google-connect.md#troubleshooting](../../docs/guides/google-c
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A Relay v2 payload, stream chunk, artifact, or handoff file matched a secret credential or forbidden host path; nothing was written. | Relay v2 blocks credentials and forbidden host paths before SQLite WAL persistence, SSE emission, or git push. | Remove the secret credential or forbidden path from the input and try again. | user | `repeat the read that failed` | 1 | no |
+| A Relay v2 payload, stream chunk, artifact, or handoff file held a secret of the relay host, a forbidden host path or, in peer mail and git handoffs, text shaped like a key; nothing was written. | Relay v2 keeps the host's own secrets and credential paths out of SQLite, SSE and git, and keys out of what it sends to a peer or a git remote. | Remove the secret or forbidden path from the input and try again. | user | `repeat the read that failed` | 1 | no |
 
 <a id="relay_session_awaiting_approval"></a>
 ### relay_session_awaiting_approval

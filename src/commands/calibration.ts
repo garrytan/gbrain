@@ -24,6 +24,7 @@ import { sourceScopeOpts, type OperationContext } from '../core/operations.ts';
 import { appliesRemoteReadPolicy } from '../core/search/private-visibility.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { GBrainError } from '../core/types.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
 
 export interface CalibrationProfileRow {
@@ -195,6 +196,7 @@ export async function runCalibration(
       dryRun,
       scrubGstack,
     });
+    if (result.resolutions_kept) setCliExitVerdict(1);
     if (opts.json) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } else {
@@ -202,13 +204,17 @@ export async function runCalibration(
       process.stdout.write(
         `${verb}:\n` +
           `  ${result.resolutions_reverted} take resolutions\n` +
+          (result.resolutions_kept ? `  ${result.resolutions_kept} take resolution(s) not reverted\n` : '') +
           `  ${result.profiles_deleted} calibration profile(s)\n` +
           `  ${result.nudges_purged} nudge log row(s)\n` +
           `  ${result.grade_cache_unapplied} grade-cache rows marked unapplied\n`,
       );
+      if (result.resolutions_kept) {
+        process.stderr.write(result.warnings.slice(0, result.resolutions_kept).map(w => `[calibration] ${w}\n`).join(''));
+      }
       if (result.gstack_scrub_attempted) {
-        if (result.warnings.length > 0) {
-          process.stdout.write(`  gstack scrub: failed (${result.warnings.join('; ')})\n`);
+        if (result.warnings.length > result.resolutions_kept) {
+          process.stdout.write(`  gstack scrub: failed (${result.warnings.slice(result.resolutions_kept).join('; ')})\n`);
         } else {
           process.stdout.write(`  gstack scrub: ok\n`);
         }

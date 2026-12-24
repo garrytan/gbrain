@@ -43,7 +43,7 @@ import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { stampDerivedRetirement } from '../persistence/derived-retirement-hold.ts';
 import type { Visibility } from '../search/private-visibility.ts';
 import type { ChronicleEventProposal } from './extract-events.ts';
-import { resolveChronicleEventSlugs } from './event-identity.ts';
+import { resolveChronicleEventSlugs, separateHeldEventSlugs } from './event-identity.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
 import { derivationWriteTrust } from '../trust/page-write.ts';
 import { CHRONICLE_CAPTURED_VIA } from '../trust/channel.ts';
@@ -77,7 +77,7 @@ export interface BuiltChronicleEvent {
   summary: string;
 }
 
-/** Event identity is content-addressed on (who, what, depth): a re-run upserts the same page. Same-day collisions are resolved at publication (event-identity.ts). */
+/** Event identity is content-addressed on (who, what, depth): a re-run upserts the same page. Same-day collisions, and a slug an event of a moved page still holds, are resolved at publication (event-identity.ts). */
 export function buildChronicleEvent(ev: ChronicleEventProposal, ctx: {
   depthSlug: string; attendees: string[]; effectiveDate: string | null; tz: string; visibility: Visibility; depthHash: string;
   isoDay: (when: string, tz: string) => string; normalizeKind: (kind: string) => string;
@@ -163,7 +163,7 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
     input = await chronicleEventAdapter.readInput(engine, key, context);
     if (input?.pin !== depthInputPin(pin)) return { ...result, superseded: 'superseded' };
     const owned = await ownedEventHashes(engine, sourceId, pin.pageId);
-    for (const event of await resolveChronicleEventSlugs(engine, sourceId, opts.events)) {
+    for (const event of await resolveChronicleEventSlugs(engine, sourceId, await separateHeldEventSlugs(engine, { sourceId, pageId: pin.pageId, ownerKey: key.ownerKey }, opts.events))) {
       const verdict = await judgeTarget(engine, sourceId, await engine.readPageSnapshot(event.slug, { sourceId, includeDeleted: true }), owned);
       if (!verdict.write) { result.protected.push({ slug: event.slug, reason: verdict.reason }); continue; }
       const markdown = serializeMarkdown(event.frontmatter, event.compiledTruth, '', { type: 'event', title: event.title, tags: [] });
@@ -287,7 +287,9 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
     }
     const scope = retryableScope
       ? (attempt === 0 ? retryableScope : `${retryableScope}:retry:${attempt}`)
-      : (scopeOverride !== undefined ? scopeOverride : decisionRequestId);
+      : (scopeOverride !== undefined ? scopeOverride
+        // #13022: a rename puts another page's generations under this key, so its generation numbers can repeat; the live row's id never does.
+        : `${decisionRequestId ?? ''}:live:${(await readLiveGeneration(engine, pinnedRequest.key))?.id ?? 0}`);
     const plan = await planManagedGeneration(engine, chronicleEventAdapter, pinnedRequest, { scope });
     if (plan.kind === 'held') return plan.outcome;
     if (plan.kind === 'unchanged') {
