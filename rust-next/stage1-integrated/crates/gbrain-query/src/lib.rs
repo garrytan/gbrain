@@ -295,11 +295,11 @@ impl<'a> Search<'a> {
             [Arm::Vector] => Mode::Vector,
             _ => Mode::Hybrid,
         };
-        let (mut other, mut alone) = (Vec::new(), Vec::new());
-        if let Some(lookup) = self.lookup.filter(|_| names) {
-            let seen = Seen::new(gate, lookup);
-            match self.called(&seen, gate, ask, &within, pool, &mut pages) {
-                Ok(found) => (answer.names, other, alone) = found,
+        let (mut other, mut alone, mut others_left) = (Vec::new(), Vec::new(), false);
+        let seen = self.lookup.filter(|_| names).map(|lookup| Seen::new(gate, lookup));
+        if let Some(seen) = &seen {
+            match self.called(seen, gate, ask, &within, pool, &mut pages) {
+                Ok(found) => (answer.names, other, alone, others_left) = found,
                 Err(_) => answer.failed("names_failed", "provider_error"),
             }
         }
@@ -321,12 +321,18 @@ impl<'a> Search<'a> {
         }
         // What comes after the best results has the same order at every offset. With a pool that grew with the offset, a page could gain its
         // second vote between two pages of results and never be shown.
-        if ask.offset + ask.limit >= ranked.len() && lists.iter().any(|(_, l)| l.len() == pool) {
+        if ask.offset + ask.limit >= ranked.len() && (others_left || lists.iter().any(|(_, l)| l.len() == pool)) {
             let deep = OFFSET_MOST + LIMIT_MOST;
             let shown: Pages = ranked.iter().map(|e| e.page).collect();
             let lists = self.lists(gate, ask, &within, deep, &mut pages, &mut titles, &mut answer)?;
+            if let Some(seen) = seen.as_ref().filter(|_| others_left) {
+                match self.called(seen, gate, ask, &within, deep, &mut pages) {
+                    Ok(found) => other = found.1,
+                    Err(_) => answer.failed("names_failed", "provider_error"),
+                }
+            }
             let least = ranked.last().map_or(1.0, |e| e.score);
-            ranked.extend(fuse(&lists, deep).into_iter().filter(|e| !shown.contains(e.page)).map(|e| Entry { score: e.score.min(least), ..e }));
+            ranked.extend(fuse::beside(fuse(&lists, deep), fuse(&other, deep)).into_iter().filter(|e| !shown.contains(e.page)).map(|e| Entry { score: e.score.min(least), ..e }));
         }
         let rows = self.rows(gate, ask, &ranked, &pages, &titles)?;
         answer.results = replaced(gate, rows.into_iter().skip(ask.offset).collect())?;
@@ -357,7 +363,7 @@ impl<'a> Search<'a> {
     }
 
     /// Searches again for what the question names, among the pages that use another name for it: with the question's embedding, and with its
-    /// words as if it had used the name that the page uses.
+    /// words as if it had used the name that the page uses. True at the end if there may be more such pages than `pool`.
     #[allow(clippy::type_complexity)]
     fn called(
         &self,
@@ -367,7 +373,7 @@ impl<'a> Search<'a> {
         within: &Pages,
         pool: usize,
         pages: &mut HashMap<u32, Option<Page>>,
-    ) -> Result<(Vec<Called>, Vec<(Arm, Vec<Ranked>)>, Vec<u32>)> {
+    ) -> Result<(Vec<Called>, Vec<(Arm, Vec<Ranked>)>, Vec<u32>, bool)> {
         let (names, alone) = (called::others(seen, &ask.text)?, called::alone(seen, &ask.text)?);
         let mut on = Pages::new();
         for c in &names {
@@ -375,14 +381,17 @@ impl<'a> Search<'a> {
         }
         let mut lists = Vec::new();
         if on.is_empty() {
-            return Ok((names, lists, alone));
+            return Ok((names, lists, alone, false));
         }
+        let mut left = false;
         // A page whose title has the name is about it, but a passage in which only the title matches `words` says nothing about the question.
         let mut uses = |mut found: Found, names: &[Called], words: Option<&str>| -> Result<Vec<Ranked>> {
             let mut out: Vec<Ranked> = Vec::new();
+            left |= found.hits.len() == 4 * pool;
             found.hits.retain(|h| h.number != TITLE);
             for hit in found.hits {
                 if out.len() == pool {
+                    left = true;
                     break;
                 }
                 if out.iter().any(|r| r.page == hit.page) {
@@ -416,10 +425,11 @@ impl<'a> Search<'a> {
             found.sort_by(|a: &Ranked, b| b.score.total_cmp(&a.score));
             let mut once = Pages::new();
             found.retain(|r| once.insert(r.page));
+            left |= found.len() > pool;
             found.truncate(pool);
             lists.push((Arm::Keyword, found));
         }
-        Ok((names, lists, alone))
+        Ok((names, lists, alone, left))
     }
 
     /// The lists of the searches that were asked for, each with `pool` pages if there are that many.

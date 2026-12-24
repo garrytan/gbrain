@@ -15,7 +15,7 @@ import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport,
 import { VERSION } from '../../version.ts';
 import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
-import { armsOf, noticesOf, runRustNextQuery, type Caller } from './query.ts';
+import { armsOf, noticesOf, refuseSourcePin, runRustNextQuery, type Caller } from './query.ts';
 
 const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates.';
 const TOOL = {
@@ -118,6 +118,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   if ((values.get('--bind') ?? '127.0.0.1') !== '127.0.0.1') throw rustNextRefusal('gbrain serve --bind with another address than 127.0.0.1');
   const member = parseStdioMemberFlag(args);
   armsOf(config);
+  refuseSourcePin();
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const engine = rustNextConfig(config);

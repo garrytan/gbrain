@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { configureGateway } from '../../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
-import { noticesOf, runRustNextQuery, type QueryRow } from './query.ts';
+import { noticesOf, refuseSourcePin, runRustNextQuery, type QueryRow } from './query.ts';
 import { searchCostSnapshot, withSearchCost } from '../../core/search/search-cost.ts';
 import { searchTimingsDocument, searchTimingsLine } from '../search-timings.ts';
 import { writeStdoutFinal } from '../../core/cli-force-exit.ts';
@@ -20,6 +20,7 @@ export async function runRustNextOperation(name: string, config: GBrainConfig, p
   if (name !== 'query') throw rustNextRefusal(`\`${name}\``);
   if (enforced) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
   if (o.room !== undefined) throw rustNextRefusal('--room');
+  refuseSourcePin();
   const { json, ...asked } = params;
   configureGateway(buildGatewayConfig(config));
   const answer = await withSearchCost(async () => {

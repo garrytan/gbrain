@@ -8,6 +8,7 @@ import { degradedStampFor, degradedStampLine } from '../../core/degraded-stamp.t
 import { isRelativeDateDuration, resolveDateBoundary } from '../../core/search/date-bounds.ts';
 import type { SearchTimingsMeta } from '../../core/search/stage-timings.ts';
 import type { SearchResult } from '../../core/types.ts';
+import { ALL_SOURCES, resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { SAVED_FACTS_NOTICE_MAX_CHARS, wholeItemsWithin } from '../../mcp/saved-facts-notice.ts';
 import { ask, rustNextConfig } from './client.ts';
 
@@ -73,25 +74,27 @@ export function rerankOf(config: GBrainConfig, env: Record<string, string | unde
   return { url: `${base.replace(/\/+$/, '')}/rerank`, name: given.slice(RERANKER.length), wait_ms: RERANK_MS };
 }
 
-/** The moments at which the zone's offset changed, as [seconds since 1970, minutes ahead of UTC]. */
-export function offsetsOf(timeZone: string, now: Date): Array<[number, number]> {
+/** The moments at which the zone's offset changes, until 2100, as [seconds since 1970, minutes ahead of UTC]. A page may be about a day to come. */
+export function offsetsOf(timeZone: string): Array<[number, number]> {
   if (timeZone === 'UTC') return [];
   const format = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
   const at = (minute: number) => {
     const parts = Object.fromEntries(format.formatToParts(minute * 60_000).map(p => [p.type, +p.value]));
     return Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour!, parts.minute!) / 60_000 - minute;
   };
-  const [first, last, month] = [Date.UTC(1970, 0, 1) / 60_000, Math.floor(now.getTime() / 60_000) + 366 * 1440, 30 * 1440];
-  const out: Array<[number, number]> = [[first * 60, at(first)]];
+  const [first, last, month] = [Date.UTC(1970, 0, 1) / 60_000, Date.UTC(2100, 0, 1) / 60_000, 30 * 1440];
+  let before = at(first);
+  const out: Array<[number, number]> = [[first * 60, before]];
   for (let from = first; from < last; from += month) {
     let [low, high] = [from, from + month];
-    const [before, after] = [at(low), at(high)];
+    const after = at(high);
     if (before === after) continue;
     while (high - low > 1) {
       const middle = Math.floor((low + high) / 2);
       if (at(middle) === before) low = middle; else high = middle;
     }
     out.push([high * 60, after]);
+    before = after;
   }
   return out;
 }
@@ -110,7 +113,7 @@ function daysOf(config: GBrainConfig, params: Record<string, unknown>): { since?
     if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return { [name]: text };
     return { [name]: dayInZone(new Date(Date.parse(given) + (isRelativeDateDuration(text) ? now.getTime() - Date.now() : 0)), timeZone) };
   };
-  return { ...day('since'), ...day('until'), zone: offsetsOf(timeZone, now) };
+  return { ...day('since'), ...day('until'), zone: offsetsOf(timeZone) };
 }
 
 function checked(params: Record<string, unknown>) {
@@ -144,6 +147,15 @@ function checked(params: Record<string, unknown>) {
 }
 
 interface Embedded { vector?: number[]; column: string; missing?: 'no_provider' | 'embedding_disabled' | 'provider_error' | 'timeout'; receipt?: object }
+
+/** GBRAIN_SOURCE or a .gbrain-source file asks for one source. This engine always looks in every source the caller may read, so it says so instead. */
+export function refuseSourcePin(): void {
+  const pin = resolveSourceIdEngineFree(null);
+  if (!pin || pin === ALL_SOURCES) return;
+  const from = process.env.GBRAIN_SOURCE ? 'GBRAIN_SOURCE' : 'a .gbrain-source file';
+  throw opError('engine_capability_missing', `The rust-next engine can't search only the source "${pin}" yet, which ${from} asks for.`,
+    'To search every source you may read, set GBRAIN_SOURCE=__all__ for this command.', { why: 'It would have answered from other sources too. Nothing was searched.' });
+}
 
 /** The question goes to the embedding model as it is, with no instruction before it. */
 async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {

@@ -12,12 +12,11 @@ test('other names are searched unless that is turned off, and any other stage is
 });
 
 test('the offsets give the same local day as the time zone itself', () => {
-  const now = new Date('2026-12-22T00:00:00Z');
-  expect(offsetsOf('UTC', now)).toEqual([]);
+  expect(offsetsOf('UTC')).toEqual([]);
   for (const timeZone of ['America/Los_Angeles', 'Europe/Lisbon', 'Asia/Kolkata', 'Australia/Lord_Howe', 'Pacific/Apia']) {
-    const offsets = offsetsOf(timeZone, now);
+    const offsets = offsetsOf(timeZone);
     const local = new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short', timeStyle: 'short' });
-    for (let at = Date.UTC(1975, 0, 1); at < now.getTime(); at += 86_400_000 * 11 + 3_660_000) {
+    for (let at = Date.UTC(1975, 0, 1); at < Date.UTC(2099, 0, 1); at += 86_400_000 * 11 + 3_660_000) {
       const minutes = offsets.findLast(([from]) => from * 1000 <= at)![1];
       expect(new Date(at + minutes * 60_000).toISOString().slice(0, 16).replace('T', ' ')).toBe(local.format(at));
     }

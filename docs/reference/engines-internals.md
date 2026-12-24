@@ -2158,6 +2158,8 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   those sources, or without `sources` every one that isn't kept for the owner (`owner_only`) or belongs to another member (`owners`). Two things stay
   with one person: a page whose frontmatter says `visibility: private`, and a fact saved as private. They are for whoever their source belongs to, or
   for the brain's owner if it belongs to nobody. A source that is `archived` isn't searched, for anybody. A change of any of this counts from the next question on, and nobody can change it by asking.
+- **One source only: not yet.** The engine searches every source the caller may read, and each result names its own. If `GBRAIN_SOURCE` or a `.gbrain-source` file asks for a
+  single one, `gbrain query` and `gbrain serve` refuse with `engine_capability_missing` instead of answering from the others too. `GBRAIN_SOURCE=__all__` searches all of them.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice"}]`. It is read again for each request.
 - **Who gets nothing.** An unknown or disabled member, also in a session that is already open: the error is `access_member_disabled`, and the question goes to no embedding model. A token that isn't listed gets 401. A request that names

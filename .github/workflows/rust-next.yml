@@ -124,8 +124,11 @@ jobs:
           test "$(wc -l <<< "$command")" = 1
           $command
           export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
-          bun test --timeout=600000 test/rust-next-query-engine.test.ts 2>&1 | tee "$RUNNER_TEMP/query-engine.txt"
-          grep -qE '^ *3 pass$' "$RUNNER_TEMP/query-engine.txt"
+          bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
+          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
 
   macos-26-arm64-fullfsync:
     name: macOS 26 arm64 build & F_FULLFSYNC file+dir runtime proof

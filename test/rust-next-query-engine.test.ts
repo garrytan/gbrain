@@ -7,7 +7,8 @@
  * 2. Fails when: such a page or fact shows up, moves another result, changes a count or a notice, or reaches the reranker.
  *    Or somebody is shown anything from a source he wasn't given, or anything at all if he isn't known or was disabled, also in a session that is
  *    already open.
- * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The Rust Next Engine workflow sets it.
+ * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The Rust Next Engine workflow sets it,
+ *    and GBRAIN_TEST_REQUIRE_RUST_NEXT=1, so that a missing program is an error there.
  * 4. No production seam: the commands run as their own processes. The embedding and reranking servers are stand-ins on this machine.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -17,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
+if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
 const BATTERY = [1, 0, 0, 0];
 const CLOSE = [0.9, 0.4, 0, 0];
 const FAR = [0, 0.2, 1, 0];

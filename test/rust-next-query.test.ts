@@ -49,7 +49,7 @@ function config(more: object = {}) {
 }
 
 const env = (more: Record<string, string> = {}) => {
-  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SEARCH_ARMS: _c, GBRAIN_RUST_NEXT_BIN: _d, GBRAIN_EMBEDDING_MODEL: _e, ...rest } = process.env as Record<string, string>;
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SEARCH_ARMS: _c, GBRAIN_RUST_NEXT_BIN: _d, GBRAIN_EMBEDDING_MODEL: _e, GBRAIN_SOURCE: _f, ...rest } = process.env as Record<string, string>;
   return { ...rest, GBRAIN_HOME: root, ...more };
 };
 
@@ -175,6 +175,30 @@ describe('gbrain query', () => {
       expect(refused.code).toBe(1);
       expect(refused.err).toContain('engine_capability_missing');
     }
+  }, 60_000);
+});
+
+describe('a single source asked for by GBRAIN_SOURCE or a .gbrain-source file', () => {
+  test('is refused by query and serve, and nothing is searched, unless it is all of them', async () => {
+    const work = join(root, 'work');
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, '.gbrain-source'), 'work\n');
+    const cli = join(import.meta.dir, '../src/cli.ts');
+    const run = async (args: string[], cwd: string, more: Record<string, string>) => {
+      const p = Bun.spawn(['bun', '--no-env-file', cli, ...args], { cwd, env: env(more), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      return { text: (await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])).join('\n'), code: await p.exited };
+    };
+    for (const args of [['query', 'kettle', '--json'], ['query', 'kettle', '--as', 'alice'], ['serve']]) {
+      for (const [cwd, more, from] of [[root, { GBRAIN_SOURCE: 'work' }, 'GBRAIN_SOURCE'], [work, {}, '.gbrain-source']] as const) {
+        const { text, code } = await run(args, cwd, more);
+        expect(code).not.toBe(0);
+        expect(text).toContain('engine_capability_missing');
+        expect(text).toContain(from);
+      }
+    }
+    expect(requests).toEqual([]);
+    expect((await run(['query', 'kettle', '--json'], work, { GBRAIN_SOURCE: '__all__' })).code).toBe(0);
+    expect(requests).toHaveLength(1);
   }, 60_000);
 });
 

@@ -56,6 +56,29 @@ fn paging_through_a_list_shows_every_page_once() {
     }
 }
 
+/// Most pages about somebody may use only his other name. Those come too, all of them, after what the first ten results are taken from.
+#[test]
+fn paging_reaches_every_page_that_uses_another_name() {
+    let (b, lookup) = (Brain::new(), Lookup::default());
+    let person = b.put(New { kind: "person", ..New::page("people/alice-example", "Alice Example", &["Founded things."]) }.near(&[toward(0.1, 5)]).field("aliases", json!(["Lix"])));
+    lookup.put(person, &b.page(person));
+    for i in 0..230_u32 {
+        let slug = format!("notes/{i:03}");
+        // Some say it twice, so that a search for passages is full before it has seen every page.
+        let chunks = [format!("Alice Example spoke {i}."), format!("Alice Example left {}.", i + 1000)];
+        let chunks: Vec<&str> = chunks.iter().map(String::as_str).take(1 + i as usize % 2).collect();
+        let near: Vec<_> = chunks.iter().map(|_| toward(0.9, i as usize % 3 + 5)).collect();
+        let page = b.put(New::page(&slug, "Talk", &chunks).near(&near));
+        lookup.put(page, &b.page(page));
+    }
+    for mode in [Mode::Keyword, Mode::Vector, Mode::Hybrid] {
+        for asked in [ask("Lix", mode), Ask { limit: 7, ..ask("What did Lix say?", mode) }] {
+            let came = paged(&b, Some(&lookup), &asked);
+            assert_eq!(came.keys().filter(|s| s.starts_with("notes/")).count(), 230, "{asked:?}");
+        }
+    }
+}
+
 #[test]
 fn one_type_may_fill_the_whole_list() {
     let b = Brain::new();

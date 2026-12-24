@@ -333,7 +333,8 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +
   similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example").
+  supersedes the old ("X at acme-example" → "X left acme-example"), unless
+  the new one [may not end it](#what-may-end-a-fact-additive).
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -425,6 +426,31 @@ authority. Any other value is `invalid_params` listing the accepted values.
 Optional, and safety never depends on it. `remember` lists it on every
 surface, and each `items[]` entry takes its own. `put_page` and `capture` take
 the same parameter, listed on the full surface only.
+
+#### What may end a fact (additive)
+
+What the user said is ended only by the user, or by a save that names it.
+`content_origin` decides, on both facts:
+
+| New fact | Old fact `user_said`, or with no `content_origin` | Old fact `inferred` or `tool_output` |
+|---|---|---|
+| `user_said` | superseded | superseded |
+| no `content_origin` | both stay; superseded when `replaces` names it | superseded |
+| `inferred`, `tool_output` | both stay, `replaces` or not | superseded |
+
+When both stay, `status` is `inserted`, `contested` names the older fact and
+`status_text` says that they disagree. `recall` marks both as `contested`, and
+nothing waits for an approval. If the user said the new one, remember it again
+with `content_origin: "user_said"`: that ends the older fact and the unmarked
+copy together. A fact saved without `content_origin` counts as something the
+user may have said, because most facts saved before agents saw the field carry
+none. A save that only repeats the same text and adds an entity or a typed
+claim still links the copy as above, and the trust tiers still apply: a fact
+from outside never ends one an agent saved.
+
+The same rule holds for a page write that changes or drops rows of the
+`## Facts` table while marked `inferred` or `tool_output`, and for the nightly
+consolidation, which dates no end for a fact from a later one that may not end it.
 
 #### remember entity attribution fields (additive)
 

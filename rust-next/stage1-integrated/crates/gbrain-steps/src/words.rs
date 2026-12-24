@@ -29,6 +29,8 @@ pub fn words(text: &str) -> Vec<Word> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end = |i: usize| chars.get(i).map_or(text.len(), |(at, _)| *at);
     let mut quoted = None;
+    // Closing marks that don't come again.
+    let mut gone = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i].1;
@@ -46,10 +48,13 @@ pub fn words(text: &str) -> Vec<Word> {
             i += 1;
             continue;
         }
-        if quoted.is_none() && close.is_some_and(|close| (i + 1..chars.len()).any(|k| chars[k].1 == close && ends(k))) {
-            quoted = close;
-            i += 1;
-            continue;
+        if quoted.is_none() && let Some(close) = close.filter(|c| !gone.contains(c)) {
+            if (i + 1..chars.len()).any(|k| chars[k].1 == close && ends(k)) {
+                quoted = Some(close);
+                i += 1;
+                continue;
+            }
+            gone.push(close);
         }
         let possessive = matches!(c, '\'' | '’') && i > 0 && chars[i - 1].1.is_alphanumeric();
         if possessive {
@@ -72,7 +77,7 @@ pub fn words(text: &str) -> Vec<Word> {
             let next = chars.get(i + 1).is_some_and(|(_, c)| c.is_alphanumeric());
             let inside = matches!(c, '-' | '/' | '.' | '&' | '\u{301}'..='\u{36f}') && (next || !c.is_ascii());
             // `don't` and `O'Example` stay whole, `Alice's` doesn't.
-            let letters = chars[i + 1..].iter().take_while(|(_, c)| c.is_alphanumeric()).count();
+            let letters = chars[i + 1..].iter().take_while(|(_, c)| c.is_alphanumeric()).take(2).count();
             let apostrophe = matches!(c, '\'' | '’') && next && !(letters == 1 && matches!(chars[i + 1].1, 's' | 'S'));
             if !(c.is_alphanumeric() || inside || apostrophe) {
                 break;
@@ -124,6 +129,14 @@ mod tests {
             ["who", "'s", "alice", "o'example", "'s", "boss", "at", "acme-example.io"]
         );
         assert_eq!(said("the founders' notes don't"), ["the", "founders", "'s", "notes", "don't"]);
+    }
+
+    #[test]
+    fn a_very_long_text_is_split_in_one_go() {
+        let started = std::time::Instant::now();
+        assert_eq!(words(&"a".repeat(400_000)).len(), 1);
+        assert_eq!(words(&"“a ".repeat(200_000)).len(), 200_000);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]
