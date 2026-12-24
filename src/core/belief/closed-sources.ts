@@ -125,6 +125,11 @@ export async function readClosedSources(engine: BrainEngine): Promise<string[]> 
     throw error;
   }
 }
+/** No source is closed now, so a group of reads can go without testing each row for it. False whenever that can't be told. */
+export async function noSourceIsClosed(engine: BrainEngine): Promise<boolean> {
+  try { return !lacksRawSql(engine) && (await readClosedSources(engine)).length === 0; }
+  catch { return false; } // silent-read-ok: every read then keeps the test itself
+}
 /** The statements withheld in this source, for a page whose stored text has a crossed-out row. */
 export async function readWithheldStatements(engine: BrainEngine, sourceId: string, stored: ReadonlyArray<string | undefined>): Promise<string[]> {
   if (!stored.some(text => text?.includes('~~') && text.includes('gbrain:facts:begin'))) return [];
