@@ -1032,6 +1032,7 @@ test/persistence-drift-classifier-shadow-6170.test.ts
 test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
+test/persistence-effect-stopped-pass.test.ts
 test/persistence-embedding-noop-settle.test.ts
 test/persistence-fast-import-head.test.ts
 test/persistence-file-import.test.ts
@@ -1048,6 +1049,7 @@ test/persistence-opt-in-caps.test.ts
 test/persistence-owner-activity.test.ts
 test/persistence-page-authority.test.ts
 test/persistence-physical-root-device.test.ts
+test/persistence-postgres-template.test.ts
 test/persistence-preactivation-claim.test.ts
 test/persistence-publication-deadline.test.ts
 test/persistence-receipt-git-state.test.ts
