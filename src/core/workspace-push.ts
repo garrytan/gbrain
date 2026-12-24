@@ -80,6 +80,7 @@ import { withoutRuleAllowed, type AllowlistProblem } from './secret-scan-allowli
 import { shellQuote } from './mcp-registration.ts';
 import { gitChildEnv } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
+import { commitHookRefusal, obeyPrePushSync, refusedBefore } from './git/user-hooks.ts';
 import { scanAllowProblems, stagedScanPublishRefusal } from './git/range-secret-scan.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -116,7 +117,7 @@ export interface WorkspacePushResult {
   unscannable?: string[];
   /** blocked_secrets: `.gbrain-scan-allow` lines that allow nothing (a malformed rule entry, an unknown rule name). */
   allowlistProblems?: AllowlistProblem[];
-  /** blocked_history: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
+  /** blocked_history or `git_hook_refused`: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
   code?: string;
   suggestion?: string;
   detail?: string;
@@ -908,6 +909,15 @@ export function managedPushRefusal(dir: string, root: string | null | undefined,
 
 type PushFailure = Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> & { status: 'error' | 'push_failed' | 'blocked_history' };
 
+/** Set on the push a session hook starts by itself. A commit the user's own Git hook refused is not brought to that hook again (#295631). */
+export const PUSH_UNATTENDED_ENV = 'GBRAIN_PUSH_UNATTENDED';
+
+/** The result of a refusal by the user's own hook. */
+const hookFailure = (root: string, e: OperationError) => ({ code: e.code, reason: e.message,
+  suggestion: `${e.suggestion ?? ''} In this workspace that is: gbrain sources push --path ${shellQuote(root)}`.trim(), ...(e.detail !== undefined ? { detail: String(e.detail) } : {}) });
+
+const unattended = () => process.env[PUSH_UNATTENDED_ENV] === '1';
+
 /**
  * Step 7 of {@link workspacePush}: the push carries every local commit origin lacks, including ones a script made with
  * plain `git commit` that the staged scan never saw, so the exact commit pushed is range-scanned against origin's tip,
@@ -934,13 +944,37 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
       ...(refusal.detail !== undefined ? { detail: String(refusal.detail) } : {}) };
   }
   try {
-    git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
+    obeyPrePushSync(root, { remote: 'origin', branch, sha: target, ref: `refs/heads/${branch}`, tip: base }, target, unattended());
+  } catch (e) {
+    return { status: 'push_failed', ...(e instanceof OperationError ? hookFailure(root, e) : { reason: (e as Error).message }) };
+  }
+  try {
+    git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-verify', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
       timeoutMs: 120_000, auth: true,
     });
     return null;
   } catch (e) {
     return { status: 'push_failed', reason: `git push failed: ${(e as Error).message.slice(0, 200)}` };
   }
+}
+
+/** Step 5 of {@link workspacePush}. A refusal by the user's own hook leaves nothing staged for a later commit to sweep in, as a blocked secret does; the files keep their bytes. */
+function commitStaged(root: string, message: string): { committed: boolean; failed?: Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> } {
+  if (tryGit(root, ['diff', '--cached', '--quiet']) !== null) return { committed: false };
+  const tree = tryGit(root, ['write-tree']) ?? '';
+  let refusal = unattended() && tree ? refusedBefore(root, tree) : null;
+  if (!refusal) {
+    try {
+      commitRecorded(root, message);
+      return { committed: true };
+    } catch (e) {
+      const { status, stdout, stderr } = e as { status?: number | null; stdout?: unknown; stderr?: unknown };
+      refusal = commitHookRefusal(root, { code: status ?? null, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }, tree);
+      if (!refusal) return { committed: false, failed: { reason: `stage/commit failed: ${(e as Error).message.slice(0, 200)}` } };
+    }
+  }
+  tryGit(root, ['reset', '-q']);
+  return { committed: false, failed: hookFailure(root, refusal) };
 }
 
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {
@@ -980,11 +1014,13 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     };
   }
 
+  const previous = readPushStatusForRoot(root);
   const finish = (r: WorkspacePushResult): WorkspacePushResult => {
     // B4: written on success AND failure — only by the lock WINNER (a skip
     // must not clobber the in-flight run's eventual status). Keyed per root
     // [D13] so one workspace's success can never mask another's failure.
-    writePushStatus({
+    // A refusal already on record is not announced again.
+    if (r.code !== 'git_hook_refused' || previous?.code !== r.code || previous.reason !== r.reason) writePushStatus({
       ts: new Date().toISOString(),
       ok: r.ok,
       ...(r.code !== undefined ? { code: r.code } : {}),
@@ -1144,19 +1180,9 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
     }
 
     // 5. commit (COMMIT FIRST, then pull — see step 6) [CX2-7].
-    let committed = false;
-    try {
-      const clean = tryGit(root, ['diff', '--cached', '--quiet']) !== null;
-      if (!clean) {
-        commitRecorded(root, opts.commitMessage ?? 'gbrain: workspace push');
-        committed = true;
-      }
-    } catch (e) {
-      return finish({
-        ok: false, status: 'error', repoRoot: root, branch,
-        reason: `stage/commit failed: ${(e as Error).message.slice(0, 200)}`,
-      });
-    }
+    const commit = commitStaged(root, opts.commitMessage ?? 'gbrain: workspace push');
+    if (commit.failed) return finish({ ok: false, status: 'error', repoRoot: root, branch, ...commit.failed });
+    const { committed } = commit;
 
     // Remote-privacy gate [G8] — after the local commit (committing is safe
     // and preserves the work either way), before anything touches the remote.

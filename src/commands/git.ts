@@ -62,9 +62,9 @@ Flags:
                       commit, for more paragraphs (a second -m <trailer> is the body).
   --push-only         Publish commits already on the branch; commit nothing.
   --branch <name>     With --push-only: publish HEAD to this remote branch (one exact name).
-  --keep-checkout     With --push-only: never move the checkout and skip its pre-push hook. The one
-                      publish allowed in a managed canonical worktree (its Git effects' integrate_conflict
-                      fix); gbrain sources refresh brings the merged remote files in afterwards.
+  --keep-checkout     With --push-only: never move the checkout. The one publish allowed in a
+                      managed canonical worktree (its Git effects' integrate_conflict fix); gbrain
+                      sources refresh brings the merged remote files in afterwards.
   --scan-secrets      Accepted for older scripts: every push scans what the unpublished commits add
                       (messages, added lines, merge resolutions) and refuses publish_secret_found on a finding.
   --scan-timeout <s>  The secret scan's time budget in seconds (default 300); a first push of a long
@@ -645,7 +645,7 @@ export async function runGit(args: string[]): Promise<number> {
       } catch { /* best-effort */ }
     }
     if (failed.code === 'push_unconfirmed' || failed.code === 'integrate_conflict' || failed.code === 'commit_outside_source_root'
-      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused') {
+      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused' || failed.code === 'git_hook_refused') {
       try {
         const bi = args.indexOf('--branch');
         const branch = bi !== -1 && args[bi + 1] ? args[bi + 1].replace(/^refs\/heads\//, '') : currentBranchOf(args);
@@ -653,7 +653,8 @@ export async function runGit(args: string[]): Promise<number> {
           const d = JSON.parse(String(failed.detail ?? '{}')) as { commit?: string; kind?: string; username?: string | null; helpers?: Array<{ helper: string; answered: boolean }> };
           const answered = d.helpers?.find(h => h.answered);
           appendPushLog('refused', branch, d.commit ?? '', `push_credential_refused: the host refused the credential git used (${d.kind === 'not_found' ? 'repository not found, HTTP 404' : 'HTTP 403'}${answered ? `, from ${answered.helper}${d.username ? ` for ${d.username}` : ''}` : ''})`);
-        } else if (failed.code.startsWith('publish_')) appendPushLog('refused', branch, '', failed.code);
+        } else if (failed.code === 'git_hook_refused') appendPushLog('refused', branch, '', `git_hook_refused: ${String(failed.detail ?? '').replace(/\s+/g, ' ')}`);
+        else if (failed.code.startsWith('publish_')) appendPushLog('refused', branch, '', failed.code);
         else appendPushLog(failed.code === 'integrate_conflict' ? 'conflict' : 'local-only', branch, failed.detail ?? '');
       } catch { /* best-effort */ }
     }

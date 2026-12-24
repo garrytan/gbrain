@@ -484,7 +484,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       await hooks.rolledBack?.(rows);
       // LPH (b)/(c): classified here, inside the publication the ceiling may have cancelled; a lane release charges it.
       const interrupted = committed ? null : transientInterruption(error);
-      return { ...none, reason: groupFailure(error), ...(committed ? {} : culpritOf(error)), ...(interrupted ? { interrupted } : {}) };
+      return { ...none, reason: groupFailure(error), ...(committed ? {} : culpritOf(error)), ...hookRefusalOf(rows, error), ...(interrupted ? { interrupted } : {}) };
     }
     // Restore every file this group may have published and release those claims; a committed member (an uncertain commit) only cleans up.
     // LPH (b)/(c): a transient interruption is charged to each member first; past the limit its recovery finishes it write_interrupted.
@@ -500,7 +500,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       } catch { /* the recovery record stays; the worktree waits for the recovery scan */ }
     }
     await hooks.rolledBack?.(rows);
-    return { done: null, requeued, reason: groupFailure(error), ...culpritOf(error) };
+    return { done: null, requeued, reason: groupFailure(error), ...culpritOf(error), ...hookRefusalOf(rows, error) };
   } finally {
     timed.apply?.end(rows.length);
     releaseCapacity?.();
@@ -542,13 +542,16 @@ export async function publishSingleWrite(engine: BrainEngine, row: WriteRequest,
     current = reclaimed;
   } else if (!current || current.execution_token !== row.execution_token) return current ?? row;
   if (current.state !== 'running' || current.recovery) return current;
-  return publishMutation(engine, current, prepared, hostId, single, clock);
+  return publishMutation(engine, current, prepared, hostId, { ...single, hookRefusal: result.hookRefusal }, clock);
 }
 
 /** A group publication: its committed receipts, or why it did not commit and, for a member's own refusal, which member. */
 export type GroupPublication = { done: WriteRequest[] | null; requeued: string[]; reason?: GroupFailure; culprit?: { index: number; error: unknown };
   /** A transient interruption ended the group while every claim was still held (nothing recorded): a lane release charges it. */
-  interrupted?: TransientInterruption };
+  interrupted?: TransientInterruption;
+  /** The user's Git hook refused the commit of a group of one, so the single publication that follows repeats its answer. */
+  hookRefusal?: OperationError };
+const hookRefusalOf = (rows: WriteRequest[], error: unknown) => rows.length === 1 && error instanceof OperationError && error.code === 'git_hook_refused' ? { hookRefusal: error } : {};
 /** Why a group transaction did not commit, for the lane fallback and step-down. */
 export type GroupFailure = 'busy' | 'predecessor_requeued' | 'wounded' | 'aborted' | 'order_timeout' | 'lock_timeout' | 'statement_timeout' | 'failed';
 function groupFailure(error: unknown): GroupFailure {
@@ -938,7 +941,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
     }
     let requeued = new Set<string>();
     // #6712 lanes: the members a member's own refusal left publish again as a group, at most once per member.
-    let publishing = live;
+    let publishing = live, hookRefusal: OperationError | undefined;
     if (live.every(({ i }) => 'ok' in prepared[i]!)) {
       for (;;) {
         const publishRows = publishing.map(({ row }) => row);
@@ -969,6 +972,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
         if (run.lane && publishRows.length < rows.length) run.lane.begun.delete(publishRows.at(-1)!.request_id);
         if (result.done) { for (const row of result.done) run.settled(row); return true; }
         requeued = new Set(result.requeued);
+        hookRefusal = result.hookRefusal;
         const culprit = run.lane && result.culprit ? await settleCulprit(engine, publishRows, result.culprit, run, clocks[publishing[result.culprit.index]?.i ?? -1]) : false;
         if (culprit === 'requeued') return true;
         if (culprit === 'settled') {
@@ -1000,7 +1004,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       const p = prepared[i]!;
       // #6278: a member aborted by our own cancellation (never a deadline here) is released, not failed.
       if ('released' in p) { await releaseUnpublishedClaim(engine, row, p.released === 'claim_lost' ? 'claim_lost' : 'group_member_waiting'); if (ordered) release = true; continue; }
-      const done = await bounded(() => publishMutation(engine, row, (p as { ok: PreparedMutation }).ok, run.hostId, {}, clocks[i]));
+      const done = await bounded(() => publishMutation(engine, row, (p as { ok: PreparedMutation }).ok, run.hostId, { hookRefusal }, clocks[i]));
       run.settled(done);
       if (['committed', 'conflict', 'failed', 'cancelled'].includes(done.state)) progressed = true;
       else release = true;

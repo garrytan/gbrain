@@ -20,8 +20,7 @@
  * Managed canonical worktrees are refused: the persistence owner is their
  * only writer. The one exception is a keep-checkout publish (`keepCheckout`,
  * `--push-only --keep-checkout`): it pushes HEAD, merging a moved remote in
- * memory, but never moves the checkout and skips its pre-push hook, so `gbrain sources
- * refresh` stays the only importer of remote files into a managed worktree
+ * memory, but never moves the checkout, so `gbrain sources refresh` stays the only importer of remote files into a managed worktree
  * (#7010; the owner's Git effects publish this way). CLI-only; never exposed
  * over MCP (it pushes with host credentials).
  */
@@ -40,6 +39,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
+import { commitHookRefusal, obeyPrePushSync } from './user-hooks.ts';
 import { copiesOnRemote, filesBetween, uncertainFiles } from './remote-copies.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
@@ -137,7 +137,7 @@ export interface CommitPushOptions {
   advanceOnlyWhenClean?: boolean;
   /** Push-only: publish HEAD to this remote branch instead of the checked-out branch's upstream (the helper's `--push-only <branch>`). */
   branch?: string;
-  /** Push-only: never advance the checkout and skip its pre-push hook (a managed canonical worktree; see the header). */
+  /** Push-only: never advance the checkout (a managed canonical worktree; see the header). */
   keepCheckout?: boolean;
   /** The secret scan's time budget (`--scan-timeout`; default 300 s) and where its progress lines go. */
   scanTimeoutMs?: number;
@@ -555,8 +555,8 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
       recordIntent(root, { writer: 'commit_push', head_before: git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).stdout.trim() || null, message });
       const commit = withIndexRetry(root, ['commit', '--only', '-m', message, '--', ...literalPathspecs(staged)], 'git commit', env);
       if (commit.code !== 0) {
-        throw opError('git_unavailable', `git commit failed in ${root}; the paths were unstaged again and keep their bytes.`,
-          `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) or a refusing pre-commit hook are common causes.`);
+        throw commitHookRefusal(root, commit) ?? opError('git_unavailable', `git commit failed in ${root}; the paths were unstaged again and keep their bytes.`,
+          `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) is a common cause.`);
       }
       landed = { committed: true, paths, listed };
     }
@@ -645,8 +645,8 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
     const commit = git(root, ['commit', '-q', '-m', message], { timeoutMs: 120_000,
       env: { ...env, [COMMIT_VIA_ENV]: scope.lockPath, ...(scope.markHeld ? { [COMMIT_LOCK_ENV]: scope.lockPath } : {}) } });
     if (commit.code !== 0) {
-      throw opError('git_unavailable', `git commit failed in ${root}; the paths are tracked again and keep their bytes.`,
-        `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) or a refusing pre-commit hook are common causes.`);
+      throw commitHookRefusal(root, commit) ?? opError('git_unavailable', `git commit failed in ${root}; the paths are tracked again and keep their bytes.`,
+        `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) is a common cause.`);
     }
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     recordCommit(root, { sha: head, writer: 'commit_push' });
@@ -672,7 +672,7 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 export interface PendingWriteThrough { path: string; since: string }
 
-const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged']);
+const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged']);
 
 function readPendingFile(file: string, into: Map<string, string>): void {
   let text: string;
@@ -1176,6 +1176,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
   let integrated = 0;
   let lastError = '';
   let stalled = 0;
+  let asked = '';
   let quarantined: QuarantineEntry | undefined;
   const superseded = new Set<string>();
   let clean = new Set<string>(), allow = '';
@@ -1192,8 +1193,13 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       const lease = bound ?? scannedBase;
       ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
-      const push = lease && !isAncestor(ctx.root, lease, candidate) ? null
-        : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', ...(ctx.keepCheckout ? ['--no-verify'] : []), `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
+      const pushes = !lease || isAncestor(ctx.root, lease, candidate);
+      if (pushes && asked !== `${lease}..${candidate}`) {
+        obeyPrePushSync(ctx.root, { remote: ctx.remote, branch: ctx.branch, sha: candidate, ref: ctx.mergeRef, tip: lease }, start);
+        asked = `${lease}..${candidate}`;
+      }
+      const push = !pushes ? null
+        : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', '--no-verify', `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
       if (push?.code === 0) return { sha: candidate, integrated, confirmed: 'push', ...notes() };
       if (push) lastError = push.stderr.trim();
       if (remoteContains(ctx, candidate)) return onRemote();

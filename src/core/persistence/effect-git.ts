@@ -14,6 +14,7 @@ import type { Action } from '../agent-output.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { proveIndexLockAbandoned, reclaimIndexLock, type IndexLockReclaim } from './index-lock-reclaim.ts';
 import { recordCommitAsync, recordIntentAsync } from '../git/commit-ledger.ts';
+import { obeyCommitHook, obeyPrePush } from '../git/user-hooks.ts';
 import { supersededBy } from './import-deferral.ts';
 import { rangeSecretRefusal, scanRange } from '../git/range-secret-scan.ts';
 import { pushableHead } from '../git/commit-ledger.ts';
@@ -244,7 +245,7 @@ export function ignoredTargetError(relativePath: string, rule: string): Operatio
   return error;
 }
 
-/** A git session with an empty hooks directory; `scaled` sizes its step deadline by the checkout's index. */
+/** A git session with an empty hooks directory: gbrain's own hooks stay out, and the user's are asked by name (git/user-hooks.ts). `scaled` sizes its step deadline by the checkout's index. */
 export async function withSession<T>(root: string, signal: AbortSignal | undefined, owner: GitEffectOwner | undefined, scaled: boolean,
   work: (session: GitSession) => Promise<T>): Promise<T> {
   const base = join(persistenceHome(), 'empty-hooks');
@@ -810,6 +811,7 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
     const tree = await git(index, ['write-tree']);
     const parent = head ? await git(session, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) : null;
     if (tree.code !== 0 || parent && (parent.code !== 0 || parent.stdout.trim() === tree.stdout.trim())) return failed;
+    await obeyCommitHook(root, 'pre-commit', paths.filter(path => staged.has(path)).map(path => join(root, path)), () => ({ env: { GIT_INDEX_FILE: index.indexFile } }), session.signal);
     const commit = await git(session, ['commit-tree', tree.stdout.trim(), ...(head ? ['-p', head] : []), ...message]);
     if (commit.code !== 0) return failed;
     const created = commit.stdout.trim();
@@ -911,7 +913,9 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
         if (refusal && (refusal.code !== 'publish_secret_found' || onPushMode() !== 'redact')) throw heldSecret(root, refusal);
         if (!refusal) {
           signal?.throwIfAborted();
-          const push = await git(session, ['push', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
+          await obeyPrePush(root, { remote: remote.stdout.trim(), branch: branch.stdout.trim(), sha, ref, tip }, signal)
+            .catch(error => { throw heldHook(root, error); });
+          const push = await git(session, ['push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
           if (push.code === 0) return { push: 'committed' } as const;
           if (!NON_FAST_FORWARD.test(push.stderr) && !STALE_LEASE.test(push.stderr)) throw unavailable();
         }
@@ -992,7 +996,7 @@ async function publishKeepingCheckout(root: string, signal?: AbortSignal, head?:
     }
     const error = opError(doc.code as Parameters<typeof opError>[0], doc.message, typeof doc.suggestion === 'string' ? doc.suggestion : '',
       { ...(typeof doc.detail === 'string' ? { detail: doc.detail } : {}), ...(doc.fix ? { fix: doc.fix as Action } : {}), retryable: doc.retryable === true });
-    throw error.code === 'integrate_conflict' ? heldConflict(root, error) : error.code === 'publish_secret_found' || error.code === 'publish_scan_unreadable' ? heldSecret(root, error) : error;
+    throw error.code === 'git_hook_refused' ? heldHook(root, error) : error.code === 'integrate_conflict' ? heldConflict(root, error) : error.code === 'publish_secret_found' || error.code === 'publish_scan_unreadable' ? heldSecret(root, error) : error;
   }
   throw opError('push_unconfirmed', 'The canonical commit is durable locally; its push will retry.',
     `The remote branch moved and the keep-checkout publish did not report a push (${child.error ? `exit ${String(child.error.code ?? child.error.signal ?? 'unknown')}` : `outcome ${String(doc?.outcome ?? 'unreadable')}`}: ${child.stderr.trim().slice(0, 300) || 'no detail'}). Nothing is lost locally; the worker pushes again on a later pass.`,
@@ -1028,6 +1032,14 @@ function heldSecret(root: string, error: OperationError): OperationError {
       why: 'Rewriting unpublished commits, allowlisting a value or repairing the checkout is the user\'s call.' }),
     user_message: `${fix?.user_message ?? `The secret scan refused the unpublished commits in ${root}.`} Until then, Git backups of new page writes from ${root} are held (nothing is lost; the database has every write).`,
     verify: { argv: ['gbrain', 'sources', 'writer', 'status', '--json'] } } });
+}
+
+/** The user's pre-push hook refused: the commits stay here, and the effects park at once instead of asking the hook again. */
+function heldHook(root: string, error: unknown): unknown {
+  if (!(error instanceof OperationError) || error.code !== 'git_hook_refused') return error;
+  return opError('git_hook_refused', error.message,
+    `The page writes are committed in the database and in local commits of ${root}; nothing is lost and nothing was pushed. gbrain obeys the hook and does not try again by itself; the next page write asks it again. Once the hook lets the push through, gbrain sources writer retry-effects with --parked-pushes for the source this checkout backs (gbrain sources writer status names it) pushes what is held.`,
+    { ...(error.detail ? { detail: error.detail } : {}), ...(error.fix ? { fix: error.fix as Action } : {}) });
 }
 
 /** The outcome a Git effect records when its root has no durability hook: no git command ran. */

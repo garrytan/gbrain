@@ -187,7 +187,7 @@ describe('a commit that does not land leaves nothing staged', () => {
     writeFileSync(join(a, 'x.md'), 'mine, not committed\n');
     mkdirSync(join(a, 'new'), { recursive: true });
     writeFileSync(join(a, 'new', 'page.md'), 'brand new\n');
-    expect(() => commitAndPush({ repo: a, paths: ['x.md', 'new'], message: 'm', cwd: a })).toThrow(expect.objectContaining({ code: 'git_unavailable' }));
+    expect(() => commitAndPush({ repo: a, paths: ['x.md', 'new'], message: 'm', cwd: a })).toThrow(expect.objectContaining({ code: 'git_hook_refused' }));
     expect(status(a)).toBe(' M x.md\n?? new/');
     rmSync(join(a, '.git', 'hooks', 'pre-commit'));
     writeFileSync(join(a, 'y.md'), 'cron\n');
@@ -201,7 +201,7 @@ describe('a commit that does not land leaves nothing staged', () => {
     const { a } = setup();
     refuseCommits(a);
     writeFileSync(join(a, 'x.md'), 'page write\n');
-    expect(() => commitPathsLocked(a, [join(a, 'x.md')], 'gbrain: write-through x', { lockWaitMs: 1000 })).toThrow(expect.objectContaining({ code: 'git_unavailable' }));
+    expect(() => commitPathsLocked(a, [join(a, 'x.md')], 'gbrain: write-through x', { lockWaitMs: 1000 })).toThrow(expect.objectContaining({ code: 'git_hook_refused' }));
     expect(status(a)).toBe(' M x.md');
     expect(readPendingWriteThrough(a).map(e => e.path)).toEqual(['x.md']);
   });
@@ -213,7 +213,7 @@ describe('a commit that does not land leaves nothing staged', () => {
     writeFileSync(join(a, 'x.md'), 'newer bytes\n');
     const staged = git(a, 'ls-files', '-s', 'x.md');
     refuseCommits(a);
-    expect(() => commitAndPush({ repo: a, paths: ['x.md'], message: 'm', cwd: a })).toThrow(expect.objectContaining({ code: 'git_unavailable' }));
+    expect(() => commitAndPush({ repo: a, paths: ['x.md'], message: 'm', cwd: a })).toThrow(expect.objectContaining({ code: 'git_hook_refused' }));
     expect(git(a, 'ls-files', '-s', 'x.md')).toBe(staged);
     expect(read(a, 'x.md')).toBe('newer bytes\n');
   });
