@@ -74,16 +74,35 @@ describe('CI runner routing', () => {
     expect(load('scale-tier.yml').jobs['dynamic-ci']).toBeUndefined();
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
-    // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
+    // Push-triggered workflows with cancel-in-progress: true let a newer push to master take over from an older one, but never from a release commit, which is keyed by github.sha.
     for (const file of ['tla-spec.yml', 'rust-engine.yml', 'actionlint.yml']) {
       expect(load(file).concurrency).toEqual({
-        group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+        group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'v') && contains(github.event.head_commit.message, ' release (#') && github.sha || 'master')) || github.ref }}",
         'cancel-in-progress': true,
       });
     }
     const release = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
     expect(release).not.toContain('ubicloud');
     expect(load('osv-scanner.yml').jobs['osv-scan']!['runs-on']).toBeUndefined();
+  });
+
+  test('a newer push to master takes over from an older one, never from a release commit or another event', () => {
+    for (const file of ['test.yml', 'e2e.yml', 'rust-engine.yml', 'tla-spec.yml', 'readme-quickstart.yml', 'actionlint.yml']) {
+      const { group, 'cancel-in-progress': cancel } = load(file).concurrency!;
+      const key = (event_name: string, sha: string, message: string | null, number: number | null = null) =>
+        group!.replace(/\$\{\{(.*?)\}\}/g, (_, expression: string) => String(runInNewContext(expression
+          .replaceAll('github.event.head_commit.message', 'message').replaceAll('github.event.pull_request.number', 'number'), {
+          github: { workflow: file, event_name, sha, ref: 'refs/heads/master', run_id: sha }, inputs: {}, message: message ?? '', number,
+          startsWith: (a: string, b: string) => a.toLowerCase().startsWith(b.toLowerCase()),
+          contains: (a: string, b: string) => a.toLowerCase().includes(b.toLowerCase()),
+          format: (text: string, value: string) => text.replace('{0}', value),
+        }, { timeout: 100 })));
+      const push = key('push', 'a', 'Fix one thing (#1)');
+      expect(key('push', 'b', 'Fix another thing (#2)\n\nIt was broken since the v0.1.0.0 release (#3).'), file).toBe(push);
+      const release = key('push', 'c', 'v0.1.0.0 release (#4)\n\nNotes');
+      expect(new Set([push, release, key('push', 'd', 'v0.1.1.0 release (#5)'), key('schedule', 'a', null), key('pull_request', 'a', null, 7)]).size, file).toBe(5);
+      expect(cancel, file).toBe(true);
+    }
   });
 
   test('single-process lanes use 4 vCPUs, persistence soak and reconciliation 2, pooled lanes 8, and the label-gated heavy suite keeps 30', () => {

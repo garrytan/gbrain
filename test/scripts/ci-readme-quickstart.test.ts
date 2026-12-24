@@ -602,7 +602,7 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
 
     expect(doc.permissions).toEqual({ contents: 'read' });
     expect(doc.concurrency['cancel-in-progress']).toBe(true);
-    expect(doc.concurrency.group).toContain("github.event_name == 'push' && github.sha");
+    expect(doc.concurrency.group).toContain("github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'v') && contains(github.event.head_commit.message, ' release (#') && github.sha || 'master')");
     expect(Object.keys(doc.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
     const prTrigger = doc.on.pull_request as { branches?: string[]; paths?: string[] };
     const pushTrigger = doc.on.push as { branches?: string[]; paths?: string[] };
