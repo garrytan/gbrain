@@ -12,6 +12,7 @@ import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
 import { isAnchorOwnedSyncPath } from '../../core/sync-anchor.ts';
 import { isReservedSkillBundlePath } from '../../core/skill-reserved-paths.ts';
+import { reportReservedSkillSkipped } from '../import-reserved-paths.ts';
 import { syncExcludePatterns } from '../../core/persistence/sync-discovery.ts';
 import { maintenanceAttribution } from '../../core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../../core/persistence/context.ts';
@@ -84,8 +85,10 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     const partialExport = firstSync ? incompleteExportRefusal(root) : null;
     if (partialExport) throw new ImportAbortError(partialExport.message, 1, undefined, partialExport);
     const unreadable = collectUnreadablePaths({ root, exclude, includeHidden: opts.includeHidden, managed, syncedBefore: !firstSync });
-    const files = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine), onUnreadable: unreadable.onUnreadable })
-      .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude) && !(managed && isReservedSkillBundlePath(path)));
+    const listed = collectSyncableFiles(root, { strategy: opts.strategy ?? 'markdown', includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine), onUnreadable: unreadable.onUnreadable })
+      .map(abs => relative(root, abs)).filter(path => !matchesAnyGlob(path, exclude));
+    const files = listed.filter(path => !(managed && isReservedSkillBundlePath(path)));
+    reportReservedSkillSkipped(listed.filter(path => !files.includes(path)));
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
     if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
@@ -94,7 +97,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', syncedBefore: !firstSync, ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', syncedBefore: !firstSync, ...(managed ? { plainDirectorySync: true } : {}) });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
