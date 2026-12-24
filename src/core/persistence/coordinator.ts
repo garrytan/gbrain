@@ -83,7 +83,7 @@ interface PreparedMutationBase {
   /** #7866: a content no-op whose chunks all hold a vector for their text: publication queues no embedding effect (`embedding_state: current`). */
   embeddingCurrent?: boolean;
   /** Why a page write bound to a worktree publishes no file (receipt `write_through.skipped`). */
-  databaseOnlyReason?: 'db_only' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'foreign_checkout';
+  databaseOnlyReason?: 'db_only' | 'connector_page' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'foreign_checkout';
   /** #6517: the receipt's `write_through.warning` for a database-only publication, set by `validate` under the publication guards. */
   databaseOnlyWarning?: string;
   /**
@@ -199,6 +199,8 @@ function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMo
 function publishFile(file: PageMutationFile, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
   prepareParent(file);
   const openMode = mode ?? file.publishMode;
+  // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
+  if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
   if (file.content === null) {
     try { unlinkSync(file.path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, stagingPath, afterStagingFlush);
@@ -771,6 +773,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
             else publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
+              // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
+              if (fileHash(record.path) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
             });
             hooks.fileBoundary?.('after_file', row, index);
           }
@@ -998,7 +1002,8 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       await faultPoint('publication_recovery:before_clear', { requestId: row.request_id, sourceId: row.source_id, operation: row.operation });
       await clearResolvedRecovery(engine, id);
       row = (await getWriteRequestById(engine, id))!;
-      const pageId = row.page_id === null || row.state !== 'committed' ? null : Number(row.page_id);
+      const renamePageId = (row.intent as { renameFrom?: { pageId?: unknown } } | null)?.renameFrom?.pageId;
+      const pageId = row.state !== 'committed' ? null : typeof renamePageId === 'number' && Number.isSafeInteger(renamePageId) ? renamePageId : row.page_id === null ? null : Number(row.page_id);
       if (pageId !== null) await segmentWriteScope(engine, row.source_id).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
     }
     return row;

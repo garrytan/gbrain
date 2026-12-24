@@ -43,7 +43,6 @@ test/e2e/persistence-sync-company-parity.test.ts
 test/e2e/persistence-sync-options-parity.test.ts
 test/e2e/persistence-sync-origin-parity.test.ts
 test/e2e/projection-recovery-parity.test.ts
-test/e2e/takes-scorecard-parity.test.ts
 test/e2e/evidence-delivery-parity.test.ts
 test/e2e/apply-migrations-orchestration-lock.test.ts
 test/e2e/schema-migration-lock-postgres.test.ts

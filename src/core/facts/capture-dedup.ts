@@ -41,6 +41,7 @@ import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { NAME_BREAK_RE } from '../word-pattern.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
@@ -222,7 +223,7 @@ export function wouldDedupSamePage(
 }
 
 function nameKey(text: string): string {
-  return ` ${normalizeAlias(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  return ` ${normalizeAlias(text).replace(NAME_BREAK_RE, ' ').trim()} `;
 }
 
 /** True when the claim contains one of the entity's names as whole words. */
@@ -500,7 +501,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
-      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
+      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint || fingerprints.get(r.id) || null }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);

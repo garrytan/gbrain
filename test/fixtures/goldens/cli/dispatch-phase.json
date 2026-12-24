@@ -575,6 +575,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "custody": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect-own-engine",
+        "preConnectRules": [
+          {
+            "condition": "command === 'custody'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "custody"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "db-repair": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -1136,6 +1155,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "imessage-attachment": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "import": {
         "hasSwitchCase": true,
         "phase": "post-connect",
@@ -1228,6 +1254,13 @@
         ]
       },
       "ledger": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
+      "library": {
         "hasSwitchCase": true,
         "phase": "post-connect",
         "preConnectRules": [],
@@ -1892,7 +1925,17 @@
       "serve": {
         "hasSwitchCase": true,
         "phase": "post-connect",
-        "preConnectRules": [],
+        "preConnectRules": [
+          {
+            "condition": "command === 'serve' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          }
+        ],
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
@@ -2479,6 +2522,20 @@
       },
       {
         "commands": [
+          "custody"
+        ],
+        "condition": "command === 'custody'",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
+        "thinClientCheck": false,
+        "unconditionalFor": [
+          "custody"
+        ]
+      },
+      {
+        "commands": [
           "ask"
         ],
         "condition": "command === 'ask'",
@@ -2612,6 +2669,16 @@
         "refusesThinClient": false,
         "routesThinClient": false,
         "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [],
+        "condition": "!['serve', 'jobs', 'autopilot', 'mcp', 'hook'].includes(command)",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
         "thinClientCheck": false,
         "unconditionalFor": []
       }

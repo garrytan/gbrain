@@ -69,11 +69,13 @@ const REASON_HISTORY = 'History or a log: it keeps the spelling it was written u
 const REASON_DERIVED = 'Derived or cached state keyed by slug: a page rename (updateSlug) does not move it either; it is rebuilt or ages out.';
 const REASON_RECORD = 'A record about the page that a page rename (updateSlug) does not move either; it keeps the spelling it was created under.';
 const REASON_PREFIX = 'A folder prefix, not the slug of one page.';
+const REASON_LIBRARY = 'The name of an attached reference library, not the slug of a page.';
 
 /** Every column of the schema that holds a page slug and is re-keyed by this repair (through `updateSlug` or the attachment rekey). */
 export const SLUG_COLUMNS_MOVED: readonly string[] = [
   'pages.slug', 'facts.entity_slug', 'facts.source_markdown_slug', 'fact_withdrawals.subject', 'page_aliases.slug', 'secret_store_occurrence.slug',
   'slug_aliases.alias_slug', 'slug_aliases.canonical_slug', 'slug_rename_history.old_slug', 'slug_rename_history.new_slug', 'files.page_slug',
+  'chronicle_page_state.slug',
   // Active guards the repair carries to the normal slug itself (`carryGuards`): purge tombstones are copied (the old rows stay).
   'fact_purges.subject', 'take_purges.subject',
 ];
@@ -82,7 +84,6 @@ export const SLUG_COLUMNS_MOVED: readonly string[] = [
 export const SLUG_COLUMNS_EXEMPT: Readonly<Record<string, string>> = {
   'belief_events.slug': REASON_HISTORY,
   'belief_page_lifetimes.slug': 'Moved by the belief batch the page move runs in (the ledger renames the page lifetime), not by the repair\'s own statements.',
-  'chronicle_page_state.slug': REASON_DERIVED,
   'chronicle_page_state.event_slugs': REASON_DERIVED,
   'context_volunteer_events.slug': REASON_HISTORY,
   'core_edit_notices.slug': REASON_HISTORY,
@@ -94,6 +95,8 @@ export const SLUG_COLUMNS_EXEMPT: Readonly<Record<string, string>> = {
   'guest_marks.slug_at_write': REASON_HISTORY,
   'guest_promotions.target_slug': REASON_RECORD,
   'ingest_applied_captures.slug': REASON_HISTORY,
+  'libraries.library_slug': REASON_LIBRARY,
+  'library_session_taint.library_slug': REASON_LIBRARY,
   'learning_items.subject_slug': 'The subject a learning item named when it was derived, read with its target id; a page rename (updateSlug) does not move it either.',
   'memory_proposals.slug': REASON_RECORD,
   'memory_proposals.to_slug': REASON_RECORD,

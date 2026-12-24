@@ -18,13 +18,13 @@ Use this map to find the right doc in one jump. Start with the track that matche
 2. [MCP overview](mcp/README.md) — connect [Claude Code](mcp/CLAUDE_CODE.md), [Codex](mcp/CODEX.md), [ChatGPT](mcp/CHATGPT.md), [Claude Desktop](mcp/CLAUDE_DESKTOP.md), [OpenClaw](mcp/OPENCLAW.md), [Grok](mcp/GROK.md), [Hermes](mcp/HERMES.md), or [OpenCode](mcp/OPENCODE.md).
 3. [Connect a coding agent](tutorials/connect-coding-agent.md) — end-to-end walkthrough for local coding agents.
 4. [Hosted and remote MCP](guides/hosted-harness-access.md) — expose a brain over HTTPS ([remote MCP](guides/remote-mcp.md), [deploy](mcp/DEPLOY.md), [admin](mcp/ADMIN.md)), or run the isolated [standalone relay MCP](guides/relay-mcp.md) (`gbrain relay`).
-5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — 35-tool starter surface, opt-in packs, and full MCP catalog.
+5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — 37-tool starter surface, opt-in packs, and full MCP catalog.
 6. [Agent operator protocol](protocol/AGENT_OPERATOR_v1.md) — machine-readable error envelopes, notices, exit codes, and [memory verbs](protocol/MEMORY_VERBS_v1.md).
 
 ## 3. Operators
 
 1. [Live sync](guides/live-sync.md) and [shared-checkout Git rules](guides/shared-checkout-git.md) — safe multi-agent commits, [git-canonical sources](guides/git-canonical.md), and [sync unblock runbook](guides/sync-unblock-runbook.md).
-2. [Health checks](GBRAIN_VERIFY.md), [troubleshooting](guides/troubleshooting.md), [repair guide](guides/repair.md), [credential vault](guides/credential-vault.md), and [error codes](guides/error-codes.md).
+2. [Health checks](GBRAIN_VERIFY.md), [troubleshooting](guides/troubleshooting.md), [repair guide](guides/repair.md), [credential vault](guides/credential-vault.md), [encrypted credentials](guides/credential-custody.md), and [error codes](guides/error-codes.md).
 3. [Search modes](guides/search-modes.md), [evidence delivery](evidence-delivery.md), [conversation archive](guides/conversation-archive.md), [chat connectors](guides/chat-connectors.md), and [published works catalog](guides/published-works.md).
 4. [Schemas and page anatomy](guides/page-anatomy.md) — [recommended schema](GBRAIN_RECOMMENDED_SCHEMA.md), [schema authoring tutorial](schema-author-tutorial.md), and [access designations](guides/access-designations.md).
 5. [Operations runbooks](operations/spend-controls.md) — [pooled Postgres operations](guides/pooled-postgres-operations.md), [spend controls](operations/spend-controls.md), [local usage ledger](guides/usage-ledger.md), [backups](operations/backup-check.md), [cron scheduling](guides/cron-schedule.md), [stability policy](STABILITY.md), and [upgrades](UPGRADING_DOWNSTREAM_AGENTS.md).
@@ -41,7 +41,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 
 ## Where everything else lives
 
-- [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, [ephemeral voice hints](guides/voice-hint.md), Google, Apple, minions).
+- [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, [reference libraries](guides/libraries.md), [ephemeral voice hints](guides/voice-hint.md), Google, Apple, minions).
 - [Integrations](integrations/README.md) — webhooks, pre-commit hooks, embedding providers, and credential gateways.
 - [Philosophy](ethos/ORIGIN.md) — [thin harness, fat skills](ethos/THIN_HARNESS_FAT_SKILLS.md) and [Markdown skills as recipes](ethos/MARKDOWN_SKILLS_AS_RECIPES.md).
 - Internal working artifacts (eval decision logs, design specs, earlier/internal research working notes, audit reports, plans, and archived TODOs) live outside `docs/` under `internal/docs/` and `internal/archive/`; the public research beliefs log and active hypotheses live in [docs/research/README.md](research/README.md).

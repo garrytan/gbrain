@@ -14,12 +14,14 @@ export interface PreparedImportApplied { pageId?: number; sealed: boolean; chunk
   /** #7172: the apply left the page's chunk rows for its afterCommit (`continueDeferredProjection`); the caller seals nothing. */
   projectionPending?: true;
   /** Wave B: the apply published a segmented body; when `complete` the caller seals it with `sealSegmentedPage`, never the inline seals. */
-  segmented?: { complete: boolean } }
+  segmented?: { complete: boolean; rebuildOwed?: boolean } }
 
 /** Parsing/provider work is complete. apply must run under the coordinator's transaction. */
 export interface PreparedContentImport {
   slug: string;
   parsedPage: ParsedPage;
+  /** #13398: the page's text before hidden rows were restored, withdrawn facts struck and purged rows left out. Each renders the whole table again. */
+  beforeOverlay?: Pick<ParsedPage, 'compiled_truth' | 'timeline'>;
   observedRevision: string | null;
   noop: boolean;
   /** The imported content hash, when apply writes the page (`coordinated` callers verify their read-back against it). */

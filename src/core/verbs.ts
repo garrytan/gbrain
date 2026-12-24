@@ -28,7 +28,7 @@
 import { recordFunnelEvent, recordRememberOutcome } from './funnel.ts';
 import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import type { Operation } from './operations.ts';
-import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, AGENT_CONTENT_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
+import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, PAGE_MUTATION_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
 import { ENTITY_INCLUDE_META_PARAM, includeFullMeta, leanEntityCard } from './lean-meta.ts';
@@ -72,11 +72,11 @@ const remember: Operation = {
   description: 'Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.',
   callShape: REMEMBER_CALL_SHAPE,
   params: {
-    ...AGENT_CONTENT_PARAMS,
+    ...PAGE_MUTATION_PARAMS,
     fact: { type: 'string', description: 'One claim.' },
     items: {
       type: 'array',
-      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility}',
+      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}',
       items: { type: 'object' },
     },
     provenance: {
@@ -122,6 +122,9 @@ const remember: Operation = {
     claim_unit: { type: 'string', description: 'Typed claim unit, e.g. USD.', fullSurfaceOnly: true },
     claim_period: { type: 'string', description: 'Typed claim period, e.g. monthly.', fullSurfaceOnly: true },
     facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.', fullSurfaceOnly: true },
+    promote_from_library: { type: 'boolean', description: 'Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).', fullSurfaceOnly: true },
+    // Listed last: before `fact` and `provenance`, a small model made up names for the fields after it.
+    content_origin: { ...CONTENT_ORIGIN_PARAM, fullSurfaceOnly: false },
   },
   mutating: true,
   scope: 'write',
@@ -134,6 +137,20 @@ const remember: Operation = {
       return runRememberBatch(ctx, p, remember.handler, (code, message, suggestion) => verbError(code as never, message, suggestion));
     }
     p = await (await import('./profile/remember.ts')).profileRemember(ctx, p);
+    const { checkLibraryFactPromotion, withoutQuoteMarker } = await import('./libraries/taint.ts');
+    if (typeof p.fact === 'string') {
+      const promoCheck = checkLibraryFactPromotion(p.fact, {
+        explicitPromotion: p.promote_from_library === true,
+        provenance: typeof p.provenance === 'string' ? p.provenance : undefined,
+      });
+      if (promoCheck.blocked) {
+        throw verbError('library_promotion_forbidden', promoCheck.reason!, 'Keep library findings as citations, or pass promote_from_library: true with provenance when the user explicitly asks to save an excerpt.');
+      }
+      if (promoCheck.slugs.length > 0) {
+        // The user asked for it, so from here on it is their own fact: with the marker of a fresh excerpt, every conversation that finds it would lose its replies.
+        p = { ...p, fact: withoutQuoteMarker(p.fact as string, promoCheck.slugs), provenance: withoutQuoteMarker(p.provenance as string, promoCheck.slugs) };
+      }
+    }
     const { unquoteFactText } = await import('./search/transcript-quote.ts');
     // #8377: a fact an agent copied out of a quoted read (recall, context_pack, hot memory) is stored without the fence.
     const fact = typeof p.fact === 'string' ? (ctx.remote === false ? p.fact : unquoteFactText(p.fact)).trim() : '';

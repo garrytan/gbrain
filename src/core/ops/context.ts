@@ -981,6 +981,14 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
   return ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? [];
 }
 
+/** The sources a remote caller may name in a read (`federatedSearchScope`), known without a database read. None when its grant names none. */
+export function remoteReadableSourceIds(ctx: OperationContext): string[] {
+  let scope: { sourceId?: string; sourceIds?: string[] };
+  try { scope = sourceScopeOpts(ctx); } catch { return []; }
+  const { sourceIds, sourceId } = scope;
+  return [...new Set([...(sourceIds ?? (sourceId === undefined ? [] : [sourceId])), ...explicitReadAdmission(ctx)])];
+}
+
 /**
  * #4329: parse a per-call `source_id` param. Pre-fix, get_page / delete_page /
  * restore_page had NO source_id in their contracts, so an agent-passed
@@ -1344,6 +1352,7 @@ export function maybeCaptureSearch(
   latency_ms: number,
   vectorEnabled: boolean,
   meta?: HybridSearchMeta | null,
+  libraryEvidencePresent?: boolean,
 ): void {
   if (!isEvalCaptureEnabled(ctx.config)) return;
   void captureEvalCandidate(
@@ -1359,6 +1368,7 @@ export function maybeCaptureSearch(
       detail: null,
       job_id: ctx.jobId ?? null,
       subagent_id: ctx.subagentId ?? null,
+      ...(libraryEvidencePresent ? { libraryEvidencePresent: true } : {}),
     },
     { scrub_pii: isEvalScrubEnabled(ctx.config) },
   );
