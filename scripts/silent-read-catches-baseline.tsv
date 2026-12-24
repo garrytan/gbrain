@@ -1554,7 +1554,6 @@ src/core/pglite-engine.ts#computeSnapshotSchemaHash	catch_empty	1
 src/core/pglite-engine.ts#probePgliteScratchStore	catch_empty	1
 src/core/pglite-engine.ts#tryLoadSnapshot	catch_empty	2
 src/core/pglite-legacy-lock.ts#inspectLegacyLock	catch_empty	1
-src/core/pglite-lock.ts#acquireLock	catch_empty	1
 src/core/pglite-lock.ts#heldLockFor	catch_empty	1
 src/core/pglite-lock.ts#msSinceLastReap	catch_empty	1
 src/core/pglite-lock.ts#processStartTime	catch_empty	1
