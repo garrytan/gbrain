@@ -5,6 +5,10 @@ companies whose pages support a topic. Search always finds a nearest page, also
 for a topic nobody in the brain knows, so both check each page before they name
 it.
 
+**Say to your agent:** *"Who in my brain knows about battery recycling?"* or
+*"Who should I talk to about drug pricing?"* Your agent calls `find_experts`, or
+runs `gbrain whoknows "battery recycling"`.
+
 ## What you get back
 
 | Result | What it means |

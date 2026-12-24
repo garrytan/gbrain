@@ -156,7 +156,7 @@ for (const kind of ['pglite', 'postgres'] as const) {
       await engine.setConfig('embedding_dimensions', String(DIMS));
       for (const source of SOURCES) {
         await engine.executeRaw(
-          'INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::jsonb) ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config',
+          'INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::text::jsonb) ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config',
           [source, JSON.stringify({ federated: source !== APART })]);
       }
     }, 120_000);
