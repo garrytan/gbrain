@@ -17,11 +17,15 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
+import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
-import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedTurn } from './saved-page.ts';
+import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
+
+/** What a reply said that is left out because it followed library text. */
+export const leftOutWords = (m: TranscriptMessage): readonly string[] => (m.text === LIBRARY_REPLY_WITHHELD ? withheldText(m) : []);
 
 export interface SavedTurns {
   turns: SavedTurn[];
@@ -54,19 +58,87 @@ export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedT
 
 /**
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
- * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has.
+ * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has,
+ * as the page would show them. `raw`: the same before redaction, which alone know what a left-out reply said. `undated`:
+ * their times are the chat's, which moves its last message when it goes on, so there a page's last turn is also the
+ * message that follows the same one.
+ * `ids`: what the ledger of a release that knew no `position` names for a Grok day. They prove where a turn's words end,
+ * so there `now` is not asked.
  */
-export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[]): Promise<SavedTurns | null> {
+export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], raw: readonly TranscriptMessage[],
+  { undated, ids }: { undated: boolean; ids?: readonly string[] }): Promise<SavedTurns | null> {
   const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
-  const said = now.map((m): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(m.text) }));
+  const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
+  const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
-  const pages = parts.map(part => withoutAddedText(part, said, own));
+  // A left-out reply that the page shows redacted, in the page's words.
+  const redacted = parts.flatMap(part => part.turns).filter(turn => turn.text.includes('<REDACTED:')).map(turn => ({ ...turn,
+    text: turn.text.slice(0, endOf(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text))) })).filter(turn => turn.text);
+  const wordsOf = (i: number) => [now[i]!.text, ...leftOutWords(raw[i]!)].map(pageText);
+  const lastWords = ({ turns }: SavedPart): string[] => {
+    const [last, before] = [turns.at(-1), turns.at(-2)];
+    if (!undated || !last) return [];
+    const follows = (i: number) => (before && i ? speakerLabel(now[i - 1]!) === before.label && endOf(before, wordsOf(i - 1)) === before.text.trimEnd().length : !before && !i);
+    const words = now.flatMap((m, i) => (speakerLabel(m) === last.label && follows(i) ? wordsOf(i) : []));
+    return [...words, last.text.slice(0, endOf(last, words))];
+  };
+  const pages = parts.map(part => (ids ? withoutAddedText(part, [], own) : withoutAddedText(part, [...now.map(m => turnOf(m, m.text)), ...leftOut, ...redacted], own, lastWords(part))));
+  if (ids) {
+    const cut = cutByLedger(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, pages.flat());
+    parts.forEach((part, i) => { if (part.edited) pages[i] = pages[i]!.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })); });
+  }
   return {
     turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
     ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),
   };
+}
+
+const lastLine = (text: string) => text.slice(text.lastIndexOf('\n') + 1);
+
+/** Whether `own`, the start of the turn, is the message `text`, its secrets redacted or not. */
+function isMessage(turn: SavedTurn, own: string, text: string): boolean {
+  if (own === text) return true;
+  const last = lastLine(own);
+  return (last.includes('<REDACTED:') || last === lastLine(text)) && own.includes('<REDACTED:') && shownUntil([{ ...turn, text: own }], 0, text) > 0;
+}
+
+/** Where the turn's own words end when they are one of `texts`; what follows was added. 0 when they are none of them. */
+function endOf(turn: SavedTurn, texts: readonly string[]): number {
+  const { text } = turn;
+  const whole = Math.max(0, ...texts.filter(one => text.startsWith(one) && (text.length === one.length || text[one.length] === '\n')).map(one => one.length));
+  const mark = text.indexOf('<REDACTED:');
+  if (texts.length && mark >= 0) for (let end = text.length; end > Math.max(whole, mark); end = text.lastIndexOf('\n', end - 1)) {
+    const own = text.slice(0, end).trimEnd();
+    if (texts.some(one => isMessage(turn, own, one))) return own.length;
+  }
+  return whole;
+}
+
+/** The same by what `ids` (role, session time and exact words, hashed) names, for the turns of a day's pages. The turn's length when it names nothing. */
+function cutByLedger(ids: ReadonlySet<string>, times: readonly string[], raw: readonly TranscriptMessage[], page: readonly SavedTurn[]): (turn: SavedTurn) => number {
+  const inFile = raw.flatMap(m => [m.text, ...leftOutWords(m)].map(text => ({ label: speakerLabel(m), text: pageText(text), names: times.map(timestamp => archiveMessageId({ role: m.role, timestamp, text })).filter(id => ids.has(id)) }))).filter(one => one.names.length);
+  const found = new Set<string>();
+  const ends = new Map(page.map(turn => {
+    const { text, label } = turn;
+    // The page escapes what gbrain would read as its own, and ends every line the same way.
+    const said = text.replace(/\\:/g, ':').replace(/^\\/gm, '');
+    const matches = [text, said, said.replace(/\n/g, '\r\n')].flatMap(words => ['user', 'assistant'].flatMap(role => times.map(timestamp => namedLines({ role, timestamp, text: words }, ids))));
+    const most = Math.max(...matches.map(one => one.lines));
+    const named = text.split('\n').slice(0, most).join('\n').trimEnd().length;
+    const known = inFile.filter(one => one.label === label);
+    const end = Math.max(named, endOf(turn, known.map(one => one.text)));
+    if (end === named) for (const one of matches) if (one.lines === most) found.add(one.id);
+    for (const one of known) if (isMessage(turn, text.slice(0, end), one.text)) for (const id of one.names) found.add(id);
+    return [turn, end];
+  }));
+  // A turn whose words the page shows otherwise (redacted, say) can begin with the words of another one. So while a name is
+  // left that no turn answers to, one that repeats the words of another stays whole.
+  const all = [...ids].every(id => found.has(id));
+  const wordsOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text.slice(0, ends.get(turn))}`;
+  const alike = Map.groupBy(page, wordsOf);
+  return turn => (ends.get(turn) && (all || alike.get(wordsOf(turn))!.length === 1) ? ends.get(turn)! : turn.text.length);
 }
 
 /** The turns of a page and of the one that was to replace it when only a part of that one was written: what both have counts once. */
@@ -483,6 +555,18 @@ export const sameWords = (saved: SavedTurns, messages: readonly TranscriptMessag
   saved.turns.map(turn => stripped(turn.text)).join('') === messages.map(m => stripped(m.text)).join('')
   && [...new Set(saved.turns.map(turn => turn.label))].sort().join('\n') === [...new Set(messages.map(speakerLabel))].sort().join('\n');
 
+/** The place after the saved turn or turns at `at` when they show this text, else 0. A redacted turn shows any text with its words around the mark. */
+export function shownUntil(turns: readonly SavedTurn[], at: number, text: string): number {
+  const words = stripped(pageText(text));
+  let shown = '';
+  for (let end = at; end < turns.length && end - at < MAX_BLOCKS && turns[end]!.label === turns[at]!.label; end++) {
+    shown += stripped(turns[end]!.text);
+    if (shown === words || fillWhole(shown, words)) return end + 1;
+    if (shown.length > words.length && !shown.includes('<REDACTED:')) break;
+  }
+  return 0;
+}
+
 /**
  * The session to write: the file's messages with the saved turns it no longer holds. Null when it holds every one of
  * them, so the page is rendered from the file alone, as before. `only` are the message indexes of the page when the
@@ -500,7 +584,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   };
   const mine = pick(redacted);
   const times = timesOf(mine);
-  const hidden = (only ?? session.messages.map((_, i) => i)).map(i => { const m = session.messages[i]!; return m.text === LIBRARY_REPLY_WITHHELD ? withheldText(m) : []; });
+  const hidden = (only ?? session.messages.map((_, i) => i)).map(i => leftOutWords(session.messages[i]!));
   const said = (messages: readonly TranscriptMessage[]) => messages.flatMap((m, i) => (hidden[i]?.length ? hidden[i].map(text => ({ ...m, text })) : [m]));
   const turns = joinContinued(saved.turns, said(mine));
   const onPage = known && (only ?? session.messages.map((_, i) => i)).map(i => known(session.messages[i]!));
