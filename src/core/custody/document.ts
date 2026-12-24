@@ -202,6 +202,9 @@ export function aroundValue(text: string): { before: string; after: string } {
   return { before, after: '' };
 }
 
+/** The text for an editor: without gbrain's own section, and without the value when that belongs to a native file. */
+export const textToEdit = ({ text, descriptor }: CredentialDocument, /** Something else keeps it out of backups, so the text says that too. */ keptOut: boolean): string => replaceSections(text, { gbrain: '', ...(descriptor.path === null ? {} : { value: '' }), ...(keptOut && descriptor.backup ? { backup: 'backup: false\n' } : {}) });
+
 /** The document as it will be stored, with its value and its own section written fresh. Throws unless it reads back exactly. */
 export function finishDocument(text: string, change: { value?: Buffer; mode?: number | null }, meta: CredentialMeta): CredentialDocument {
   const before = readDocument(text, null);

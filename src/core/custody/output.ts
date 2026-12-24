@@ -13,6 +13,7 @@ import { registerSignalOwner } from '../process-cleanup.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { calledBefore, holding, isHolding, Made } from './made.ts';
+import { foldersLeft } from './memory-folder.ts';
 import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
 import { keysInUse, keyWithHome, LOCK_WAIT_MS, nameAway, recordAt, stagedLeft, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
@@ -110,7 +111,7 @@ export function movedIn(folder: string): Moved[] {
   try { return readdirSync(folder, { recursive: true, withFileTypes: true }).flatMap(item => { const was = calledBefore(item.name); return was === null ? [] : [{ path: join(item.parentPath, item.name), was: join(item.parentPath, was) }]; }); } catch { return []; } // silent-read-ok: the folder itself is named
 }
 const withMoved = (left: Leftover): Leftover => { const moved = movedIn(left.path); return moved.length > 0 ? { ...left, moved } : left; };
-export interface Leftover { kind: 'record' | 'restore' | 'readable_files' | 'encrypted_files' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unreadable' | 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | 'needed' | null; /** The backup or copied folder that a restore was reading. */ source?: string; /** The file that a command was putting in place. */ output?: string; /** Files that a command had moved aside to look at them, with what each was called. */ moved?: Moved[] }
+export interface Leftover { kind: 'record' | 'restore' | 'readable_files' | 'encrypted_files' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key' | 'open_edit'; path: string; keep: 'unreadable' | 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | 'needed' | null; /** The backup or copied folder that a restore was reading. */ source?: string; /** The file that a command was putting in place. */ output?: string; /** Files that a command had moved aside to look at them, with what each was called. */ moved?: Moved[]; /** For an edit: what still runs in its folder, and the line that clears it. */ processes?: number[]; clear?: string }
 
 /** The reasons whose notice the owner can end, although what they are about stays. */
 export const ENDS: ReadonlySet<string> = new Set(['other_home', 'unknown_home', 'other_disk', 'unfinished']);
@@ -166,6 +167,7 @@ export async function leftovers(dirs: CustodyDirs, sure = false): Promise<Leftov
     for (const { folder } of staged) found.push(withMoved({ kind: 'encrypted_files', path: folder, keep: null }));
     for (const key of unpublishedKeys(dirs)) { const at = await keyLeftAt(key); if (at) found.push({ kind: 'machine_key', path: key.path, keep: staged.some(({ folder }) => folder === join(dirs.home, key.store)) ? 'needed' : key.away ? key.away : at === 'cut_off' ? at : key.beside ? null : 'other_disk' }); }
   } finally { lock?.release(); }
+  for (const { path, processes, fix } of foldersLeft()) found.push({ kind: 'open_edit', path, keep: null, processes, clear: fix });
   return found;
 }
 

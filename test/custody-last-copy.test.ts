@@ -66,8 +66,10 @@ describe('the gate in front of every deletion', () => {
     const allowed: Record<string, number> = {
       'core/custody/change.ts': 7, // the moves of a change that passed the gate, and one file of the store after a look under a new random name, when nobody can write into it
       'core/custody/cover.ts': 3, // `discard`, behind the gate, after a look under a new name, when nobody can write into it
+      'core/custody/edit-session.ts': 2, // the text of an edit and the empty home of its editor, new files in a new folder in memory
       'core/custody/libc.ts': 1, // moves that never replace, and the swap of two names
       'core/custody/made.ts': 2, // the one system call that deletes what the running command made and still holds open, and the move to a new random name before it
+      'core/custody/memory-folder.ts': 9, // a folder that is only in memory, made and emptied by the process beside the editor: the text, its rescue copies, empty files and folders, sockets, and what macOS puts on every disk
       'core/custody/output.ts': 5, // records of finished commands, and a finished output that gets its name
       'core/custody/state.ts': 4, // folder moves of `--start-over`, and its record
     };
@@ -75,6 +77,26 @@ describe('the gate in front of every deletion', () => {
     for (const file of [...readdirSync(join(SRC, 'core', 'custody')).map(name => `core/custody/${name}`), 'commands/custody.ts', 'cli/commands/custody.ts']) {
       // test-reads-source-ok[structural]: no run can show that no other place deletes; a new one has to be listed here with its reason.
       const count = readFileSync(join(SRC, file), 'utf8').split('\n').filter(line => !/^import |^\s*(?:\*|\/\/|\/\*\*)/.test(line)).join('\n').match(/\b(?:rmSync|unlinkSync|rmdirSync|renameSync|truncateSync|ftruncateSync|cpSync|copyFileSync|writeFileSync|rm|unlink|deleteIn)\(|'(?:unlinkat|renameat2?|renamex_np|renameatx_np)'/g)?.length ?? 0;
+      if (count > 0) found[file] = count;
+    }
+    expect(found).toEqual(allowed);
+  });
+
+  test('no other code opens a file for writing or changes its mode, and none of these is a file that programs read', () => {
+    const allowed: Record<string, number> = {
+      'core/custody/access.ts': 1, // adds a line to gbrain's own audit log
+      'core/custody/change.ts': 1, // a new file only, in the store
+      'core/custody/edit-session.ts': 2, // the text of an edit and the empty home of its editor, in a new folder in memory
+      'core/custody/keys.ts': 1, // a new key file only
+      'core/custody/memory-folder.ts': 2, // a disk in memory that this process made
+      'core/custody/owner-only.ts': 1, // a file or folder that this process just made
+      'core/custody/state.ts': 1, // gbrain's own folder
+      'core/custody/unnamed.ts': 4, // new files only
+    };
+    const found: Record<string, number> = {};
+    for (const file of [...readdirSync(join(SRC, 'core', 'custody')).map(name => `core/custody/${name}`), 'commands/custody.ts', 'cli/commands/custody.ts']) {
+      // test-reads-source-ok[structural]: no run can show that no other place writes; a new one has to be listed here with its reason.
+      const count = readFileSync(join(SRC, file), 'utf8').split('\n').filter(line => !/^import |^\s*(?:\*|\/\/|\/\*\*)/.test(line)).join('\n').match(/O_(?:WRONLY|RDWR)\b|openSync\([^\n]*?'(?:[wa]x?\+?|r\+)'|\b(?:f?chmodSync|l?utimesSync|futimesSync|f?chownSync|lchownSync|writeFileSync|appendFileSync|createWriteStream|(?<!\.)open|writeFile|appendFile)\((?!\))/g)?.length ?? 0;
       if (count > 0) found[file] = count;
     }
     expect(found).toEqual(allowed);
