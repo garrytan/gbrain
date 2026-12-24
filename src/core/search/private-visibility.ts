@@ -367,6 +367,8 @@ export interface CallerAccess {
   /** GBRA-218 (A2): prefixes that read as nobody; liveFolderCoverage also keeps live pending/unreadable SQL checks. */
   folderCoverage: readonly FolderCoverage[];
   liveFolderCoverage?: boolean;
+  /** The marks were read just before these reads and no source is closed (closed-sources.ts noSourceIsClosed), so they go without the test for text made from one. */
+  nothingClosed?: boolean;
   privateReadableSources: readonly string[];
   privateFactSources: readonly string[];
   hidePrivate: boolean;
@@ -436,6 +438,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     satisfiedRuleIds: satisfied.length && satisfied.every(validQualifiedRuleId) ? Object.freeze([...new Set(satisfied)].sort()) : Object.freeze([]),
     folderCoverage: Object.freeze([...(access.folderCoverage ?? base.folderCoverage)].map(c => Object.freeze({ source_id: c.source_id, prefix: c.prefix }))),
     liveFolderCoverage: access.liveFolderCoverage ?? (base.liveFolderCoverage === true),
+    nothingClosed: access.nothingClosed ?? (access.liveFolderCoverage === undefined && base.nothingClosed === true),
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
     ...(access.hiddenSources ?? (fresh ? undefined : base.hiddenSources) ? { hiddenSources: Object.freeze([...new Set(access.hiddenSources ?? base.hiddenSources ?? [])].filter(isValidSourceId)) } : {}),

@@ -18,6 +18,7 @@ import { __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { closeAfterReplay } from '../src/core/belief/closed-sources.ts';
+import { assembleTurnContext } from '../src/core/context/turn-context.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { recordDerivationInputs, type DerivationRef } from '../src/core/facts/derivation-inputs.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -43,6 +44,7 @@ for (const kind of testBackends()) {
   describe(`what was made from a closed source (${kind})`, () => {
     let brain: CopyableBrain, engine: BrainEngine, answer: string, later: string;
     const tokens: Record<string, string> = {};
+    let pushes = 0;
     const one = async (sql: string, params: unknown[]) => Number((await engine.executeRaw<{ id: number }>(sql, params))[0]!.id);
     const pageId = (slug: string, source: string) => one('SELECT id FROM pages WHERE slug = $1 AND source_id = $2', [slug, source]);
     const made = (table: string, id: number, from: DerivationRef, recorded = 'team') => recordDerivationInputs(engine, { table, id, sourceId: recorded }, [from]);
@@ -74,6 +76,16 @@ for (const kind of testBackends()) {
         later: await read(who, 'get_page', { slug: later }),
       };
       return Object.entries(answers).filter(([, said]) => /QUARTZTOKEN|blue locker/i.test(said)).map(([name]) => name);
+    };
+    /** Which of the pushes at the start of a session and of a turn give the words. `from` stands in for a connection that can't ask whether a source is closed. */
+    const pushing = async (from = engine) => {
+      const at = { sourceId: 'team', sessionId: `push-${++pushes}` };
+      const answers = {
+        pack: await assembleTurnContext(from, { ...at, mode: 'pack', entities: [TEAM, ERIN] }),
+        turn: await assembleTurnContext(from, { ...at, window: [{ role: 'user', text: 'What does Erin say about the Blue locker?' }] }),
+      };
+      expect(answers.pack.cards?.length).toBeGreaterThan(0);
+      return Object.entries(answers).filter(([, said]) => /QUARTZTOKEN|blue locker/i.test(JSON.stringify(said))).map(([name]) => name);
     };
     const everything = ['think', 'again', 'gone', 'named', 'renamed', 'fact', 'take', 'row', 'from', 'person', 'chunks', 'search', 'list', 'find', 'recall', 'takes', 'timeline'];
 
@@ -141,6 +153,17 @@ for (const kind of testBackends()) {
         expect(JSON.parse(JSON.parse(await read(who, 'find_pages', { pattern: 'notes/' }))[0].text)).toMatchObject({ total: 3, complete: true });
         for (const [slug, words] of [[TEAM, 'on Fridays'], ['notes/open', 'says the team'], ['notes/was', 'of its own']] as const) expect(await read(who, 'get_page', { slug })).toContain(words);
       }
+      expect(await pushing()).toEqual([]);
+      let asked = 0;
+      expect(await pushing(new Proxy(engine, { get: (target, key) => {
+        const value = Reflect.get(target, key, target) as unknown;
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          if (key === 'executeRaw' && String(args[0]).includes('AS marks FROM access_pending_coverage') && ++asked) return Promise.reject(new Error('no answer'));
+          return Reflect.apply(value, target, args);
+        };
+      } }))).toEqual([]);
+      expect(asked).toBe(2);
       for (const slug of [answer, later]) expect(JSON.stringify((await dispatchToolCall(engine, 'get_page', { slug }, { remote: false, sourceId: 'team' })).content)).toContain('QUARTZTOKEN');
 
       const dir = join(root, `export-${kind}`);
@@ -149,6 +172,7 @@ for (const kind of testBackends()) {
 
       await openCli(engine, 'default', { interactive: () => true, print: () => {}, ask: async () => 'open' });
       for (const who of ['reader', 'owner'] as const) expect({ who, giving: await giving(who) }).toEqual({ who, giving: who === 'owner' ? [...everything, 'later'] : everything });
+      expect(await pushing()).toEqual(['pack', 'turn']);
       expect(await engine.executeRaw('SELECT 1 FROM owner_only_marks')).toEqual([]);
     }), 180_000);
   });
