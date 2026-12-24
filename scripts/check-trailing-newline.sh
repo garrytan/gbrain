@@ -37,7 +37,8 @@ while IFS= read -r f; do
   [ -f "$f" ] || continue
   [ -s "$f" ] || continue
   total=$((total + 1))
-  if [ -n "$(tail -c 1 "$f")" ]; then
+  last=$(tail -c 1 "$f") || { echo "ERROR: cannot read $f" >&2; exit 2; }
+  if [ -n "$last" ]; then
     missing="${missing}  $f"$'\n'
   fi
 done <<< "$files"
@@ -48,6 +49,7 @@ if [ -n "$missing" ]; then
   echo >&2
   echo "Fix: append a newline. e.g. \`printf '\\n' >> <file>\` or your editor's" >&2
   echo "'final newline' setting (most editors do this automatically)." >&2
+  echo "GBRAIN_CHECK_SHOWN: printf '\\n' >> <file> for each file above, then bun run check:newlines"
   exit 1
 fi
 

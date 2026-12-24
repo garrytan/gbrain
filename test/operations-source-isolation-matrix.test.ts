@@ -209,7 +209,7 @@ const MATRIX: Row[] = [
   { name: 'takes_list', mode: 'isolated', args: { limit: 50 } },
   { name: 'takes_search', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'get_recent_salience', mode: 'isolated', args: { limit: 50 } },
-  { name: 'find_anomalies', mode: 'isolated', args: {} },
+  { name: 'find_anomalies', mode: 'isolated', args: { since: TODAY } },
   { name: 'recall', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   { name: 'memory_recall', mode: 'isolated', args: { query: 'BETAMARKER works' } },
   { name: 'find_contradictions', mode: 'isolated', args: {} },
@@ -342,6 +342,9 @@ beforeAll(async () => {
       }], { sourceId: src });
     }
   }
+  // find_anomalies reads the pages changed on one UTC day, TODAY above; these were saved at the real time.
+  await engine.executeRaw('UPDATE pages SET updated_at = $1::timestamptz', [new Date(CAPTURED_NOW_MS).toISOString()]);
+
   // Contradictions probe report (both-endpoints-beta finding).
   await (engine as any).writeContradictionsRun({
     run_id: 'matrix-run-1', judge_model: 'test', prompt_version: 'v1',

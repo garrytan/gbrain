@@ -1,8 +1,8 @@
 /**
  * Seeded property test of the conversation facts deletion invariant on a segmented page (wave-b spec 8.2; PR 4 lane 4b
- * round 5), shared by the PGLite arms (test/large-pages/conversation-facts-property-seeds-<first>-<last>.test.ts) and
- * the Postgres arms (test/e2e/conversation-facts-property-seeds-<first>-<last>-postgres.test.ts): one file per range of
- * PROPERTY_PARTITIONS on each engine, each with its own brains, so every file fits the e2e per-file budget. A fake
+ * round 5), shared by the Postgres arms (test/e2e/conversation-facts-property-seeds-<first>-<last>-postgres.test.ts):
+ * one file per range of PROPERTY_PARTITIONS, each with its own brains, so every file fits the e2e per-file budget. PGLite
+ * runs the first range (test/large-pages/conversation-facts-property-seeds-01-02.test.ts); the code has no engine branch. A fake
  * extractor yields one to three facts per window, determined by the window's text; no model is called.
  *
  * Each of PROPERTY_SEEDS seeds runs PROPERTY_STEPS steps, each an optional change (an append on the last day or a new
@@ -15,7 +15,9 @@
  *   (ii)  every window key holds exactly one batch: the fact count its text yields, no fact twice; every window a live
  *         row records holds exactly that count (a key holding no fact included), and a window marked failed holds either
  *         that count (an earlier context's batch) or none;
- *   (iii) every window a row claims holds exactly the facts the row says, and a settled page holds only current windows.
+ *   (iii) every window a row claims holds exactly the facts the row says, and a settled page holds only current windows;
+ *   (iv)  after a --since run that didn't fail, the rows record every window the same run extracts on a fresh brain, also
+ *         when it made no call because the windows were read before.
  * Before a step, the page may also be rewritten to prose that keeps zero to three of its message lines, so no grammar
  * is detected while it still holds facts, then restored; each of the two runs is checked like a step. Or it may be
  * rewritten to another transcript format and run one window, so its rows record two grammars, then lose detection with
@@ -151,6 +153,18 @@ async function violations(engine: BrainEngine, slug: string, before: Fact[], o: 
 
 type PropertyPath = 'moved' | 'failed_window' | 'marked_failed' | 'collected' | 'since' | 'cap' | 'grammar_lost' | 'held_quoted' | 'held_two_grammars';
 
+/** The windows a --since run extracts from `text` on the brain `fresh`, configured like `engine`. It stores no fact there: a later page with the same facts would skip its own as duplicates. */
+async function windowsSince(fresh: AppendBrain, engine: BrainEngine, text: string, sinceIso: string): Promise<string[]> {
+  const slug = `notes/property-since-${randomUUID().slice(0, 8)}`;
+  for (const key of ['facts.extraction_model', 'facts.default_visibility']) await fresh.engine.setConfig(key, (await engine.getConfig(key)) ?? '');
+  for (const key of [PAGE_DERIVATION_CAP_KEY, PAGE_EMBED_CAP_KEY]) await fresh.engine.setConfig(key, 'off');
+  await fresh.seed(slug, text);
+  const windows: string[] = [];
+  const result = await runExtractConversationFactsCore(fresh.engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, sinceIso, extractor: async input => { windows.push(sha(input.turnText)); return []; } });
+  expect(result.pages_failed).toBe(0);
+  return windows;
+}
+
 /** Whether some built-in conversation format parses a message in the page's text `body`. */
 async function anyFormatParses(engine: BrainEngine, slug: string, body: string): Promise<boolean> {
   const page = (await engine.getPage(slug, { sourceId: 'default' }))!;
@@ -166,14 +180,15 @@ function heldOracle(checked: { problems: string[]; after: Fact[]; fired: Set<Pro
 }
 /**
  * The seed ranges, one per arm file, together exactly 1..PROPERTY_SEEDS, and the steps each range's seeds must exercise
- * per path: half, rounded up, of the steps they exercise (the same on both engines; the 30 seeds exercise 206, 153, 47,
- * 153, 27, 23, 24, 18, 24), raised where needed so each path's floors sum to at least the old 30-seed floor (moved 96,
+ * per path: half, rounded up, of the steps they exercise (the same on both engines; the 30 seeds exercise 207, 153, 47,
+ * 154, 26, 23, 24, 18, 24), raised where needed so each path's floors sum to at least the old 30-seed floor (moved 96,
  * failed_window 82, marked_failed 23, collected 66, since 14, cap 10, grammar_lost 12, held_quoted 9,
- * held_two_grammars 12). A range whose seeds never reach a path has floor 0 for it.
+ * held_two_grammars 12). A range whose seeds never reach a path has floor 0 for it: in seeds 3 to 4 an
+ * earlier model read every window the two --since runs cover, so they make no call, and (iv) checks what they leave.
  */
 export const PROPERTY_PARTITIONS: ReadonlyArray<{ first: number; last: number; floors: Record<PropertyPath, number> }> = [
   { first: 1, last: 2, floors: { moved: 8, failed_window: 7, marked_failed: 5, collected: 6, since: 0, cap: 1, grammar_lost: 2, held_quoted: 1, held_two_grammars: 2 } },
-  { first: 3, last: 4, floors: { moved: 8, failed_window: 5, marked_failed: 1, collected: 6, since: 1, cap: 1, grammar_lost: 1, held_quoted: 1, held_two_grammars: 1 } },
+  { first: 3, last: 4, floors: { moved: 8, failed_window: 5, marked_failed: 1, collected: 6, since: 0, cap: 1, grammar_lost: 1, held_quoted: 1, held_two_grammars: 1 } },
   { first: 5, last: 6, floors: { moved: 7, failed_window: 4, marked_failed: 2, collected: 5, since: 2, cap: 2, grammar_lost: 0, held_quoted: 0, held_two_grammars: 1 } },
   { first: 7, last: 8, floors: { moved: 8, failed_window: 6, marked_failed: 3, collected: 7, since: 1, cap: 0, grammar_lost: 2, held_quoted: 1, held_two_grammars: 0 } },
   { first: 9, last: 10, floors: { moved: 7, failed_window: 6, marked_failed: 2, collected: 6, since: 0, cap: 1, grammar_lost: 2, held_quoted: 1, held_two_grammars: 1 } },
@@ -343,6 +358,12 @@ export function defineConversationFactsPropertyCases(opts: { getBrain: () => App
             await engine.setConfig(PAGE_DERIVATION_CAP_KEY, 'off');
           });
           const checked = await violations(engine, slug, facts, o, outcome);
+          if (o.sinceIso && !outcome.threw && outcome.failed === 0) {
+            const recorded = new Set((await pageState(engine, slug)).windowShas);
+            const due = await windowsSince(opts.getFresh(), engine, chatPage(title, (await brain.body(slug)).truth), o.sinceIso);
+            const missing = due.filter(w => !recorded.has(w));
+            if (missing.length) checked.problems.push(`(iv) the --since run left ${missing.length} of the ${due.length} windows in its range unread`);
+          }
           log.push(`step ${step}: ${change} + ${constraint} ${JSON.stringify(o)} -> ${JSON.stringify(outcome)}, ${checked.after.length} facts; ${[...checked.fired].join(' ') || 'no path'}`);
           for (const path of checked.fired) firedSteps[path]++;
           expect({ step, log: log.at(-1), problems: checked.problems.slice(0, 5) }).toEqual({ step, log: log.at(-1), problems: [] });
