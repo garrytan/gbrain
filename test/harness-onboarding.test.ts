@@ -7,6 +7,8 @@ import { readCredentials, writeCredentials, credentialReceipt, validateCredentia
 import { installHarnessConnection } from '../src/core/harness/install.ts';
 import { verifyHarnessConnection, type VerificationPeer } from '../src/core/harness/verify.ts';
 import { parseMcpGrant } from '../src/commands/mcp.ts';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
+import { ARTIFACTS } from '../scripts/regen-all.ts';
 
 const roots: string[] = [];
 const temp = () => { const p = mkdtempSync(join(tmpdir(), 'gbrain-harness-')); roots.push(p); return p; };
@@ -15,7 +17,7 @@ const creds = (): HarnessCredentials => ({ version: 1, mcp_url: 'https://brain.e
 
 describe('harness identity and private handoff', () => {
   test('published adapter facts and guide destinations match the runtime registry', () => {
-    expect(readFileSync(new URL('../docs/guides/harness-adapters.md', import.meta.url), 'utf8')).toBe(renderHarnessReference());
+    expectCleanOrShown(ARTIFACTS.find(a => a.name === 'harness adapter reference')!.check);
     for (const adapter of HARNESS_ADAPTERS) expect(() => statSync(new URL(`../${adapter.guide.split('#')[0]}`, import.meta.url))).not.toThrow();
   });
   test('the documented Hermes stdio transport is a manual adapter with no runtime-tested claim (#5292)', async () => {
