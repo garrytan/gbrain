@@ -19,7 +19,7 @@ import type { BrainEngine } from './engine.ts';
 import { readFileSync, existsSync, lstatSync, statSync } from 'fs';
 import { join } from 'path';
 import { createLibraryPromptGate } from '../libraries/openclaw-library-gate.ts';
-import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
+import { buildReflexAdditionWithMeta, pagesStillShown, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { CORE_FETCH_TIMEOUT_MS, normalizeAvailableTools, openClawCoreLane, type OpenClawCoreLane, type OpenClawCoreLogger } from './context/openclaw-core.ts';
 import {
@@ -43,6 +43,7 @@ import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './co
 import { assembleTurn, resolveContextEngineBoundedMemory, type AssembleTurnParams, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts'; import { readTurn1ContinuityBlockFromFs, resolveDotfileSourceIdFromFs } from './continuity/turn1-reader.ts';
 import { loadContextModule } from './context/load-warning.ts';
+import { sendsReturnedMessagesToClaude, type KeptTurnStore } from './context/kept-turns.ts';
 import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 // Types inlined from openclaw/plugin-sdk to avoid hard dependency during development.
@@ -90,6 +91,7 @@ export interface ContextEngine {
     availableTools?: Set<string>;
     citationsMode?: string;
     model?: string;
+    runtimeSettings?: { executionHost?: { id?: string }; model?: { resolved?: string | null }; [key: string]: unknown };
     prompt?: string;
     runtimeContext?: { transcriptStorage?: { kind: string }; [key: string]: unknown };
   }): Promise<AssembleResult>;
@@ -1012,6 +1014,7 @@ export function createGBrainContextEngine(ctx: {
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
+  keptTurns?: KeptTurnStore;
   boundedMemory?: AssembleTurnParams['boundedMemory'];
   removeLostLibraryText?: AssembleTurnParams['removeLostLibraryText'];
   logger?: OpenClawCoreLogger;
@@ -1417,18 +1420,15 @@ export function createGBrainContextEngine(ctx: {
         buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync, readFileSync }) ?? undefined; const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: effSrc }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,
         buildMemoryAddition: () => { try { return _buildMemorySystemPromptAddition?.({ availableTools: normalizedTools ?? new Set(), citationsMode }); } catch { return undefined; } }, // silent-read-ok: SDK memory addition failure must not abort assemble()
-        buildReflex: (eff) => buildReflexAdditionWithMeta({
-          workspaceDir,
-          currentUserText: getLastUserText(eff),
-          priorContextText: getPriorContextText(eff),
-          windowTurns: getWindowTurns(eff),
-          resolveEntities: ctx.resolveEntities,
+        keptTurns: ctx.keptTurns, keepTurns: sendsReturnedMessagesToClaude(scopeParams),
+        pagesStillShown: (pages) => pagesStillShown({ workspaceDir, resolveEntities: ctx.resolveEntities }, pages),
+        warn: (message) => ctx.logger?.warn(message),
+        buildReflex: (eff, shownSlugs = []) => buildReflexAdditionWithMeta({
+          workspaceDir, resolveEntities: ctx.resolveEntities, windowTurns: getWindowTurns(eff),
+          currentUserText: getLastUserText(eff), priorContextText: [getPriorContextText(eff), ...shownSlugs].join('\n'),
         }),
-        buildCoreParts: (coreMsgs, budget) => activeCoreLane().parts({
-          sessionId: checkpointSid,
-          messages: coreMsgs,
-          tokenBudget: budget,
-          availableTools: normalizedTools,
+        buildCoreParts: (coreMsgs, budget, recheckAtRisk) => activeCoreLane().parts({
+          sessionId: checkpointSid, messages: coreMsgs, tokenBudget: budget, availableTools: normalizedTools, recheckAtRisk,
         }),
         readBackupNote: readBackupNoticeLine,
         foldMessages: (foldMsgs, budget) => assembleMessagesWithFolding({
