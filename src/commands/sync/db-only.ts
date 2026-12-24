@@ -53,6 +53,7 @@ import {
   truncateUtf8Bytes,
   type PreparedChainText,
 } from './db-only-chain.ts';
+import { createAbsentOrdinaryMatcher } from './full-renames.ts';
 import {
   allHoldOrigins,
   extendRenameOrigins,
@@ -866,6 +867,7 @@ async function recoverUnreadableAnchorDbOnly(
     gitContextRoot: string;
     sourceRootMode: boolean;
     untrackedPaths: readonly string[];
+    holds: LegacyHolds | null; pagePath: (gitPath: string) => string | null; isExcluded: (modePath: string) => boolean;
   },
 ): Promise<{
   confirmed: Array<{ from: string; to: string }>;
@@ -882,6 +884,7 @@ async function recoverUnreadableAnchorDbOnly(
   const liveByPath = new Map<string, (typeof pages)[number]>();
   const dbIdCounts = new Map<string, number>();
   const absentProtected: Array<{ sourcePath: string; slug: string; restricted: boolean; prep: PreparedChainText | null }> = [];
+  const absentOrdinary: Array<(typeof pages)[number] & { source_path: string }> = [];
   const absentByPath = new Map<string, { restricted: boolean }>();
   for (const p of pages) {
     if (p.source_path) liveByPath.set(p.source_path, p);
@@ -889,9 +892,9 @@ async function recoverUnreadableAnchorDbOnly(
     const fmId = typeof fm?.id === 'string' && fm.id.trim() ? fm.id.trim() : null;
     if (fmId) dbIdCounts.set(fmId, (dbIdCounts.get(fmId) ?? 0) + 1);
     if (!p.source_path) continue;
-    if (classicDbOnlyVerdict(input.scope, p.slug, { recordedPath: p.source_path }) === false) continue;
     if (classifyPreservedSourcePath(input.syncImportRoot, p.source_path, { gitRoot: input.gitContextRoot, skipWorktree })) continue;
     if (!isOriginAbsentOnDisk(input.syncImportRoot, p.source_path)) continue;
+    if (classicDbOnlyVerdict(input.scope, p.slug, { recordedPath: p.source_path }) === false) { absentOrdinary.push({ ...p, source_path: p.source_path }); continue; }
     const body = await readBoundedPageBody(engine, p, CHAIN_HEAD_BYTES);
     const prep = body || p.title ? prepareChainText(body, { title: p.title ?? null, fmId }) : null;
     const restricted = isRestrictedFrontmatter(fm);
@@ -937,6 +940,7 @@ async function recoverUnreadableAnchorDbOnly(
     return liveSelfPrep.get(modePath) ?? null;
   };
 
+  const matchesAbsentOrdinary = createAbsentOrdinaryMatcher(engine, { sourceId: input.sourceId, pageRoot: input.syncImportRoot, gitContextRoot: input.gitContextRoot, holds: input.holds, absentPages: absentOrdinary, pagePath: input.pagePath, isExcluded: input.isExcluded });
   const scored: Array<{ from: string; to: string; score: number }> = [];
   const restrictedFallback: Array<{ from: string; to: string }> = [];
   for (const a of absentProtected) {
@@ -962,6 +966,7 @@ async function recoverUnreadableAnchorDbOnly(
         const sim = Math.max(bagSimilarityScore(a.prep, n), denyBagSimilarityScore(a.prep, n));
         const cont = Math.max(originContainmentScore(a.prep, n), denyOriginContainmentScore(a.prep, n));
         if (sameId || exactBody || sim >= 50 || cont >= 60) {
+          if (c.isNew && !sameId && !exactBody && await matchesAbsentOrdinary(c.modePath)) continue;
           if (!c.isNew) {
             const curP = await getLivePrep(c.modePath);
             const selfSim = curP ? Math.max(bagSimilarityScore(curP, n), denyBagSimilarityScore(curP, n)) : 0;
@@ -1334,7 +1339,7 @@ export async function replayFullSyncDbOnlyRenames(
   }
   if (anchorUnreadable) {
     const recovered = await recoverUnreadableAnchorDbOnly(engine, {
-      sourceId: sid, scope: dbOnlyScope, syncImportRoot, gitContextRoot, sourceRootMode, untrackedPaths,
+      sourceId: sid, scope: dbOnlyScope, syncImportRoot, gitContextRoot, sourceRootMode, untrackedPaths, holds, pagePath: toMode, isExcluded,
     });
     if (recovered.confirmed.length > 0 || recovered.ambiguous.length > 0) {
       scopedBatches.unshift({ confirmed: recovered.confirmed, ambiguous: recovered.ambiguous, ambiguousVacated: new Set() });

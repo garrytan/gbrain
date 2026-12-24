@@ -9,6 +9,8 @@ import { listEverCommittedPaths, listSkipWorktreePaths } from '../../core/sync-r
 import { classifyClassicFile, classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { streamingContentHash } from '../../core/page-body/content-hash-stream.ts';
+import { contentHashLegacy } from '../../core/utils.ts';
 import { applyInference } from '../../core/frontmatter-inference.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { isPrivatePage } from '../../core/search/private-visibility.ts';
@@ -17,7 +19,7 @@ import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncMa
 import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import { DEFAULT_SOURCE_ID, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { classicDbOnlyVerdict, hasClassicDbOnlyConfig } from './db-only.ts';
+import { classicDbOnlyVerdict, hasClassicDbOnlyConfig } from '../../core/persistence/source-storage.ts';
 import { heldRenameOrigins, holdUnreadableRenames, screenLegacyFile, type LegacyHolds } from './holds.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { runRenamesPhase } from './renames.ts';
@@ -169,6 +171,85 @@ async function followUnchangedText(engine: BrainEngine, sourceId: string, input:
 
 /** Who may read a page or file, as far as its own frontmatter says. */
 const readers = (page: { type?: string | null; frontmatter?: Record<string, unknown> | null }): string => JSON.stringify([isPrivatePage(page), page.frontmatter?.readable_by ?? null]);
+
+type AbsentOrdinaryRow = { slug: string; source_path: string; title: string; type: string; frontmatter?: Record<string, unknown> | null; content_hash?: string | null };
+
+/**
+ * Lazy exact-match predicate used by pruned-anchor db_only recovery so a new
+ * file that matches an absent ordinary page's content hash and access marks is
+ * left to `followUnchangedText` instead of being held on fuzzy overlap with a
+ * removed restricted db_only page. Uses `content_hash` so it handles inline and
+ * segmented pages without reading stored page bodies.
+ */
+export function createAbsentOrdinaryMatcher(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    pageRoot: string;
+    gitContextRoot: string;
+    holds: LegacyHolds | null;
+    absentPages: ReadonlyArray<AbsentOrdinaryRow>;
+    pagePath: (gitPath: string) => string | null;
+    isExcluded: (modePath: string) => boolean;
+  },
+): (filePath: string) => Promise<boolean> {
+  let candidates: Array<{ sourcePath: string; title: string; type: string; frontmatter: Record<string, unknown>; contentHash: string; id: string | null; readers: string }> | null = null;
+  const cache = new Map<string, boolean>();
+  return async (filePath: string): Promise<boolean> => {
+    const cached = cache.get(filePath);
+    if (cached !== undefined) return cached;
+    if (!input.absentPages.length || !isMarkdownFilePath(filePath) || input.isExcluded(filePath)
+      || input.holds?.heldPaths.includes(filePath) || input.holds?.existing.get(filePath)?.meta.rename_from) {
+      cache.set(filePath, false);
+      return false;
+    }
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path comes from the source's own tree and is confined before reading
+    if (classifyClassicFile(input.pageRoot, filePath, input.gitContextRoot) || screenLegacyFile(join(input.pageRoot, filePath), filePath).refusal) {
+      cache.set(filePath, false);
+      return false;
+    }
+    if (!candidates) {
+      candidates = [];
+      const committed = new Set([...listEverCommittedPaths(input.gitContextRoot) ?? []].map(input.pagePath));
+      const held = await heldRenameOrigins(engine, input.sourceId);
+      for (const row of input.absentPages) {
+        if (!row.content_hash || !isMarkdownFilePath(row.source_path) || input.isExcluded(row.source_path)
+          || input.holds?.heldPaths.includes(row.source_path) || !committed.has(row.source_path)
+          || held.has(row.source_path) || probeUncheckablePath(input.pageRoot, row.source_path)) continue;
+        candidates.push({
+          sourcePath: row.source_path,
+          title: row.title,
+          type: row.type,
+          frontmatter: (row.frontmatter ?? {}) as Record<string, unknown>,
+          contentHash: row.content_hash,
+          id: pageIdentity(row),
+          readers: readers(row),
+        });
+      }
+    }
+    if (!candidates.length) { cache.set(filePath, false); return false; }
+    let content: string;
+    try {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- verified regular file inside pageRoot
+      content = readFileSync(join(input.pageRoot, filePath), 'utf-8').replace(/^\uFEFF/, '');
+    } catch { // silent-read-ok: unreadable disk candidate cannot match an ordinary page
+      cache.set(filePath, false);
+      return false;
+    }
+    const diskId = frontmatterIdentity(content).id;
+    const matched = candidates.some(ord => {
+      if (explicitIdVeto(diskId, ord.id)) return false;
+      const inf = applyInference(ord.sourcePath, content);
+      const file = parseMarkdown(inf.inferred.skipped ? content : inf.content, ord.sourcePath);
+      if (file.title !== ord.title || readers(file) !== ord.readers) return false;
+      return streamingContentHash(file) === ord.contentHash
+        || contentHashLegacy(file) === ord.contentHash
+        || streamingContentHash({ ...file, type: ord.type, frontmatter: ord.frontmatter }) === ord.contentHash;
+    });
+    cache.set(filePath, matched);
+    return matched;
+  };
+}
 
 /** What sync says when it can't tell which file a page belongs to. */
 export function unclearRenameMessage(unclear: UnclearRename[]): string {
