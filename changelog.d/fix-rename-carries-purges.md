@@ -28,3 +28,4 @@ Pages you renamed before this release aren't changed. A fact purged before such 
 - If a full sync can't read the Git changes since the last sync (for example in a partial clone whose origin is offline), it can't tell which files were renamed. It says so, and an old copy at the new name can bring a purged fact back.
 
 <!-- behavior-change: purge_keeps_facts_of_renamed_pages_13977 -->
+<!-- behavior-change: rename_refused_when_facts_stay_behind_13976 -->

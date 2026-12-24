@@ -178,15 +178,15 @@ for (const backend of testBackends()) describe(`a rename carries purges and keep
     expect(await contexts(engine)).toEqual({ 'from old': 'notes/old', 'from deleted': 'notes/target' });
   }), 120_000);
 
-  test('the repair for facts of purged pages counts no fact a renamed page may own as purged', () => plain(async engine => {
-    await importPage(engine, 'notes/plan', 'The plan.');
-    await unfiled(engine, 'from the renamed page', 'notes/plan');
-    await engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
-    await unfiled(engine, 'from the next page', 'notes/plan');
-    await engine.executeRaw("INSERT INTO page_purges (source_id, content_hash, slug, request_id) VALUES ('default', 'a hash', 'notes/plan', $1)", [randomUUID()]);
+  for (const slug of ['notes/plan', 'agenda']) test(`the repair for facts of purged pages lists a fact a renamed page may own, but not as purged (${slug})`, () => plain(async engine => {
+    await importPage(engine, slug, 'The plan.');
+    await unfiled(engine, 'from the renamed page', slug);
+    await engine.updateSlug(slug, 'notes/plan-2026', { sourceId: 'default' });
+    await unfiled(engine, 'from the next page', slug);
+    await engine.executeRaw("INSERT INTO page_purges (source_id, content_hash, slug, request_id) VALUES ('default', 'a hash', $1, $2)", [slug, randomUUID()]);
     const classes = Object.fromEntries(await Promise.all((await classifyPurgedPageFacts(engine, ['default'])).map(async row =>
-      [(await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = $1', [row.id]))[0]!.fact, row.class])));
-    expect(classes).toEqual({ 'from the renamed page': 'ambiguous', 'from the next page': 'evidenced' });
+      [(await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = $1', [row.id]))[0]!.fact, `${row.class}: ${row.reason}`])));
+    expect(classes).toEqual({ 'from the renamed page': 'ambiguous: page_left_by_rename', 'from the next page': 'evidenced: page_purge_recorded' });
   }), 120_000);
 
   test('undoing the purge of another page does not lift the purge a rename brought along', () => plain(async engine => {

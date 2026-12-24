@@ -2877,7 +2877,7 @@ kept returning claims from a page you had removed. Purges now take them;
 gbrain doctor                                   # purged_page_facts
 gbrain repair purged-page-facts                 # preview: every candidate with its class
 gbrain repair purged-page-facts --apply --expect <hash> --yes
-gbrain repair purged-page-facts --include-ambiguous   # also rows of pages gone with no purge record
+gbrain repair purged-page-facts --include-ambiguous   # also rows of pages gone with no purge record, and rows a renamed page may own
 ```
 
 A candidate is an active fact written by page extraction, filed on no page,

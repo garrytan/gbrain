@@ -69,7 +69,8 @@ interface BatchItem extends RepairItem { batch: Approved; request_id: string; ha
 
 const HEAD = contextHeadSql('f');
 const SOURCES = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
-const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at) AND NOT ${leftByRenameSql('f', HEAD)}`;
+const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at)`;
+const LEFT_SQL = leftByRenameSql('f', HEAD);
 const CANDIDATE_WHERE = `f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
      AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL})
      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD})`;
@@ -82,7 +83,7 @@ const EXCLUDED_SQL = {
 
 interface CandidateRow {
   id: number | string; source_id: string; slug: string; fact: string; context: string; entity_slug: string | null; visibility: string; source: string;
-  withdrawn: boolean; superseded: boolean; referenced: boolean; open_loop: boolean; purged: boolean;
+  withdrawn: boolean; superseded: boolean; referenced: boolean; open_loop: boolean; purged: boolean; page_left: boolean;
 }
 
 /** Every candidate of these sources (or only these ids), classified, in (source, slug, id) order. Read-only. */
@@ -90,7 +91,7 @@ export async function classifyPurgedPageFacts(db: BrainEngine, sourceIds: string
   const rows = await db.executeRaw<CandidateRow>(`
     SELECT f.id, f.source_id, ${HEAD} AS slug, f.fact, f.context, f.entity_slug, f.visibility, f.source,
            ${EXCLUDED_SQL.withdrawn} AS withdrawn, ${EXCLUDED_SQL.superseded} AS superseded, ${EXCLUDED_SQL.referenced} AS referenced,
-           ${EXCLUDED_SQL.open_loop} AS open_loop, ${PURGED_SQL} AS purged
+           ${EXCLUDED_SQL.open_loop} AS open_loop, ${PURGED_SQL} AS purged, ${LEFT_SQL} AS page_left
       FROM facts f
       ${factFingerprintsLateralSql('f', 'fp')}
      WHERE ${CANDIDATE_WHERE} AND ($2::bigint[] IS NULL OR f.id = ANY($2::bigint[]))
@@ -98,7 +99,7 @@ export async function classifyPurgedPageFacts(db: BrainEngine, sourceIds: string
   return rows.map(row => {
     const [klass, reason]: [PurgedPageFactClass, string] = row.withdrawn ? ['excluded', 'withdrawn'] : row.superseded ? ['excluded', 'superseded']
       : row.referenced ? ['excluded', 'superseded_by_reference'] : row.open_loop ? ['excluded', 'open_loop_reference']
-      : row.purged ? ['evidenced', 'page_purge_recorded'] : ['ambiguous', 'no_purge_record'];
+      : !row.purged ? ['ambiguous', 'no_purge_record'] : row.page_left ? ['ambiguous', 'page_left_by_rename'] : ['evidenced', 'page_purge_recorded'];
     return { id: Number(row.id), source_id: row.source_id, slug: row.slug, class: klass, reason,
       fact_hash: digest([row.fact, row.context, row.entity_slug, row.visibility, row.source]) };
   });
@@ -126,6 +127,7 @@ const DETAILS: Record<string, string> = {
   superseded_by_reference: 'another fact names it in superseded_by',
   open_loop_reference: 'an open loop references it (open_loops.fact_id)',
   page_purge_recorded: 'its page was purged after it was written (the page purge ledger records the slug) and the purge left it active',
+  page_left_by_rename: 'a page was purged at its page\'s name after it was written, but another page was renamed away from that name since, so it may be a fact of the renamed page',
   no_purge_record: 'its page is gone with no purge record from after it was written (a retention purge of a deleted page, or a rename that did not carry its facts)',
 };
 
