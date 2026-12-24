@@ -9,6 +9,7 @@
 #   - one conversation, message or attachment can't be read through another
 #   - one other machine, on a made-up private network, reads an attachment with a token of its own; from there it gets
 #     nothing else, another machine gets nothing, and the token is no use on the Mac
+#   - a video arrives unchanged, on the Mac and on the other machine
 #   - the brain is unchanged, and no text, name or path of an attachment is in a log
 # GitHub's runners have System Integrity Protection off and let any program read the Messages folder, so this can't show
 # macOS keeping the permission itself; that takes a real Mac.
@@ -46,7 +47,7 @@ if [ -e "$messages/chat.db" ]; then
 fi
 mkdir -p "$messages/Attachments/a/1" "$messages/Attachments/b/2" "$messages/Attachments/c/3"
 python3 - "$messages" "$work" <<'PY'
-import sqlite3, sys
+import os, sqlite3, sys
 folder, work = sys.argv[1:]
 
 def pdf(path, pages, size):
@@ -71,6 +72,7 @@ pdf(work + '/one.pdf', [['Zebra Harbor 4471']], 44)
 pdf(work + '/two.pdf', [['Walrus Station 8812']], 44)
 pdf(work + '/three.pdf', [['Otter Palace 3306']], 44)
 pdf(folder + '/Attachments/b/2/plan.pdf', [['Heron itinerary page %d line %d' % (p, n) for n in range(1, 13)] for p in range(1, 8)], 14)
+open(folder + '/Attachments/b/2/clip.mov', 'wb').write(os.urandom(10_000_000))
 
 db = sqlite3.connect(folder + '/chat.db')
 db.executescript('''
@@ -90,8 +92,8 @@ base = 788_918_400 * 10**9
 for row, chat, text in [(1, 1, 'here is the ticket'), (2, 1, 'and the plan'), (3, 2, 'another chat')]:
     db.execute('INSERT INTO message (ROWID, guid, text, handle_id, date, cache_has_attachments) VALUES (?, ?, ?, ?, ?, 1)', (row, 'GUID-%d' % row, text, chat, base + row * 60 * 10**9))
     db.execute('INSERT INTO chat_message_join VALUES (?, ?, ?)', (chat, row, base + row * 60 * 10**9))
-for row, message, path in [(1, 1, 'a/1/ticket.png'), (2, 2, 'b/2/ticket.png'), (3, 3, 'c/3/ticket.png'), (4, 2, 'b/2/plan.pdf'), (5, 1, 'a/1/never-arrived.png')]:
-    db.execute('INSERT INTO attachment VALUES (?, ?, ?, NULL, ?, ?, ?, 1)', (row, 'ATT-%d' % row, '~/Library/Messages/Attachments/' + path, 'application/pdf' if path.endswith('pdf') else 'image/png', 0 if row == 5 else 5, path.split('/')[-1]))
+for row, message, path in [(1, 1, 'a/1/ticket.png'), (2, 2, 'b/2/ticket.png'), (3, 3, 'c/3/ticket.png'), (4, 2, 'b/2/plan.pdf'), (5, 1, 'a/1/never-arrived.png'), (6, 2, 'b/2/clip.mov')]:
+    db.execute('INSERT INTO attachment VALUES (?, ?, ?, NULL, ?, ?, ?, 1)', (row, 'ATT-%d' % row, '~/Library/Messages/Attachments/' + path, {'pdf': 'application/pdf', 'mov': 'video/quicktime'}.get(path[-3:], 'image/png'), 0 if row == 5 else 5, path.split('/')[-1]))
     db.execute('INSERT INTO message_attachment_join VALUES (?, ?)', (message, row))
 db.commit()
 PY
@@ -173,6 +175,26 @@ for ids in "+15550100 GUID-1 ATT-2" "+15550100 GUID-2 ATT-1" "+15550100 GUID-3 A
 done
 refused "a file that never arrived" attachment_not_downloaded "$(attachment +15550100 GUID-1 ATT-5)"
 refused "the token nobody named" apple_attachments_off "$(GBRAIN_CONNECTOR_IMESSAGE_TOKEN="$other" attachment +15550100 GUID-1 ATT-1)"
+whole_file() { # whole_file <address> <token> [curl arguments]: the video, in pieces, as the README says
+  local address="$1" key="$2" at=0 total=1 version="" now
+  shift 2
+  : >"$work/clip"
+  while [ "$at" -lt "$total" ]; do
+    curl -fsS -m 90 "$@" -D "$work/headers" -H "Authorization: Bearer $key" \
+      "http://$address/v1/imessage/attachment-file?thread_id=%2B15550100&message_id=GUID-2&attachment_id=ATT-6&offset=$at${version:+&version=$version}" >>"$work/clip" || die "a piece of the video at $at"
+    total="$(tr -d '\r' <"$work/headers" | sed -n 's/^X-Attachment-Bytes: //p')"
+    version="$(tr -d '\r' <"$work/headers" | sed -n 's/^X-Attachment-Version: //p')"
+    now="$(stat -f %z "$work/clip")"
+    [ "$now" -gt "$at" ] || die "the video stopped at $at of $total"
+    at="$now"
+  done
+  cmp "$work/clip" "$messages/Attachments/b/2/clip.mov" || die "the video arrived changed"
+  echo "whole video, unchanged: $at bytes"
+}
+clip='/v1/imessage/attachment-file?thread_id=%2B15550100&message_id=GUID-2&attachment_id=ATT-6'
+whole_file "127.0.0.1:$port" "$reader"
+[ "$(curl -sS -m 20 -H "Authorization: Bearer $other" "http://127.0.0.1:$port$clip" | field code)" = attachments_not_allowed ] || die "the token nobody named gets the video"
+[ "$(curl -sS -m 20 -H "Authorization: Bearer $reader" "http://127.0.0.1:$port${clip/GUID-2/GUID-1}" | field code)" = attachment_not_found ] || die "the video comes through another message"
 same "with attachments on"
 
 step "from another machine"
@@ -211,6 +233,9 @@ restart_door
 refused "another machine before it is named" apple_attachments_off "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
 "$helper" attachments-setup --token server --from 100.64.0.10
 far_text "one page"
+whole_file "100.100.0.1:$port" "$server" -x "socks5h://127.0.0.1:$named"
+[ "$(door "$listed" "$server" "$clip" | field code)" = attachments_not_allowed ] || die "a machine that may only send gets the video"
+[ "$(door "$named" "$reader" "$clip" | field code)" = attachments_not_allowed ] || die "the Mac's own token gets the video from another machine"
 answer="$(far "$named" "$server" +15550100 GUID-2 ATT-4)"
 printf %s "$answer" | field text | grep -qF 'Heron itinerary page 7 line 12' || { printf '%s\n' "$answer"; die "seven pages from another machine"; }
 refused "another machine, through the wrong message" attachment_not_found "$(far "$named" "$server" +15550100 GUID-2 ATT-1)"
@@ -236,7 +261,7 @@ step "nothing was imported and nothing was logged"
 gbrain stats --json 2>/dev/null | cmp - "$work/stats.before" || die "the brain changed"
 grep -q 'route=/v1/imessage/attachment-text status=200' "$log" || die "the log has no attachment request to check"
 sudo log show --start "$started" --style compact --predicate 'process == "gbrain-apple-helper" OR process == "gbrain-attachment-reader"' >"$work/system.log" 2>/dev/null
-for secret in Zebra Walrus Otter Heron ticket.png plan.pdf Attachments/a 15550100 GUID- ATT- "$reader" "$server"; do
+for secret in Zebra Walrus Otter Heron ticket.png plan.pdf clip.mov Attachments/a 15550100 GUID- ATT- "$reader" "$server"; do
   ! grep -qF -- "$secret" "$log" || die "the helper's log names '$secret'"
   ! grep -F -- "$secret" "$work/system.log" | head -n 3 | grep . || die "the system log names '$secret'"
 done
@@ -266,6 +291,7 @@ refused "another machine, before its token is named again" apple_attachments_off
 far_text "after it was named again"
 "$helper" attachments-setup --off --token server
 refused "another machine, after it was turned off" apple_attachments_off "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
+[ "$(door "$named" "$server" "$clip" | field code)" = attachments_not_allowed ] || die "another machine gets the video after it was turned off"
 [ "$(curl -sS -m 20 -H "Authorization: Bearer $server" "http://127.0.0.1:$port/v1/imessage/threads" | field code)" = insufficient_scope ] || die "turning it off let the token read messages"
 expect_text GUID-1 ATT-1 'Zebra Harbor 4471'
 "$helper" attachments-setup --off

@@ -124,7 +124,7 @@ public struct Problem: Error, Equatable {
     public static let attachmentRefused = Problem(code: "attachment_refused", status: 403, title: "Attachment refused",
                                                   detail: "The file is not a regular file inside the Messages attachments folder, or a symbolic link is in the way.")
     public static let attachmentChanged = Problem(code: "attachment_changed", status: 409, title: "Attachment changed",
-                                                  detail: "The file no longer has the sha256 in the request.", fix: "Start again from page 1 without sha256.")
+                                                  detail: "This is no longer the file the sha256 or version in the request belongs to.", fix: "Start again from the beginning, without sha256 or version.")
     public static let attachmentTimeout = Problem(code: "attachment_timeout", status: 504, title: "Reading the attachment took too long",
                                                   detail: "No page finished within the time limit.", retryable: true, retryAfter: 5)
     public static let attachmentBusy = Problem(code: "attachment_busy", status: 503, title: "Another attachment is being read",

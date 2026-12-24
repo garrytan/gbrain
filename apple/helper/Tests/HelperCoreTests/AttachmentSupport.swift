@@ -110,6 +110,14 @@ func attachmentTarget(_ thread: String, _ message: Int64, _ attachment: Int64, _
     "/v1/imessage/attachment-text?thread_id=\(thread)&message_id=GUID-\(message)&attachment_id=ATT-\(attachment)\(extra)"
 }
 
+func fileTarget(_ thread: String, _ message: Int64, _ attachment: Int64, _ extra: String = "") -> String {
+    "/v1/imessage/attachment-file?thread_id=\(thread)&message_id=GUID-\(message)&attachment_id=ATT-\(attachment)\(extra)"
+}
+
+extension HTTPResponse {
+    func header(_ name: String) -> String? { extraHeaders.first { $0.0 == name }?.1 }
+}
+
 struct Answer {
     let status: Int
     let body: [String: Any]

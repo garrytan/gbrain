@@ -442,12 +442,71 @@ let group = "chat900001"
         #expect(answer.code == "attachment_busy")
     }
 
+    @Test func anyTypeComesBackUnchangedAndInPieces() throws {
+        let fixture = Fixture.withAttachments()
+        let clip = Data((0..<(AttachmentReader.maxPiece + 1000)).map { UInt8(truncatingIfNeeded: $0 &* 31 ^ $0 >> 8) })
+        let path = fixture.file("clip.mov", clip)
+        fixture.attach(1, to: 1, path: path, name: "clip.mov", mime: "video/quicktime", uti: "com.apple.quicktime-movie")
+        fixture.attach(2, to: 1, path: fixture.file("empty.caf", Data()))
+        let r = attachmentRouter(fixture, worker: "/nonexistent")
+        func piece(_ id: Int64, _ extra: String = "") -> Routed { send(r, request(fileTarget(friend, 1, id, extra), auth: "Bearer \(attachmentToken)")) }
+        let first = piece(1)
+        #expect(first.response.status == 200)
+        #expect(first.response.contentType == "application/octet-stream")
+        #expect(first.response.header("X-Attachment-Bytes") == String(clip.count))
+        #expect(first.route == AttachmentReader.fileRoute)
+        let version = try #require(first.response.header("X-Attachment-Version"))
+        let rest = piece(1, "&offset=\(first.response.body.count)&version=\(version)")
+        #expect(rest.response.body.count == 1000)
+        #expect(Data(first.response.body + rest.response.body) == clip)
+        #expect(Data(piece(1, "&offset=5&length=7&version=\(version)").response.body) == clip[5..<12])
+        #expect(piece(1, "&offset=\(clip.count)&version=\(version)").response.body.isEmpty)
+        #expect(piece(2).response.status == 200 && piece(2).response.body.isEmpty)
+        for extra in ["&offset=5", "&offset=\(clip.count + 1)&version=\(version)", "&offset=-1", "&length=0", "&length=\(AttachmentReader.maxPiece + 1)", "&offset=9223372036854775808"] {
+            #expect(code(piece(1, extra)) == "bad_param", "\(extra)")
+        }
+        #expect(code(piece(1, "&offset=9223372036854775807&length=8&version=\(version)")) == "bad_param")
+        try Data(clip.reversed()).write(to: URL(fileURLWithPath: path))
+        #expect(code(piece(1, "&offset=5&version=\(version)")) == "attachment_changed")
+        #expect(Data(piece(1, "&length=3").response.body) == Data(clip.reversed().prefix(3)))
+    }
+
+    @Test func aFileIsRefusedLikeItsText() {
+        let fixture = Fixture.withAttachments()
+        let path = fixture.file("a/1/image.png", png(["Secret"])), link = fixture.attachments + "/link.png", linkedFolder = fixture.attachments + "/linked"
+        let locked = fixture.file("locked.png", png(["Locked"]))
+        chmod(locked, 0)
+        symlink(path, link)
+        symlink(fixture.attachments + "/a", linkedFolder)
+        fixture.attach(1, to: 1, path: link)
+        fixture.attach(2, to: 1, path: linkedFolder + "/1/image.png")
+        fixture.attach(3, to: 1, path: fixture.path)
+        fixture.attach(4, to: 1, path: fixture.attachments + "/a")
+        fixture.attach(5, to: 1, path: fixture.attachments + "/../chat.db")
+        fixture.attach(6, to: 6, path: path)
+        fixture.attach(7, to: 1, path: fixture.attachments + "/gone.png")
+        fixture.attach(8, to: 1, path: nil, state: 0)
+        fixture.attach(9, to: 1, path: locked)
+        fixture.attach(12, to: 12, path: path)
+        let r = attachmentRouter(fixture)
+        let expected: [(String, Int64, Int64, String)] = [
+            (friend, 1, 1, "attachment_refused"), (friend, 1, 2, "attachment_refused"), (friend, 1, 3, "attachment_refused"), (friend, 1, 4, "attachment_refused"),
+            (friend, 1, 5, "attachment_refused"), (friend, 1, 7, "attachment_missing"), (friend, 1, 8, "attachment_not_downloaded"), (friend, 1, 9, "attachment_access_denied"),
+            (friend, 6, 6, "attachment_not_found"), (group, 7, 6, "attachment_not_found"), (friend, 1, 6, "attachment_not_found"), ("test@example.invalid", 12, 12, "attachment_not_found"),
+        ]
+        for (thread, message, attachment, code) in expected {
+            #expect(ask(r, fileTarget(thread, message, attachment)).code == code, "\(thread) \(message) \(attachment)")
+        }
+        #expect(ask(r, "/v1/imessage/attachment-file?thread_id=\(friend)&message_id=GUID-1").code == "bad_param")
+        #expect(send(r, request(fileTarget(group, 6, 6), auth: "Bearer \(attachmentToken)")).response.status == 200)
+    }
+
     @Test func onlyANamedTokenOnThisMacMayReadAttachments() {
         let fixture = Fixture.withAttachments()
         fixture.attach(1, to: 1, path: fixture.file("image.png", png(["Private"])))
         let r = attachmentRouter(fixture)
         let named = "Bearer \(attachmentToken)"
-        for target in [attachmentTarget(friend, 1, 1), "/v1/imessage/attachments?thread_id=\(friend)&message_id=GUID-1"] {
+        for target in [attachmentTarget(friend, 1, 1), fileTarget(friend, 1, 1), "/v1/imessage/attachments?thread_id=\(friend)&message_id=GUID-1"] {
             #expect(code(send(r, request(target))) == "attachments_not_allowed")
             #expect(code(send(r, request(target, auth: "Bearer \(statusToken)"))) == "insufficient_scope")
             #expect(code(send(r, request(target, auth: "Bearer wrong"))) == "unauthorized")
@@ -473,7 +532,9 @@ let group = "chat900001"
         #expect(send(door, request(list, auth: named), peer: tailnetPeer).response.status == 200)
         let answer = json(send(door, request(text, auth: named), peer: tailnetPeer))
         #expect(((answer["data"] as? [String: Any])?["pages"] as? [[String: Any]])?.first?["text"] as? String == "Gate Fourteen")
-        for target in [list, text] {
+        let whole = send(door, request(fileTarget(friend, 1, 1), auth: named), peer: tailnetPeer).response
+        #expect(whole.status == 200 && Data(whole.body) == png(["Gate Fourteen"]))
+        for target in [list, text, fileTarget(friend, 1, 1)] {
             #expect(code(send(door, request(target, auth: named), peer: strangerPeer)) == "attachments_not_allowed")
             #expect(code(send(door, request(target, auth: named), peer: loopbackPeer)) == "forbidden_source")
             #expect(code(send(door, request(target, auth: named), peer: macTailnet)) == "forbidden_source")
@@ -514,6 +575,11 @@ let group = "chat900001"
         let routed = send(door, request(attachmentTarget(friend, 1, 1), auth: "Bearer \(attachmentToken)"), peer: tailnetPeer)
         #expect(code(routed) == "attachments_not_allowed")
         #expect(!String(decoding: routed.response.body, as: UTF8.self).contains("Late"))
+        asked = 0
+        let file = send(door, request(fileTarget(friend, 1, 1), auth: "Bearer \(attachmentToken)"), peer: tailnetPeer)
+        #expect(asked == 2)
+        #expect(code(file) == "attachments_not_allowed")
+        #expect(file.response.header("X-Attachment-Bytes") == nil)
     }
 
     @Test func anotherMachineNeedsATokenOfItsOwn() throws {

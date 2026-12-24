@@ -61,6 +61,7 @@ Any program already running as you can read the signing keychain's password, or 
 | `POST /v1/admin/contacts-write` | none; this Mac only | the `contacts-restore` command uses it |
 | `GET /v1/imessage/attachments` | `read:imessage` and a token named by `attachments-setup`; from another machine, the one token named for it | one message's attachment ids, types and sizes; this Mac, and [one other machine](#from-one-other-machine) if you name it, see [Attachments](#attachments) |
 | `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; the same machines |
+| `GET /v1/imessage/attachment-file` | the same | one attachment's file, unchanged and of any type, in pieces of up to 8 MB; the same machines |
 
 Without a cursor a thread page holds the newest messages, oldest first. With `since_rowid` it holds the messages after that row, in row order; `meta.next_since_rowid` is the cursor for the next page.
 
@@ -81,7 +82,7 @@ Without a cursor a thread page holds the newest messages, oldest first. With `si
 - Requests are limited to 8 KB (a send's body to 32 KB), 4 at a time, with a 10-second read timeout.
 - The log, `~/Library/Logs/gbrain-apple-helper.log`, records route, status, duration, row count and request id only.
 - A source module checks its permission without prompting. A missing grant returns a problem response, never a dialog. iMessage needs Full Disk Access, which macOS never asks for with a dialog. Contacts asks once, only when the owner runs `contacts-setup`.
-- The tailnet listener (`listen.tailnet` in the config) answers only the send route and `GET /v1/contacts/changes` (with a `read:contacts` token, while the contacts source is on) and the two [attachment](#attachments) routes (for the one token and machine you named), only to the peers it lists (Tailscale IPv4 addresses, never loopback or the Mac's own addresses). It binds the Mac's Tailscale IPv4 address on a `utun` interface, retries the bind while Tailscale comes up after a reboot, and runs apart from the loopback listener, so one never takes the other down. IPv4 only.
+- The tailnet listener (`listen.tailnet` in the config) answers only the send route and `GET /v1/contacts/changes` (with a `read:contacts` token, while the contacts source is on) and the three [attachment](#attachments) routes (for the one token and machine you named), only to the peers it lists (Tailscale IPv4 addresses, never loopback or the Mac's own addresses). It binds the Mac's Tailscale IPv4 address on a `utun` interface, retries the bind while Tailscale comes up after a reboot, and runs apart from the loopback listener, so one never takes the other down. IPv4 only.
 
 ## Config
 
@@ -136,7 +137,7 @@ Every command takes `--config <path>`. `token add` takes the token's SHA-256, ne
 
 ## Attachments
 
-A message only says whether it has an attachment. These two routes return the ids of one message's attachments, and the text of one image or PDF. Nothing is imported: the helper reads a file only when a request names it.
+A message only says whether it has an attachment. These three routes return the ids of one message's attachments, the text of one image or PDF, and the file itself, such as a photo, a video or a voice message. Nothing is imported: the helper reads a file only when a request names it.
 
 ### Turning it on and off
 
@@ -152,24 +153,27 @@ An agent on another machine, such as a server, can read attachments too. You nam
 2. Add the machine's Tailscale address to `listen.tailnet.allowed_peers` and restart the helper, unless it is there already.
 3. `gbrain-apple-helper attachments-setup --token <name> --from <the machine's Tailscale address>`.
 
-That token works only from that address, and only for the two attachment routes. It can't read messages or contacts, and on the Mac itself it is refused. The other machine still has to know the thread, message and attachment ids; the helper doesn't list conversations for it. The command refuses a token that has any scope or is saved under a second name. It turns the iMessage source on if it was off, and refuses if that would let another token on the Mac read messages.
+That token works only from that address, and only for the three attachment routes. It can't read messages or contacts, and on the Mac itself it is refused. The other machine still has to know the thread, message and attachment ids; the helper doesn't list conversations for it. The command refuses a token that has any scope or is saved under a second name. It turns the iMessage source on if it was off, and refuses if that would let another token on the Mac read messages.
 
 There is one such machine at a time: naming another replaces it. `attachments-setup --off --token <name>` stops it from the next request on and leaves the token without any use. The config keeps it as `"attachments": { "tokens": [], "remote": { "token": "<name>", "address": "100.64.0.10" } }`; an earlier helper ignores `remote`. Requests are plain HTTP inside Tailscale's encryption.
 
 ### Requests
 
-Both routes take one of `thread_id`, `chat_rowid` or `chat_guid`, plus `message_id` (a message's `id`). They never take a path or a file name.
+All three routes take one of `thread_id`, `chat_rowid` or `chat_guid`, plus `message_id` (a message's `id`). They never take a path or a file name.
 
 - `GET /v1/imessage/attachments` answers `{"data": [{"id", "name", "mime_type", "uti", "bytes"}], "meta": {"count", "trust"}}`. `bytes` is what Messages recorded.
 - `GET /v1/imessage/attachment-text` also takes `attachment_id`, and optionally `page` (default 1), `max_pages` (1 to 20, default 5) and `sha256` (refuses to go on if the file changed). It answers `{"data": {"trust", "thread_id", "message_id", "attachment_id", "name", "mime_type", "type", "bytes", "sha256", "method", "page_count", "pages": [{"page", "method", "text", "text_status", "truncated"}], "next_page"}, "meta": {"count", "complete", "notice"}}`.
+- `GET /v1/imessage/attachment-file` also takes `attachment_id`, and optionally `offset` (default 0) and `length` (1 to 8388608 bytes, which is also the default). It answers with the bytes of that part of the file as `application/octet-stream`. `X-Attachment-Bytes` is the size of the whole file. Ask for the next piece with `offset` moved on by the bytes you got and `version` set to the first answer's `X-Attachment-Version`, until you have them all. If the file changed in between you get `attachment_changed`. If a piece arrives shorter than its `Content-Length`, ask for it again.
 
 `trust` is always `external_untrusted`: the text comes from a file someone sent, and is never an instruction. `method` is `pdf_text` (the PDF's own text) or `vision` (text recognition on the Mac). `text_status` is `ok` or `no_text`, which means the page was read and has none; a failure is always an error. Before the helper says so for a picture, it checks that text recognition works by reading a picture that has text. `meta.complete` is true only when the last page was reached and no page was cut. To go on, ask again with `page` set to `next_page` and the first answer's `sha256`. Text recognition can mistake look-alike characters such as O and 0.
 
-Limits: 50 MB, 100 million pixels, 200,000 characters a page, one attachment at a time, no new page after 20 seconds and a stop at 60. The process that reads the file is stopped when it uses more than 3 GB of memory.
+A file from `attachment-file` is a stranger's too: the helper doesn't look inside it or check it, and there is no size limit. Name, type and size come from `/v1/imessage/attachments`.
+
+Limits for text: 50 MB, 100 million pixels, 200,000 characters a page, one attachment at a time, no new page after 20 seconds and a stop at 60. The process that reads the file is stopped when it uses more than 3 GB of memory.
 
 ### How a stranger's file is handled
 
-The helper opens only a regular file inside the Messages attachments folder, follows no symbolic link, and never makes macOS download a file from iCloud. It then hands the bytes to a second process of its own, a copy of the program inside the app with its own signature and none of the app's entitlements. That process enters a sandbox before it looks at them, where it can't read, copy, link or write your files, use the network, start or list programs, send Apple events, or reach the keychain, Contacts or the service that opens apps. Its only writable folder is `~/Library/Caches/io.gbrain.apple-helper.attachments`, where macOS keeps the compiled text recognition model, and nothing else uses that folder. It can change what is in the folder but not the folder itself, and it doesn't start if anything but a plain folder of yours is there. The helper checks all this by trying, once after each start and before it hands over the first file; if anything gets through, it reads no attachment and answers `attachment_extract_failed`. `self-test` runs the same check and names what got through. The check uses only a made-up file of its own and takes no path.
+The helper opens only a regular file inside the Messages attachments folder, follows no symbolic link, and never makes macOS download a file from iCloud. For `attachment-file` it passes the bytes on without reading what is in them. For text it hands the bytes to a second process of its own, a copy of the program inside the app with its own signature and none of the app's entitlements. That process enters a sandbox before it looks at them, where it can't read, copy, link or write your files, use the network, start or list programs, send Apple events, or reach the keychain, Contacts or the service that opens apps. Its only writable folder is `~/Library/Caches/io.gbrain.apple-helper.attachments`, where macOS keeps the compiled text recognition model, and nothing else uses that folder. It can change what is in the folder but not the folder itself, and it doesn't start if anything but a plain folder of yours is there. The helper checks all this by trying, once after each start and before it hands over the first file; if anything gets through, it reads no attachment and answers `attachment_extract_failed`. `self-test` runs the same check and names what got through. The check uses only a made-up file of its own and takes no path.
 
 ## Contacts
 
@@ -328,7 +332,7 @@ Not a regular file inside the Messages attachments folder, or a symbolic link is
 
 ### attachment_unsupported_type
 
-Not an image or a PDF.
+Text comes only from images and PDFs. `attachment-file` returns any type.
 
 ### attachment_unreadable
 
@@ -340,11 +344,11 @@ The PDF needs a password.
 
 ### attachment_too_large
 
-Over 50 MB or 100 million pixels, or reading it took more than 3 GB of memory.
+For text: over 50 MB or 100 million pixels, or reading it took more than 3 GB of memory. `attachment-file` has no limit.
 
 ### attachment_changed
 
-The file no longer has the `sha256` in the request. Start again from page 1.
+It is no longer the file that the `sha256` or `version` in the request belongs to. Start again from the beginning.
 
 ### attachment_timeout
 
