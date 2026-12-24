@@ -70,6 +70,8 @@ export interface HotMemoryCandidate<R extends HotMemoryRankableFact = HotMemoryR
   reinforcementDays?: readonly string[];
   /** The user's own preference (own-preferences.ts): 0 when the owner confirmed it; a higher number comes later. */
   ownPreference?: number;
+  /** Nothing marks it as the user's, so it takes a kept place at most, never an empty one. */
+  unmarkedPreference?: boolean;
   /** Read only as an own preference (outside the ranked window), so it takes a kept or an empty place and never ranks. */
   ownPreferenceOnly?: boolean;
 }
@@ -308,7 +310,7 @@ function cmpRank<R extends HotMemoryRankableFact>(a: ScoredCandidate<R>, b: Scor
  *      until that many are on the list, whatever their age. Ones already picked above count.
  *   4. Blended ACT-R × GBrain trust/confidence tail ranking with strict total
  *      tie-breaking (never pairwise epsilon).
- *   5. Own preferences again, in the same order, in places still empty.
+ *   5. Own preferences again, in the same order and without the unmarked ones, in places still empty.
  */
 export function selectHotMemoryFacts<R extends HotMemoryRankableFact>(
   candidates: readonly HotMemoryCandidate<R>[],
@@ -416,7 +418,7 @@ export function selectHotMemoryFacts<R extends HotMemoryRankableFact>(
   }
 
   // 5. Empty places.
-  own.forEach(placeOwn);
+  own.filter((s) => s.candidate.unmarkedPreference !== true).forEach(placeOwn);
 
   return ordered.map(({ item, lane, pinned }, idx) => ({
     fact: item.candidate.fact,

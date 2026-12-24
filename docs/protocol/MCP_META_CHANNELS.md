@@ -93,7 +93,8 @@ them without their content. `attributed_to`, `entity_slugs`, `unconfirmed`,
 `lane` (`"session" | "recent_head" | "kept_preference" | "reinforced"`), and
 `reinforced_days` appear only when set. `context_pack` keeps two places for the
 user's own preferences, whatever their age, and marks each with
-`own_preference: true`;
+`own_preference: true`, or with `unmarked_preference: true` when an agent saved
+it before December 26, 2026 and nothing says it is the user's;
 `turn_context` and `_meta` never do. `turn_context` and `context_pack` default
 `context.hot_memory.ranking` to `"recency_head"` (emitting `lane` and
 `reinforced_days`; set `"recent"` to omit them and restore legacy 24-hour-only

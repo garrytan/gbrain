@@ -219,7 +219,7 @@ export interface GetBrainHotMemoryOpts {
   keepOwnPreferences?: boolean;
 }
 
-const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['confirmed', 'said'];
+const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['confirmed', 'said', 'unmarked_before_marks'];
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
 type RankedHotRow = CollapsedHotFact<FactRow> & {
@@ -227,6 +227,7 @@ type RankedHotRow = CollapsedHotFact<FactRow> & {
   _lane: HotMemoryLane;
   _reinforcedDays: number;
   _ownPreference: boolean;
+  _unmarkedPreference: boolean;
   _unconfirmed: boolean;
   _quotedProvenance: boolean;
   quoted?: 'fact' | 'transcript';
@@ -533,7 +534,7 @@ async function selectRankedHotFacts(
 
     return {
       fact: repRow,
-      ...(own !== undefined ? { ownPreference: own } : {}),
+      ...(own !== undefined ? { ownPreference: own, ...(OWN_PREFERENCE_READS[own] === 'unmarked_before_marks' ? { unmarkedPreference: true } : {}) } : {}),
       ...(members.every((m) => ownOnly.has(m.item.id)) ? { ownPreferenceOnly: true } : {}),
       trustTier: repMember.tier,
       fenced: repMember.fenced,
@@ -582,6 +583,7 @@ async function selectRankedHotFacts(
     _lane: s.lane,
     _reinforcedDays: s.reinforcedDays,
     _ownPreference: ownById.get(s.fact.id)?.ownPreference !== undefined,
+    _unmarkedPreference: ownById.get(s.fact.id)?.unmarkedPreference === true,
   }));
   return { rows, suppressed, alreadyQuoted, degradedBackfill };
 }
@@ -778,7 +780,7 @@ export async function getBrainHotMemoryMeta(
               ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
               ...(r.quoted ? { quoted: r.quoted } : {}),
               lane: r._lane,
-              ...(r._ownPreference ? { own_preference: true as const } : {}),
+              ...(r._unmarkedPreference ? { unmarked_preference: true as const } : r._ownPreference ? { own_preference: true as const } : {}),
               ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
             };
             if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');

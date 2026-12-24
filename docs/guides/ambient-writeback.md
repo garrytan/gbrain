@@ -525,7 +525,10 @@ With default `recency_head` on `turn_context` and `context_pack`:
   still has room, your other preferences fill it. Preferences you confirmed
   (`gbrain trust confirm`) come first, then those saved with `remember` and
   `content_origin: user_said`, each newest first and with the day it was saved.
-  Guesses, tool output, private
+  Preferences agents saved with `remember` before December 26, 2026 without that
+  field, which default setups didn't show them until then, take one of the two
+  places when no other needs it. They read as an agent's note, not as your
+  words. Guesses, tool output, private
   facts for a remote agent, and text worded like an order get no place, and a
   brain set up for other people too, now or earlier, keeps none. The per-message
   block doesn't change.

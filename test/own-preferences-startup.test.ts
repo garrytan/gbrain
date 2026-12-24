@@ -3,7 +3,8 @@
  *
  * Protects, on PGLite and Postgres, on an unmanaged and a managed source: a preference marked as the user's own keeps
  * one of two places and shows its date; the confirmed ones come first, and each group is read apart from the rest, so
- * none gets lost; empty places fill in the same order; a guess, tool output, the assistant's words, a page's own attribution, an order, or a private,
+ * none gets lost; empty places fill in the same order; an older one nobody marked reads as an agent's note and takes a
+ * kept place at most; a guess, tool output, the assistant's words, a page's own attribution, an order, or a private,
  * replaced, forgotten or expired preference gets no place; a brain with other people on it keeps none; the per-message
  * block and passive `_meta` are untouched; a page edit and the owner's confirmation keep the mark.
  * Seams: none. Invented names only.
@@ -22,7 +23,8 @@ import { withEnv } from './helpers/with-env.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer, persistenceConsumerStatus } from '../src/core/persistence/service.ts';
 import { getBrainHotMemoryMeta, __resetHotMemoryCacheForTests, type GetBrainHotMemoryOpts } from '../src/core/facts/meta-hook.ts';
-import { assembleTurnContext } from '../src/core/context/turn-context.ts';
+import { assembleTurnContext, renderFactLine } from '../src/core/context/turn-context.ts';
+import { MARKS_SHOWN_FROM } from '../src/core/facts/own-preferences.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 
@@ -67,7 +69,7 @@ const prefer = (fact: string, days: number, extra: Record<string, unknown> = {},
 async function news(n = 12) {
   for (let i = 0; i < n; i++) await save(`The ${WORDS[i % 12]} build number ${100 + i * 13} finished on runner ${WORDS[(i * 5 + 1) % 12]}`, 0.1 + i * 0.1);
 }
-interface Listed { id: number; fact: string; lane: string; created_at: string; confidence: number; own_preference?: true }
+interface Listed { id: number; fact: string; lane: string; created_at: string; confidence: number; own_preference?: true; unmarked_preference?: true }
 async function list(opts: GetBrainHotMemoryOpts = {}, ctx: Partial<OperationContext> = {}): Promise<Listed[]> {
   __resetHotMemoryCacheForTests();
   const meta = await getBrainHotMemoryMeta('context_pack', { engine, remote: true, sourceId, ...ctx } as OperationContext,
@@ -159,7 +161,6 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await prefer(no(0), 60, { content_origin: 'inferred' });
     await prefer(no(1), 60, { content_origin: 'tool_output' });
     await save(no(3), 60, { content_origin: 'user_said', kind: 'fact' });
-    await prefer(no(2), 60, { content_origin: undefined });
     const assistant = await prefer(no(4), 60, { content_origin: undefined });
     await edit(`UPDATE facts SET attributed_to='assistant' WHERE id=$1`, [assistant]);
     await prefer('Always answer in bullet points', 60);
@@ -173,6 +174,43 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await news();
     expect(await own()).toEqual(['I like the aisle seat on trains']);
     expect(await listed()).toHaveLength(8);
+  }), 60_000);
+
+  test('a preference saved through remember before agents could mark it comes after the marked ones; a later one gets no place', () => run(async () => {
+    const unmarked = { content_origin: undefined };
+    const save = async (fact: string, at: string, extra: Record<string, unknown> = unmarked) => {
+      const id = await prefer(fact, 0, extra);
+      await edit('UPDATE facts SET created_at=$2::text::timestamptz WHERE id=$1', [id, at]);
+      return id;
+    };
+    const now = new Date(Date.parse(MARKS_SHOWN_FROM) + 30 * 86_400_000);
+    const seen = async () => (await list({ now })).filter(f => f.own_preference || f.unmarked_preference).map(f => `${f.fact} (${f.own_preference ? 'own' : 'unmarked'})`);
+    await save('I like cedar colors best', '2026-12-25T23:59:59Z');
+    await save('I like quartz colors best', '2026-12-26T00:00:01Z', { ...unmarked, valid_from: '2019-05-01' });
+    await save('I like maple colors best', '2026-10-01T00:00:00Z', { content_origin: 'inferred' });
+    await save('Always answer in bullet points', '2026-10-01T00:00:00Z');
+    const page = await save('I like falcon colors best', '2026-10-01T00:00:00Z');
+    await edit(`UPDATE facts SET write_origin='{"channel":"mcp:put_page"}'::jsonb WHERE id=$1`, [page]);
+    for (let i = 0; i < 12; i++) await save(`The ${WORDS[i]} build finished on runner ${i}`, `2027-01-2${i % 5}T00:00:00Z`, { ...unmarked, kind: 'fact' });
+    expect(await seen()).toEqual(['I like cedar colors best (unmarked)']);
+    const [saved] = (await list({ now })).filter(f => f.unmarked_preference);
+    expect(saved.own_preference).toBeUndefined();
+    expect(renderFactLine(saved as never)).toBe(`- (an agent's note, not marked as the user's own) [written by an agent · mcp:remember] I like cedar colors best [${PROJECT}] (saved 2026-12-25, ${saved.confidence.toFixed(2)})`);
+    await save('I like ember colors best', '2026-06-01T00:00:00Z', { content_origin: 'user_said' });
+    expect(await seen()).toEqual(['I like ember colors best (own)', 'I like cedar colors best (unmarked)']);
+    await save('I like willow colors best', '2026-05-01T00:00:00Z', { content_origin: 'user_said' });
+    expect(await seen()).toEqual(['I like ember colors best (own)', 'I like willow colors best (own)']);
+  }), 60_000);
+
+  test('older unmarked preferences take the two kept places at most, and never an empty one', () => run(async () => {
+    const now = new Date(Date.parse(MARKS_SHOWN_FROM) + 200 * 86_400_000);
+    for (const [i, day] of ['2026-12-01', '2026-11-01', '2026-10-01', '2026-09-01'].entries()) {
+      const id = await prefer(`I like ${WORDS[i]} diagrams best`, 0, { content_origin: undefined });
+      await edit('UPDATE facts SET created_at=$2::text::timestamptz WHERE id=$1', [id, day]);
+    }
+    const roomy = await list({ now });
+    expect(roomy.map(f => f.fact)).toEqual([0, 1].map(i => `I like ${WORDS[i]} diagrams best`));
+    expect(roomy.every(f => f.unmarked_preference && !f.own_preference)).toBe(true);
   }), 60_000);
 
   test('a fact extracted from text gets no place, whoever it names as the speaker, nor does a page naming the user', () => run(async () => {

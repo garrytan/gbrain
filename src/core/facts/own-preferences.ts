@@ -14,7 +14,14 @@ import { detectInstructionLike } from '../write-gate.ts';
 import type { FactRow } from '../engine.ts';
 
 /** Which preferences a read returns; the startup list places them in this order. */
-export type OwnPreferenceRead = 'confirmed' | 'said';
+export type OwnPreferenceRead = 'confirmed' | 'said' | 'unmarked_before_marks';
+/**
+ * Until this moment a default agent setup didn't show `content_origin`, so a missing mark says nothing about a preference
+ * saved through `remember` before it: it may take a kept place no marked one needs, shown as what an agent saved and never
+ * as the user's words. Compared with `created_at`, which the database
+ * sets on every insert and no caller can choose; `valid_from` is the caller's and plays no part.
+ */
+export const MARKS_SHOWN_FROM = '2026-12-26T00:00:00Z';
 /** Places the startup list keeps for the user's own preferences. */
 export const OWN_PREFERENCE_PLACES = 2;
 
@@ -25,6 +32,8 @@ const ONLY_THE_OWNER = `NOT EXISTS (SELECT 1 FROM config own_c WHERE own_c.key =
 const IS_OWN: Record<OwnPreferenceRead, string> = {
   confirmed: `facts.trust_tier = 'user_confirmed'`,
   said: `(${REMEMBERED} AND facts.write_origin->>'content_origin' = 'user_said')`,
+  unmarked_before_marks: `(${REMEMBERED} AND NOT facts.write_origin ? 'content_origin' AND facts.attributed_to IS NULL
+    AND facts.created_at < '${MARKS_SHOWN_FROM}'::timestamptz)`,
 };
 
 /** SQL condition on `facts`: an own preference of this kind. */

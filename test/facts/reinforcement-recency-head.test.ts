@@ -315,6 +315,14 @@ describe('trust gates & selectHotMemoryFacts', () => {
     expect(placed([...newer, ...own, candidate(32, 0.01, { ownPreference: 0 }), candidate(33, 0.02, { ownPreference: 0 })], 8).filter((l) => l.endsWith('kept_preference'))).toEqual([]);
   });
 
+  test('own preferences: an unmarked one takes a kept place nobody surer needs, never an empty one', () => {
+    const unmarked = [100, 200, 300].map((days, i) => candidate(40 + i, days, { ownPreference: 2, unmarkedPreference: true, ownPreferenceOnly: true }));
+    const sure = [candidate(50, 400, { ownPreference: 0, ownPreferenceOnly: true }), candidate(51, 500, { ownPreference: 1, ownPreferenceOnly: true })];
+    expect(placed([candidate(1, 0.1), ...unmarked], 8)).toEqual(['1:recent_head', '40:kept_preference', '41:kept_preference']);
+    expect(placed([candidate(1, 0.1), ...unmarked, sure[0]], 8)).toEqual(['1:recent_head', '50:kept_preference', '40:kept_preference']);
+    expect(placed([candidate(1, 0.1), ...unmarked, ...sure], 8)).toEqual(['1:recent_head', '50:kept_preference', '51:kept_preference']);
+  });
+
   test('own preferences: flagged, quoted and untrusted ones get no place, and session facts come first', () => {
     for (const bad of [{ unconfirmed: true }, { quotedProvenance: true }, { trustTier: 'external_untrusted' as const }]) {
       expect(placed([candidate(1, 0.1), candidate(20, 300, { ownPreference: 0, ownPreferenceOnly: true, ...bad })], 8)).toEqual(['1:recent_head']);
