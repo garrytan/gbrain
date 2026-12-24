@@ -2,48 +2,49 @@
  * #14386: what `gbrain autopilot` remembers about ending itself. A cycle that froze in synchronous code can only be
  * ended with SIGKILL, from the thread in `src/commands/autopilot-watch.ts`, which first appends the step to the stops
  * file. A finished cycle clears the file. Three stops in a row at the same step mean that starting again does not help:
- * the next start turns them into an operator pause, so launchd or systemd cannot run into the freeze forever. The pause
- * names the GBrain version; another version tries again, because that is how such a freeze gets fixed.
+ * the next start notes in the same file why autopilot is off, so launchd or systemd cannot run into the freeze forever.
+ * The file names the GBrain version; another version tries again, because that is how such a freeze gets fixed. It is
+ * kept apart from the operator's pause, which no version clears and which job workers obey too.
  */
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { autopilotOperatorPauseMarkerPath, autopilotStopsPath } from './autopilot-paths.ts';
+import { autopilotStopsPath } from './autopilot-paths.ts';
 import { VERSION } from '../version.ts';
 
 export const STOPS_BEFORE_OFF = 3;
-const SELF_STOPPED = 'autopilot turned itself off';
 
-const read = (path: string): string | null => { try { return readFileSync(path, 'utf-8').trim(); } catch { /* silent-read-ok: no file means no stops and no pause */ return null; } };
-const remove = (path: string): void => { try { unlinkSync(path); } catch { /* not there */ } };
+/** `steps`: where it had to be ended since the last finished cycle, oldest first. `off`: why it does not run any more. */
+interface StopsRecord { version: string; steps: string[]; off?: string }
 
-/** The steps of the stops since the last finished cycle, oldest first; none when this version recorded none. */
-function stoppedSteps(): string[] {
+function readStops(): StopsRecord | null {
   try {
-    const record = JSON.parse(read(autopilotStopsPath()) ?? 'null') as { version?: unknown; steps?: unknown } | null;
-    if (record?.version !== VERSION || !Array.isArray(record.steps)) return [];
-    return record.steps.map(String);
-  } catch { return []; }
+    const record = JSON.parse(readFileSync(autopilotStopsPath(), 'utf-8')) as Partial<StopsRecord> | null;
+    if (!record || !Array.isArray(record.steps)) return null;
+    return { version: String(record.version), steps: record.steps.map(String), ...(typeof record.off === 'string' ? { off: record.off } : {}) };
+  } catch { /* silent-read-ok: no file, or a damaged one, means that no stops are known */ return null; }
 }
 
-export function clearAutopilotStops(): void { remove(autopilotStopsPath()); }
+export function clearAutopilotStops(): void {
+  try { unlinkSync(autopilotStopsPath()); } catch { /* not there */ }
+}
 
 /** Why autopilot is off by its own decision, or null. */
 export function autopilotSelfStop(): string | null {
-  const pause = read(autopilotOperatorPauseMarkerPath());
-  return pause?.startsWith(SELF_STOPPED) ? pause : null;
+  return readStops()?.off ?? null;
 }
 
 /** At the daemon's start: why it has to stay off, or null when it may run. */
 export function settleAutopilotStops(log: (line: string) => void): string | null {
-  const off = autopilotSelfStop();
-  if (off?.includes(`(gbrain ${VERSION})`)) return off;
-  if (off) {
-    log(`[autopilot] trying again with gbrain ${VERSION}. Before: ${off}`);
-    remove(autopilotOperatorPauseMarkerPath());
+  const record = readStops();
+  if (!record) return null;
+  if (record.version !== VERSION) {
+    if (record.off) log(`[autopilot] trying again with gbrain ${VERSION}. Before: ${record.off}`);
+    clearAutopilotStops();
+    return null;
   }
-  const last = stoppedSteps().slice(-STOPS_BEFORE_OFF);
-  if (last.length < STOPS_BEFORE_OFF || new Set(last).size > 1 || read(autopilotOperatorPauseMarkerPath()) !== null) return null;
-  const reason = `${SELF_STOPPED} at ${new Date().toISOString()} (gbrain ${VERSION}): it froze ${STOPS_BEFORE_OFF} times in a row at the step ${last[0]} and had to be ended each time.`;
-  writeFileSync(autopilotOperatorPauseMarkerPath(), `${reason}\n`, { mode: 0o600 });
-  clearAutopilotStops();
-  return reason;
+  if (record.off) return record.off;
+  const last = record.steps.slice(-STOPS_BEFORE_OFF);
+  if (last.length < STOPS_BEFORE_OFF || new Set(last).size > 1) return null;
+  const off = `autopilot turned itself off at ${new Date().toISOString()} (gbrain ${VERSION}): it froze ${STOPS_BEFORE_OFF} times in a row at the step ${last[0]} and had to be ended each time.`;
+  writeFileSync(autopilotStopsPath(), JSON.stringify({ ...record, off }), { mode: 0o600 });
+  return off;
 }

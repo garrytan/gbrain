@@ -52,23 +52,31 @@ const WORKER_SRC = `
 const { parentPort, workerData } = require('node:worker_threads');
 const { readFileSync, readdirSync, renameSync, statSync, writeFileSync, writeSync } = require('node:fs');
 const { join } = require('node:path');
+const { createHash } = require('node:crypto');
 const { reportMs, quietMs, checkMs, pid } = workerData;
 let stop = workerData.stop;
 let answered = Date.now(), moved = answered, checked = answered, reported = answered, saidFrozen = 0, saidStill = 0;
-let cycleAt = 0, seen = null, key = '', looked = 0, wrote = 0, wroteAt = 0, silentWork = false;
+let cycleAt = 0, seen = null, key = '', looked = 0, wrote = '', wroteAt = 0, sawWrite = 0, silentWork = false;
 const span = (ms) => { const s = Math.round(ms / 1000); return s < 120 ? s + 's' : s < 7200 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h'; };
 const at = (p) => !p ? 'the start' : p.phase + (p.done > 0 ? ' ' + p.done + (p.total > 0 ? '/' + p.total + ' (' + Math.floor(p.done / p.total * 100) + '%)' : '') : '');
 const say = (m) => { try { writeSync(1, new Date().toISOString().slice(0, 19) + 'Z [autopilot] ' + m + '\\n'); } catch (e) {} };
-// When the database's files last changed. A database that cannot be read counts as changing, so it never gets the process killed.
-const lastWrite = () => {
-  let newest = 0;
+// The size and time of every file of the database: any change means that it works. A folder that cannot be read counts as
+// changing, so it never gets the process killed. Not the newest time alone: a file dated ahead would hide all other writes.
+const files = () => {
+  const hash = createHash('sha256');
   try {
-    for (const name of readdirSync(stop.dataDir, { recursive: true })) {
-      try { newest = Math.max(newest, statSync(join(stop.dataDir, String(name))).mtimeMs); } catch (e) { /* removed meanwhile */ }
+    for (const name of readdirSync(stop.dataDir, { recursive: true }).map(String).sort()) {
+      try { const s = statSync(join(stop.dataDir, name)); hash.update(name + ':' + s.size + ':' + s.mtimeMs + ';'); } catch (e) { /* removed meanwhile */ }
     }
-  } catch (e) { return Date.now(); }
-  return newest;
+  } catch (e) { return String(Date.now()); }
+  return hash.digest('hex');
 };
+const look = (now) => {
+  const state = files();
+  looked = now;
+  if (state !== wrote) { if (wrote) sawWrite = now; wrote = state; wroteAt = now; }
+};
+const due = (now) => stop && !silentWork && now - Math.max(answered, wroteAt) >= stop.afterMs;
 // No record, no stop: without it, the start after this one could not count the stops.
 const record = () => {
   const step = seen ? seen.phase : 'between steps';
@@ -92,19 +100,17 @@ setInterval(() => {
   if (gap > Math.max(5 * checkMs, 2000)) { answered += gap; moved += gap; reported += gap; wroteAt += gap; return; }
   const silent = now - answered, still = now - moved;
   if (silent >= quietMs) {
-    if (stop && stop.dataDir && now - looked >= reportMs) {
-      const newest = lastWrite();
-      looked = now;
-      if (newest !== wrote) { wrote = newest; wroteAt = now; }
-    }
-    if (stop && !silentWork && now - Math.max(answered, wroteAt) >= stop.afterMs && record()) {
+    if (stop && stop.dataDir && now - looked >= reportMs) look(now);
+    // Look once more right before the end: it may have begun to write since the last look.
+    if (due(now) && stop.dataDir) look(now);
+    if (due(now) && record()) {
       say('frozen at ' + at(seen) + ': no answer for ' + span(silent) + (stop.dataDir ? ' and no write to the database' : '') + '. Ending this process (pid ' + pid + ') now; the next start goes on from the files already finished.');
       process.kill(pid, 'SIGKILL');
       return;
     }
     if (silent < quietMs * (saidFrozen + 1)) return;
     saidFrozen = Math.floor(silent / quietMs); reported = now;
-    if (silentWork || (stop && stop.dataDir && now - wrote < quietMs)) { say('busy at ' + at(seen) + ': one long step on the database for ' + span(silent) + (silentWork ? ', building or cleaning up a table or an index.' : '; its files still change, so it is working.')); return; }
+    if (silentWork || (stop && stop.dataDir && now - sawWrite < quietMs)) { say('busy at ' + at(seen) + ': one long step on the database for ' + span(silent) + (silentWork ? ', building or cleaning up a table or an index.' : '; its files still change, so it is working.')); return; }
     say('WARNING: this process (pid ' + pid + ') has not answered for ' + span(silent) + '; it was last at ' + at(seen) + '. A step that long is possible but unusual. If this repeats, it is frozen and ignores a normal stop: kill -9 ' + pid + ' ends it, and the next start goes on from the files already finished.' + (stop ? ' After ' + span(stop.afterMs) + ' it is ended by itself.' : ''));
     return;
   }

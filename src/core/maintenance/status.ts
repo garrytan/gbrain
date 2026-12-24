@@ -6,6 +6,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { isAvailable } from '../ai/gateway.ts';
+import { autopilotPaused } from '../autopilot-paths.ts';
 import { autopilotSelfStop } from '../autopilot-stops.ts';
 import {
   PAID_PHASES, UPKEEP_BACKOFF_FAILURES, autopilotOwnsUpkeep, readEmbedDailyCapUsd, readEmbedSpentToday, readUpkeepRecord, upkeepEnabled,
@@ -99,7 +100,7 @@ export async function readUpkeepStatus(engine: BrainEngine, nowMs: number = Date
     ? ` Nothing deletes on its own: ${pending} deleted page(s) wait for you (preview: gbrain maintain --purge).`
     : ' Nothing deletes on its own.';
   const spendNote = keyed ? ` Embedding catch-up: $${spent.toFixed(2)} of $${cap.toFixed(2)} today.` : '';
-  const stopped = autopilotSelfStop();
+  const stopped = autopilotPaused() ? null : autopilotSelfStop();
   if (stopped) {
     return { ...base, state: 'autopilot_stopped', message: `${stopped} New and changed files are not picked up until it runs again. A newer gbrain version tries again by itself.`,
       fix: { argv: ['gbrain', 'autopilot', 'resume'], consent: [], actor: 'agent', requires_exclusive: false,

@@ -835,7 +835,8 @@ launchd or systemd starts it again. It doesn't do that while the files of a
 PGLite brain still change or while the brain builds or cleans up a table or an
 index. After three freezes in a row at the same step, autopilot stays off and
 `gbrain doctor` and `gbrain autopilot --status` say so.
-`gbrain autopilot resume` starts it again, and so does a newer gbrain version.
+After `gbrain autopilot resume`, launchd, systemd or cron starts it again (without
+one of them, run `gbrain autopilot`). A newer gbrain version tries again by itself.
 Each single progress event still goes to stderr (`autopilot.err`).
 
 `gbrain autopilot --status [--json]` prints the brain's job name, suffix,

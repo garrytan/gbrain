@@ -3,10 +3,10 @@
  * come when the process is stuck in synchronous code, where no timer or signal handler of its own can run.
  */
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { autopilotOperatorPauseMarkerPath, autopilotStopsPath } from '../src/core/autopilot-paths.ts';
+import { autopilotStopsPath } from '../src/core/autopilot-paths.ts';
 import { autopilotSelfStop, settleAutopilotStops } from '../src/core/autopilot-stops.ts';
 import { VERSION } from '../src/version.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -87,8 +87,10 @@ test('a frozen process whose database stands still is ended, and the step is rec
   }
 }, 40_000);
 
-test('a process that does not answer but writes to its database is left alone, named as busy, and clears earlier stops', async () => {
+test.each([0, 86_400])('a process that does not answer but writes to its database is left alone, named as busy, and clears earlier stops (another file dated %d s ahead)', async ahead => {
   const brain = brainHome();
+  writeFileSync(join(brain.dataDir, 'PG_VERSION'), '17');
+  utimesSync(join(brain.dataDir, 'PG_VERSION'), Date.now() / 1000 + ahead, Date.now() / 1000 + ahead);
   await withEnv({ GBRAIN_HOME: brain.home }, async () => {
     writeFileSync(autopilotStopsPath(), JSON.stringify({ version: VERSION, steps: ['import.files', 'import.files'] }));
     const { lines, signal } = await runWithStop('busy', brain);
@@ -98,6 +100,12 @@ test('a process that does not answer but writes to its database is left alone, n
     expect(lines.some(line => line.includes('Ending'))).toBe(false);
     expect(existsSync(autopilotStopsPath())).toBe(false);
   });
+}, 20_000);
+
+test('a process that begins to write shortly before the hour is over is not ended in the middle of that', async () => {
+  const { lines, signal } = await runWithStop('late', brainHome());
+  expect(signal, lines.join('\n')).toBeNull();
+  expect(lines.at(-1)).toBe('DONE');
 }, 20_000);
 
 test('only three stops in a row at one step and on this version turn autopilot off; another version tries again', async () => {
@@ -113,13 +121,10 @@ test('only three stops in a row at one step and on this version turn autopilot o
     expect(settle(['b', 'a', 'a', 'a'])).toContain('froze 3 times in a row at the step a');
     expect(settleAutopilotStops(line => said.push(line)), 'a restart keeps it off').toBe(autopilotSelfStop());
     expect(said).toEqual([]);
-    const pause = autopilotOperatorPauseMarkerPath();
-    writeFileSync(pause, readFileSync(pause, 'utf8').replace(`(gbrain ${VERSION})`, '(gbrain 0.0.1)'));
+    writeFileSync(autopilotStopsPath(), readFileSync(autopilotStopsPath(), 'utf8').replaceAll(VERSION, '0.0.1'));
     expect(settleAutopilotStops(line => said.push(line))).toBeNull();
     expect(said[0]).toContain(`trying again with gbrain ${VERSION}`);
-    expect(existsSync(pause)).toBe(false);
-    writeFileSync(pause, 'operator pause since today: maintenance\n');
-    expect(settle(['a', 'a', 'a'])).toBeNull();
-    expect(readFileSync(pause, 'utf8'), 'a pause someone set is not replaced').toContain('operator pause since today');
+    expect(existsSync(autopilotStopsPath())).toBe(false);
+    expect(autopilotSelfStop()).toBeNull();
   });
 });

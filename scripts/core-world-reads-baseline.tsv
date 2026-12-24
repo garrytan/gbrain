@@ -96,7 +96,7 @@ src/core/autopilot-heartbeat.ts	fs_import	1	W7: filesystem boundary moves to the
 src/core/autopilot-lock.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/autopilot-lock.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/autopilot-paths.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/autopilot-stops.ts	fs_import	1	W7: filesystem boundary moves to the local app (#14386: the daemon's stops file and pause marker, read before any engine work)
+src/core/autopilot-stops.ts	fs_import	1	W7: filesystem boundary moves to the local app (#14386: the daemon's stops file, read before any engine work)
 src/core/autopilot-paths.ts	process_env	1	W6: settings plane out of the core
 src/core/backfill-base.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/backfill-registry.ts	module_collection	1	W6: per-engine state, or mark as a constant table

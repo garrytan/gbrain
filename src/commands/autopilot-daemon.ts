@@ -440,7 +440,8 @@ function frozenStop(engine: BrainEngine, cfg: ReturnType<typeof loadConfig>): Au
 /**
  * #14386: after three freezes at the same step autopilot turns itself off. The process stays, so the supervisor does not
  * start it again and again, but it gives up a database only it can hold (`release`), so `gbrain doctor` and search can open it.
- * Returns when autopilot may run: at once, or after `gbrain autopilot resume`.
+ * Returns only when autopilot may run. After `gbrain autopilot resume` the process ends, so that its supervisor starts a
+ * fresh one: meanwhile the brain may have been moved, migrated or replaced, and this process would go on with the old one.
  */
 async function stayOffAfterFreezes(
   engine: BrainEngine, cfg: ReturnType<typeof loadConfig>, release: boolean, at: { lockPath: string; repoPath: string; baseInterval: number },
@@ -454,10 +455,11 @@ async function stayOffAfterFreezes(
     beatCycle(at.lockPath, at.repoPath, at.baseInterval, target);
     await new Promise(r => setTimeout(r, Math.min(at.baseInterval, 30) * 1000));
     if (autopilotSelfStop() !== null) continue;
-    if (!release) break;
-    try { await engine.reconnect(); break; } catch (e) { logError('autopilot-resume', e); }
+    console.log('[autopilot] resumed: this process ends now, so that a fresh one starts. Without launchd, systemd or cron, start it with: gbrain autopilot');
+    if (!release) await engine.disconnect().catch(() => undefined);
+    try { unlinkSync(at.lockPath); } catch { /* already gone */ }
+    process.exit(0);
   }
-  console.log('[autopilot] resumed.');
 }
 
 /** Take the single-instance lock file (#14): exit when a live holder owns it, take over a stale one. Best-effort. */

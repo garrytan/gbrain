@@ -1,7 +1,7 @@
 /**
  * #14386: a real `gbrain autopilot` daemon that freezes in its own process (PGLite, or Postgres with --inline) ends itself,
  * so launchd or systemd starts it again. After three freezes at the same step the next start stays off, says so in
- * `gbrain autopilot --status` and `gbrain doctor` (which it lets open a PGLite brain), and `gbrain autopilot resume` starts it again.
+ * `gbrain autopilot --status` and `gbrain doctor` (which it lets open a PGLite brain), and after `gbrain autopilot resume` it ends for a fresh start.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -81,11 +81,14 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
 
         const resumed = await runCli(check.fix.argv.slice(1), { home, timeoutMs: 60_000 });
         expect(resumed.exitCode, resumed.stderr).toBe(0);
-        await until('off.log', '[cycle-inline', daemon);
-        expect(read('off.log')).toContain('[autopilot] resumed.');
-      } finally {
-        daemon.kill('SIGTERM');
         await ended(daemon, 'SIGKILL');
+        expect(daemon.exitCode, read('off.log')).toBe(0);
+        expect(read('off.log')).toContain('[autopilot] resumed: this process ends now');
+        const fresh = start('fresh.log', 0);
+        try { await until('fresh.log', '[cycle-inline', fresh); } finally { fresh.kill('SIGTERM'); await ended(fresh, 'SIGKILL'); }
+      } finally {
+        daemon.kill('SIGKILL');
+        await daemon.exited;
       }
       const listed = await runCli(['list', '--limit', String(FILES + 100), '--source', 'notes', '--json'], { home, timeoutMs: 60_000 });
       expect(listed.stdout.match(/note-\d+"/g)?.length, listed.stdout.slice(0, 500) + listed.stderr).toBeGreaterThanOrEqual(FILES);

@@ -37,8 +37,8 @@ test('a brain whose autopilot was ended in the middle of a write opens with ever
   } finally { await engine.disconnect(); }
 }, 180_000);
 
-test('building a vector index, which writes nothing until it is done, is not taken for a freeze', async () => {
-  const { stdout, stderr, signal } = await run('long-step', join(root, 'long-step.pglite'));
+test.each(['long-step', 'long-script'])('building a vector index, which writes nothing until it is done, is not taken for a freeze (%s)', async mode => {
+  const { stdout, stderr, signal } = await run(mode, join(root, `${mode}.pglite`));
   expect(signal, stderr).toBeNull();
   expect(stdout.trim().endsWith('DONE')).toBe(true);
   const silent = [...stdout.matchAll(/one long step on the database for (\d+)s, building or cleaning up a table or an index\./g)].map(m => Number(m[1]));
