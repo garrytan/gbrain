@@ -72,12 +72,13 @@ export function embedCostCap(capUsd: number | null | undefined, capSource: CapSo
 /**
  * Record the stop on `result`. The resume command is the run itself without
  * its approval flags, so the user approves the rest again: a slug run skips
- * chunks that already have vectors, a stale run picks up where this one stopped.
+ * chunks that already have vectors, a stale run picks up where this one stopped,
+ * and an `--all` run goes on without `--start-over`, which would pay for every page again.
  */
 export function noteEmbedCostStop(result: EmbedCostStopFields, refusal: BudgetExhausted, args: readonly string[]): void {
   const resume: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--yes' || args[i] === '--json') continue;
+    if (args[i] === '--yes' || args[i] === '--json' || args[i] === '--start-over') continue;
     if (args[i] === '--max-usd' || args[i] === '--max-cost') { i++; continue; }
     if (/^--max-(?:usd|cost)=/.test(args[i]!)) continue;
     resume.push(args[i]!);

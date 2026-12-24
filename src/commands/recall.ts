@@ -40,6 +40,7 @@ import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
+import type { GBrainConfig } from '../core/config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
@@ -414,7 +415,8 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
-export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number }
+/** `config`: the warm CLI socket's serve passes the config it connected with, so a file edited to point at another brain mid-request never redirects the call. */
+export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number; config?: GBrainConfig }
 
 function callerRouting(timeoutMs?: number): RecallRouting {
   return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
@@ -446,7 +448,7 @@ export async function oneShotRecallResult(engine: BrainEngine, flags: ParsedFlag
     throw verbError('invalid_params', 'recall requires a concrete source id matching [a-z0-9-]{1,32}.',
       'Choose a registered source id, or omit the source selector to use your existing scope.', 'source_id');
   }
-  const thinClient = isThinClient(tryLoadConfig());
+  const thinClient = isThinClient(routing.config ?? tryLoadConfig());
   const sourceId = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env })
     ?? (thinClient ? undefined : await resolveSourceId(engine, null, routing.cwd, { env: routing.env }));
   return recallVerbResult(engine, flags, sourceId, routing);
@@ -526,7 +528,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
-  const cfg = tryLoadConfig() || { engine: 'pglite' as const };
+  const cfg = routing.config ?? (tryLoadConfig() || { engine: 'pglite' as const });
   const thinClient = isThinClient(cfg);
   if (thinClient && flags.sourceExplicit) {
     const selector = flags.source ?? '';
@@ -1040,7 +1042,7 @@ async function fetchRowsLocal(engine: BrainEngine, flags: ParsedFlags, sourceIds
 /**
  * Codex round 1 #8: compute top-K mentions from the FULL result set, not a
  * LIMIT-100 slice. JSON shape uses `entity_slug` to match engine.getStats()
- * and test/facts-doctor-shape.test.ts:49 (the existing pinned key).
+ * and getFactsHealth()'s `top_entities`.
  *
  * Exported for test/recall-rollup.test.ts — the rollup is a pure function of
  * the FactRow[] and its correctness is independent of transport. Pinning it

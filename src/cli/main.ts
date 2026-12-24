@@ -57,7 +57,7 @@ import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-n
 import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
 import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue, parseTrailingPostDashJsonOrThrow } from './op-param-values.ts';
-import { parseGlobalFlags, setCliOptions, getCliOptions, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
+import { parseGlobalFlags, setCliOptions, getCliOptions, shownCommand, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
 import { runCliPreflight } from '../core/cli-preflight.ts';
 import { hasDryRunFlag, isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
 import { conceptNudge } from '../core/search/query-intent.ts';
@@ -349,7 +349,7 @@ async function main() {
   // only, fail-open, never blocks. Skips the update path's own commands + sets
   // GBRAIN_SKIP_STARTUP_HOOKS for their children. Runs for every real command.
   let backupNagEmitted = false;
-  if (!helpRequested) {
+  if (command === 'custody') process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1'; else if (!helpRequested) { // custody prints only its own result and starts no other process
     maybeEmitUpdateMarker(command, args);
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
     backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
@@ -367,7 +367,7 @@ async function main() {
   let subArgs = routed.subArgs;
   dispatchedCommand = command; dispatchedArgs = subArgs;
   if (cliOpts.as !== undefined && !helpRequested) (await import('./as-preview.ts')).refuseAsOutsideOperations(command, subArgs, !CLI_ONLY.has(command) && (cliOps.has(command) || cliAliases.has(command))); // GBRA-218
-  if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); // GBRA-498: never refused
+  if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(shownCommand(command))); // GBRA-498: never refused
   {
     const { directPoolProfileForCommand, setDirectPoolProfile } = await import('../core/direct-pool-profile.ts');
     setDirectPoolProfile(directPoolProfileForCommand(command, subArgs));
@@ -532,6 +532,7 @@ async function main() {
     const { rewriteEpisodeQuerySourceFlag } = await import('./commands/episodes.ts');
     return runSharedOperation(command, rewriteEpisodeQuerySourceFlag(subArgs.slice(1)), cliOpts);
   }
+  if (!['serve', 'jobs', 'autopilot', 'mcp', 'hook'].includes(command)) (await import('../core/persistence/commit-at-exit.ts')).markCommitsAtExit();
   if (CLI_ONLY.has(command)) {
     const endRead = (await import('./slow-read.ts')).beginCommandRead(command, subArgs); try { await handleCliOnly(command, subArgs); } finally { endRead(); }
     return;
@@ -553,7 +554,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   (await import('../core/persistence/claim-phase.ts')).markOneShotCommand();
   // Shared operations (fall through to aliases, e.g. link-add -> add_link)
   const meta = command === 'episodes' ? { name: 'episode_query' } : cliOps.get(command) ?? cliAliases.get(command);
-  if (!meta) exitCliError(usageError(`Unknown command: ${command}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), command);
+  if (!meta) exitCliError(usageError(`Unknown command: ${shownCommand(command)}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), shownCommand(command));
   const { loadOperation } = await import('../core/operation-load.ts');
   const op = (await loadOperation(meta.name))!;
   if (isSkillBundleWriter(op.name) && cliOpts.rawDryRun) exitCliError(skillBundlePreviewError(op.name), command);
@@ -596,7 +597,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   const queryHasAlt = op.name === 'query' && typeof params.image === 'string' && params.image.length > 0;
   for (const [key, def] of Object.entries(op.params)) {
     if (def.required && params[key] === undefined) {
-      if (queryHasAlt && key === 'query') continue;
+      if ((queryHasAlt || (op.name === 'query' && isRustNext(cfgPre))) && key === 'query') continue;
       const cliName = op.cliHints?.name || op.name;
       const positional = op.cliHints?.positional || [];
       const usage = positional.map(p => `<${p}>`).join(' ');
@@ -604,6 +605,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     }
   }
   if (op.name === 'edit_page') (await import('./edit-file-args.ts')).validateEditCliParamsOrExit(params, command);
+  if (isRustNext(cfgPre) && (await import('../core/brain-resolver.ts')).resolveBrainId(cliOpts.brain) === 'host') return (await import('./rust-next/command.ts')).runRustNextOperation(op.name, cfgPre!, params, cliOpts, enforcedClass !== undefined).catch(e => exitCliError(e, command));
   if (isThinClient(cfgPre)) {
     // A thin client has no local mounts — an explicit --brain cannot be
     // honored and must not be silently dropped (same loud-beats-silent rule
@@ -2510,6 +2512,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
  * @cliPipelineStage
  */
 async function connectCliOnlyEngine(command: string, args: string[]): Promise<BrainEngine | null> {
+  if (command === 'serve' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try { return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args); } catch (e) { exitCliError(e, command); }
   // All remaining CLI-only commands need a DB connection.
   // db-availability loop (4c): `serve` alone survives a dead POSTGRES here —
   // degraded mode keeps the MCP server present in the harness (the classified
@@ -2671,6 +2674,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';

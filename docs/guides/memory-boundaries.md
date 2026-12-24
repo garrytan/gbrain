@@ -452,12 +452,10 @@ recipe's base URL can point anywhere. A self-hosted embedding provider (and
 synopsis model) on hardware you control keeps restricted text in house for
 embedding and contextual retrieval only. Every other enabled provider, such as
 a reranker or a chat model, can still receive restricted text, so self-host or
-turn off each one that must not. The decision provider is stricter by default:
-while `decide.egress.private` is `deny` (the default), System One calls to
-TypeSafe withhold restricted pages, private facts and conversation text, except
-for the reranking slot and the fact and conversation items of a slot turned on
-by the key-aware default. An `llm:` decision provider, or setting
-`decide.egress.private allow`, removes that guard.
+turn off each one that must not. A decision provider follows the same rule.
+If you set `decide.egress.private deny`, System One calls to TypeSafe leave out
+restricted pages, private facts and conversation text, except for the reranking
+slot; an `llm:` decision provider is not covered by that setting.
 
 Reporting back through Wakeshift (off by default, owner opt-in) sends a watched
 job's, write request's or cron's id, status and times (and a removed member's
@@ -492,20 +490,35 @@ parser, projections, repair) ignore a takes or facts fence marker that sits in
 inline code or inside a fenced code block, and since 0.60.162.0 a marker
 written into a cell is encoded, never live, so documenting the marker no longer
 creates a phantom fence (#5395). The remote privacy boundary deliberately does
-not follow: `sanitizeRemoteBody` still treats the first begin marker it sees,
-quoted or not, as the start of a protected region and hides everything after
-it from remote readers, and a remote whole-page replace of a page with an
-unpaired quoted marker is refused with "The takes fence must be repaired before
-replacing this page." The boundary only ever changes toward hiding more; a
-remote reader that cannot see the tail of a page that quotes the marker is
-seeing that rule, not a bug. To publish such a page remotely, write the marker
+not follow: `sanitizeRemoteBody` treats a begin marker, quoted or not, as the
+start of a protected region. A quoted facts example with both markers shows
+only its world-visible rows, a quoted takes example is hidden, and a begin
+marker with no end marker hides everything after it from remote readers.
+
+A remote write that sends a whole page (`put_page`, `put_pages`, `capture`,
+`commit_page_upload`, `revert_version`) does not delete that text unseen. Text
+that equals what one of the writer's reads shows changes nothing. Otherwise the
+new text has to hold each line a read can leave out: hidden rows of a quoted
+facts example, a facts table too large for one read window, and everything after
+a marker with no partner. If one is missing, the write is refused with
+`invalid_params`, in the same words whatever the page holds. A live takes fence
+and the hidden rows of a live facts fence are put back as before. The brain
+owner's own remote writes follow the same rule. `edit_page` changes the text a
+read shows and keeps the rest, `append_page` adds to the page, and writes that
+send no page text (tags, links, timeline entries, facts, restore) keep it all. A
+soft-deleted page with such text refuses a new page under its name until it is
+restored or purged. Sync applies the file as its author left it, so it can still
+drop text the file dropped.
+
+The boundary only ever changes toward hiding more; a remote reader that cannot
+see the tail of a page that quotes the marker is seeing that rule, not a bug. To publish such a page remotely, write the marker
 in a form the scanner does not match (split it, or describe it) or move the
 mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 ("remote privacy boundary" and "remote page replacement").
 
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.
-DB-only facts and pages (extract receipts included), revision history, the belief ledger (what the brain
+DB-only facts and pages (extract receipts included, and [facts about pages a connector writes](entity-scoped-facts.md#facts-about-connector-pages)), revision history, the belief ledger (what the brain
 had recorded, and when; `gbrain beliefs`), withdrawal state, jobs, settings,
 and authentication records may not be recoverable from Markdown. On a brain with
 several sources or members, an import of an export puts every page in one source
@@ -515,10 +528,13 @@ and verify a restore into a separate location:
 
 - **PGLite:** `gbrain backup create --output <absolute path>`, restored with
   `gbrain backup restore` ([isolated local backup guide](in-agent-setup.md#6-back-up-the-complete-local-database)).
+  The archive also holds each source's folder as it is on disk and a local attachment store;
+  `--skip-source <id>` and `--no-source-files` leave them out.
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
   sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
+  The dump holds no files: copy each source's folder and a local attachment store as well.
   The restored brain's sources still name the original's content folders, so keep
   only one of the two brains writing to them. For a planned server cutover using a fresh,
   quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
@@ -549,11 +565,13 @@ published in one write (one Git commit on a source that commits through
 gbrain), and the withdrawal commits with it. A forget waits for the source's
 writer like any other write, so while that writer is unavailable the forget is
 accepted and pending, and the fact is still recalled. The withdrawal itself is
-a database row, and only `forget` records one: a page write or sync of a struck
-row imports an expired fact and withdraws nothing, so a brain rebuilt from Git
-can save that claim again until it is forgotten there. A fact saved without an
-entity is a row of the `memory/unattributed` page, so its withdrawal has a file
-too.
+a database row, and it gets a small file of its own in the source's repository
+(`.gbrain/withdrawals/`) with a fingerprint of the claim, never its text. A brain
+rebuilt from Git reads those files and still refuses the claim. Some withdrawals
+have no such file, for example those on private pages that aren't in Git:
+[which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
+Only the database backup has them. A page write or sync of a struck row imports
+an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that

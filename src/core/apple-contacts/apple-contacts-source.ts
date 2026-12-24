@@ -44,7 +44,7 @@ import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publ
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { applyContactPage, recordContactMove } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -142,7 +142,6 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
   const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Apple Contacts', tag: APPLE_CONTACTS_KIND, record: cfg.record, dir: cfg.dir, gated: true };
   const reviews = new Map((await readIdentityReviews(engine, sourceId)).map(r => [r.contact_id, r]));
-  let apart: IdentityMemberRef[][] | undefined;
   const holders = await readPersonFactHolders(engine, sourceId);
   /** Contacts whose person-page facts this run decides: contact id → the person page it may write (null: none). */
   const factTargets = new Map<string, { person: { source_id: string; slug: string }; fields: PersonFields } | null>();
@@ -153,7 +152,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const pending = new Set(pendingRow.ids);
   const persistPending = (held: HeldDeletes | null) => writePendingDeletes(engine, sourceId, [...pending].sort(), held);
   const floor: { refusal: OperationError | null } = { refusal: null };
-  let blocked = false;
+  let blocked = false, apart: IdentityMemberRef[][] | undefined;
 
   const save = async (final: boolean) => {
     if (managed) { await managed.saveState(state, final && summary.status === 'synced'); return; }
@@ -199,6 +198,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       onWrite(relPath);
       return slug;
     },
+    moved: async (oldSlug: string, newSlug: string) => { await recordContactMove(engine, sourceId, oldSlug, newSlug); apart = undefined; },
     remove: removePage,
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
     applied: () => {},

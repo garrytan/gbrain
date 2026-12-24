@@ -203,15 +203,15 @@ describe('calibrations and the split holdout', () => {
 });
 
 describe('operator brain and receipts', () => {
-  test('operatorBrainRefusal names the catalogued reason (provider, key, consent)', () => {
+  test('operatorBrainRefusal names the catalogued reason (provider, key, a data class turned off)', () => {
     const o = newDecideEvalOptions();
     applyDecideEvalFlag(o, '--decide', 'evidence=on');
     const run = prepareDecideEval(o, { command: 'rq', throwaway: false })!;
     configureGateway({ env: { TYPESAFE_API_KEY: 'sk-test-typesafe' } });
     try {
       expect(operatorBrainRefusal({}, run)).toContain('no_provider');
-      expect(operatorBrainRefusal({ 'decide.provider': 'typesafe:jev-1.13.0' }, run)).toContain('egress_class_denied');
-      expect(operatorBrainRefusal({ 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'allow', 'decide.egress.typesafe.candidates': 'allow' }, run)).toBeNull();
+      expect(operatorBrainRefusal({ 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'deny' }, run)).toContain('egress_class_denied');
+      expect(operatorBrainRefusal({ 'decide.provider': 'typesafe:jev-1.13.0' }, run)).toBeNull();
     } finally {
       resetGateway();
     }

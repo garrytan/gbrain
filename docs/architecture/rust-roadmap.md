@@ -109,7 +109,7 @@ The `rust-next/` workspace enforces strict compile-time and runtime checks acros
 
 - **Zero unsafe Rust:** Workspace-wide `unsafe_code = "forbid"` in [`rust-next/Cargo.toml`](../../rust-next/Cargo.toml) (enforced via `#![forbid(unsafe_code)]`), alongside `clippy::all` and `clippy::pedantic` with `-D warnings`.
 - **Deterministic crash simulation:** `gbrain-next-sim` runs seeded fault-injection scenarios (dropped unsynced writes, torn writes, subset persistence, page-cache `EIO` failures, mandatory negative controls) plus Linux `SIGKILL` recovery tests across five write boundaries.
-- **Fail-closed privacy and isolation:** Compile-time `compile_fail` doctests reject swapped IDs, forged access tokens, or mixing local and remote scopes; panics are isolated via `catch_unwind` with handle poisoning rather than aborting host processes; and secret redaction runs in guaranteed linear time.
+- **Fail-closed privacy and isolation:** Compile-time `compile_fail` doctests reject swapped IDs, forged access tokens, or mixing local and remote scopes, and panics are isolated via `catch_unwind` with handle poisoning rather than aborting host processes.
 
 ## Reproducible benchmarks vs. production caveats
 

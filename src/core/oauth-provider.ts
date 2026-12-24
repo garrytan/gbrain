@@ -34,10 +34,10 @@ import {
   parseScopeString,
   InvalidScopeError,
   ALLOWED_SCOPES_LIST,
-  dcrScopeViolation,
+  dcrScopeViolation, hasAnyWorkScope, workIsolatedScopes,
 } from './scope.ts';
 import type { AuthInfo as CoreAuthInfo } from './operations.ts';
-import { TOKEN_TTL_MAX_SECONDS, authSourcesFromGrant, grantFromRow, normalizeGrantBrain, intersectGrantedScopes, privatePagesAuth, type GrantPatch } from './grants/model.ts';
+import { TOKEN_TTL_MAX_SECONDS, authSourcesFromGrant, grantFromRow, normalizeGrantBrain, intersectGrantedScopes, privatePagesAuth, storedClientGrant, type GrantPatch } from './grants/model.ts';
 import { assertValidSlugPrefixes, pgArray } from './grants/encoding.ts';
 import { rescopeOAuthClient, type RescopeClientOptions, type RescopeClientResult } from './grants/rescope.ts';
 import { grantValidationContext, validateClientGrant, insertClientGrant, assertGrantPatch } from './grants/service.ts';
@@ -907,7 +907,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
         principal: { kind: 'legacy_token', id: String(legacyRows[0].id) },
         ...withAttestRight(await tokenMemberBinding(this.sql, legacyRows[0], legacyRows[0].created_at), legacyRows[0], 'legacy'),
         clientName: name,
-        scopes: grant.scopes,
+        scopes: workIsolatedScopes(grant.scopes), ...(hasAnyWorkScope(grant.scopes) ? { workOnly: true } : {}),
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         expiresAt: Math.floor(Date.now() / 1000) + 365 * 24 * 3600, // Legacy tokens never expire — set 1yr future
         // #3242 parity: hasSourceGrant=false only on the historical no-grant
@@ -1074,13 +1074,13 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       const changes = Object.fromEntries(Object.entries(grantPatch ?? {}).filter(([, value]) => value !== undefined)) as GrantPatch;
       const grant = { ...initial, ...changes, revision: 1 };
       grant.boundBrainId = normalizeGrantBrain(grant.boundBrainId);
-      validateClientGrant(grant, await grantValidationContext(this.sql));
+      validateClientGrant(storedClientGrant(grant), await grantValidationContext(this.sql));
       // GST-1113: with a transaction, the scope-source check and the insert commit together under the source row locks.
       const metadata = { secretHash, redirectUris, grantTypes, authMethod, issuedAt: now };
       await (this.transaction ? this.transaction(sql => insertClientGrant(sql, grant, metadata)) : insertClientGrant(this.sql, grant, metadata));
       return { clientId, clientSecret };
     }
-    if (grantPatch || hasScope(parseScopeString(scopes), 'agent')) {
+    if (grantPatch || hasScope(parseScopeString(scopes), 'agent') || hasAnyWorkScope(parseScopeString(scopes))) {
       throw new Error('Client grants require an up-to-date OAuth schema; run gbrain apply-migrations --yes');
     }
     try {

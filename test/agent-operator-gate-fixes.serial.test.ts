@@ -187,7 +187,7 @@ describe('a brain whose automatic repair failed is not opened or written', () =>
   let home = '';
   const cli = (args: string[]) => gb(home, args, { timeoutMs: 180_000 });
   const dataDir = () => join(home, '.gbrain', 'brain.pglite');
-  const marker = () => `${dataDir()}.repair-failed.json`;
+  const marker = () => join(dataDir(), '.repair-failed.json');
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), 'gbrain-gate-repair-'));

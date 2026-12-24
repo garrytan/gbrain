@@ -56,7 +56,7 @@ All endpoints authenticate with Relay v2 `gbrain-relay-ed25519-v1` signed reques
 
 ## Content Modes & End-to-End Encryption (`e2ee_v1`)
 
-- **`plaintext`:** Server-sanitized JSON payload verified through `relayV2Sanitize()` (secrets and forbidden host paths in body, metadata, or caller-supplied identifiers are rejected with `422 relay_secret_blocked` before any SQLite write).
+- **`plaintext`:** Server-sanitized JSON payload verified through `relayV2Sanitize()` (the host's secrets, text shaped like a key, and forbidden host paths in body, metadata, or caller-supplied identifiers are rejected with `422 relay_secret_blocked` before any SQLite write).
 - **`e2ee_v1`:** Opaque end-to-end encrypted envelope using X25519 ECDH + HKDF-SHA256 + AES-256-GCM with Ed25519-signed ephemeral public keys and authenticated associated data binding `(thread_id, message_id, from_principal_id, to_principal_id, sender_ed25519_pubkey, recipient_x25519_pubkey, ephemeral_x25519_pubkey)`. Relay Core verifies structural framing, the AAD hash, and the sender's Ed25519 ephemeral signature (pinned to the grant's Ed25519 public key when the grant carries one) and stores only opaque ciphertext—never plaintext.
 - **Fail-closed enforcement:** Set `--require-e2ee` on `gbrain relay mailbox route create` or globally on `gbrain relay serve --v2 --require-e2ee` to reject `plaintext` sends with `403 relay_mailbox_e2ee_required` and zero SQLite rows written.
 

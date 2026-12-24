@@ -33,10 +33,11 @@ import { ACCESS_ID_RE, hasReaders, MEMBER_PAGE_PREFIX, normalizePrincipal, reade
 import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/folder-rules.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
+import { atomMovedOriginPrivateSql, atomOriginSlugsSql, chronicleOriginNotVisibleSql } from '../persistence/atom-origin.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { ACCESS_TABLES_READABLE_SQL, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
+import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
 
@@ -346,7 +347,7 @@ export function privatePagesFilterFragmentFast(pageAlias: string): string {
  * state, so caller-aware fragments still fail closed on restricted pages.
  */
 export interface CallerAccess {
-  identity: readonly string[]; hiddenSources?: readonly string[];
+  identity: readonly string[]; hiddenSources?: readonly string[]; /** The sources this caller's credential reads (access/member-sources.ts readSourcesOf); undefined for a caller without one. */ readSources?: readonly string[];
   /**
    * GBRA-231 (shared agents): the normalized audience a request asserted (member:<id>, group:<g>, guest), or null.
    * Reported in _meta.access and whoami, carried by queued writes and agent jobs. With one entry, `identity` is that
@@ -437,7 +438,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
     ...(access.hiddenSources ?? (fresh ? undefined : base.hiddenSources) ? { hiddenSources: Object.freeze([...new Set(access.hiddenSources ?? base.hiddenSources ?? [])].filter(isValidSourceId)) } : {}),
-    hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
+    ...(access.readSources ?? base.readSources ? { readSources: Object.freeze([...(access.readSources ?? base.readSources)!]) } : {}), hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
     owner: access.owner ?? (fresh ? false : base.owner),
     ...lineageReads(access.owner ?? (fresh ? false : base.owner), audienceIdentities.length <= 1,
       access.lineage ?? (fresh ? false : base.lineage), access.ownerReadsRestricted ?? (fresh ? false : base.ownerReadsRestricted),
@@ -827,22 +828,8 @@ function derivedOriginPrivateSql(p: string, shadowedPages: boolean): string {
           OR ${privateOrigin('derived_input', 'derived_input_origin')} OR ${atomMovedOriginPrivateSql('derived_input')}))`;
   return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, 'derived_origin')} OR ${atomMovedOriginPrivateSql(p)})
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, declaredLineagePrivateSql)}
     ELSE false END)`;
-}
-
-/**
- * #5876 (C4a/E7) — a Life Chronicle event is private whenever the meeting,
- * conversation or calendar page it was extracted from (`event.depth`, same
- * source) is private by its own field or its declared lineage, and fails
- * closed when that origin is missing (renamed or purged). Covers events
- * written before the rule existed, at read time.
- */
-function chronicleOriginNotVisibleSql(p: string): string {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
-      AND ${privateSnapshotFilterFragment('chronicle_origin')}
-      AND NOT ${declaredLineagePrivateSql('chronicle_origin')})`;
 }
 
 export type Visibility = 'private' | 'world';
@@ -1099,13 +1086,12 @@ export function privateLinkOriginFilterFragment(linkAlias: string): string {
   ))`;
 }
 
-/** A projection's private event must stay hidden even when its join is source-redacted. */
+/** A projection's private event must stay hidden even when its join is source-redacted; an entry copied from a meeting reads as the meeting. */
 export function privateTimelineEventFilterFragment(timelineAlias: string): string {
-  return `(${timelineAlias}.event_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages event_private
-    WHERE event_private.id = ${timelineAlias}.event_page_id
+  return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
+    SELECT 1 FROM pages event_private WHERE event_private.id = ${timelineAlias}.event_page_id
       AND ${privatePagesFilterFragment('event_private')}
-  ))`;
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterFragment)})`;
 }
 
 /** privateLinkOriginFilterFragment for a remote read: an origin page in a private-readable source passes. */
@@ -1117,13 +1103,13 @@ export function privateLinkOriginFilterForCaller(linkAlias: string): string {
   ))`;
 }
 
+/** The owner reads an entry whose meeting is gone and isn't held to a source list. */
+const meetingReader = () => { const access = currentCallerAccess(); return access.owner ? { missing: true } : { sources: access.readSources, hidden: access.hiddenSources }; };
 /** privateTimelineEventFilterFragment for a remote read. */
 export function privateTimelineEventFilterForCaller(timelineAlias: string): string {
   return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages event_private
-    WHERE event_private.id = ${timelineAlias}.event_page_id
-      AND ${privatePagesFilterForCaller('event_private')}
-  ))${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
+    SELECT 1 FROM pages event_private WHERE event_private.id = ${timelineAlias}.event_page_id AND ${privatePagesFilterForCaller('event_private')}
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterForCaller, meetingReader())}${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
 }
 
 /**

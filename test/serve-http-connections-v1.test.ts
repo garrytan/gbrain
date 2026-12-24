@@ -407,6 +407,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
             headers: { 'content-type': 'application/json' },
           });
         }
+        if (url.includes('gmail/v1/users/me/profile')) return Response.json({ historyId: '1' });
         if (url.includes('oauth2.googleapis.com/revoke')) {
           return new Response('', { status: 200 });
         }
@@ -529,7 +530,7 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
       body: JSON.stringify({}),
     });
     expect(testRes.status).toBe(200);
-    expect((await testRes.json() as { ok: boolean }).ok).toBe(true);
+    expect(await testRes.json()).toMatchObject({ ok: true, services_ok: ['gmail'] });
 
     // 12. Revoke Google OAuth2 reports provider_revocation.attempted=true & outcome=revoked
     const revRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, {
@@ -1601,4 +1602,158 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
       await h.close();
     }
   });
+});
+
+describe('POST /admin/api/v1/connections/google:<email>/test reads each service the login covers', () => {
+  const ID = 'google:alice@example.com';
+  const FIRST = ['ya29', 'fixture-first-token'].join('.');
+  const RENEWED = ['ya29', 'fixture-renewed-token'].join('.');
+  const PRIVATE = 'private-subject-canary';
+  const scope = (name: string) => `https://www.googleapis.com/auth/${name}.readonly`;
+  const googleError = (status: number, reason: string, message = `${PRIVATE} ${reason}`) => Response.json({ error: { message, errors: [{ reason }] } }, { status });
+  const answers: Record<string, () => Response> = {
+    '/gmail/v1/users/me/profile': () => Response.json({ historyId: '1', emailAddress: PRIVATE }),
+    '/calendar/v3/calendars/primary': () => Response.json({ id: PRIVATE }),
+    '/drive/v3/files': () => Response.json({ files: [{ id: PRIVATE }] }),
+    '/v1/people/me/connections': () => Response.json({ totalItems: 3 }),
+    '/v1/userinfo': () => Response.json({ email: 'alice@example.com' }),
+  };
+  let h: TestHarness;
+  let reads: string[];
+  let refreshes: number;
+
+  const start = async (scopes: string[], override: Record<string, (token: string) => Response | Promise<Response>> = {}, refresh = () => Response.json({ access_token: RENEWED, expires_in: 3600, scope: scopes.join(' ') })) => {
+    reads = [];
+    refreshes = 0;
+    h = await startConnectionsHarness({
+      fetchImpl: async (url, init) => {
+        const u = new URL(url);
+        if (u.pathname === '/token') { refreshes++; return refresh(); }
+        reads.push(`${init?.method ?? 'GET'} ${u.pathname}${u.search}`);
+        const token = new Headers(init?.headers).get('authorization')!.replace('Bearer ', '');
+        return (override[u.pathname] ?? answers[u.pathname] ?? (() => new Response('not found', { status: 404 })))(token);
+      },
+    });
+    const at = new Date().toISOString();
+    await h.vault.putClient({ provider: 'google', client_id: '111-aaa.apps.googleusercontent.com', client_secret: joinDash('GOCSPX', 'fixture', 'test', 'secret'), created_at: at });
+    await h.vault.commitGrant({ expectedGeneration: null, entry: { id: ID, provider: 'google', kind: 'oauth2', client_ref: 'byo',
+      secret: { access_token: FIRST, refresh_token: ['1//', 'fixture-refresh'].join(''), expiry: new Date(Date.now() + 3_600_000).toISOString() },
+      meta: { account: 'alice@example.com', client_id: '111-aaa.apps.googleusercontent.com', connected_at: at, scopes } } });
+  };
+  const run = async () => {
+    const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/${ID}/test`, { method: 'POST', headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' }, body: '{}' });
+    const text = await res.text();
+    // Nothing a read brought back, and no token, may leave in the answer or the log.
+    for (const secret of [PRIVATE, FIRST, RENEWED]) expect(text + h.logs.join('')).not.toContain(secret);
+    return { status: res.status, body: JSON.parse(text) as { code?: string; detail?: string; services_ok?: string[]; side_effects?: string } };
+  };
+  afterEach(async () => { await h.close(); });
+
+  test('names all four services after one small read each', async () => {
+    await start(['openid', 'email', ...['gmail', 'calendar', 'drive', 'contacts'].map(scope)]);
+    const before = readFileSync(h.vaultPath, 'utf8');
+    expect(await run()).toMatchObject({ status: 200, body: { services_ok: ['gmail', 'calendar', 'drive', 'contacts'] } });
+    expect(reads.sort()).toEqual([
+      'GET /calendar/v3/calendars/primary?fields=id',
+      'GET /drive/v3/files?pageSize=1&fields=files(id)',
+      'GET /gmail/v1/users/me/profile?fields=historyId',
+      'GET /v1/people/me/connections?pageSize=1&personFields=metadata&fields=totalItems',
+    ]);
+    expect(readFileSync(h.vaultPath, 'utf8')).not.toContain(PRIVATE);
+    expect(before).not.toContain(PRIVATE);
+  });
+
+  test('a service the login does not cover is not read and not named', async () => {
+    await start(['openid', 'email', scope('gmail'), scope('calendar')]);
+    expect(await run()).toMatchObject({ status: 200, body: { services_ok: ['gmail', 'calendar'] } });
+    expect(reads.some(r => /drive|people/.test(r))).toBe(false);
+  });
+
+  test('a login without any of the four services proves only who it is', async () => {
+    await start(['openid', 'email']);
+    expect(await run()).toMatchObject({ status: 200, body: { services_ok: [] } });
+    expect(reads).toEqual(['GET /v1/userinfo']);
+  });
+
+  test('a switched-off API fails the test, with the page to switch it on and the services that answered', async () => {
+    await start([scope('gmail'), scope('drive')], { '/drive/v3/files': () => googleError(403, 'accessNotConfigured') });
+    const { status, body } = await run();
+    expect({ status, code: body.code, side_effects: body.side_effects }).toEqual({ status: 422, code: 'PROBE_FAILED', side_effects: 'none' });
+    expect(body.detail).toContain('Drive: the Google Drive API is switched off');
+    expect(body.detail).toContain('https://console.cloud.google.com/apis/library/drive.googleapis.com');
+    expect(body.detail).toContain('Answered: Gmail.');
+  });
+
+  test('an organization that blocks a service fails the test', async () => {
+    await start([scope('gmail'), scope('calendar')], { '/calendar/v3/calendars/primary': () => googleError(403, 'domainPolicy') });
+    const { body } = await run();
+    expect(body.code).toBe('PROBE_FAILED');
+    expect(body.detail).toContain('Calendar: Google refused it for this account or its organization');
+  });
+
+  test('too many requests can be tried again; a clear refusal beside it decides', async () => {
+    await start([scope('gmail'), scope('calendar')], { '/gmail/v1/users/me/profile': () => googleError(429, 'rateLimitExceeded') });
+    expect(await run()).toMatchObject({ status: 429, body: { code: 'UPSTREAM_RATE_LIMITED' } });
+    await h.close();
+    await start([scope('gmail'), scope('calendar')], { '/gmail/v1/users/me/profile': () => googleError(429, 'rateLimitExceeded'), '/calendar/v3/calendars/primary': () => googleError(403, 'domainPolicy') });
+    expect((await run()).body.code).toBe('PROBE_FAILED');
+  });
+
+  test('an answer that is no JSON, or an outage, is an upstream error and is not tried again', async () => {
+    await start([scope('gmail')], { '/gmail/v1/users/me/profile': () => new Response(`<html>${PRIVATE}`, { status: 200 }) });
+    expect((await run()).body.code).toBe('UPSTREAM_ERROR');
+    await h.close();
+    await start([scope('gmail')], { '/gmail/v1/users/me/profile': () => googleError(503, 'backendError') });
+    expect((await run()).body.code).toBe('UPSTREAM_ERROR');
+    expect(reads).toHaveLength(1);
+  });
+
+  test('tokens Google no longer accepts are renewed once for all services', async () => {
+    const needsNew = (ok: () => Response) => (token: string) => token === RENEWED ? ok() : googleError(401, 'authError');
+    await start([scope('gmail'), scope('calendar')], {
+      '/gmail/v1/users/me/profile': needsNew(() => Response.json({ historyId: '1' })), '/calendar/v3/calendars/primary': needsNew(() => Response.json({ id: 'x' })),
+    });
+    expect(await run()).toMatchObject({ status: 200, body: { services_ok: ['gmail', 'calendar'] } });
+    expect(refreshes).toBe(1);
+  });
+
+  test('a login Google keeps refusing fails the test, and one it no longer renews asks for a new sign-in', async () => {
+    const refused = { '/gmail/v1/users/me/profile': () => googleError(401, 'authError'), '/calendar/v3/calendars/primary': () => googleError(401, 'authError') };
+    await start([scope('gmail'), scope('calendar')], refused);
+    const kept = await run();
+    expect(kept.body.code).toBe('PROBE_FAILED');
+    expect(kept.body.detail).toContain('Google no longer accepts this login');
+    await h.close();
+    await start([scope('gmail'), scope('calendar')], refused, () => Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    expect((await run()).body.code).toBe('PROBE_FAILED');
+    expect(refreshes).toBe(1);
+  });
+});
+
+describe('disconnecting one of several Google accounts', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 60_000);
+  afterAll(() => engine.disconnect());
+
+  test('names only the sources that read that account', async () => {
+    const h = await startConnectionsHarness({ engine, fetchImpl: async () => new Response('', { status: 200 }) });
+    try {
+      for (const [id, config] of Object.entries({
+        'alice-mail': { kind: 'google', g_account: 'Alice@example.com' },
+        'bob-mail': { kind: 'google', g_account: 'bob@example.com' },
+        'alice-notes': { kind: 'files' },
+      })) await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::text::jsonb)`, [id, JSON.stringify(config)]);
+      const at = new Date().toISOString();
+      await h.vault.commitGrant({ expectedGeneration: null, entry: { id: 'google:alice@example.com', provider: 'google', kind: 'oauth2', client_ref: 'byo',
+        secret: { access_token: ['ya29', 'fixture-revoke'].join('.') }, meta: { account: 'alice@example.com', connected_at: at, scopes: ['openid'] } } });
+      const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, { method: 'POST', headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' }, body: '{}' });
+      expect(await res.json()).toMatchObject({ retained_sources: ['alice-mail'] });
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
 });

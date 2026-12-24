@@ -342,6 +342,8 @@ export interface AuthInfo {
   /** Operator-approved operation snapshot; NULL/undefined keeps legacy grants. */
   allowedOperations?: string[] | null;
   issuedScopes?: string[];
+  /** The client or the stored token holds a work_* scope, so this credential reaches no memory even when `scopes` is empty. */
+  workOnly?: boolean;
   sourceActive?: boolean;
   boundTools?: string[] | null;
   boundSourceId?: string | null;
@@ -686,6 +688,12 @@ export interface OperationContext {
    * tokens from comments.)
    */
   deferEmbeds?: boolean;
+  /**
+   * #13989: refuse a write while a refresh holds the checkout, also with `persistence.refresh_barrier` on, which would accept
+   * it and refuse it for good after its wait limit. Set for a dream synthesis child only, which keeps its paid answer and
+   * sends the write again after the refresh.
+   */
+  refuseDuringRefresh?: boolean;
   /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);

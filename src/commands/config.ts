@@ -382,6 +382,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
  * to change when the engine can't connect. Returns true when handled.
  */
 export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
+  (await import('./config/extra-words.ts')).refuseExtraConfigWords(args);
   if (args[1]?.startsWith('skills.resolver.') || args[1]?.startsWith('skills.follow.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
   if (args[0] !== 'set') return false;
@@ -581,8 +582,8 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     console.log(`Set ${key} = ${on} (file plane: ~/.gbrain/config.json)`);
     if (on) {
       console.log(
-        'WARNING: workspace pushes now SKIP repo-visibility verification. ' +
-          'This trusts the remote on your word — unset it once verification works: ' +
+        'Workspace pushes no longer check whether the remote is public, so you get no warning about it. ' +
+          'To turn the check back on: ' +
           'gbrain config set push.allow_unverified_remote false',
       );
     }
