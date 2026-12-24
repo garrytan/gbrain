@@ -6,7 +6,7 @@
  * names only.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
@@ -32,8 +32,8 @@ function box(): Box {
 const CLEAN = { DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_REMOTE_CLIENT_SECRET: undefined, GBRAIN_SKIP_STARTUP_HOOKS: '1', CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SURFACE: undefined, GBRAIN_HOOKS: undefined, GBRAIN_SETUP_ABORT_AFTER: undefined, HERMES_HOME: undefined };
 const envOf = (b: Box) => ({ ...CLEAN, HOME: b.home, GBRAIN_HOME: b.home });
 const gbrain = (b: Box, args: string[]) => runCli(args, { env: envOf(b), timeoutMs: 120_000 });
-async function setup(b: Box, args: string[]): Promise<CliResult & { doc: any }> {
-  const r = await runCli(['setup', ...args, '--json', '--gbrain-bin', b.bin], { env: envOf(b), timeoutMs: 240_000 });
+async function setup(b: Box, args: string[], cwd?: string): Promise<CliResult & { doc: any }> {
+  const r = await runCli(['setup', ...args, '--json', '--gbrain-bin', b.bin], { env: envOf(b), timeoutMs: 240_000, ...(cwd ? { cwd } : {}) });
   let doc: any = null;
   try { doc = JSON.parse(r.stdout); } catch { doc = null; }
   return { ...r, doc };
@@ -217,6 +217,28 @@ describe('setup --template team', () => {
     expect(r.stdout + r.stderr).not.toContain('bootstrap harness');
     expect(existsSync(entry(b))).toBe(false);
   }, 120_000);
+
+  test('in a directory that uses another brain, setup stops before it changes anything unless --brain names one', async () => {
+    const b = box(), work = join(b.root, 'work'), team = join(b.root, 'team.pglite');
+    mkdirSync(work);
+    writeFileSync(join(work, '.gbrain-mount'), 'example-team\n');
+    expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--json'], { env: { ...envOf(b), GBRAIN_HOME: join(b.root, 'other') }, timeoutMs: 120_000 })).exitCode).toBe(0);
+    renameSync(join(b.root, 'other', '.gbrain', 'brain.pglite'), team);
+    writeFileSync(join(b.home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'example-team', path: join(b.root, 'team-clone'), engine: 'pglite', database_path: team, enabled: true }] }), { mode: 0o600 });
+    expect((await setup(b, ['codex', '--yes'])).exitCode).toBe(0);
+    const before = readFileSync(entry(b), 'utf8');
+    expect(before).toContain('[mcp_servers.gbrain]');
+    const refused = await setup(b, [...TEAM, '--yes'], work);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stdout + refused.stderr).toContain('This directory uses brain example-team');
+    expect(readFileSync(entry(b), 'utf8')).toBe(before);
+    expect(existsSync(keyDir(b))).toBe(false);
+    const r = await setup(b, [...TEAM, '--yes', '--brain', 'host'], work);
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+    expect(r.doc.steps.filter((s: any) => s.step === 'mcp').at(-1).detail).toContain('--brain host --token-file');
+    expect(readFileSync(entry(b), 'utf8')).toContain(HTTP_ENTRY);
+  }, 400_000);
 
   test('a source other than default on a brand-new brain is refused before anything is written', async () => {
     const b = box();

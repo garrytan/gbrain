@@ -25,7 +25,10 @@ import { HOST_BRAIN_ID, loadMounts, validateMountId, type MountEntry } from './b
 import { checkMountPathBoundary, isPathUnderMount, unsafeDotfileRoutingError, unsafeMountRoutingError } from './mount-boundary-guard.ts';
 import { isTrustedDotfile, realpathOrResolve } from './path-confine.ts';
 import { getCliOptions } from './cli-options.ts';
+import { getDbUrlSource } from './config.ts';
+import { dotenvValuesForKey } from './env-trust.ts';
 import { hookSessionCwd } from './session-cwd.ts';
+import { GBrainError } from './types.ts';
 
 const DOTFILE = '.gbrain-mount';
 /** Same regex as brain-registry. Kept in sync. */
@@ -141,7 +144,78 @@ export function resolveBrainId(
   return HOST_BRAIN_ID;
 }
 
-/** Exposed for tests. */
+/** Whether a directory could name a brain other than host. An unreadable mounts file counts as yes. */
+function hasOtherBrain(mountsLoader: () => MountEntry[]): boolean {
+  try { return mountsLoader().length > 0; } catch { return true; /* silent-read-ok: the caller then refuses, so nothing is hidden */ }
+}
+
+/**
+ * Why the directory's own brain can't be used, or null. resolveBrainId skips an unusable .gbrain-mount and a disabled
+ * mount and falls through to host, which is wrong for a command that changes access or stores private data. A directory
+ * this user can't look into counts only when another brain is mounted: a container or service account that starts in
+ * one still reaches the only brain there is.
+ */
+export function unusableFolderBrain(cwd: string = hookSessionCwd(), mountsLoader: () => MountEntry[] = loadMounts): string | null {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cwd is this session's own directory; the walk only goes up from it.
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is that directory or a parent of it, and DOTFILE is a constant.
+    const candidate = join(dir, DOTFILE);
+    let st: Stats | null = null;
+    try { st = lstatSync(candidate); } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') && hasOtherBrain(mountsLoader)) return `${candidate} can't be read`;
+    }
+    if (st) {
+      if (!isTrustedDotfile(st)) return `${candidate} is a link, belongs to another user, or can be changed by anyone`;
+      try {
+        const id = readFileSync(candidate, 'utf8').trim().split('\n')[0]!.trim();
+        return id === HOST_BRAIN_ID || BRAIN_ID_RE.test(id) ? null : `${candidate} doesn't hold a brain id`;
+      } catch { return `${candidate} can't be read`; }
+    }
+    if (dirname(dir) === dir) break;
+  }
+  const mounts = mountsLoader();
+  const nearest = longestPathPrefixMount(mounts.map((m) => ({ ...m, enabled: true })), cwd);
+  if (!nearest || mounts.find((m) => m.id === nearest.id)!.enabled !== false) return null;
+  return `this directory belongs to brain ${nearest.id}, which is disabled`;
+}
+
+/**
+ * The brain a command that changes access or stores private data acts on: --brain, then GBRAIN_BRAIN_ID, then the
+ * session's directory, then host. Throws when the directory names a brain that can't be used, instead of taking host.
+ */
+export function selectedBrainId(explicit: string | null | undefined = getCliOptions().brain): string {
+  const why = explicit || process.env.GBRAIN_BRAIN_ID ? null
+    : dotenvValuesForKey('GBRAIN_BRAIN_ID').size > 0 ? 'a .env file in this directory sets GBRAIN_BRAIN_ID to a value gbrain did not use'
+      : unusableFolderBrain();
+  if (why) {
+    throw new GBrainError('No brain was chosen, and nothing was changed', why,
+      "Name the brain with --brain <id>, or use --brain host for this computer's own brain", undefined, 'invalid_brain_id');
+  }
+  return resolveBrainId(explicit);
+}
+
+/** The refusal for a command that works only on host when another brain is selected; null when host is. */
+export function hostOnlyRefusal(command: string): string | null {
+  const brainId = selectedBrainId();
+  return brainId === HOST_BRAIN_ID ? null
+    : `${command} works only on this computer's own brain (host), and this command selects brain ${brainId}. Nothing was changed.`;
+}
+
+/** How a command that changes access names the brain it opened: its id, and for host the variable that picked its database, if one did. */
+export function brainLabel(brainId: string): string {
+  const source = brainId === HOST_BRAIN_ID ? getDbUrlSource() : null;
+  return `Brain: ${brainId}${source?.startsWith('env:') ? ` (database from ${source.slice(4)})` : ''}`;
+}
+
+/**
+ * ` --brain <id>` for a hand-written command line, so it acts on this brain from any directory. Empty on an install
+ * with one brain, where there is nothing to choose; an unreadable mounts file counts as more than one.
+ */
+export function brainFlagText(brainId: string): string {
+  if (brainId === HOST_BRAIN_ID && !hasOtherBrain(loadMounts)) return '';
+  return ` --brain ${brainId}`;
+}
+
 /**
  * A1 explicit routing for a recovery command: `--brain <id>` naming the brain
  * this process resolved, so the fix acts on that brain when it is run later
@@ -156,6 +230,7 @@ export function brainRoutingArgs(): string[] {
   }
 }
 
+/** Exposed for tests. */
 export const __testing = {
   readDotfileWalk,
   longestPathPrefixMount,

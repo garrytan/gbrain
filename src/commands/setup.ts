@@ -69,7 +69,7 @@ import { smokeStdioRegistration } from './doctor/checks/harness-wiring.ts';
 import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { memoryLine, type MemoryCheck } from './init-first-value.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
-import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
+import { folderBrainRefusal, hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { SETUP_CAPABILITIES, SETUP_CAPABILITY_TABLE_VERSION, SETUP_HARNESSES, capabilityRows, isSetupHarness } from '../core/setup/capabilities.ts';
@@ -545,6 +545,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
   const damaged = flags.remove ? null : harnessReceiptProblem(brainHome);
   if (damaged) return refuse(ownerConflict('harness_record_unreadable', damaged, { actor: 'user', why: 'Setup cannot tell what `gbrain bootstrap harness` already connected for this install.', user_message: damaged }), out);
   const teamSource = flags.source ?? (process.env.GBRAIN_SOURCE && isValidSourceId(process.env.GBRAIN_SOURCE) ? process.env.GBRAIN_SOURCE : null);
+  const folderBrain = teamOnOneServer(flags, cfg) ? folderBrainRefusal() : null;
+  if (folderBrain) return refuse(folderBrain, out);
   if (flags.teamRun && !cfg && teamSource && teamSource !== 'default') {
     return refuse(opError('invalid_params', `A brand-new brain has only the source default, so the team template cannot use source ${teamSource}. Nothing was written.`,
       `Drop --source ${teamSource} (and unset GBRAIN_SOURCE), or create the brain and add that source first (gbrain sources add ${teamSource} ...).`), out);

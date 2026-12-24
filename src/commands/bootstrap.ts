@@ -33,6 +33,7 @@ import { dirname, join, resolve } from 'node:path';
 
 import { VERSION } from '../version.ts';
 import { configPath, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { hostOnlyRefusal } from '../core/brain-resolver.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
@@ -1675,6 +1676,7 @@ async function runHooks(
 }
 
 async function runVerify(ws: string, rest: string[], home: string): Promise<number> {
+  if (refusedOffHost('gbrain bootstrap verify')) return 2;
   const jsonMode = rest.includes('--json');
   const cfg = loadConfig();
   if (!cfg) {
@@ -1756,6 +1758,13 @@ export function workspaceBrainStats(ws: string): { sources: string[]; pages: num
   return { sources, pages };
 }
 
+/** harness, uninstall and verify all change the host brain; refuse when another one is selected. */
+function refusedOffHost(command: string): boolean {
+  const refusal = hostOnlyRefusal(command);
+  if (refusal) console.error(`${refusal} To use the host brain, run it again with --brain host.`);
+  return refusal !== null;
+}
+
 /** `gbrain bootstrap harness` (#4043) — machine-level, no workspace, no
  * agent.json. Locks on the gbrain HOME (there is no workspace to lock). */
 async function runHarness(rest: string[], home: string, runner: ExecRunner, detect?: HarnessDetectOverrides): Promise<number> {
@@ -1764,6 +1773,8 @@ async function runHarness(rest: string[], home: string, runner: ExecRunner, dete
     console.error(flags.error);
     return 2;
   }
+  // --refresh-skills touches no key.
+  if (!flags.refreshSkills && refusedOffHost('gbrain bootstrap harness')) return 2;
   const deps: HarnessDeps = {
     runner,
     gbrainHome: home,
@@ -1796,6 +1807,7 @@ async function runHarness(rest: string[], home: string, runner: ExecRunner, dete
 }
 
 async function runUninstall(ws: string, rest: string[], home: string, runner: ExecRunner): Promise<number> {
+  if (refusedOffHost('gbrain bootstrap uninstall')) return 2;
   const deleteBrain = rest.includes('--delete-brain');
   const yes = rest.includes('--yes');
   const homeFlag = flagValue(rest, '--home');

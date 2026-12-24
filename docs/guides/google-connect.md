@@ -23,7 +23,8 @@ gbrain google setup
 consent → source registration → a first sync (newest mail first, budgeted so
 it finishes fast; the deep backfill resumes automatically on later syncs) →
 your first `gbrain waiting` digest. Re-running it is always safe — it
-detects what's done and continues.
+detects what's done and continues. It works only on this computer's own brain:
+in a folder set to another brain, add `--brain host`.
 
 The pieces, if you want them separately:
 

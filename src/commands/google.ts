@@ -62,8 +62,10 @@ import {
 } from '../core/creds/redirect.ts';
 import { createSession, pollClaim, relayUrl } from '../core/creds/relay-client.ts';
 import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
-import { exitCliError } from '../cli/cli-error.ts';
+import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
+import { brainFlagText, hostOnlyRefusal, selectedBrainId } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { deriveSourceId } from '../core/google/types.ts';
 import { readLineSafe } from './init.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -96,6 +98,9 @@ interface JsonEnvelope {
   error?: { code: string; problem: string; cause: string; fix: string; doc_url: string };
   [k: string]: unknown;
 }
+
+/** ` --brain host` for the commands printed below, when more than one brain exists. */
+const onHost = () => brainFlagText(HOST_BRAIN_ID);
 
 function emit(json: boolean, envelope: JsonEnvelope, humanLines: string[]): void {
   if (json) {
@@ -157,8 +162,8 @@ export function personalSetupBlock(account: string, opts: { human?: boolean; con
       'Each Google account needs its own link: the app only works for the account that created it.',
     ], opts.human),
     '',
-    `Then run:  gbrain google connect --personal --account ${account} --client-json <path-to-downloaded-json>`,
-    `(or paste the JSON contents via stdin:  gbrain google connect --personal --account ${account} --client-json -)`,
+    `Then run:  gbrain google connect --personal --account ${account} --client-json <path-to-downloaded-json>${onHost()}`,
+    `(or paste the JSON contents via stdin:  gbrain google connect --personal --account ${account} --client-json -${onHost()})`,
   ].join('\n');
 }
 
@@ -166,7 +171,7 @@ export function gcpChecklistBlock(opts: { human?: boolean } = {}): string {
   return [
     ...showUserFence([
       'Fastest: Google Personal mode makes your own private Google app in one click (about 2 minutes).',
-      'Run:  gbrain google setup --personal --account <your-email>',
+      `Run:  gbrain google setup --personal --account <your-email>${onHost()}`,
       '',
       'Or set up a client by hand — one-time setup (about 7 minutes, all in your browser).',
       '',
@@ -194,8 +199,8 @@ export function gcpChecklistBlock(opts: { human?: boolean } = {}): string {
       'That is YOUR app — click Advanced → Continue.',
     ], opts.human),
     '',
-    'Then run:  gbrain google connect --client-json <path-to-downloaded-json>',
-    '(or paste the JSON contents via stdin:  gbrain google connect --client-json -)',
+    `Then run:  gbrain google connect --client-json <path-to-downloaded-json>${onHost()}`,
+    `(or paste the JSON contents via stdin:  gbrain google connect --client-json -${onHost()})`,
   ].join('\n');
 }
 
@@ -687,8 +692,8 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
           status: 'needs_client_credentials',
           next_action: {
             command: ownAccount
-              ? `gbrain google connect --personal --account ${ownAccount} --client-json <path>`
-              : 'gbrain google connect --client-json <path>',
+              ? `gbrain google connect --personal --account ${ownAccount} --client-json <path>${onHost()}`
+              : `gbrain google connect --client-json <path>${onHost()}`,
             user_message: checklist,
             ...(ownAccount ? { url: personalModeSetupUrl(ownAccount) } : {}),
           },
@@ -717,7 +722,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
         process.stderr.write(
           `[google] warning: replacing the stored OAuth client (${priorClient.client_id.slice(0, 12)}…) ` +
             `with a different one. Refresh tokens are client-bound — if refresh starts failing for the ` +
-            `${accounts.length} already-connected account(s), run \`gbrain google connect --reauth <email>\`.\n`,
+            `${accounts.length} already-connected account(s), run \`gbrain google connect --reauth <email>${onHost()}\`.\n`,
         );
       }
     }
@@ -786,11 +791,11 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
           ok: false,
           status: 'awaiting_consent',
           next_action: {
-            command: 'gbrain google connect --code "<pasted-redirect-url>"',
+            command: `gbrain google connect --code "<pasted-redirect-url>"${onHost()}`,
             user_message: block,
           },
         },
-        [block, '', 'Then run:  gbrain google connect --code "<pasted-redirect-url>"'],
+        [block, '', `Then run:  gbrain google connect --code "<pasted-redirect-url>"${onHost()}`],
       );
       setCliExitVerdict(2);
       return;
@@ -843,7 +848,7 @@ export async function runGoogleConnectImport(raw: string, args: string[]): Promi
 function printConnected(json: boolean, entry: CredentialEntry): void {
   const email = entry.meta.account ?? entry.id;
   const suggestedId = deriveSourceId(email);
-  const nextCmd = `gbrain sources add ${suggestedId} --kind google --account ${email}`;
+  const nextCmd = `gbrain sources add ${suggestedId} --kind google --account ${email}${onHost()}`;
   emit(
     json,
     {
@@ -863,7 +868,7 @@ function printConnected(json: boolean, entry: CredentialEntry): void {
       '',
       `Next: register it as a source and sync:`,
       `  ${nextCmd}`,
-      `  gbrain sync --source ${suggestedId}`,
+      `  gbrain sync --source ${suggestedId}${onHost()}`,
     ],
   );
 }
@@ -1010,7 +1015,7 @@ export async function runGoogleStatus(args: string[]): Promise<void> {
   }
   if (accounts.length === 0) {
     process.stdout.write(
-      'No Google accounts connected. Run `gbrain google connect` to start.\n',
+      `No Google accounts connected. Run \`gbrain google connect${onHost()}\` to start.\n`,
     );
     setCliExitVerdict(1);
     return;
@@ -1043,7 +1048,7 @@ export async function runGoogleStatus(args: string[]): Promise<void> {
         + `    List readable calendars: ${cal.fix!.list_command}\n    Change the source's calendar: ${cal.fix!.set_command}\n`);
     }
   } else {
-    process.stdout.write('Linked sources: none yet — `gbrain sources add <id> --kind google --account <email>`\n');
+    process.stdout.write(`Linked sources: none yet — \`gbrain sources add <id> --kind google --account <email>${onHost()}\`\n`);
   }
 }
 
@@ -1173,7 +1178,7 @@ export async function runGoogleCalendars(args: string[]): Promise<void> {
     const ids = await vault.list();
     const g = ids.filter((e) => e.provider === GOOGLE_PROVIDER);
     if (g.length === 0) {
-      console.error('No connected Google account — run: gbrain google connect');
+      console.error(`No connected Google account — run: gbrain google connect${onHost()}`);
       process.exit(2);
     }
     if (g.length > 1) {
@@ -1188,13 +1193,13 @@ export async function runGoogleCalendars(args: string[]): Promise<void> {
   }
   const entry = await vault.get(credentialId(GOOGLE_PROVIDER, account));
   if (!entry) {
-    throw new CredentialError('not_connected', ` for ${account} — run: gbrain google connect --account ${account}`);
+    throw new CredentialError('not_connected', ` for ${account} — run: gbrain google connect --account ${account}${onHost()}`);
   }
   const tokens = new GoogleTokenProvider(vault, entry.id, fetch);
   const { CalendarClient } = await import('../core/google/google-clients.ts');
   const client = new CalendarClient(tokens, fetch, () => {}, entry.meta.client_id);
   const cals = await client.listCalendars();
-  const addCommand = `gbrain sources add <id> --kind google --account ${account} --services calendar --calendar-id "<id>"`;
+  const addCommand = `gbrain sources add <id> --kind google --account ${account} --services calendar --calendar-id "<id>"${brainFlagText(selectedBrainId())}`;
   emit(
     json,
     { ok: true, status: 'ok', account, calendars: cals, next_action: { command: addCommand } },
@@ -1228,6 +1233,11 @@ export async function runGoogle(args: string[]): Promise<void> {
       json: args.includes('--json'),
       legacy: { ok: false, status: 'error', reason: 'thin_client', message: msg },
     });
+  }
+  // connect's next steps, setup and status all use the host brain. attachments picks its own brain; the rest open none.
+  if (sub === 'connect' || sub === 'setup' || sub === 'status') {
+    const refusal = hostOnlyRefusal(`gbrain google ${sub}`);
+    if (refusal) exitCliError(usageError(refusal, 'Run it again with --brain host to use the host brain.'), 'google', { json: args.includes('--json') });
   }
   if (sub === 'connect') return runGoogleConnect(rest);
   if (sub === 'status') return runGoogleStatus(rest);

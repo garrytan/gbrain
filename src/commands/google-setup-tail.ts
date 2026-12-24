@@ -12,6 +12,8 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { brainFlagText } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { deriveSourceId } from '../core/google/types.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
@@ -113,7 +115,7 @@ export async function runGoogleSetupTail(input: SetupTailInput): Promise<void> {
         );
         process.stderr.write('Queued the backfill remainder as a background job.\n');
       } catch {
-        process.stderr.write(`Backfill remainder: run \`gbrain sync --source ${sourceId}\` (or let autopilot pick it up: it keeps the source synced after this first sync).\n`);
+        process.stderr.write(`Backfill remainder: run \`gbrain sync --source ${sourceId}${brainFlagText(HOST_BRAIN_ID)}\` (or let autopilot pick it up: it keeps the source synced after this first sync).\n`);
       }
     }
 

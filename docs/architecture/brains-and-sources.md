@@ -160,6 +160,7 @@ as-is; you mount the team brain alongside it.
 
 `gbrain query "X"` (no flags) → runs against host (your personal brain).
 `gbrain query "X" --brain media-team` → runs against the team's DB.
+`gbrain auth list --brain media-team` → lists the team brain's keys.
 Inside `~/team-brains/media/` a `.gbrain-mount` dotfile pins brain to
 `media-team` automatically.
 
@@ -233,6 +234,11 @@ WHICH BRAIN (DB)?                    WHICH SOURCE (repo in DB)?
 
 Both axes follow the same layered pattern on purpose. If you know one, you
 know the other.
+
+`gbrain auth`, `gbrain access`, `gbrain agent register`, `gbrain mcp grant`,
+`gbrain library` and `gbrain google` don't use the fallback when the directory
+names a brain they can't use, such as a disabled mount or a `${...}` placeholder
+in a `.env` file. They stop and ask for `--brain <id>`.
 
 One addition on the source axis for remote (MCP/OAuth) callers: a client
 registered with federated reads carries `ctx.auth.allowedSources` — an

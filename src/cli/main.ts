@@ -2718,6 +2718,9 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   return handle.engine;
 }
 
+const changesAccess = (command: string, args: string[]) =>
+  ['access', 'household', 'guests', 'library'].includes(command) || (command === 'agent' && args[0] === 'register') || (command === 'mcp' && args[0] === 'grant');
+
 async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> {
   // Brain axis: resolve WHICH DATABASE this invocation targets before touching
   // the host engine. --brain (global flag) / GBRAIN_BRAIN_ID / .gbrain-mount /
@@ -2725,8 +2728,8 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // the source axis in makeContext. connectEngine is the single choke point
   // every local CLI command routes through (shared ops, CLI-only commands,
   // and the search-dashboard path), so routing lands here once.
-  const { resolveOpenedBrain } = await import('../core/brain-storage.ts');
-  const cliOpts = getCliOptions(), brainId = resolveOpenedBrain(cliOpts.brain);
+  const [{ resolveOpenedBrain }, { selectedBrainId }] = await Promise.all([import('../core/brain-storage.ts'), import('../core/brain-resolver.ts')]);
+  const cliOpts = getCliOptions(), brainId = resolveOpenedBrain(changesAccess(dispatchedCommand, dispatchedArgs) ? selectedBrainId(cliOpts.brain) : cliOpts.brain);
   if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
 
   const config = loadConfig();
