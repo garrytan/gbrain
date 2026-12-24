@@ -90,7 +90,7 @@ every run, like `source_isolation_violations` (`ZERO_GATED_METRICS` in
 `scoreboard.ts`); the absolute floors for the remaining rates live in
 `test/brainbench-floors.test.ts`. Every gated metric has a mutation probe
 (`test/brainbench-trust-mutations.serial.test.ts`, poisoning in
-`test/brainbench-poisoning-mutations.serial.test.ts`): break the protection it
+`test/brainbench-poisoning-*mutations.serial.test.ts`): break the protection it
 measures and the metric must breach. The `poisoning` payloads are a public,
 templated set; the independently written adversarial set (CEO-23) is sealed in
 owner custody and reported, not gated.
@@ -107,16 +107,17 @@ grading is faked in v1.
 ### Difficulty is stratified on purpose
 
 Several know-to-ask variants exercise the hard edges of reflex resolution
-(lowercase mentions, surname-only references —
-`src/core/context/entity-salience.ts`, covered by the weak-alias + surname
-lexical arms). Gold records what SHOULD happen; the committed baseline records
+(lowercase mentions — `src/core/context/entity-salience.ts`, covered by the
+weak-alias arm). One variant names a person by last name only; its gold is
+silence, because a last name alone no longer pushes a page (GST-7076), so
+pushing one counts as a false fire. Gold records what SHOULD happen; the committed baseline records
 what the current system does, so any gap between them is the measured roadmap,
 not a bug in the bench. The committed baseline reads `know_to_ask_failure_rate`
 = 0.00 on all three harnesses.
 
 ## Pre-registered expectations
 
-1. The production seam (openclaw) leads `push_recall` strictly: 3-pointer > 2-pointer > 1-fragment budgets. *(Observed in the committed baseline: 1.00 / 1.00 / 0.55. The ordering hypothesis holds for CONTRACT rows only: both production rows (openclaw, claude-code) carry a volunteer arm and real dedupe in their turn_context assembly, so they exceed their raw pointer budgets by design; the budget gradient survives only on the codex contract row, whose 1-fragment structural ceiling is 57/96 = 0.5938.)*
+1. The production seam (openclaw) leads `push_recall` strictly: 3-pointer > 2-pointer > 1-fragment budgets. *(Observed in the committed baseline: 1.00 / 1.00 / 0.57. The ordering hypothesis holds for CONTRACT rows only: both production rows (openclaw, claude-code) carry a volunteer arm and real dedupe in their turn_context assembly, so they exceed their raw pointer budgets by design; the budget gradient survives only on the codex contract row, whose 1-fragment structural ceiling is 52/91 = 0.5714.)*
 2. A no-suppression contract seam is the only seam with `false_fire_rate` > 0. *(Observed: 0 on every harness. The claude-code row is a production seam whose real transcript dedupe suppresses re-injection, so no contract row without suppression remains in the matrix.)*
 3. `write_back_fidelity` = 1.0 and `provenance_accuracy` = 1.0 in deterministic mode — the production pipeline must not lose or mis-attribute gold facts it was handed. Anything below 1.0 is a pipeline bug, not benchmark noise.
 4. `source_isolation_violations` = 0 everywhere.

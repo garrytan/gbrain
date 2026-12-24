@@ -10,11 +10,12 @@
  *    while the current stable record says `rollback: true` (a maintainer
  *    promotes by hand to resume).
  * 1b. When the published evidence record (stable.json on stable-record) is
- *    missing or names another commit than stable, it writes the record for
- *    the current stable first, from the stable tag's message, through
- *    promote()'s re-promotion path (no tag moves; the release, exact tree,
- *    soak run and leases are checked as for any promotion), and stops there
- *    (GBRA-346: stable was promoted before the record existed).
+ *    missing, it writes the record for the current stable first, from the
+ *    stable tag's message, through promote()'s re-promotion path (no tag
+ *    moves; the release, exact tree, soak run and leases are checked as for
+ *    any promotion), and stops there (GBRA-346: stable was promoted before
+ *    the record existed). When the record names another promotion than the
+ *    stable tag, the run is refused (promote-stable.ts checkRecordIsCurrent).
  * 2. A reason must exist: a merged PR labelled `stable:important` (set by the
  *    merge lane; the classes are in docs/RELEASING.md) that is in a published
  *    release but not in stable, or stable older than 7 days with a newer
@@ -60,7 +61,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  authorize, compareVersions, currentStable, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
+  authorize, checkRecordIsCurrent, compareVersions, currentStable, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
   type PromoteDeps, type Promotion,
 } from './promote-stable.ts';
 import { judgeCanary, parseCanaryPosters, readCanaryStatuses } from './stable-canary.ts';
@@ -188,11 +189,12 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   const stableCommit = await ok(deps, ['rev-parse', `${STABLE_REF}^{commit}`]);
 
   const published = await readPriorRecord(deps);
+  await checkRecordIsCurrent(deps, published, current.version);
   if (published?.releaseCommit !== stableCommit) {
     const why = `stable.json ${published ? `names ${published.version ? `v${published.version}` : 'another release'}` : 'is not published'}, not stable v${current.version}`;
     if (deps.dryRun) return { action: 'dry_run', why, would: `backfill the record for v${current.version}` };
     if (!record.soak_run) throw new Refusal(`stable v${current.version}'s tag message names no soak_run, so its stable.json cannot be written from it; write the record by hand (${DOCS}).`);
-    const promotion = await promote(deps, { version: current.version, soakRunUrl: record.soak_run, scoreboardUrl: '', rollback: false, reason: '' });
+    const promotion = await promote(deps, { version: current.version, soakRunUrl: record.soak_run, scoreboardUrl: '', rollback: false, reason: '', expectedRecord: published?.commit ?? null });
     return { action: 'backfilled', why, promotion };
   }
   const promotedAt = Date.parse(record.promoted_at ?? '');

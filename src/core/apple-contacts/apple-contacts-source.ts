@@ -40,11 +40,12 @@ import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { abortsManagedRun, ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { connectorTextSql, isPageOfItem } from '../connectors/owner-labels.ts';
 import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publishConnectorPage, runScoped, type ConnectorPublishCtx, type PublishSummary } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { applyContactPage, recordContactMove } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -122,6 +123,14 @@ export async function runAppleContactsSync(engine: BrainEngine, sourceId: string
   return result;
 }
 
+/** The file of the contact's live page, not of somebody's own page that names the contact. */
+async function contactPagePath(engine: BrainEngine, sourceId: string, id: string, contactsDir: string): Promise<string | null> {
+  const pages = await engine.executeRaw<{ source_path: string; slug: string; type: string; title: string; frontmatter: unknown; text: boolean }>(
+    `SELECT source_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL
+      AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 ORDER BY id`, [sourceId, id]);
+  return pages.find(page => isPageOfItem(page, { [APPLE_CONTACT_ID_KEY]: id }, contactsDir))?.source_path ?? null;
+}
+
 async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContactsSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, deps: AppleContactsSyncDeps): Promise<SyncResult> {
   const now = deps.now ?? Date.now;
@@ -142,7 +151,6 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
   const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Apple Contacts', tag: APPLE_CONTACTS_KIND, record: cfg.record, dir: cfg.dir, gated: true };
   const reviews = new Map((await readIdentityReviews(engine, sourceId)).map(r => [r.contact_id, r]));
-  let apart: IdentityMemberRef[][] | undefined;
   const holders = await readPersonFactHolders(engine, sourceId);
   /** Contacts whose person-page facts this run decides: contact id → the person page it may write (null: none). */
   const factTargets = new Map<string, { person: { source_id: string; slug: string }; fields: PersonFields } | null>();
@@ -153,7 +161,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const pending = new Set(pendingRow.ids);
   const persistPending = (held: HeldDeletes | null) => writePendingDeletes(engine, sourceId, [...pending].sort(), held);
   const floor: { refusal: OperationError | null } = { refusal: null };
-  let blocked = false;
+  let blocked = false, apart: IdentityMemberRef[][] | undefined;
 
   const save = async (final: boolean) => {
     if (managed) { await managed.saveState(state, final && summary.status === 'synced'); return; }
@@ -170,8 +178,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     }
     return null;
   };
-  const existingPath = async (id: string) => (await engine.executeRaw<{ source_path: string | null }>(
-    `SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]))[0]?.source_path ?? null;
+  const existingPath = (id: string) => contactPagePath(engine, sourceId, id, cfg.contactsDir);
   const ownedContacts = async () => new Set((await engine.executeRaw<{ id: string }>(
     `SELECT frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [sourceId])).map(r => r.id));
 
@@ -199,6 +206,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       onWrite(relPath);
       return slug;
     },
+    moved: async (oldSlug: string, newSlug: string) => { await recordContactMove(engine, sourceId, oldSlug, newSlug); apart = undefined; },
     remove: removePage,
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
     applied: () => {},

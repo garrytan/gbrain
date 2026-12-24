@@ -23,7 +23,8 @@
  * exists on this host. Everything else is counted and left alone: a NULL
  * entity slug, a missing page or file, a source without a checkout here, or
  * (unmanaged, #6946, #7098) a clone gbrain owns or a read-only mirror, whose
- * checkout is never written.
+ * checkout is never written, and a page the source's connector writes, which
+ * takes no fact rows (connector-pages.ts).
  *
  * Adoption oracle (#6278, `adoptableClaim`): the fence codec trims a claim,
  * folds CRLF/CR to LF, reads `~~x~~` as a struck row and `<br>` as a line
@@ -56,12 +57,14 @@
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 import type { BrainEngine } from '../engine.ts';
+import { connectorPages } from './connector-pages.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { isDurabilityHardened } from '../brain-repo-durability.ts';
 import { factsFenceHeld } from '../generations/fence-evidence.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
@@ -83,7 +86,7 @@ import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { resolveImportContextualMode } from '../import-contextual-mode.ts';
-import { abortSegmentedStaging, sealSegmentedPage, segmentedOverCeiling, stageSegmentedImport, wholeBodySnapshot, type SegmentedImport } from '../persistence/segmented-apply.ts';
+import { abortSegmentedStaging, sealAppliedPage, segmentedOverCeiling, stageSegmentedImport, wholeBodySnapshot, type SegmentedImport } from '../persistence/segmented-apply.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { resolveFactWriteTarget } from '../persistence/fact-write-target.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
@@ -143,6 +146,8 @@ export interface UnfencedFactsOutcome {
   skipped_mirror_read_only: number;
   /** GST-4027: rows whose entity is a standing rule page stay unfenced; only the rules owner edits that page. */
   skipped_rule_page: number;
+  /** Rows about a page the source's connector writes, which stay in the facts table alone (connector-pages.ts); present only when there are any. */
+  skipped_connector_page?: number;
   pages_touched: number;
   /** `<slug> (<reason>)` per page whose fence write failed; its rows stay unfenced. */
   failed_pages: string[];
@@ -378,6 +383,13 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     const key = `${row.source_id}\0${row.entity_slug}`;
     groups.set(key, [...groups.get(key) ?? [], row]);
   }
+  for (const sourceId of new Set(rows.map(row => row.source_id))) {
+    const slugs = [...groups.keys()].filter(key => key.startsWith(`${sourceId}\0`)).map(key => key.slice(sourceId.length + 1));
+    for (const slug of await connectorPages(engine, sourceId, slugs)) {
+      outcome.skipped_connector_page = (outcome.skipped_connector_page ?? 0) + groups.get(`${sourceId}\0${slug}`)!.length;
+      groups.delete(`${sourceId}\0${slug}`);
+    }
+  }
   const filePaths = new Map<string, string>();
   const databaseOnly = new Map<string, NonNullable<WriteAuthority['databaseOnlyReason']> | null>();
   const writeThroughOff = !managed && await isWriteThroughDisabled(engine);
@@ -458,7 +470,8 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   }
   const existingFence = parseFactsFenceFor(body, { slug: entitySlug });
   const allFences = parseAllFactsFencesFor(body, { slug: entitySlug });
-  if (allFences.warnings.length > 0) return { warnings: allFences.warnings };
+  const fenceProblems = fenceRewriteWarnings(allFences);
+  if (fenceProblems.length > 0) return { warnings: [...fenceProblems] };
   const occupiedRows = await engine.executeRaw<{ row_num: number; fact: string; source: string | null }>(
     `SELECT row_num, fact, source FROM facts
       WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL`,
@@ -843,7 +856,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
           import_filename: sp.import_filename ?? null, source_path: sp.source_path ?? null,
           source_kind: null, source_uri: null, ingested_via: null,
         }, segCtx);
-        if (applied.complete) await sealSegmentedPage(tx, applied.pageId);
+        await sealAppliedPage(tx, applied.pageId, applied);
       } else if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {
         return false;
       }

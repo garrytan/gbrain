@@ -400,7 +400,7 @@ describe('attemptWalRepairAndRetry — the never-throws engine seam', () => {
     expect(process.env.GBRAIN_PGLITE_WAL_REPAIR).toBe(before);
   });
 
-  test('cooldown skip + episode backup reuse across attempts', async () => {
+  test('cooldown skip + a fresh backup for every attempt', async () => {
     // Pin a known baseline: an ambient COOLDOWN_SECONDS=0 would break the
     // 'recently-failed' gate assertion; an ambient WAL_REPAIR=off breaks all.
     await withEnv({ GBRAIN_PGLITE_WAL_REPAIR: undefined, GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS: undefined }, async () => {
@@ -432,7 +432,7 @@ describe('attemptWalRepairAndRetry — the never-throws engine seam', () => {
     });
   });
 
-  test('episode backup IS reused when it still holds pg_wal (restore was blocked)', async () => {
+  test('a second attempt takes its own backup and keeps the first when that still holds pg_wal (restore was blocked)', async () => {
     const seg = xlogFileName(1, 3n, SEG_SIZE);
     const dir = makeLayout({ segments: [seg] });
     await withEnv({ GBRAIN_PGLITE_WAL_REPAIR: undefined, GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS: '0' }, async () => {
@@ -456,8 +456,10 @@ describe('attemptWalRepairAndRetry — the never-throws engine seam', () => {
         const second = await attemptWalRepairAndRetry(dir, async () => 'db');
         expect(second.status).toBe('repaired');
         if (second.status === 'repaired') {
-          expect(second.receipt.reusedEpisodeBackup).toBe(true);
-          expect(second.receipt.backupPath).toBe(episodeBackup);
+          expect(second.receipt.reusedEpisodeBackup).toBe(false);
+          expect(second.receipt.backupPath).not.toBe(episodeBackup);
+          expect(existsSync(join(second.receipt.backupPath, 'pg_wal'))).toBe(true);
+          expect(existsSync(join(episodeBackup, 'pg_wal', seg))).toBe(true);
         }
     });
   });

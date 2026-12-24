@@ -324,8 +324,10 @@ describe('sb2-03 Step 1: capture-cluster ACT-R lift & security/privacy/fence inv
       });
     }
     // 5x same-day duplicate burst from 25 days ago (must count as 0 corroboration days!).
+    // From noon UTC, so the five minutes never run into the next day.
+    const burstStart = daysAgo(25, now).setUTCHours(12, 0, 0, 0);
     for (let m = 0; m < 5; m++) {
-      const sameDay = new Date(daysAgo(25, now).getTime() + m * 60_000);
+      const sameDay = new Date(burstStart + m * 60_000);
       await seedFact('Same-day burst note repeated 5 times', {
         kind: 'preference', tier: 'agent_written', confidence: 0.9, createdAt: sameDay, validFrom: sameDay,
       });
@@ -1092,9 +1094,9 @@ describe('GST-5786: generic-plan quarantine anti-join regression guard (listFact
       expect(capturedSql).toContain('elig_qp');
       await db.query(`PREPARE p_gst5786_quar_plan AS ${capturedSql}`);
       try {
-        const sinceIso = new Date(capturedParams[1] as Date | string).toISOString();
-        const excluded = (capturedParams[2] as string[]).map((s) => `'${s.replace(/'/g, "''")}'`).join(',');
-        const execSql = `EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p_gst5786_quar_plan('default', '${sinceIso}'::timestamptz, ARRAY[${excluded}]::text[], 100, 0)`;
+        const literal = (v: unknown): string => Array.isArray(v) ? `ARRAY[${v.map(literal).join(',')}]::text[]` : typeof v === 'number' ? String(v)
+          : v instanceof Date ? `'${v.toISOString()}'::timestamptz` : `'${String(v).replace(/'/g, "''")}'`;
+        const execSql = `EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p_gst5786_quar_plan(${capturedParams.map(literal).join(', ')})`;
         let sixthPlan: unknown;
         for (let i = 1; i <= 6; i++) {
           const res = await db.query(execSql);

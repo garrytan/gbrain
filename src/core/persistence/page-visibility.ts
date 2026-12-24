@@ -11,7 +11,7 @@ import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
+import { authorizedSlug, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
@@ -387,6 +387,42 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
 }
 
+/** Operations whose page gbrain builds from the whole stored one: it lacks no row the caller could not see, and a person's own line in its table is the stored one. */
+const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
+  'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
+  'add_timeline_entry', 'add_link', 'remove_link', 'loops_close', 'extract_facts',
+  'remember', 'forget', 'forget_fact',
+]);
+
+export async function remoteFactsPreservationOptions(
+  engine: MemberEngine,
+  row: Pick<WriteRequest, 'operation' | 'authority'>,
+  isSegmented: boolean,
+  keepHiddenRows: boolean,
+): Promise<{
+  restoreHeldRows: boolean;
+  ownerRemoteWriter: boolean;
+  preserveStoredFactsVerbatim: boolean;
+  householdOwner: () => Promise<boolean>;
+}> {
+  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
+  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
+    || (row.authority.ownerRawFenceReads === 'inline_only' && !isSegmented);
+  return {
+    restoreHeldRows: keepHiddenRows || !writerReadsHeld,
+    ownerRemoteWriter: writerReadsHeld
+      && ownerSawRawFacts
+      && row.authority.principal.kind !== 'local_stdio'
+      && !row.authority.actingFor
+      && !row.authority.restrictedNamespace
+      && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
+      && !keepHiddenRows,
+    preserveStoredFactsVerbatim: row.operation.startsWith('takes_')
+      || PRESERVE_STORED_FACTS_VERBATIM_OPS.has(row.operation),
+    householdOwner: async () => writerReadsHeld,
+  };
+}
+
 /**
  * GST-2091: whether a stored page write is the brain owner's own (WriteAuthority.ownerWrite), judged live: it still holds
  * write scope and storedOwnerSpeaksForItself still names the same owner member. Such a write reaches a private page the
@@ -478,8 +514,8 @@ export function defaultSourceWriterReaders(writer: string | null, frontmatter: R
  * private origin) is stored as `visibility: private` when its result states no visibility (an empty or null value
  * states none), so removing an alias, a derived type or a lineage key never publishes it; a stored pinned_question the
  * result leaves out is kept, since granted_sources credentials read every other private page of their sources. A
- * whole-page rewrite (put_page) also keeps the stored visibility and readable_by its content leaves out. A value the
- * result states replaces the stored one.
+ * whole-page rewrite (put_page) also keeps the stored readable_by its content leaves out, as it keeps the other labels
+ * whoever writes it (keepLeftOutLabels). A value the result states replaces the stored one.
  */
 function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null | undefined, rewrite: OwnerRewrite): void {
   const live = stored && stored.deleted_at == null && typeof stored.frontmatter === 'object' && stored.frontmatter !== null ? stored.frontmatter as Record<string, unknown> : null;
@@ -488,7 +524,6 @@ function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { f
   if (visibility == null || (typeof visibility === 'string' && visibility.trim() === '')) {
     delete frontmatter.visibility;
     if (rewrite.privacyPrivate) frontmatter.visibility = 'private';
-    else if (rewrite.wholePage && live.visibility != null) frontmatter.visibility = live.visibility;
   }
   if (frontmatter.pinned_question == null && live.pinned_question != null) frontmatter.pinned_question = live.pinned_question;
   if (rewrite.wholePage && !hasReaders(frontmatter) && hasReaders(live)) frontmatter.readable_by = live.readable_by;

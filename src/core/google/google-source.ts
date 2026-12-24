@@ -42,6 +42,8 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
+import { setAsideLabelledPages, withStoredLabels } from '../connectors/owner-labels.ts';
+import { slugifyPath } from '../sync.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -59,8 +61,7 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
+import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -306,7 +307,7 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  markdown = await withStoredLabels(deps.engine, deps.sourceId, markdown, slugifyPath(rendered.relPath));
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -1046,7 +1047,7 @@ async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: strin
   const slugs = pages.map((p) => p.slug);
   const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
-  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
+  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(await setAsideLabelledPages(deps.engine, deps.sourceId, slugs), { sourceId: deps.sourceId });
   removeFiles();
   return pages.length;
 }

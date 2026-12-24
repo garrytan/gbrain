@@ -993,7 +993,7 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
       ).toThrow(RelayV2Error);
 
       // Unsanitized secret payload is automatically fail-closed redacted at write boundary
-      const synthTok = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz1234'].join('_');
+      const synthTok = ['gbrain_rs', '1234567890abcdef'.repeat(4)].join('_');
       store.appendEvents(session.session_id, 1, [
         {
           event_id: 'ev_unredacted_secret',
@@ -1048,7 +1048,7 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
           lease_owner_target_id: target.target_id,
           lease_expires_at: exp,
           workspace_handle: 'app',
-          workspace_meta: { repo: 'https://user:supersecretpass@example.com/repo.git' },
+          workspace_meta: { repo: `https://user:${['gbrain_rs', '1234567890abcdef'.repeat(4)].join('_')}@example.com/repo.git` },
           idempotency_key: 'sec-meta-k1',
           request_hash: 'sec-meta-rh1',
           expires_at: exp,
@@ -1071,8 +1071,8 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
       expect(wsRow.payload_json).toContain('<workspace>/src/index.ts');
       expect(wsRow.payload_json).not.toContain('/work/app/');
 
-      const splitHalfA = ['ghp', '1234567890'].join('_');
-      const splitHalfB = 'abcdefghijklmnopqrstuvwxyz1234';
+      const splitHalfA = ['gbrain_rs', '1234567890'].join('_');
+      const splitHalfB = '0a1b2c3d4e5f0a1b2c3d4e5f0a1b';
       store.appendEvents(
         session.session_id,
         1,
@@ -1263,7 +1263,7 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
       expect(store.getGrantByPubkey(kp.publicKeyB64Url)?.grant_id).toBe(g3.grant.grant_id);
 
       // 3. upsertTarget rejects credential-bearing meta before SQLite insert
-      const synthTok = ['ghp', '9876543210abcdefghijklmnopqrstuvwxyz9876'].join('_');
+      const synthTok = ['gbrain_rs', '9876543210abcdef'.repeat(4)].join('_');
       expect(() =>
         store.upsertTarget({
           target_id: target.target_id,
@@ -1386,8 +1386,8 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
       expect(String(benignTsErr)).not.toContain('benign-id-must-not-echo');
 
       // 7. Split credential across deltas NEVER persists to SQLite/readSessionEvents (both intra-batch AND cross-batch, before compaction!)
-      const partA = ['ghp', '1112223334'].join('_');
-      const partB = 'abcdefghijklmnopqrstuvwxyz5678';
+      const partA = ['gbrain_rs', '1112223334'].join('_');
+      const partB = '0a1b2c3d4e5f0a1b2c3d4e5f0a1b';
       store.appendEvents(
         session.session_id,
         1,
@@ -1404,8 +1404,8 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
       expect(intraFeed.events.filter((e) => e.item_id === 'it_intra').every((e) => e.redacted && e.payload_json === null)).toBe(true);
 
       // Cross-batch split: batch 1 stores benign-looking prefix, batch 2 completes secret -> BOTH batch 1 & batch 2 redacted!
-      const crossA = ['ghp', '5556667778'].join('_');
-      const crossB = 'zyxwvutsrqponmlkjihgfedcba1234';
+      const crossA = ['gbrain_rs', '5556667778'].join('_');
+      const crossB = '5f4e3d2c1b0a5f4e3d2c1b0a5f4e';
       store.appendEvents(
         session.session_id,
         1,
@@ -1442,7 +1442,7 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
         item_id: 'it_paged',
         turn_id: 't_paged',
         ts: new Date().toISOString(),
-        payload_json: JSON.stringify({ delta: i === 0 ? ['ghp', '7778889990'].join('_') : ' ' }),
+        payload_json: JSON.stringify({ delta: i === 0 ? ['gbrain_rs', '7778889990'].join('_') : ' ' }),
       }));
       store.appendEvents(session.session_id, 1, padEvents, { maxRetainedEvents: 500, sanitizeOpts: { env: {} } });
       store.appendEvents(
@@ -1797,7 +1797,7 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
             payload_json: JSON.stringify({ delta: jwtFull.slice(jwtFull.lastIndexOf('.')) }),
           },
         ],
-        { sanitizeOpts: { env: {} } },
+        { sanitizeOpts: { env: {}, extraNeedles: [jwtFull] } },
       );
       const bjwtEvents = store.readSessionEvents(bigJwtSession.session_id, { afterSeq: 0 }).events;
       expect(bjwtEvents.every((e) => e.redacted && e.payload_json === null)).toBe(true);

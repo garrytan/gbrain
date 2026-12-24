@@ -74,6 +74,36 @@ Approve once in the browser (`--paste` works on a headless machine), and
   refuses to read it instead of overwriting the per-account clients; upgrade
   every gbrain that shares this `GBRAIN_HOME`.
 
+### From a web page (admin API)
+
+A page that signs the owner in through `gbrain serve --http` can take the file
+too. It needs a client of type **Web application** that lists the page's
+return address under **Authorized redirect URIs**; the command line needs the
+Desktop type. Check for `features.oauth_client_file` in
+`GET /admin/api/v1/capabilities`, then:
+
+```text
+POST /admin/api/v1/connections/google:you@example.com/client
+{"client_json": { ...the downloaded file... },
+ "redirect_uri": "https://home.example/oauth/connected/google"}
+```
+
+The answer names the `client_id` and never the secret. Then call
+`oauth/start` with the same `redirect_uri` and that `client_id`.
+
+- The file stays in the server's memory for an hour and is saved together with
+  the finished sign-in. A sign-in that fails, or is approved by the wrong
+  account, leaves the account's earlier connection as it was. You can start
+  again without sending the file again.
+- After a server restart, send the file again.
+- The command line can't sign in with a Web application client. For such an
+  account, `gbrain google connect --reauth <email>` says so and shows how to
+  use a Desktop client instead; reconnecting on the page keeps working.
+- Without `redirect_uri`, both calls use the server's own
+  `/oauth/callback/google`.
+- `OAUTH_CLIENT_FILE_INVALID` means the file isn't a Web application client.
+  `OAUTH_REDIRECT_NOT_REGISTERED` means it doesn't list the return address.
+
 ### Move an already-consented grant (`--import`)
 
 To move a grant consented on another machine, pipe one JSON object on stdin:

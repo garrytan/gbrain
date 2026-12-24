@@ -25,6 +25,8 @@ import {
   formatSynopsisCoverageLine,
   planSynopsisSweep,
   readSynopsisCoverage,
+  releaseUnsettledSweepKeys,
+  synopsisSweepKey,
   type SynopsisCoverage,
   type SynopsisSweepPlan,
 } from '../core/synopsis-sweep.ts';
@@ -35,7 +37,7 @@ export interface SynopsisSweepRun {
   group_id: string;
   cap_usd: number | null;
   job_ids: number[];
-  /** Pages whose job at their current text revision already finished in an earlier run (not queued again). */
+  /** Pages whose synopsis the model already failed at their current text revision (not queued again). */
   already_attempted: number;
   synopsis: number;
   title: number;
@@ -62,7 +64,7 @@ function usd(value: number | null): string {
 }
 
 function planJson(plan: SynopsisSweepPlan) {
-  const { pages, config, ...rest } = plan;
+  const { pages, config, read_at: _readAt, ...rest } = plan;
   return { ...rest, global_tier: config.global_tier, synopsis_sources: config.synopsis_sources, pages: pages.length };
 }
 
@@ -172,16 +174,17 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   const { MinionQueue } = await import('../core/minions/queue.ts');
   const queue = new MinionQueue(engine);
   await queue.ensureSchema();
+  await releaseUnsettledSweepKeys(engine, plan);
   const jobs: MinionJob[] = [];
   for (const page of plan.pages) {
-    jobs.push(await queue.add(SYNOPSIS_SWEEP_JOB, { page_slug: page.slug, expected_source_id: page.source_id },
-      { idempotency_key: `${SYNOPSIS_SWEEP_JOB}:${page.source_id}:${page.slug}:${page.revision ?? 'unrevised'}` },
+    jobs.push(await queue.add(SYNOPSIS_SWEEP_JOB, { page_slug: page.slug, expected_source_id: page.source_id, expected_page_id: page.id },
+      { idempotency_key: synopsisSweepKey(page) },
       { allowProtectedSubmit: true, spendAuthorization: spend }));
   }
   for (const line of spendSubmitSummary(spend, jobs, argv).lines) say(`  ${line}`);
   const alreadyAttempted = jobs.filter(j => TERMINAL.has(j.status)).length;
   const pendingIds = jobs.filter(j => !TERMINAL.has(j.status)).map(j => j.id);
-  if (alreadyAttempted) say(`  ${alreadyAttempted} page(s) already had a finished sweep job at their current revision; they are not queued again until the page changes.`);
+  if (alreadyAttempted) say(`  ${alreadyAttempted} page(s) already had a refused, empty or malformed synopsis at their current revision; they are not queued again until the page changes.`);
 
   if (pendingIds.length) {
     say(`  Running ${pendingIds.length} job(s) in this process...`);
