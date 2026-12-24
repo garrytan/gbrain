@@ -66,6 +66,17 @@ describe('atomicWriteTextFile — symlink preservation', () => {
     expect(statSync(target).mode & 0o777).toBe(0o600); // fresh target takes freshMode
   });
 
+  test('DANGLING symlink whose text goes up from a linked folder leads where the system says, not to a file of the same name', () => {
+    mkdirSync(join(dir, 'a'));
+    mkdirSync(join(dir, 'b', 'c'), { recursive: true });
+    symlinkSync(join(dir, 'b', 'c'), join(dir, 'a', 'l'));
+    writeFileSync(join(dir, 'a', 'f'), 'mine\n');
+    symlinkSync(`${dir}/a/l/../f`, join(dir, 'cfg'));
+    atomicWriteTextFile(join(dir, 'cfg'), 'new\n');
+    expect({ other: readFileSync(join(dir, 'a', 'f'), 'utf-8'), target: readFileSync(join(dir, 'b', 'f'), 'utf-8') })
+      .toEqual({ other: 'mine\n', target: 'new\n' });
+  });
+
   test('DANGLING symlink with RELATIVE link text resolves against the link dir', () => {
     const link = join(dir, 'config.jsonc');
     symlinkSync(join('sub', 'real.jsonc'), link); // relative, target absent
