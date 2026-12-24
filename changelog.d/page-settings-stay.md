@@ -12,6 +12,7 @@ important: security
 
 ### Changed
 - The pages of a Slack channel that was private stay private when the channel is public again. On a brain without managed writes, the next update of each page used to open it. To open one, write `visibility: world` in its header.
+- When you change the contacts folder of a Google source, a contact page you had edited stays in the old folder next to the new page. Both keep the settings in their header.
 
 <!-- behavior-change: connector_updates_keep_page_settings -->
 <!-- behavior-change: whole_page_saves_keep_settings -->
