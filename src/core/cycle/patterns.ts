@@ -365,8 +365,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       // ignore the opt-in and keep the strict behavior.
       require_writes: true,
       allow_clean_zero_writes: true,
-      allowed_slug_prefixes: config.privateOutput ? [outputGlob] : allowedSlugPrefixes,
-      ...(config.privateOutput ? { private_output: true, reads_private: true } : {}),
+      ...(config.privateOutput ? { allowed_slug_prefixes: [outputGlob], private_output: true, reads_private: true } : { allowed_slug_prefixes: allowedSlugPrefixes }),
       ...await patternsChildReadBudgetBytes(engine).then(bytes => bytes ? { read_budget_bytes: bytes } : {}), // #6297: get_page results past it come back summarized
       // #1586: scope every child tool call to the cycle's resolved source so
       // put_page writes land there instead of the hardcoded 'default'.
