@@ -16,6 +16,7 @@ import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
+import { suppressConnectRootRefresh } from '../persistence/filesystem-guard.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
@@ -276,7 +277,15 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     if (!Number.isInteger(databaseSchema) || databaseSchema !== metadata.schema_version) {
       throw new AgentInstallError('backup_schema_mismatch', 'The archived database schema does not match the backup inventory. Preserve the archive and use a verified backup.');
     }
-    // No initSchema, migration, sync, provider request, or worker is run here.
+    // An archive keeps the schema of the GBrain that made it. The quarantine and the purge replay below read
+    // today's tables and columns, so the staged copy is upgraded first, as its first normal open would do.
+    // It still carries the original brain's id and folders: nothing about them is recorded on this machine.
+    if (databaseSchema < LATEST_VERSION) {
+      suppressConnectRootRefresh(engine);
+      const { embedding_dimensions: dimensions, embedding_model: model } = state.config;
+      await engine.initSchema(dimensions && model ? { embedding: { dimensions, model } } : {});
+    }
+    // No sync, provider request, or worker is run here.
     // Restore changes are committed in ONE database transaction.
     let quarantined = 0;
     let execution: RestoreQuarantine;

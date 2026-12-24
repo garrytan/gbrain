@@ -323,6 +323,10 @@ cancels every unfinished background job in one transaction, preserving its
 previous status for inspection. Completed history remains. No worker, connector,
 sync, native routine, or paid operation starts.
 
+A backup made by an older GBrain restores too: the restored copy is upgraded to the
+database schema of the GBrain you restore with, and the archive stays as it was. An
+older GBrain can't open that copy afterwards.
+
 A restore leaves out archived settings that you should choose on this machine:
 commands, addresses, provider keys, approvals given in advance and instructions for
 agents. Settings that only limit something come back, and so does every tool your own

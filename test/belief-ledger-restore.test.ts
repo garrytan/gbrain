@@ -17,6 +17,7 @@ import { __setPurgeReplayFaultForTests, PURGE_MIRROR_FILE, purgeMirrorPath, read
 import { isSamePgDatabase, replayPurgesCli, sameNormalizedPgUrl, type PgDatabaseIdentity } from '../src/commands/beliefs-replay-purges.ts';
 import { readPgDatabaseIdentity } from '../src/core/engine-sql/pg-database-identity.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
+import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { runBackupCli } from '../src/commands/backup.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
@@ -291,10 +292,12 @@ describe('belief ledger restore (pglite archive)', () => {
       const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
       try {
         resolve({ purge_replay: { ...result.purge_replay, replays: result.purge_replay.replays.map(x => x.outcome) }, left: await carriersWithoutLedger(brain, X),
-          tombstones: (await brain.engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM fact_purges WHERE source_id = $1', [SOURCE]))[0]!.n });
+          tombstones: (await brain.engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM fact_purges WHERE source_id = $1', [SOURCE]))[0]!.n,
+          version: await brain.engine.getConfig('version') });
       } finally { await close(); }
     }));
-    expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'], ledger: 'absent' }, left: [], tombstones: 1 });
+    // The restore upgrades the archive's schema first, so the replay finds the ledger there.
+    expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'] }, left: [], tombstones: 1, version: String(LATEST_VERSION) });
   }, 300_000);
 
   /** #9469: one page's text in each store a live page purge sweeps, for a replay parity probe. */
