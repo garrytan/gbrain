@@ -195,7 +195,7 @@ const INTENDED_HOLDS: Record<IntendedRefusal, { code: GitHoldCode; cause: string
     fix: 'Reduce the alias nesting in its frontmatter (or write the values out), or remove the file, then commit.' },
 };
 
-function heldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
+function heldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'undoneFrom'>, slug: string, pageId: number | null,
   refusal: { code: GitHoldRecord['code']; reason?: GitHoldRecord['meta']['reason']; key?: string; line?: number; message: string; fence?: FenceMessageLocation },
   content: string | null, blob: Pick<TreeBlob, 'oid'> | null | undefined): HeldEntry {
   const line = refusal.line ?? (refusal.fence && content !== null ? fenceFileLine(content, parseMarkdown(content, entry.path), refusal.fence) ?? undefined : undefined);
@@ -204,7 +204,8 @@ function heldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'r
     meta: { ...(refusal.reason ? { reason: refusal.reason } : {}), ...(refusal.key ? { key: refusal.key } : {}), ...(line !== undefined ? { line } : {}),
       recovery_version: RECOVERY_VERSION, ...(refusal.fence ? { fence: refusal.fence, fence_version: FENCE_VERSION, quote_version: QUOTE_SCREEN_VERSION } : {}),
       ...(blob ? { blob_oid: blob.oid } : {}), ...(entry.working ? { working: true } : {}),
-      ...(entry.renameFrom ?? entry.renameHeld ? { rename_from: entry.renameFrom ?? entry.renameHeld } : {}) } };
+      ...(entry.renameFrom ?? entry.renameHeld ? { rename_from: entry.renameFrom ?? entry.renameHeld } : {}),
+      ...(entry.undoneFrom ? { undone_from: entry.undoneFrom } : {}) } };
 }
 
 /**
@@ -213,7 +214,7 @@ function heldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'r
  * withdrawn claim, rows quoted in code). Reason `prepare_time`; the receipt's
  * own reason stays in `meta.fence`. Location-only, rebuilt from the receipt.
  */
-export function prepareTimeFenceHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
+export function prepareTimeFenceHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom'>, slug: string, pageId: number | null,
   receipt: ReceiptFenceLocation, content: string, blobOid: string | null | undefined): HeldEntry {
   // An older gbrain's receipt named no section: take it from the refused bytes themselves.
   const fence = completeFenceLocation(receipt, parseMarkdown(content, `${slug}.md`));
@@ -239,7 +240,7 @@ export function preparationStallMeta(receipt: Pick<WriteRequest, 'request_id' | 
  * hold has no content (`upstream_version` null) and is marked `deleted`, so
  * discovery leaves it alone until a retry or a gbrain change.
  */
-export function preparationStalledHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action'>, slug: string, pageId: number | null,
+export function preparationStalledHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'action'>, slug: string, pageId: number | null,
   receipt: Pick<WriteRequest, 'request_id' | 'error_code' | 'error_detail'>, content: string | null, blobOid: string | null | undefined, syncArgv: string[]): HeldEntry {
   const stall = preparationStallMeta(receipt, syncArgv);
   const where = stall.step ? ` at step ${stall.step}` : '';
@@ -259,7 +260,7 @@ export function preparationStalledHold(entry: Pick<SyncEntry, 'path' | 'sourcePa
  * `sources retry-held` asks, or `GBRAIN_EMBEDDING_MULTIMODAL=true` turns the
  * coordinated image importer on (`holdRescreenDue`).
  */
-export function managedImageHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'slug' | 'pageId'>, content: string | null, blob: TreeBlob | null | undefined): HeldEntry {
+export function managedImageHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'slug' | 'pageId'>, content: string | null, blob: TreeBlob | null | undefined): HeldEntry {
   return heldEntry(entry, entry.slug!, entry.pageId ?? null, { code: 'managed_image_sync_unsupported',
     message: `${entry.path} is an image, and managed sync imports images only with GBRAIN_EMBEDDING_MULTIMODAL=true (multimodal embedding is off on this install); the rest of the source synced.` }, content, blob);
 }
@@ -269,7 +270,7 @@ export function managedImageHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 
  * the rest of the source syncs. With no `reason` the pages are verified duplicates and the sync-time heal resolves them;
  * a reason is a decision for a person. Re-screened on every sync, so the file imports once one page records it.
  */
-export function originConflictHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action' | 'originConflict'>): HeldEntry {
+export function originConflictHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'action' | 'originConflict'>): HeldEntry {
   const conflict = entry.originConflict!;
   const named = conflict.claimants.map(page => page.slug).join(', ');
   const why = conflict.reason ? `sync cannot prove they are one document (${conflict.reason}), so a person decides which page keeps it`
@@ -282,14 +283,14 @@ export function originConflictHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' 
 
 /** #5988: the hold of a file over the sync read bound, whose content is never read (#6529: shared with the image freeze). */
 /** Wave B: the hold for a file its streamed preparation refused, by the receipt's content-refusal code and message. */
-export function streamedRefusalHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
+export function streamedRefusalHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom'>, slug: string, pageId: number | null,
   done: Pick<WriteRequest, 'error_code' | 'error_message'>, blobOid: string | null | undefined): HeldEntry {
   const held = heldEntry(entry, slug, pageId, { code: done.error_code as ContentRefusal['code'], message: done.error_message ?? 'The streamed import refused this file.' },
     null, blobOid ? { oid: blobOid } : null);
   return held.code === 'file_too_large' ? { ...held, meta: { ...held.meta, streamed: { gbrain_version: VERSION } } } : held;
 }
 
-export function oversizeHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null, size: number | null, blob: TreeBlob | null | undefined): HeldEntry {
+export function oversizeHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom'>, slug: string, pageId: number | null, size: number | null, blob: TreeBlob | null | undefined): HeldEntry {
   return heldEntry(entry, slug, pageId, { code: 'file_too_large',
     message: `File too large (${size ?? `over ${SYNC_READ_BOUND}`} bytes; the sync read bound is the ${SYNC_READ_BOUND}-byte (24 MiB) page ceiling). Pages up to the ceiling are chunked and searchable; leave this file out of the source (sync.exclude) or keep it outside the brain repo. See docs/guides/memory-boundaries.md#large-pages.` }, null, blob);
 }
@@ -306,7 +307,7 @@ export function isUnreadableSyncFile(error: unknown): boolean {
  * file, a permission or loop error); null for any other error. Its content is never read or followed, and the root-level
  * refusals (the root itself replaced or escaped) are not per-file and stay run-level.
  */
-export function unreadableFileHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null, error: unknown,
+export function unreadableFileHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom'>, slug: string, pageId: number | null, error: unknown,
   blob: () => TreeBlob | null | undefined): HeldEntry | null {
   if (!isUnreadableSyncFile(error)) return null;
   const why = error instanceof OperationError && error.detail === UNREADABLE_SYNC_FILE ? error.message : `it cannot be read (${(error as NodeJS.ErrnoException).code})`;
@@ -397,12 +398,16 @@ export async function unreadPageImportScreen(engine: BrainEngine, input: { sourc
  * `sync_parser_regression` (policy `stop`, opt-in) when gbrain would hold bytes
  * the page's provenance says a validating gbrain imported.
  */
+export function renameHeldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom'>, slug: string, pageId: number | null,
+  content: string | null = null, blob: Pick<TreeBlob, 'oid'> | null | undefined = null, rawHash: string | null = null): HeldEntry {
+  const held = heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld!.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
+  return content === null && rawHash !== null ? { ...held, upstream_version: rawHash } : held;
+}
+
 export async function screenFrozenImport(engine: BrainEngine, input: FrozenImportScreen, run: SyncScreenRun): Promise<HeldEntry | null> {
   const { entry, slug, pageId, snapshot, content, blob } = input;
   if (input.oversize || (content === null && !input.streamed)) return oversizeHold(entry, slug, pageId, input.oversize?.size ?? blob?.size ?? null, blob);
-  if (entry.renameHeld) {
-    return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
-  }
+  if (entry.renameHeld) return renameHeldEntry(entry, slug, pageId, content, blob);
   if (entry.legacySlugs?.length && entry.legacyIdVeto) {
     const held = heldEntry(entry, slug, pageId, { code: 'legacy_slug_conflict', reason: 'explicit_id_conflict', message: `${entry.path} imports as page ${slug}, but page ${entry.legacySlugs[0]}, which an older gbrain imported from a file of that name `
       + `and records no file, has a frontmatter id that differs from the file's, so it is a different document and sync held the file instead of taking that page over.` }, content, blob);

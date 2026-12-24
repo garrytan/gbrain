@@ -545,7 +545,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
   const states = new Map<string, { state: string; physical_error?: string }>();
   if (rows.length) for (const source of (await writerOnboardingPreflight(engine)).sources) states.set(source.source_id, source);
   const parks = rows.length ? await readPurgeParks(engine) : new Map<string, PurgePark>();
-  const unreviewed = new Set(rows.length ? (await readUnreviewedSyncTombstones(engine, hours)).map(row => row.id) : []);
+  const unreviewed = new Map(rows.length ? (await readUnreviewedSyncTombstones(engine, hours)).map(row => [row.id, row]) : []);
   const phantomResidue = new Set(rows.length ? (await readPhantomResidueTombstones(engine, hours)).map(row => row.id) : []);
   const phantomDerivedMap = phantomResidue.size ? await readPhantomUnrepointableDerivedTargets(engine, [...phantomResidue]) : new Map<number, string[]>();
   const managedDerivedTargets = new Set<string>();
@@ -565,10 +565,11 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
       continue;
     }
     if (rederive.has(Number(id))) continue;
-    const syncUnreviewed = unreviewed.has(Number(id));
-    if (syncUnreviewed && opts.automatic) {
+    const syncUnreviewedRow = unreviewed.get(Number(id));
+    const syncUnreviewed = syncUnreviewedRow !== undefined;
+    if (syncUnreviewedRow && opts.automatic) {
       selection.held++;
-      selection.blocked.push(syncDeleteHeld(row, hours));
+      selection.blocked.push(syncDeleteHeld(syncUnreviewedRow, hours));
       continue;
     }
     const phantomUnreviewed = phantomResidue.has(Number(id));
