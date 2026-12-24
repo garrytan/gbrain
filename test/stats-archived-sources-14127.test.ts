@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { formatResult } from '../src/cli/main.ts';
 
 const ARCH = 'archsrc14127';
 const LIVE = 'livesrc14127';
@@ -73,6 +74,17 @@ function statsAssertions(getEngine: () => BrainEngine) {
     const live = await getEngine().getStats({ sourceId: LIVE });
     expect(live.page_count).toBe(2);
     expect(live.archived_page_count).toBe(0);
+  });
+
+  test('the CLI prints the archived line only when the engine returns the field', () => {
+    const base = {
+      page_count: 2, chunk_count: 1, embedded_count: 0, link_count: 1, tag_count: 1, timeline_entry_count: 1, pages_by_type: {},
+    };
+    const updated = formatResult('get_stats', { ...base, archived_page_count: 3 });
+    expect(updated).toContain('Archived:  3 pages in archived sources');
+    const older = formatResult('get_stats', base);
+    expect(older).not.toContain('Archived:');
+    expect(older).not.toContain('undefined');
   });
 }
 

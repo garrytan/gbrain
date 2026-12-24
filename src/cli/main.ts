@@ -1637,15 +1637,17 @@ export function formatResult(
     case 'get_stats': {
       const s = result as any;
       if (Array.isArray(s?.groups)) return formatStatsBy(s);
-      const lines = [
-        `Pages:     ${s.page_count}`,
-        `Archived:  ${s.archived_page_count} pages in archived sources`,
+      const lines = [`Pages:     ${s.page_count}`];
+      if (typeof s.archived_page_count === 'number') {
+        lines.push(`Archived:  ${s.archived_page_count} pages in archived sources`);
+      }
+      lines.push(
         `Chunks:    ${s.chunk_count}`,
         `Embedded:  ${s.embedded_count}`,
         `Links:     ${s.link_count}`,
         `Tags:      ${s.tag_count}`,
         `Timeline:  ${s.timeline_entry_count}`,
-      ];
+      );
       if (s.pages_by_type) {
         lines.push('', 'By type:');
         for (const [k, v] of Object.entries(s.pages_by_type)) {
