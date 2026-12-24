@@ -1944,6 +1944,7 @@
         "oauthClientHoldsAuthorization",
         "oauthClientLive",
         "onCheckout",
+        "open",
         "openBodyStaging",
         "openPageEmbeddingHold",
         "openWakeWatch",

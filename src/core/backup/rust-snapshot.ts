@@ -33,7 +33,7 @@ import { relativeBackupPath, type RestoredSource } from './quarantine.ts';
 import { settingsKeptOnRestore } from './restored-sources.ts';
 import { actingSetting, recordedValue, removedSettingNotice, withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
-import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource } from './source-files.ts';
+import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
 import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreAddonSupportsSafety, restoreRefusal, restoreRefusalFor } from './rust-restore-safety.ts';
@@ -63,7 +63,7 @@ interface RustBackupMetadata {
   installation: AgentInstallReceipt | null;
 }
 
-export interface RustBackupOptions {
+export interface RustBackupOptions extends SourceFileOptions {
   output: string; root?: string;
   /** The addon to use instead of the one gbrain's loader finds (tests). */
   addon?: RustAddon;
@@ -186,7 +186,7 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     }
     const snapshot = manifest;
     const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config,
-      used: [...STORE_ENTRIES.map(path => ({ path, size: statSync(join(snapshotDir, path.slice(6))).size })), ...inventoryBefore] });
+      used: [...STORE_ENTRIES.map(path => ({ path, size: statSync(join(snapshotDir, path.slice(6))).size })), ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
     const archive = await publishWithOutside(outside, work, state.config, async outside => {
       const archivedPaths = [...managedPaths, ...outside.managed];
       const credentialReferences: string[] = [], externalPaths: string[] = [];
@@ -498,10 +498,10 @@ export async function restoreRustBackup(options: { archive: string; into: string
 }
 
 /** `gbrain backup create`: a Rust brain takes the Rust path, any other brain the unchanged PGLite one (which also owns the Postgres refusal). */
-export async function createBackup(options: { output: string; root?: string } & Partial<Pick<RustBackupOptions, 'addon' | 'retake'>>): Promise<RustBackupResult | Awaited<ReturnType<typeof createPgliteBackup>>> {
+export async function createBackup(options: RustBackupOptions): Promise<RustBackupResult | Awaited<ReturnType<typeof createPgliteBackup>>> {
   const root = checkedRoot(options.root ?? dirname(configDir()));
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
-  return state.kind === 'present' && isRustConfig(state.config) ? createRustBackup({ ...options, root }) : createPgliteBackup({ output: options.output, root: options.root });
+  return state.kind === 'present' && isRustConfig(state.config) ? createRustBackup({ ...options, root }) : createPgliteBackup(options);
 }
 
 /** `gbrain backup restore`: the archive's own `kind` chooses; an archive that cannot be read goes to the PGLite path, which reports it as before. */

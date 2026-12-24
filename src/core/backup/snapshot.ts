@@ -14,7 +14,7 @@ import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, wr
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
-import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource } from './source-files.ts';
+import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
@@ -135,7 +135,7 @@ export function rebaseManagedConfig(config: GBrainConfig, originalRoot: string, 
   return result;
 }
 
-export async function createPgliteBackup(options: { output: string; root?: string }): Promise<{ archive: string; manifest: ArchiveManifest }> {
+export async function createPgliteBackup(options: { output: string; root?: string } & SourceFileOptions): Promise<{ archive: string; manifest: ArchiveManifest }> {
   const root = checkedRoot(options.root ?? dirname(configDir()));
   if (!isAbsolute(options.output)) throw new AgentInstallError('absolute_output_required', 'Backup output must be an absolute path.');
   const output = resolve(options.output);
@@ -183,7 +183,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     if (JSON.stringify(inventoryBefore) !== JSON.stringify(inventoryAfter) || JSON.stringify(readFileConfigState(join(root, '.gbrain', 'config.json'))) !== JSON.stringify(state)) {
       throw new AgentInstallError('writers_active', 'Managed files or configuration changed during backup. Pause writers and retry.');
     }
-    const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore] });
+    const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
     const manifest = await publishWithOutside(outside, work, state.config, async outside => {
       const archivedPaths = [...managedPaths, ...outside.managed];
       // Copy config separately after removing known file-plane credentials. The
