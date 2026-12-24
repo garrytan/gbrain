@@ -16,7 +16,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { canonicalPhone } from '../phone-key.ts';
-import { retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
+import { factPageSql, retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
 
 /** op_checkpoints row (fingerprint = source id): each person page carrying this source's facts, and the contact behind it. */
 export const APPLE_CONTACTS_PERSON_FACTS_OP = 'apple-contacts-person-facts';
@@ -109,7 +109,7 @@ export async function syncPersonFacts(engine: BrainEngine, contactsSourceId: str
 /** Active rows this apple-contacts source wrote on person pages, and how many of them no page write can retire. */
 async function personFactCounts(engine: Pick<BrainEngine, 'executeRaw'>, contactsSourceId: string): Promise<{ active: number; stuck: number }> {
   const [row] = await engine.executeRaw<{ active: number; stuck: number }>(
-    'SELECT count(*)::int AS active, (count(*) FILTER (WHERE f.source_markdown_slug IS NULL OR s.id IS NULL OR s.archived))::int AS stuck FROM facts f LEFT JOIN sources s ON s.id=f.source_id WHERE f.source=$1 AND f.expired_at IS NULL',
+    `SELECT count(*)::int AS active, (count(*) FILTER (WHERE ${factPageSql('f')} IS NULL OR s.id IS NULL OR s.archived))::int AS stuck FROM facts f LEFT JOIN sources s ON s.id=f.source_id WHERE f.source=$1 AND f.expired_at IS NULL`,
     [personFactSource(contactsSourceId)]);
   return { active: Number(row?.active ?? 0), stuck: Number(row?.stuck ?? 0) };
 }
@@ -129,7 +129,7 @@ export async function retireAllPersonFacts(engine: BrainEngine, contactsSourceId
     throw new Error('Source "' + contactsSourceId + '" has ' + stuck + ' active fact row(s) on person pages that cannot be retired (no page slug, or the page\'s source is archived or gone), so nothing was retired and the source was not removed. Restore an archived people source first; otherwise report it with the output of gbrain doctor --json.');
   }
   const pages = await engine.executeRaw<{ source_id: string; slug: string; ids: number[] }>(
-    'SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids FROM facts WHERE source=$1 AND expired_at IS NULL AND source_markdown_slug IS NOT NULL GROUP BY source_id, source_markdown_slug ORDER BY source_id, source_markdown_slug',
+    `SELECT source_id, ${factPageSql('f')} AS slug, array_agg(id ORDER BY id) AS ids FROM facts f WHERE source=$1 AND expired_at IS NULL AND ${factPageSql('f')} IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2`,
     [tag]);
   let retired = 0;
   for (const page of pages) {
