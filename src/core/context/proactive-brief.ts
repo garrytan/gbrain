@@ -494,7 +494,7 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
   const [entries, versions] = await Promise.all([
     engine.executeRaw<{ id: number; date: string; summary: string; detail: string; created_at: string | Date }>(
       `SELECT te.id, te.date::text AS date, te.summary, te.detail, te.created_at FROM timeline_entries te
-        WHERE te.page_id = $1 AND te.created_at >= $2::timestamptz AND te.date >= $2::timestamptz::date
+        WHERE te.page_id = $1 AND te.created_at >= $2::timestamptz AND te.date >= ($2::timestamptz AT TIME ZONE 'UTC')::date
           AND ${opts.includePrivate ? 'TRUE' : opts.forCaller ? privateTimelineEventFilterForCaller('te') : privateTimelineEventFilterFragment('te')}
           AND ${projectionEligibleSql('timeline_entries', 'te', opts.eligibility)}
         ORDER BY te.created_at DESC, te.date DESC, te.id DESC LIMIT 1`,

@@ -238,8 +238,9 @@ export async function runBackupCli(
         const result = await createBackup({ output: values['--output'] });
         const restoreBlockers = 'restore_blockers' in result ? result.restore_blockers : [];
         const kept = 'kept_pages' in result && result.kept_pages ? `Includes the copies of ${result.kept_pages} deleted page(s): gbrain pages kept.\n` : '';
+        const withFiles = (result.manifest.sources as Array<{ id: string; archived_files?: string }>).filter(s => s.archived_files).map(s => s.id);
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
-        else console.log(`Backup created: ${result.archive}\nSensitive full database state; protect any off-VM copy.\n${kept}Excluded assets: ${(result.manifest.omitted as string[]).join('; ')}${restoreBlockers.length ? `\n${restoreBlockers.join('\n')}` : ''}`);
+        else console.log(`Backup created: ${result.archive}\nSensitive full database state; protect any off-VM copy.\n${withFiles.length ? `Source files included: ${withFiles.join(', ')}\n` : ''}${kept}Excluded assets: ${(result.manifest.omitted as string[]).join('; ')}${restoreBlockers.length ? `\n${restoreBlockers.join('\n')}` : ''}`);
       } else {
         if (!values['--into'] || values['--output'] || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup restore takes one ARCHIVE and --into <absolute new root>.');
         if (values['--mode'] !== undefined && !['new-brain', 'recovery'].includes(values['--mode'])) throw new Error('Restore --mode must be new-brain or recovery.');

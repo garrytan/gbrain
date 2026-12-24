@@ -33,6 +33,7 @@ import { relativeBackupPath, type RestoredSource } from './quarantine.ts';
 import { settingsKeptOnRestore } from './restored-sources.ts';
 import { actingSetting, recordedValue, removedSettingNotice, withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
+import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource } from './source-files.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
 import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreAddonSupportsSafety, restoreRefusal, restoreRefusalFor } from './rust-restore-safety.ts';
@@ -42,7 +43,7 @@ export const SNAPSHOT_ATTEMPTS = 3;
 export const SNAPSHOT_BUDGET_MS = 60_000;
 const STORE_ENTRIES = ['store/records.redb', 'store/FORMAT', 'store/SNAPSHOT.json'] as const;
 
-interface RustSourceInventory { id: string; incarnation: string; local_path: string | null; managed_relative_path: string | null }
+interface RustSourceInventory extends ArchivedSource { incarnation: string }
 interface RustBackupMetadata {
   kind: 'gbrain-rust';
   created_at: string;
@@ -53,6 +54,9 @@ interface RustBackupMetadata {
   /** The store's own identity: a different namespace from the container's `format_version` (always 1). */
   store: { engine_format_version: number; generation: number; brain_id: string; schema_version: number; snapshot_manifest_sha256: string };
   sources: RustSourceInventory[];
+  /** Archived path -> the name a file gets back (source-files.ts). */
+  source_names?: Record<string, string>;
+  source_files_left_out?: Record<string, string[]>;
   omitted: string[];
   credential_references: string[];
   managed_paths: string[];
@@ -143,10 +147,6 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     const managedPaths = checkedManagedPaths(root, receipt?.managed_paths ?? []);
     const excludedPaths: string[] = [];
     const originals = [...new Set(managedPaths.flatMap(path => walkFiles(root, path, excludedPaths)))].sort();
-    const credentialReferences: string[] = [];
-    privateWrite(join(work, 'config.json'), JSON.stringify(sanitizedConfig(state.config, credentialReferences), null, 2) + '\n');
-    const externalPaths: string[] = [];
-    rebaseManagedConfig(state.config, root, root, managedPaths, externalPaths);
     const inventoryBefore = originals.map(path => ({ path, ...hashFile(confinedPath(root, path)) }));
 
     // The snapshot is retaken while it holds unfinished write work: a restore refuses such an archive (pending_requests).
@@ -180,33 +180,42 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
         managed_relative_path: rel && managedPaths.some(p => rel === p || rel.startsWith(p + '/')) ? rel : null };
     });
     const snapshotJson = join(snapshotDir, 'SNAPSHOT.json');
-    const files = [
-      ...STORE_ENTRIES.map(path => ({ path, file: join(snapshotDir, path.slice(6)) })),
-      { path: 'config.json', file: join(work, 'config.json') },
-      ...inventoryBefore.map(entry => ({ path: `files/${entry.path}`, file: confinedPath(root, entry.path), expected: entry })),
-    ];
     const inventoryAfter = [...new Set(managedPaths.flatMap(path => walkFiles(root, path)))].sort().map(path => ({ path, ...hashFile(confinedPath(root, path)) }));
     if (JSON.stringify(inventoryBefore) !== JSON.stringify(inventoryAfter) || JSON.stringify(readFileConfigState(join(root, '.gbrain', 'config.json'))) !== JSON.stringify(state)) {
       throw new AgentInstallError('writers_active', 'Managed files or configuration changed during backup. Pause writers and retry.');
     }
-    const metadata: RustBackupMetadata = {
-      kind: 'gbrain-rust', created_at: new Date().toISOString(), gbrain_version: VERSION, schema_version: manifest.schema_version,
-      original_root: root, classification: 'sensitive-full-database-state',
-      store: { engine_format_version: manifest.engine_format_version, generation: manifest.generation, brain_id: manifest.brain_id,
-        schema_version: manifest.schema_version, snapshot_manifest_sha256: sha256Of(readFileSync(snapshotJson)) },
-      sources, managed_paths: managedPaths, installation: receipt, credential_references: credentialReferences,
-      omitted: [
-        'Runtime packages and Bun; reinstall with gbrain-setup.',
-        'Known standalone credential/environment filenames and cache/browser/backup directories are excluded from managed trees; their paths are inventoried. Other memory files may contain secrets.',
-        'Unmanaged files, including .gbrain/credential-deliveries, browser sessions, git metadata, caches and prior backups outside managed data paths, are not included.',
-        'The owner socket and lock file of the brain directory are never archived.',
-        ...excludedPaths, ...externalPaths,
-        ...(state.config.storage && (state.config.storage as { backend?: string }).backend !== 'local' ? ['Remote object storage content is not included; reconnect and verify the configured storage backend.'] : []),
-        ...sources.filter(s => s.local_path && !s.managed_relative_path).map(s => `External source ${s.id}: ${s.local_path}`),
-        'Native harness skills/routines must be reattached and verified; no platform account state is included.',
-      ],
-    };
-    const archive = await writeBackupArchive(output, { ...metadata }, files);
+    const snapshot = manifest;
+    const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config,
+      used: [...STORE_ENTRIES.map(path => ({ path, size: statSync(join(snapshotDir, path.slice(6))).size })), ...inventoryBefore] });
+    const archive = await publishWithOutside(outside, work, state.config, async outside => {
+      const archivedPaths = [...managedPaths, ...outside.managed];
+      const credentialReferences: string[] = [], externalPaths: string[] = [];
+      privateWrite(join(work!, 'config.json'), JSON.stringify(sanitizedConfig(outside.config, credentialReferences), null, 2) + '\n');
+      rebaseManagedConfig(outside.config, root, root, archivedPaths, externalPaths);
+      const metadata: RustBackupMetadata = {
+        kind: 'gbrain-rust', created_at: new Date().toISOString(), gbrain_version: VERSION, schema_version: snapshot.schema_version,
+        original_root: root, classification: 'sensitive-full-database-state',
+        store: { engine_format_version: snapshot.engine_format_version, generation: snapshot.generation, brain_id: snapshot.brain_id,
+          schema_version: snapshot.schema_version, snapshot_manifest_sha256: sha256Of(readFileSync(snapshotJson)) },
+        sources: sources.map(source => ({ ...source, archived_files: outside.sources[source.id] })), managed_paths: archivedPaths, source_names: outside.names, source_files_left_out: outside.leftOut, installation: receipt, credential_references: credentialReferences,
+        omitted: [
+          'Runtime packages and Bun; reinstall with gbrain-setup.',
+          'Known standalone credential/environment filenames and cache/browser/backup directories are excluded from managed trees; their paths are inventoried. Other memory files may contain secrets.',
+          'Unmanaged files, including .gbrain/credential-deliveries, browser sessions, git metadata, caches and prior backups outside managed data paths, are not included.',
+          'The owner socket and lock file of the brain directory are never archived.',
+          ...excludedPaths, ...externalPaths,
+          ...(state.config.storage && (state.config.storage as { backend?: string }).backend !== 'local' ? ['Remote object storage content is not included; reconnect and verify the configured storage backend.'] : []),
+          ...outside.omitted,
+          'Native harness skills/routines must be reattached and verified; no platform account state is included.',
+        ],
+      };
+      return writeBackupArchive(output, { ...metadata }, [
+        ...STORE_ENTRIES.map(path => ({ path, file: join(snapshotDir, path.slice(6)) })),
+        { path: 'config.json', file: join(work!, 'config.json') },
+        ...inventoryBefore.map(entry => ({ path: `files/${entry.path}`, file: confinedPath(root, entry.path), expected: entry })),
+        ...outside.files,
+      ]);
+    });
     const restore_blockers = census.blockers.map(b => `This archive would not restore on this build yet: ${b.reason} (${b.count}${b.detail ? `, ${b.detail}` : ''}). See ${RESTORE_REFUSAL_DOCS}.`);
     return { archive: output, manifest: archive, restore_blockers };
   } finally {
@@ -227,6 +236,7 @@ function rustMetadataOf(manifest: ArchiveManifest): RustBackupMetadata {
   if (relativeBackupPath(value.original_root, value.original_root) !== '') bad('archived root');
   if (value.schema_version > LATEST_VERSION) throw new AgentInstallError('newer_backup_schema', 'Upgrade GBrain before restoring this newer database schema.');
   checkedManagedPaths(null, value.managed_paths);
+  checkedSourceNames(value.source_names);
   if ([...value.credential_references, ...value.omitted].some(v => typeof v !== 'string')) bad('reconnect inventory');
   for (const source of value.sources) {
     if (!source || typeof source.id !== 'string' || (source.local_path !== null && typeof source.local_path !== 'string') || typeof source.incarnation !== 'string' || !source.incarnation) bad('source inventory');
@@ -332,7 +342,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
     }
     const state = readFileConfigState(join(payload, 'config.json'));
     if (state.kind !== 'present' || !isRustConfig(state.config) || state.config.remote_mcp) throw new AgentInstallError('invalid_backup', 'Backup configuration is not a local Rust brain.');
-    const keptFiles = leaveOutActingFiles(join(payload, 'files'), paths.filter(p => p.startsWith('files/')).map(p => p.slice(6)), metadata.managed_paths);
+    const named = giveBackNames(join(payload, 'files'), paths.filter(p => p.startsWith('files/')).map(p => p.slice(6)), metadata.managed_paths, checkedSourceNames(metadata.source_names));
+    const keptFiles = leaveOutActingFiles(join(payload, 'files'), named.paths, named.managed);
     const snapshotEntry = manifest.entries.find(e => e.path === 'store/SNAPSHOT.json')!;
     if (snapshotEntry.sha256 !== metadata.store.snapshot_manifest_sha256) throw new AgentInstallError('invalid_backup', 'The archived store manifest does not match the backup inventory. Preserve the archive and use a verified backup.');
     const expected = JSON.parse(readFileSync(join(payload, 'store', 'SNAPSHOT.json'), 'utf8')) as StoreSnapshotManifest;
@@ -418,6 +429,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
     delete config.database_url;
     privateWrite(join(home, 'config.json'), JSON.stringify(config, null, 2) + '\n');
     privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...quarantine, removed_settings: removedSettings, generation: { snapshot: phase1.generation, restored: phase2.generation } }, null, 2) + '\n');
+    recordRestoredSources(home, metadata.sources, keptFiles.managed);
     startPurgeRecord(home);
     privateWrite(join(home, 'autopilot-paused'), `Paused by backup restore ${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
     for (const path of keptFiles.managed) {
@@ -432,7 +444,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
       const next: AgentInstallReceipt = {
         format_version: 1, installation_id: randomUUID(), root, harness: old.harness,
         source_id: old.source_id, database_path: config.database_path!, state: 'installing',
-        initialized: true, adopted: old.adopted, managed_paths: keptFiles.managed,
+        initialized: true, adopted: old.adopted, managed_paths: keptFiles.managed.filter(path => old.managed_paths.includes(path)),
         created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
         owned_files: Object.fromEntries(Object.entries(old.owned_files ?? {}).filter(([path]) => !keptFiles.leftOut(path) && metadata.managed_paths.some(p => path === p || path.startsWith(p + '/')))),
         native: { skill_id: `gbrain-${restoreId}`, routine_id: `gbrain-maintenance-${restoreId}`, verification: 'unverified' },
@@ -456,7 +468,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
     const replayWarning = short ? purgeReplayNotes(purgeReplay, metadata.created_at) : purgeReplay.state === 'unavailable' || purgeReplay.record
       ? [`This backup can't show what was purged after it was made. Purges made after the archive (${metadata.created_at}) could not be checked: no purge mirror could be read under ${metadata.original_root}, so GBrain cannot tell whether there were any. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise purge the content again.`]
       : unverified.length ? [`Purge(s) ${unverified.map(i => i.request).join(', ')} were recorded but never confirmed committed, and the snapshot does not hold them: review them and run those purges again if the content is still present.`, ...purgeReplayNotes({ ...purgeReplay, replays: [] })] : purgeReplayNotes(purgeReplay);
-    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...keptFiles.notices, ...detachedConfig, ...settingNotices, ...quarantine.reconnect,
+    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...named.notices, ...keptFiles.notices, ...detachedConfig, ...settingNotices, ...quarantine.reconnect,
+      ...restoredSourceLines(metadata.sources, keptFiles.managed, root, replays.length > 0),
       `Brain id changed by this restore: ${quarantine.previous_brain_id} (the original) -> ${quarantine.brain_id} (this restored brain). Anything that names the old id (a shared-skills member, a receipt) does not reach this brain.`,
       ...(metadata.installation ? [launcherNotRestored(root)] : []), REISSUE_ACCESS, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     const result: RustRestoreResult = { root, quarantined_jobs: quarantine.jobs_cancelled, reconnect_required: reconnect, shared_skills: null, purge_replay: purgeReplay,

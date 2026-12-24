@@ -140,8 +140,8 @@ export interface PlaceSearchInput {
   planned?: readonly string[];
   /** Hashes of names an earlier search with the text withheld. */
   withheld?: readonly string[];
-  /** Inside a restore's own transaction, whose statement timeout stays its own. `folder` maps a page folder to where the restore put it. */
-  restore?: { folder: (path: string) => string };
+  /** Inside a restore's own transaction, whose statement timeout stays its own. `folder` says where the restore put a source's files; the source itself may have no folder yet. */
+  restore?: { folder: (path: string | null, sourceId: string) => string | null };
 }
 
 /**
@@ -236,13 +236,13 @@ export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchI
     await database(tx);
   }, { readOnly: true })).catch((error: unknown) => { out.places.push(unchecked('every_place', reasonOf(error))); });
 
-  const folder = await sourcePageFolder(engine, sourceId), root = folder && input.restore ? input.restore.folder(folder.path) : folder?.path;
-  if (folder && root) {
+  const folder = await sourcePageFolder(engine, sourceId), root = input.restore ? input.restore.folder(folder?.path ?? null, sourceId) : folder?.path;
+  if (root) {
     try {
       if (!isOnThisHost(root)) throw new SearchStopped('folder_not_on_this_host');
       for await (const { path, bytes } of readEveryMarkdownFile(root)) {
         inTime();
-        if (folder.shared && path.startsWith('.sources/')) continue;
+        if (folder?.shared && path.startsWith('.sources/')) continue;
         const text = bytes.toString('utf8'), held = finder.in(text), slug = input.rewriting?.get(path);
         // The purge's queued file rewrite removes the fact's own row; what else the file says stays.
         hit('page_files', path, held.quoted && slug !== undefined ? finder.in(await dropPurgedFenceRows(engine, sourceId, text, slug)) : held);

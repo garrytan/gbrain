@@ -466,6 +466,8 @@ test('a real PGLite backup file from before a Git rename and sync, restored afte
       expect({ facts: await factRows(engine, fact), entries: await summaries(engine, 'FILEENTRY'), shown: await shown(engine, 'FILETOKEN', source) }).toEqual({ facts: 0, entries: [], shown: [] });
       expect({ state: result.purge_replay.state, text: result.purge_replay.text_elsewhere, exit: purgeReplayExitCode(result.purge_replay) }).toEqual({ state: 'complete', text: 'incomplete', exit: 0 });
       expect(result.reconnect_required.join('\n')).toContain('This is not a full erasure');
+      // The source's files came back unconnected, with the fact in them.
+      expect(result.purge_replay.places).toContainEqual(expect.objectContaining({ place: 'page_files', status: 'found', where: ['people/alice-example.md'] }));
     });
     // The process died before the purge's end was recorded.
     const mirrorFile = join(fb.home, '.gbrain', PURGE_MIRROR_FILE), lines = readFileSync(mirrorFile, 'utf8').trimEnd().split('\n');
