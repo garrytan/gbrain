@@ -167,7 +167,8 @@ The lane always exits 0 and prints nothing when it cannot deliver:
   own clock starts once both are done. With the [model picker](#model-picker-opt-in) on, the turn also
   gets the picker's wait (`router_timeout_ms`) plus 100 ms; with it off and a
   catalog built with [skill vectors](#skill-vectors), the turn also gets 1
-  second for the message's vector plus 100 ms. At either limit
+  second for the message's vector plus 100 ms. A session start gets 500 ms
+  instead of 50, because its pins come only once per session. At either limit
   the process prints nothing, exits and commits no session state.
 - **Turn settings:** `skills.resolver.top_k` (1-8, default 5),
   `skills.resolver.min_match` (the weakest `match_strength` to suggest;
@@ -1356,7 +1357,7 @@ holder is reclaimed when its lease expires.
 
 The turn ran past the caller's deadline. Nothing was committed. Check the
 catalog size with `gbrain skills index status`: catalogs over 200 skills get
-100 ms instead of 50 ms in every harness. For OpenClaw, doctor names the
+100 ms instead of 50 ms in every harness. A session start gets 500 ms. For OpenClaw, doctor names the
 deadline that was missed and the p50, p95 and p99 turn durations, and warns
 above 5% over at least 20 turns. From the hook lane, doctor
 warns once 20% or more of at least 20 recent prompts from one harness time

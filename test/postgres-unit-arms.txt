@@ -144,6 +144,7 @@ test/decide-sql-move-parity.test.ts
 test/decide/conflict-conversation-facts.test.ts
 test/decide/conflict-proposals-managed.test.ts
 test/decide/proposal-accept-pending-12216.serial.test.ts
+test/decide/proposal-locked-recheck-12003.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
@@ -1334,6 +1335,7 @@ test/sync-frontmatter-slug-conflict.test.ts
 test/sync-full-committed-progress-gbra133.test.ts
 test/sync-full-cursor-slices-6349.test.ts
 test/sync-full-sparse-symlink-preserve-13029.test.ts
+test/sync-full-unchanged-code-13279.test.ts
 test/sync-full-untracked-import-5459.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
