@@ -368,9 +368,9 @@ export interface StorageConfig {
 }
 
 /**
- * Create a StorageBackend from config.
+ * Create a StorageBackend from config. With `readOnly`, opening a local folder changes nothing on disk.
  */
-export async function createStorage(config: StorageConfig): Promise<StorageBackend> {
+export async function createStorage(config: StorageConfig, opts?: { readOnly?: boolean }): Promise<StorageBackend> {
   switch (config.backend) {
     case 's3': {
       const { S3Storage } = await import('./storage/s3.ts');
@@ -387,7 +387,7 @@ export async function createStorage(config: StorageConfig): Promise<StorageBacke
       }
       return new LocalStorage(
         config.localPath || '/tmp/gbrain-storage',
-        config.privateMode ? { privateMode: true } : undefined,
+        { privateMode: Boolean(config.privateMode), readOnly: opts?.readOnly === true },
       );
     }
     default:

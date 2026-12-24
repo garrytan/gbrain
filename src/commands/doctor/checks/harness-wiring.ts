@@ -46,6 +46,7 @@ import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, infoCheck } from '../check-fix.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
 import { VERSION } from '../../../version.ts';
+import { shellQuote } from '../../../core/shell-quote.ts';
 import { TURN_HOOK_NATIVE_INSPECT, hookLauncherProblem, inspectTurnHook, turnHookFix, type HookLauncherProblem, type TurnHookState } from '../../../core/setup/turn-hook-check.ts';
 import { localSetupRecords } from '../../../core/setup/local-receipts.ts';
 import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launcher-lanes.ts';
@@ -523,10 +524,19 @@ export function withSkillsIndex(check: Check, views: SkillsIndexView[]): Check {
   return { name: NAME, status: 'warn', message, details, fix };
 }
 
+/** Whether two files sit in the same Hermes home; two homes can share one SOUL.md through a link. */
+const sameHermesHome = (a: string, b: string): boolean => sameLedgerPath(dirname(a), dirname(b));
+
+/** Whether `path` is in the Hermes home this process would set up. */
+function inCurrentHermesHome(path: string): boolean {
+  const target = brainFirstTarget('hermes');
+  return !('error' in target) && sameHermesHome(path, target.path);
+}
+
 /** The setup command that rewrites exactly this block: same file, same connection name and surface. A project file needs its own directory, so the user runs it there. */
 function repairArgv(v: InstructionBlockView): Action {
   const access = v.access;
-  const argv = ['gbrain', 'setup', v.harness, '--instructions-only',
+  const argv = [...(v.harness === 'hermes' && !inCurrentHermesHome(v.path) ? ['env', `HERMES_HOME=${dirname(v.path)}`] : []), 'gbrain', 'setup', v.harness, '--instructions-only',
     ...(access?.kind === 'mcp' && access.server !== 'gbrain' ? ['--name', access.server] : []),
     ...(access?.kind === 'mcp' && access.surface ? ['--surface', access.surface] : []),
     ...(access?.kind === 'mcp' && access.serves === 'several' ? ['--serves', 'several'] : []),
@@ -550,7 +560,7 @@ function repairArgv(v: InstructionBlockView): Action {
 export function instructionBlockUpgradeHints(): string[] {
   return instructionBlockViews(readHarnessRegistrations()).filter((v): v is InstructionBlockView & { state: 'missing' | 'stale' } => v.state === 'missing' || v.state === 'stale').map((v) => {
     const fix = repairArgv(v);
-    return fix.argv ? `Brain-first instructions: the ${v.harness} block in ${v.path} ${INSTRUCTION_PROBLEM[v.state]}. Run \`${fix.argv.join(' ')}\` to write only that block (\`--no-instructions\` opts out).` : fix.user_message!;
+    return fix.argv ? `Brain-first instructions: the ${v.harness} block in ${v.path} ${INSTRUCTION_PROBLEM[v.state]}. Run \`${fix.argv.map(shellQuote).join(' ')}\` to write only that block (\`--no-instructions\` opts out).` : fix.user_message!;
   });
 }
 
@@ -558,12 +568,21 @@ export function instructionBlockUpgradeHints(): string[] {
  * The per-turn hook beside every accepted brain-first block on a harness that
  * has one (Claude Code, Codex, OpenClaw, Hermes). Files only, except Hermes's: a
  * command gbrain wrote is run once with the gateway service's PATH, since its
- * files look the same when it cannot start (#13160). The fix names the
- * harness's own inspect command.
+ * files look the same when it cannot start (#13160). Each recorded Hermes home
+ * is read by itself; the current one is also read when no block is recorded or
+ * found there, and listed when it has a gbrain hook. The fix names the harness's
+ * own inspect command.
  */
 export function turnHookViews(views: InstructionBlockView[]): TurnHookState[] {
-  return views.filter((v) => (v.state === 'current' || v.state === 'stale') && TURN_HOOK_NATIVE_INSPECT[v.harness])
-    .map((v) => inspectTurnHook(v.harness, basename(v.path) === 'CLAUDE.local.md' ? { projectDir: dirname(v.path) } : {}));
+  const hooks = views.filter((v) => (v.state === 'current' || v.state === 'stale') && TURN_HOOK_NATIVE_INSPECT[v.harness])
+    .map((v) => inspectTurnHook(v.harness, v.harness === 'hermes' ? { hermesHome: dirname(v.path) } : basename(v.path) === 'CLAUDE.local.md' ? { projectDir: dirname(v.path) } : {}));
+  if (!views.some((v) => v.harness === 'hermes' && (v.state === 'current' || v.state === 'stale' || v.state === 'opted_out') && inCurrentHermesHome(v.path))) {
+    const here = inspectTurnHook('hermes');
+    if (here.state !== 'missing') hooks.push(here);
+  }
+  // Another Hermes home comes last, so a repair that needs no HERMES_HOME goes first.
+  const elsewhere = (h: TurnHookState) => Number(h.harness === 'hermes' && !inCurrentHermesHome(h.source!));
+  return hooks.sort((a, b) => elsewhere(a) - elsewhere(b));
 }
 
 /** An untrusted, failing or outdated per-turn hook, or one missing beside a recorded block, turns an ok wiring into a warn (code turn_hook_not_loaded) whose fix re-runs the install that writes it. */
@@ -571,14 +590,15 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   if (hooks.length === 0) return check;
   const details = { ...(check.details ?? {}), turn_hooks: hooks };
   // Missing beside a block gbrain recorded writing (the ledger) is a failed install; beside an unrecorded default-path block it is only reported.
-  const bad = hooks.find((h) => h.state === 'untrusted' || h.state === 'hook_failed' || h.state === 'outdated' || (h.state === 'missing' && views.some((v) => v.harness === h.harness && v.from === 'ledger')));
+  const beside = (h: TurnHookState) => (v: InstructionBlockView) => v.harness === h.harness && (h.harness !== 'hermes' || sameHermesHome(v.path, h.source!));
+  const bad = hooks.find((h) => h.state === 'untrusted' || h.state === 'hook_failed' || h.state === 'outdated' || (h.state === 'missing' && views.filter(beside(h)).some((v) => v.from === 'ledger')));
   if (!bad) return { ...check, details };
   const message = `${check.message} Per-turn hook: ${bad.detail}, so ${bad.state === 'outdated' ? 'it needs one more setup run' : 'the brain-first rule does not reach each turn'} (check: ${bad.state === 'hook_failed' || bad.state === 'outdated' ? 'gbrain doctor --only harness_wiring' : bad.native_inspect}).`;
   if (check.status !== 'ok') return { ...check, message, details };
-  // Hermes's hook is checked in the current home, so another home's recorded server never goes into its repair.
-  const current = bad.harness === 'hermes' ? brainFirstTarget('hermes') : undefined;
-  const view = views.find((v) => v.harness === bad.harness && (!current || ('path' in current && sameLedgerPath(v.path, current.path))));
-  const rerun = view ? repairArgv(view).argv : current ? ['gbrain', 'setup', 'hermes', '--instructions-only'] : undefined;
+  const view = views.find(beside(bad));
+  // A Hermes hook with no record beside it: its own rule names the access setup has to keep.
+  const unrecorded: InstructionBlockView | undefined = bad.harness === 'hermes' && !view?.access ? { harness: 'hermes', path: bad.source!, state: 'missing', from: 'default_path', access: bad.access } : undefined;
+  const rerun = unrecorded ?? view ? repairArgv((unrecorded ?? view)!).argv : undefined;
   const fix: Action = rerun ? turnHookFix(bad.harness, rerun)
     : { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME), why: turnHookFix(bad.harness, []).why,
       user_message: `The gbrain per-turn hook for ${bad.harness} is not active: ${bad.detail}. From that project directory, run: gbrain setup ${bad.harness} --instructions-only` };

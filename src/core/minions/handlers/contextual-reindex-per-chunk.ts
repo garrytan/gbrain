@@ -93,10 +93,15 @@ export function resolveContextualSynopsisLeaseSettings(
  * and a page missing from that source fails the job without re-embedding
  * anything. Lets the submitter (mode-switch hook with known per-source
  * plans) catch its own staleness.
+ *
+ * `expected_page_id` is optional: another page that took over the slug before
+ * the job ran is not sent. A sweep's job always has it, which also tells
+ * `releaseUnsettledSweepKeys` that the job is not from before #13113.
  */
 export interface ContextualReindexJobData {
   page_slug: string;
   expected_source_id?: string;
+  expected_page_id?: number;
 }
 
 export interface MakeContextualReindexHandlerOpts {
@@ -129,7 +134,7 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
 
   return async function contextualReindexHandler(
     ctx: MinionJobContext,
-  ): Promise<{ ok: boolean; mode_applied: string; chunks_embedded: number; skip_reason?: string; next?: string }> {
+  ): Promise<{ ok: boolean; mode_applied: string; chunks_embedded: number; fallback_kind?: string; skip_reason?: string; next?: string }> {
     const data = parseJobData(ctx.data);
 
     // Load page row to derive the authoritative source_id (D27 P2-1).
@@ -154,10 +159,15 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
     // config path. loadSearchModeConfig returns {mode, overrides} from the
     // engine's config table; resolveSearchMode walks the per-call >
     // per-key > mode bundle precedence chain.
-    const searchInput = await loadSearchModeConfig(engine);
-    const knobs = resolveSearchMode(searchInput);
-    const globalMode = knobs.contextual_retrieval;
-    const killSwitchDisabled = knobs.contextual_retrieval_disabled;
+    const globalPolicy = async (reader: Pick<BrainEngine, 'getConfig'> = engine) => {
+      const knobs = resolveSearchMode(await loadSearchModeConfig(reader));
+      return { globalMode: knobs.contextual_retrieval, killSwitchDisabled: knobs.contextual_retrieval_disabled };
+    };
+    // loadSearchModeConfig counts a key it cannot read as unset. Before a send, a failed read throws instead.
+    const readGlobalPolicy = async () => {
+      const settings = await engine.getAllConfig();
+      return globalPolicy({ getConfig: async key => settings[key] ?? null });
+    };
 
     // Run the service with rate-leasing hooks (D26 P0-3). Each synopsis
     // call inside the service acquires/releases a lease against the
@@ -170,8 +180,9 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
       engine,
       pageSlug: data.page_slug,
       sourceId: foundPage.source_id,
-      globalMode,
-      killSwitchDisabled,
+      pageId: data.expected_page_id ?? foundPage.id,
+      ...await globalPolicy(),
+      readGlobalPolicy,
       synopsisModel,
       abortSignal: ctx.signal,
       chunkConcurrency,
@@ -229,7 +240,8 @@ function parseJobData(raw: Record<string, unknown> | undefined): ContextualReind
   }
   const expectedSourceId =
     typeof raw.expected_source_id === 'string' ? raw.expected_source_id : undefined;
-  return { page_slug: pageSlug, expected_source_id: expectedSourceId };
+  const expectedPageId = typeof raw.expected_page_id === 'number' ? raw.expected_page_id : undefined;
+  return { page_slug: pageSlug, expected_source_id: expectedSourceId, expected_page_id: expectedPageId };
 }
 
 /**
@@ -241,10 +253,10 @@ function parseJobData(raw: Record<string, unknown> | undefined): ContextualReind
 async function tryLoadPageAcrossSources(
   engine: BrainEngine,
   pageSlug: string,
-): Promise<{ source_id: string } | null> {
+): Promise<{ id: number; source_id: string } | null> {
   // First try default. Most brains live here.
   const defaultPage = await engine.getPage(pageSlug, { sourceId: 'default' });
-  if (defaultPage) return { source_id: defaultPage.source_id };
+  if (defaultPage) return { id: defaultPage.id, source_id: defaultPage.source_id };
 
   // Fall back to walking sources.
   const sources = await engine.executeRaw<{ id: string }>(
@@ -253,7 +265,7 @@ async function tryLoadPageAcrossSources(
   for (const { id } of sources) {
     if (id === 'default') continue; // already tried
     const p = await engine.getPage(pageSlug, { sourceId: id });
-    if (p) return { source_id: p.source_id };
+    if (p) return { id: p.id, source_id: p.source_id };
   }
   return null;
 }
@@ -281,7 +293,7 @@ function abortError(): Error {
 function classifyResult(
   pageSlug: string,
   result: ReembedPageResult,
-): { ok: boolean; mode_applied: string; chunks_embedded: number; skip_reason?: string; next?: string } {
+): { ok: boolean; mode_applied: string; chunks_embedded: number; fallback_kind?: string; skip_reason?: string; next?: string } {
   switch (result.kind) {
     case 'success':
       return {
@@ -292,11 +304,13 @@ function classifyResult(
     case 'page_fallback':
       // Page-level fall-back is still a successful outcome from Minion's
       // perspective — chunks are embedded, page is stamped at the lower
-      // tier. The audit JSONL captured the original failure.
+      // tier. The audit JSONL captured the original failure. fallback_kind
+      // marks the attempt final for the synopsis sweep (synopsis-sweep.ts).
       return {
         ok: true,
         mode_applied: result.mode_applied,
         chunks_embedded: result.chunks_embedded,
+        fallback_kind: result.fallback_kind,
       };
     case 'skipped':
       // A fact purge's pending derivation sweep blocks the page's paid synopsis: not done, and not a cap to raise.

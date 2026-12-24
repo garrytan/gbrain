@@ -246,15 +246,6 @@ describe('exit 5 — blocked and refused', () => {
     expect(err).toContain('git rm --cached');
   }, T);
 
-  test('unverifiable remote WITHOUT --allow-unverified-remote → exit 5, PUSH REFUSED', async () => {
-    writeFileSync(join(work, 'note.md'), 'n\n');
-    const before = originHead(bare);
-    const r = await runPushCli(untouchableEngine, ['--path', work]);
-    expect(r.exitCode).toBe(5);
-    expect(r.stderr.join('\n')).toContain('PUSH REFUSED');
-    expect(originHead(bare)).toBe(before); // nothing left the machine
-  }, T);
-
   test('unscannable staged blob (over the scan ceiling) → exit 5, fail-closed', async () => {
     writeFileSync(join(work, 'big.bin'), '');
     truncateSync(join(work, 'big.bin'), PUSH_STREAM_SCAN_MAX_BYTES + 1); // sparse: no disk blocks

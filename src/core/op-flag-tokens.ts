@@ -19,6 +19,19 @@ import type { OperationMeta } from './ops/contract.ts';
 export const isBooleanLiteral = (tok: string | undefined): boolean =>
   tok === 'true' || tok === 'false';
 
+/**
+ * The list in a text value of a param that takes a string array or a comma list (`anyOf` string[] | string): the array
+ * when the text is JSON for one, null when it is a plain comma list (`a,b`, `[Draft] Q1,Acme`), 'malformed' when it is
+ * JSON for something else or starts like a JSON array and doesn't parse. The CLI and MCP share it.
+ */
+export function parseJsonStringArray(text: string): string[] | 'malformed' | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[')) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(trimmed); } catch { return /^\[\s*(?:["'{]|$)/.test(trimmed) ? 'malformed' : null; }
+  return (parsed as unknown[]).every((v): v is string => typeof v === 'string') ? parsed as string[] : 'malformed';
+}
+
 export function hasDryRunFlag(args: readonly string[]): boolean {
   return args.some((arg, i) => {
     const flag = /^--dry[-_]?run(?:=(.*))?$/is.exec(arg);

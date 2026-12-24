@@ -70,7 +70,7 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
       ? `p2.slug || '|' || l.link_type || '|' || w.slug`
       : `CASE WHEN l.from_page_id = w.id THEN w.slug || '|' || l.link_type || '|' || p2.slug
               ELSE p2.slug || '|' || l.link_type || '|' || w.slug END`;
-  const temporalFilter = opts?.temporal ? `AND ${relationshipFilterSql('l', { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
+  const temporalFilter = opts?.temporal ? `AND ${relationshipFilterSql('l', { ...opts.temporal, excludePrivate: opts.excludePrivate }, params)}` : '';
   const recurStep = direction === 'out'
     ? 'JOIN links l ON l.from_page_id = w.id JOIN pages p2 ON p2.id = l.to_page_id'
     : direction === 'in'
@@ -157,7 +157,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     const originless = originlessLinkCutoffSql(`${a}l`, `${a}f`, `${a}t`, policy, params);
     const originBacked = originBackedCutoffSql(`${a}l`, policy, params);
     const origin = `(${originless} OR (EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og})${originBacked}))`;
-    const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
+    const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate }, params)}` : '';
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
         ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
       FROM f CROSS JOIN LATERAL (
@@ -177,7 +177,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const dg = pageReadFilter('dg', policy, params, true);
   const degOriginless = originlessLinkCutoffSql('dn', 'f', 'nb', policy, params);
   const degOriginBacked = originBackedCutoffSql('dn', policy, params);
-  const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
+  const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate }, params)}` : '';
   const ev = pageReadFilter('ev', policy, params, true);
   // GST-3058: the owner's own direct remote call reads the stored context (ownerWidened); one whose credential names a holders list still skips takes-bearing evidence.
   const textGate = !requiresSafeChunks(policy) ? ''

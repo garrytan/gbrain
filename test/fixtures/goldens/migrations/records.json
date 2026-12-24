@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 355,
+    "count": 357,
     "gaps": [
       17,
       18,
@@ -129,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 360,
+    "latest": 362,
     "records": [
       {
         "handler": {
@@ -408,8 +408,8 @@
         "idempotent": "absent",
         "name": "rls_backfill_missing_tables",
         "sql": {
-          "length": 2970,
-          "sha256": "f4faa8706eeb8a4af023d7a9d95a583050533facd069513a2df6072e7f3faa65"
+          "length": 3351,
+          "sha256": "779200f3922146e02025459cc6bc9d0af0b71e10150f7de44fe36c46f77a3fc5"
         },
         "sqlFor": {
           "pglite": {
@@ -497,8 +497,8 @@
             "sha256": "f34debc108f0a43456b430ebc19e9497f7cb73c31c40b057e6ee0edf36cb7523"
           },
           "postgres": {
-            "length": 938,
-            "sha256": "768846a37842c8acb8c990f00237e1b1fadb05a2795bb7b333165ee5afd57e09"
+            "length": 1331,
+            "sha256": "5c001df72538b7f3f6c63b5daa7e9023ecd1d618fe8ecb4c4c47567a2eccf7ef"
           }
         },
         "transaction": "absent",
@@ -564,8 +564,8 @@
             "sha256": "668461616a5eeecaf0165eabd1f18df49eba033107859749961630f5faff799c"
           },
           "postgres": {
-            "length": 2380,
-            "sha256": "fbfe0fe3f8e31a08d8809d8012d22c3546eccc35dcb99569144c6617a4ecf079"
+            "length": 2766,
+            "sha256": "ef30c1134d363e535cb51b964d1ddd29a4a527622a102b23299f05b55e92e027"
           }
         },
         "transaction": "absent",
@@ -631,8 +631,8 @@
             "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           "postgres": {
-            "length": 4419,
-            "sha256": "16d324077d65bfa65e1da68cd0d18eee103d30fc147dacde3763698e8b259449"
+            "length": 5271,
+            "sha256": "1e5a250809ed58a19e86a211750178b4b94fd0281972c6778fb10b849b206c57"
           }
         },
         "transaction": "absent",
@@ -1872,8 +1872,8 @@
             "sha256": "dbb2c8a78c2ec59f5c501029a220b2080a956687a598ee043cc7db4a89976a18"
           },
           "postgres": {
-            "length": 726,
-            "sha256": "9d28b897c52b6496cad2b1e61b463790192700b9d3bbfbf507a92f4f15e99948"
+            "length": 793,
+            "sha256": "560b148520a2c8fbdd3e74a71cee49c9a043471cf968d05cbc7bc7278ed72578"
           }
         },
         "transaction": "absent",
@@ -3244,8 +3244,8 @@
         "idempotent": true,
         "name": "function_search_path",
         "sql": {
-          "length": 1861,
-          "sha256": "5370a8f6ef1ca8787e677af523927605c2fa1de61674efd5b006a5673fbb1eca"
+          "length": 1918,
+          "sha256": "b24ee576d4a4c8a898301c908747ee851d72b2949e2cad43e4a6c3ba242092e2"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4646,8 +4646,8 @@
         "idempotent": true,
         "name": "folder_access_rules",
         "sql": {
-          "length": 10034,
-          "sha256": "8994df295d61b39e1de8954100e42b85347c25abf9ed1152b6ad005e0596718c"
+          "length": 11321,
+          "sha256": "d821f2c6831341281ef8233818c594e6752d2e4f0fc8168f7528464ef759c236"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5984,6 +5984,32 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 360
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "keep_closing_marks",
+        "sql": {
+          "length": 2182,
+          "sha256": "d836695f03cee96e1eaa6e8585695d82c0f95a78913f07ab8051933cbc1a9ed4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 361
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "kept_pages",
+        "sql": {
+          "length": 1359,
+          "sha256": "f4bc03f3f28bc655c9851b21dd0284f61581803d6ba5feb3a4f78093761cb886"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 362
       }
     ],
     "versions": [
@@ -6341,7 +6367,9 @@
       357,
       358,
       359,
-      360
+      360,
+      361,
+      362
     ]
   },
   "normalizer": "migrations-record-v1"
