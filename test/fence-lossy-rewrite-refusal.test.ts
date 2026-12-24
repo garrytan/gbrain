@@ -24,9 +24,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { FenceRewriteRefusal } from '../src/core/fence-shared.ts';
@@ -46,18 +44,7 @@ import {
   takesPreparation,
   updateTakeOnPage,
 } from '../src/core/takes-write.ts';
-import {
-  FACTS_FENCE_BEGIN as FB,
-  FACTS_FENCE_END as FE,
-  factsFenceEditor,
-  factsFenceView,
-  parseFactsFence,
-  renderFactsTable,
-  restoreHiddenFactRows,
-  strikeFactRowInPage,
-  upsertFactRow,
-  type ParsedFact,
-} from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE, factsFenceEditor, factsFenceView, parseFactsFence, renderFactsTable, restoreHiddenFactRows, strikeFactRowInPage, upsertFactRow } from '../src/core/facts-fence.ts';
 import { strikeFenceRow } from '../src/core/facts/forget.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from '../src/core/facts/purge-overlay.ts';
 import { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } from '../src/core/facts/withdrawal.ts';
@@ -77,7 +64,6 @@ import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
 import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
 import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
 import type { ReconcileState } from '../src/core/persistence/reconcile-state.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { scanLostFenceRows } from '../src/core/repair/lost-fence-rows.ts';
 import { scanRemovedTakes } from '../src/core/repair/accepted-takes.ts';
 import { takeSupersessionRepair } from '../src/core/repair/take-supersession.ts';
@@ -92,6 +78,10 @@ import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { __runPhantomRequestsForTests } from '../src/core/persistence/prepared-maintenance.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const CANARY = 'SECRETLOSSYCANARY99';
 const TH7 = '| # | claim | kind | who | weight | since | source |';
@@ -569,68 +559,6 @@ for (const backend of testBackends()) {
       expect(after.revision).toBe(before.revision);
       expect(after.page.compiled_truth).toBe(before.page.compiled_truth);
       expect(after.page.compiled_truth).toContain(`> Private fact note ${CANARY}`);
-    }, { databaseUrl }), 180_000);
-
-    test('dream consolidate refuses to overwrite a lossy takes fence and still succeeds on a clean canonical takes fence', () => managedBrain(async ({ engine, ctx }) => {
-      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
-      try {
-        const vec = '[' + [1, ...Array(1535).fill(0)].join(',') + ']';
-        const oldAt = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
-
-        // 1. Lossy page: custom column + note inside takes fence.
-        const lossySlug = 'companies/lossy-consolidate-example';
-        const lossyDoc = pageDoc(
-          'Lossy Consolidate Example',
-          takesFence(
-            `> Keep note ${CANARY}`,
-            '| # | claim | kind | who | weight | since | source | note |',
-            '|---|-------|------|-----|--------|-------|--------|------|',
-            '| 1 | Existing bet | bet | world | 0.7 | 2026-01 | memo | keep me |',
-          ),
-        );
-        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: lossySlug, content: lossyDoc, request_id: randomUUID() } });
-        const beforeLossy = (await engine.readPageSnapshot(lossySlug, { sourceId: 'default' }))!;
-
-        // 2. Clean canonical page (positive control).
-        const cleanSlug = 'companies/clean-consolidate-example';
-        const cleanDoc = pageDoc(
-          'Clean Consolidate Example',
-          takesFence(TH7, TS7, '| 1 | Existing clean bet | bet | world | 0.7 | 2026-01 | memo |'),
-        );
-        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: cleanSlug, content: cleanDoc, request_id: randomUUID() } });
-
-        // Seed 3 clustered world facts on each page for consolidation.
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        try {
-          for (const targetSlug of [lossySlug, cleanSlug]) {
-            for (const word of ['alpha', 'beta', 'gamma']) {
-              await engine.executeRaw(
-                `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, confidence, embedding, embedded_at, embedding_model, embedded_text_hash)
-                 VALUES ('default', $1, $2, 'fact', 'world', 'synthetic', $3::timestamptz, 0.9, $4::vector, $3::timestamptz, 'openai:text-embedding-3-large', md5($2))`,
-                [targetSlug, `Widget shipment milestone ${word}`, oldAt, vec],
-              );
-            }
-          }
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-
-        await runPhaseConsolidate(engine, {});
-
-        // Lossy page MUST remain byte-for-byte untouched!
-        const afterLossy = (await engine.readPageSnapshot(lossySlug, { sourceId: 'default' }))!;
-        expect(afterLossy.revision).toBe(beforeLossy.revision);
-        expect(afterLossy.page.compiled_truth).toBe(beforeLossy.page.compiled_truth);
-        expect(afterLossy.page.compiled_truth).toContain('keep me');
-        expect(afterLossy.page.compiled_truth).toContain(`> Keep note ${CANARY}`);
-
-        // Clean page MUST have received its consolidated take (positive control)!
-        const afterClean = (await engine.readPageSnapshot(cleanSlug, { sourceId: 'default' }))!;
-        const cleanTakes = parseTakesFence(afterClean.page.compiled_truth).takes;
-        expect(cleanTakes.length).toBeGreaterThanOrEqual(2);
-      } finally {
-        resetGateway();
-      }
     }, { databaseUrl }), 180_000);
 
     test('purge-overlay surgically strips purged rows without deleting extra columns, notes, or comma values on surviving rows', () => managedBrain(async ({ engine }) => {

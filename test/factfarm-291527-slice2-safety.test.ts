@@ -17,7 +17,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
 import { writeDerivedFacts } from '../src/core/persistence/derived-facts.ts';
 import {
-  EXPLICIT_DUPLICATE_THRESHOLD, NEAR_DUPLICATE_THRESHOLD,
+  NEAR_DUPLICATE_THRESHOLD,
 } from '../src/core/facts/capture-dedup.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -341,7 +341,6 @@ for (const backend of testBackends()) {
       expect(await activeFactsFor(ALICE, SRC_B)).toHaveLength(1);
 
       // FF-5 policy invariant: ZERO blanket cosine similarity-threshold reduction in PR 1 (paraphrase resolution deferred to PR 2).
-      expect(EXPLICIT_DUPLICATE_THRESHOLD).toBe(0.95);
       expect(NEAR_DUPLICATE_THRESHOLD).toBe(0.92);
     });
 

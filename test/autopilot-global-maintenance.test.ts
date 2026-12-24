@@ -66,7 +66,6 @@ describe('cycle phase partition (#2194 fix #3)', () => {
     expect(SOURCE_FRESHNESS_PHASES).toContain('sync');
     expect(SOURCE_FRESHNESS_PHASES).toContain('extract_facts');
     expect(SOURCE_BACKGROUND_PHASES).toContain('extract_atoms');
-    expect(SOURCE_BACKGROUND_PHASES).toContain('consolidate');
     expect(SOURCE_BACKGROUND_PHASES).toContain('propose_takes');
     expect(SOURCE_BACKGROUND_PHASES).toContain('enrich_thin');
     expect(SOURCE_FRESHNESS_PHASES).not.toContain('extract_atoms');
@@ -296,7 +295,7 @@ describe('autopilot-global-maintenance handler stamps last_global_at (PGLite)', 
       signal: undefined,
     });
     expect(result.phases_rejected_by_normalization)
-      .toEqual(['synthesize', 'patterns', 'extract_atoms', 'consolidate']);
+      .toEqual(['synthesize', 'patterns', 'extract_atoms']);
     // Only the freshness subset reached runCycle.
     expect(result.report.phases.map((p: any) => p.phase)).toEqual(['sync', 'extract']);
   });

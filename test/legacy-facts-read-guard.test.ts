@@ -29,7 +29,6 @@ import { decideReplacement, decideSingleFact } from '../src/core/facts/single-pr
 import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
 import { loadRelinkCandidates } from '../src/core/facts/relink.ts';
 import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1421,7 +1420,7 @@ for (const backend of testBackends()) {
         await engine.executeRaw(
           `INSERT INTO sources (id, name, config) VALUES ('pass5-owner-only', 'Pass5 OO', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`,
         );
-        // target/prospective_target/consolidation_target all exclude withdrawn, restricted-origin, and quarantined-origin rows;
+        // target and prospective_target exclude withdrawn, restricted-origin, and quarantined-origin rows;
         // only managed_adoption keeps withdrawn rows so coordinator importFile strikes them via preserveWithdrawnFenceRows.
         const readClean = await readFacts(engine, sourceId, [
           Number(fControl.id),
@@ -1437,18 +1436,6 @@ for (const backend of testBackends()) {
           Number(fRenamedQuar.id),
         ], false, 'managed_adoption', 'people/target-example');
         expect(readManagedClean.map(r => r.id)).toEqual([Number(fControl.id), Number(fWithdrawnActive.id)]);
-        const readConsClean = await readFacts(engine, sourceId, [
-          Number(fControl.id),
-          Number(fWithdrawnActive.id),
-          Number(fRenamedRestr.id),
-          Number(fRenamedQuar.id),
-        ], false, 'consolidation_target', 'people/target-example');
-        expect(readConsClean.map(r => r.id)).toEqual([Number(fControl.id)]);
-
-        // (d) runPhaseConsolidate still processes normal public buckets even when an owner_only source exists
-        const consRes = await runPhaseConsolidate(engine, { sourceId, dryRun: true, minFactsPerBucket: 1, minOldestAgeMs: 0 });
-        expect(consRes.status).not.toBe('fail');
-
         // (e) Doctor check does NOT false-positive on a normal private fact held on its own renamed restricted page
         const fOwnRenamed = await engine.insertFact({
           entity_slug: 'notes/renamed-restricted',
@@ -1904,18 +1891,7 @@ for (const backend of testBackends()) {
         const ooHomePlan = await factsHomeRepair.plan(engine, { brain_id: 'test', source_ids: ['oo-src'] }, null, { apply: false });
         expect((ooHomePlan.listing ?? []).map(l => l.item)).toContain(`oo-src:fact ${Number(ooHomeFact.id)}`);
 
-        // Consolidation & relink on owner-only source stay operational while still blocking private-origin facts
-        for (let i = 0; i < 4; i++) {
-          await engine.insertFact({
-            entity_slug: 'people/bob-example',
-            fact: `PASS9_OO_CONSOL_${i}`,
-            source: 'mcp:remember',
-            visibility: 'world',
-          }, { source_id: 'oo-src' });
-        }
-        const ooConsol = await runPhaseConsolidate(engine, { sourceId: 'oo-src', dryRun: true, remote: false, minFactsPerBucket: 3, minOldestAgeMs: 0 });
-        expect(ooConsol.details?.buckets_processed ?? 0).toBeGreaterThanOrEqual(1);
-
+        // Relink on an owner-only source stays operational while still blocking private-origin facts
         const ooLoose = await engine.insertFact({
           entity_slug: null,
           fact: 'PASS9_OO_RELINK_LOOSE',
@@ -2085,50 +2061,11 @@ for (const backend of testBackends()) {
             privSelfIds.push(Number(w.id));
           }
         }));
-        type DryRunClusters = { clusters?: Array<{ entity_slug: string; claim: string | null; members: Array<{ id: number; fact: string | null }> }> };
-        // Managed consolidation target read blocks private entity page even with world facts
-        const consTargetRead = await readFacts(engine, 'default', privSelfIds, false, 'consolidation_target', 'people/priv-self-p10');
-        expect(consTargetRead.some(f => privSelfIds.includes(Number(f.id)))).toBe(false);
         const restatedPrivSelf = await restatedPrivateCopy(engine, 'default', 'P10_PRIV_SELF_TRUSTED_CLAIM', 'people/priv-self-p10', 'agent_written');
         expect(restatedPrivSelf).not.toBeNull();
         const trustedPrivSelf = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
           tx.listTrustedPrivateCopies('default', 'people/priv-self-p10', [{ row_num: 1, fact: 'P10_PRIV_SELF_TRUSTED_CLAIM', entity: 'people/priv-self-p10' }])));
         expect(trustedPrivSelf.length).toBe(1);
-
-        // 3. Dry-run consolidation on owner-only source redacts claim & member facts when remote !== false
-        for (let i = 0; i < 3; i++) {
-          const f = await engine.insertFact({
-            entity_slug: 'people/oo-p10-entity',
-            fact: 'P10_OO_CONSOLIDATE_SECRET_CLAIM',
-            source: 'manual',
-            visibility: 'world',
-          }, { source_id: 'oo-p10' });
-          await engine.executeRaw(
-            `UPDATE facts SET source_markdown_slug = 'people/oo-p10-entity', embedding = $2::halfvec, embedding_model = 'test-embed', embedded_text_hash = md5(fact), valid_from = now() - (($3::int) || ' days')::interval WHERE id = $1`,
-            [Number(f.id), unitVec, 5 - i],
-          );
-        }
-        const consOoRedacted = await runPhaseConsolidate(engine, {
-          sourceId: 'oo-p10',
-          minFactsPerBucket: 2,
-          minOldestAgeMs: 0,
-          clusterThreshold: 0.5,
-          dryRun: true,
-          remote: true,
-        });
-        // Remote dry-run skips owner-only buckets completely so neither preview nor counts leak existence
-        const redactedClusters = (consOoRedacted.details as DryRunClusters | undefined)?.clusters ?? [];
-        expect(redactedClusters.length).toBe(0);
-        const consOoShown = await runPhaseConsolidate(engine, {
-          sourceId: 'oo-p10',
-          minFactsPerBucket: 2,
-          minOldestAgeMs: 0,
-          clusterThreshold: 0.5,
-          dryRun: true,
-          remote: false,
-        });
-        const shownClusters = (consOoShown.details as DryRunClusters | undefined)?.clusters ?? [];
-        expect(shownClusters.some(c => typeof c.claim === 'string' && c.claim.includes('P10_OO_CONSOLIDATE_SECRET_CLAIM'))).toBe(true);
 
         // 4. readForgetTarget aligns with guardRemoteForget on withdrawn operator_curated facts
         let wdOwnerFactId = 0;
@@ -2176,49 +2113,8 @@ for (const backend of testBackends()) {
         );
         expect(egressVerdict.refused['q1']).toBe('egress_private_denied');
 
-        // 6. Pass 11: owner-only consolidation target respects access_pending_coverage; ownPage/ownerReach readForgetTarget,
+        // 6. Pass 11: ownPage/ownerReach readForgetTarget,
         //    ownerReachesFact fanned-origin guard, refuseForgetReachingOtherCopies, and remote decideReplacement.
-        await engine.putPage('pending-oo/target-p11', {
-          title: 'Pending OO Target',
-          type: 'person',
-          compiled_truth: 'Pending target.',
-          timeline: '',
-          frontmatter: { visibility: 'world' },
-        }, { sourceId: 'oo-p10' });
-        const pendingOoFactIds: number[] = [];
-        for (let i = 0; i < 3; i++) {
-          const f = await engine.insertFact({
-            entity_slug: 'pending-oo/target-p11',
-            fact: 'P11_PENDING_OO_CLAIM',
-            source: 'manual',
-            visibility: 'world',
-          }, { source_id: 'oo-p10' });
-          await engine.executeRaw(
-            `UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test-embed', embedded_text_hash = md5(fact), valid_from = now() - (($3::int) || ' days')::interval WHERE id = $1`,
-            [Number(f.id), unitVec, 5 - i],
-          );
-          pendingOoFactIds.push(Number(f.id));
-        }
-        await proposeRevision(engine, 'oo-p10', [
-          { id: 'oo-pending-rule', prefix: 'pending-oo/', readable_by: ['group:admins'] },
-        ], { origin: 'cli' });
-        try {
-          const pendingConsRead = await readFacts(engine, 'oo-p10', pendingOoFactIds, false, 'consolidation_target', 'pending-oo/target-p11');
-          expect(pendingConsRead).toEqual([]);
-          const consPendingOo = await runPhaseConsolidate(engine, {
-            sourceId: 'oo-p10',
-            minFactsPerBucket: 2,
-            minOldestAgeMs: 0,
-            clusterThreshold: 0.5,
-            dryRun: true,
-            remote: true,
-          });
-          const pendingClusters = (consPendingOo.details as DryRunClusters | undefined)?.clusters ?? [];
-          expect(pendingClusters.some(c => c.entity_slug === 'pending-oo/target-p11')).toBe(false);
-        } finally {
-          await engine.executeRaw(`DELETE FROM access_pending_coverage WHERE source_id = 'oo-p10' AND prefix = 'pending-oo/'`);
-        }
-
         // ownPage readForgetTarget & ownerReach (requireEligible=true) hide withdrawn legacy facts
         await engine.putPage('memory/members/alice-example', {
           title: 'Alice Member Page',
@@ -3590,55 +3486,6 @@ for (const backend of testBackends()) {
           [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
         );
         expect(privAnchorBlocked.stateRefused).toBe('egress_private_denied');
-
-        // 5. Unmanaged consolidate skips private-origin world facts targeting a public page (even in a mixed bucket exercising withoutReadersSourced) and remote dry-run hides private targets in default source
-        await engine.putPage('people/pub-cons-p40', { title: 'Pub Cons', type: 'person', compiled_truth: 'Public body.', timeline: '', frontmatter: {} }, { sourceId });
-        const embPriv = '[' + [1, ...new Array(1535).fill(0)].join(',') + ']';
-        const embPub = '[' + [0, 1, ...new Array(1534).fill(0)].join(',') + ']';
-        for (let i = 0; i < 3; i++) {
-          const pf = await engine.insertFact({
-            entity_slug: 'people/pub-cons-p40',
-            fact: 'P40_PRIV_ORIGIN_CONSOL',
-            source: 'mcp:put_page',
-            source_session: ['put_page', 'notes/egress-private'].join(':'),
-            visibility: 'world',
-          }, { source_id: sourceId });
-          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(pf.id), embPriv]);
-          const cleanF = await engine.insertFact({
-            entity_slug: 'people/pub-cons-p40',
-            fact: 'P40_PUBLIC_CLEAN_CONSOL',
-            source: 'mcp:remember',
-            visibility: 'world',
-          }, { source_id: sourceId });
-          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(cleanF.id), embPub]);
-          const privTgtF = await engine.insertFact({
-            entity_slug: 'notes/egress-private',
-            fact: 'P40_PRIV_TARGET_DRYRUN',
-            source: 'mcp:remember',
-            visibility: 'world',
-          }, { source_id: sourceId });
-          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(privTgtF.id), embPriv]);
-        }
-        // Positive control: local dry-run (remote: false) sees both notes/egress-private and clean public cluster, NEVER P40_PRIV_ORIGIN_CONSOL
-        const dryLoc = await runPhaseConsolidate(engine, { sourceId, dryRun: true, remote: false, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
-        expect(dryLoc.status).toBe('ok');
-        const dryLocClusters = ((dryLoc.details as { clusters?: Array<{ entity_slug: string; claim: string | null }> } | undefined)?.clusters ?? []);
-        expect(dryLocClusters.some(c => c.entity_slug === 'notes/egress-private' && c.claim === 'P40_PRIV_TARGET_DRYRUN')).toBe(true);
-        expect(dryLocClusters.some(c => c.claim === 'P40_PRIV_ORIGIN_CONSOL')).toBe(false);
-        expect(dryLocClusters.some(c => c.entity_slug === 'people/pub-cons-p40' && c.claim === 'P40_PUBLIC_CLEAN_CONSOL')).toBe(true);
-
-        // Remote dry-run (remote: true) redacts notes/egress-private completely while keeping clean public cluster
-        const dryRem = await runPhaseConsolidate(engine, { sourceId, dryRun: true, remote: true, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
-        expect(dryRem.status).toBe('ok');
-        const dryRemClusters = ((dryRem.details as { clusters?: Array<{ entity_slug: string; claim: string | null }> } | undefined)?.clusters ?? []);
-        expect(dryRemClusters.some(c => c.entity_slug === 'notes/egress-private' || c.claim === 'P40_PRIV_ORIGIN_CONSOL')).toBe(false);
-        expect(dryRemClusters.some(c => c.entity_slug === 'people/pub-cons-p40' && c.claim === 'P40_PUBLIC_CLEAN_CONSOL')).toBe(true);
-
-        // Live unmanaged consolidation promotes ONLY the clean public claim onto people/pub-cons-p40, never the private-origin claim
-        const liveCons = await runPhaseConsolidate(engine, { sourceId, dryRun: false, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
-        expect(liveCons.status).toBe('ok');
-        const pubTakes = await engine.executeRaw<{ claim: string }>(`SELECT t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = 'people/pub-cons-p40'`, [sourceId]);
-        expect(pubTakes.map(t => t.claim)).toEqual(['P40_PUBLIC_CLEAN_CONSOL']);
 
         // 6. guardRemoteForget aligns with readForgetTarget on soft-deleted-page operator_curated world fact (files proposal, never skips silently)
         await engine.putPage('people/softdel-forget-p40', { title: 'Soft Del', type: 'person', compiled_truth: 'Body.', timeline: '', frontmatter: {} }, { sourceId });

@@ -75,7 +75,7 @@ export const AUTOPILOT_OWNS_WITHIN_MS = 48 * 60 * 60 * 1000;
 export const MAINTAIN_SAFE_PHASES: readonly CyclePhase[] = [
   'lint', 'backlinks', 'sync', 'fence_repair', 'content_repair', 'unindexed_files',
   'extract', 'extract_facts', 'resolve_symbol_edges', 'recompute_emotional_weight',
-  'consolidate', 'orphans', 'schema-suggest',
+  'orphans', 'schema-suggest',
 ];
 
 /** Which providers a safe phase would call on this brain; those phases are held back. */

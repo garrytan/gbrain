@@ -115,9 +115,7 @@ test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
 test/connected-agent-own-line-14179.test.ts
 test/connector-replacement-retire.test.ts
-test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
-test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
 test/context-pack-entity-text-11552.test.ts
@@ -917,7 +915,6 @@ test/pathological/a15-deactivate-exits.test.ts
 test/pathological/a18-ledger-path-text.test.ts
 test/pathological/a2-transcripts-ingest.test.ts
 test/pathological/a21-facts-expire-deleted.test.ts
-test/pathological/a22-consolidate-buckets.test.ts
 test/pathological/a23-patterns-grounding.test.ts
 test/pathological/a24-phantom-redirect-cursor.test.ts
 test/pathological/a25-propose-takes-poison-pages.test.ts
@@ -1388,6 +1385,7 @@ test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
+test/upkeep-leaves-notes-and-values.test.ts
 test/url-source-origin.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts

@@ -1658,8 +1658,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #4348: IANA timezone that owns the dream-cycle calendar day (summary
   // bucketing). Unset → host timezone → UTC. Validated at set time.
   'cycle.timezone',
-  'cycle.consolidate.enabled', // #6667: default on; read in cycle/phases/consolidate.ts
-  'cycle.consolidate.cluster_threshold', // #5363: (0, 1], default 0.85; read + validated in cycle/phases/consolidate.ts
+  'cycle.consolidate.enabled', // no effect: the consolidate phase is gone; scripts that turn it off keep working
+  'cycle.consolidate.cluster_threshold', // no effect, like the line above
   // A11: IANA timezone for offset-less frontmatter datetimes in effective_date.
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',

@@ -35,7 +35,6 @@ import { memberPageSlug } from '../src/core/access/member-facts.ts';
 import { decideSingleFact, type SingleFactIntent } from '../src/core/facts/single-prepare.ts';
 import { prepareMemoryMutation } from '../src/core/persistence/memory-prepare.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { lintContent } from '../src/commands/lint.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
@@ -590,26 +589,6 @@ for (const kind of testBackends()) {
       await withEnv({ ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined }, () => runFactsRelink(engine, { sourceId: SRC, llm: false, config: {} as never }));
       const after = await engine.executeRaw<Record<string, unknown>>('SELECT source_markdown_slug FROM facts WHERE fact LIKE $1', ['%' + CANARY.alice + '%']);
       expect(after.every(r => r.source_markdown_slug === 'memory/members/alice-example')).toBe(true);
-    }, 60_000);
-
-    test('consolidation never turns member facts into takes on the entity page', async () => {
-      const BETA = 'companies/beta-example';
-      await importFromContent(engine, BETA, '---\ntype: company\ntitle: Beta Example\n---\n# Beta Example\n\nBeta example ships ledgers.', { sourceId: SRC });
-      expect((await remember(who.alice(), 'Beta example ledger launch slips to spring quarter ' + CANARY.alice + 'take', { entity: BETA })).isError).toBe(false);
-      const local = await dispatchToolCall(engine, 'remember', { fact: 'Beta example ledger launch slips to spring quarter controltake', provenance: 'operator', entity: BETA }, { remote: false, sourceId: SRC });
-      expect(local.isError).not.toBe(true);
-      // Two more copies of each (the write path would dedup them), so each page holds a cluster of three.
-      for (let n = 0; n < 2; n++) {
-        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source, source_markdown_slug, confidence, embedding, embedding_model, embedded_text_hash, valid_from)
-          SELECT source_id, entity_slug, fact, kind, visibility, notability, source, source_markdown_slug, confidence, embedding, embedding_model, embedded_text_hash, valid_from - interval '1 day'
-          FROM facts WHERE entity_slug = $1 AND row_num IS NOT NULL`, [BETA]);
-      }
-      await engine.executeRaw("UPDATE facts SET valid_from = valid_from - interval '3 days' WHERE entity_slug = $1", [BETA]);
-      const result = await runPhaseConsolidate(engine, { sourceId: SRC, minOldestAgeMs: 0, minFactsPerBucket: 2 });
-      expect(result.status).not.toBe('fail');
-      const takes = (await engine.executeRaw<{ claim: string }>('SELECT t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1', [SRC])).map(t => t.claim).join('\n');
-      expect(takes).toContain('controltake');
-      expect(takes).not.toContain(CANARY.alice);
     }, 60_000);
   });
 }

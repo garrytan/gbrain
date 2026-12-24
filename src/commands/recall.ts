@@ -20,7 +20,7 @@
  *
  * v0.32 additions (this file):
  *   --since-last-run            # read+advance ~/.gbrain/recall-cursors/<src>.json
- *   --pending                   # append "Pending consolidation: N" footer
+ *   --pending                   # append a footer with the number of facts that aren't part of a take
  *   --rollup                    # prepend "Top mentions" header (top 5 entities)
  *   --watch [SECONDS]           # re-render on interval; clear-and-redraw TTY,
  *                                 plain delimited blocks non-TTY; backoff +
@@ -947,7 +947,7 @@ async function runRecallOnce(
     if (rollup) process.stdout.write(renderRollup(rollup));
     process.stdout.write(renderHumanList(rows));
     if (pendingCount !== undefined && pendingCount > 0) {
-      process.stdout.write(`\nPending consolidation: ${pendingCount} unconsolidated fact${pendingCount === 1 ? '' : 's'}\n`);
+      process.stdout.write(`\n${pendingCount} fact${pendingCount === 1 ? ' isn\'t' : 's aren\'t'} part of a take\n`);
     }
   }
 

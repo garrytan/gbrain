@@ -2,8 +2,8 @@
  * Canonical holder string for "the brain owner," resolved in ONE place so the
  * calibration / think / doctor / brainstorm / takes defaults stop disagreeing.
  *
- * The default matches the consolidate facts→takes writer
- * (src/core/cycle/phases/consolidate.ts: holder:'self') and docs/takes-vs-facts.md.
+ * The default matches the takes earlier versions promoted from facts (holder:'self')
+ * and docs/takes-vs-facts.md.
  * Do NOT introduce a fourth literal — three already exist historically
  * ('garry', 'system', 'self'); this is the source of truth.
  *

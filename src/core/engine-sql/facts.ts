@@ -624,7 +624,7 @@ export async function listSupersessions(
 
 export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_id: string): Promise<number> {
     // Audit checkpoint rows never set consolidated_at, so without the source
-    // exclusion each one counts as forever-pending consolidation backlog.
+    // exclusion each one counts as a fact without a take.
     // Validity-lapsed rows are excluded too: the consolidator reads via
     // listFactsByEntity(activeOnly), which filters them at read time — counting
     // them here would report a backlog the consolidator can never drain.

@@ -3339,12 +3339,10 @@ nothing and says why, because its database keeps such facts by design.
 
 Before this release, when two typed facts stated the same metric, unit and
 period for the same effective time (an amount and its correction recorded on
-one day, or one statement stored twice), the dream `consolidate` phase still
+one day, or one statement stored twice), the dream `consolidate` phase
 merged them: the take kept the higher-confidence statement and the other got
 a `valid_until` equal to its own `valid_from`, a zero-length validity that
-quietly marked a real fact superseded (#6023). The phase now leaves such a
-cluster unchanged and reports it under `details.same_instant_clusters` with a
-next step. `gbrain repair consolidate-ties` finds the facts an earlier run
+quietly marked a real fact superseded (#6023). The phase is gone. `gbrain repair consolidate-ties` finds the facts an earlier run
 closed this way and reopens them. It is explicit-only and preview-bound, and it
 never runs on upgrade.
 

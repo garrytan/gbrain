@@ -356,8 +356,8 @@ written, nothing from the session is saved (heartbeat reason
 whose speaker differs from the record (you resuming a worker's session, or
 another agent label) keeps the record and reports `speaker_mismatch`. An
 agent's `claude -p --continue` in a session already saved as yours saves
-nothing and reports `speaker_mismatch`, so your earlier turns stay yours. Agent claims are never promoted into your own takes by
-the consolidate phase and are not linked to entity pages as your statements.
+nothing and reports `speaker_mismatch`, so your earlier turns stay yours. Agent claims never
+become your own takes and are not linked to entity pages as your statements.
 
 Facts saved as yours before this marker existed can be re-attributed:
 `gbrain doctor` (`agent_session_facts`) counts them and `gbrain repair
