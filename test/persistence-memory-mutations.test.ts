@@ -292,7 +292,7 @@ describe('journaled memory publication, both engines', () => {
         expect(first.status).toBe('inserted');
         expect(first.degraded_dedup).toBeUndefined();
         expect(await engine.executeRaw('SELECT id FROM facts WHERE id=$1 AND embedding IS NOT NULL', [Number(first.id)])).toHaveLength(1);
-        const params = { fact: 'Left acme-example', provenance: 'test', entity: slug, request_id: randomUUID() };
+        const params = { fact: 'Left acme-example', provenance: 'test', entity: slug, content_origin: 'user_said', request_id: randomUUID() };
         const next = await submitRememberMutation(context(engine, true), params, 30_000);
         expect(next.status).toBe('superseded');
         // Every effect in the source settles, not only this page's: an earlier test's page keeps an embedding

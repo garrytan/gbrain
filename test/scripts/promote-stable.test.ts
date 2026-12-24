@@ -619,6 +619,15 @@ describe('promote', () => {
     await refusedAsync(promote(h.deps, inputs()), /Moving the stable tag failed.*stale info/);
   });
 
+  test('a refused push logs everything git said, not only its last line', async () => {
+    const h = harness();
+    const git = h.deps.git;
+    const said = " ! [remote rejected] stable -> stable (the server's reason)\nerror: failed to push some refs to 'origin'";
+    h.deps.git = async (args, input) => (args[0] === 'push' ? { code: 1, stdout: '', stderr: `${said}\n` } : git(args, input));
+    await refusedAsync(promote(h.deps, inputs()), /\(git: error: failed to push some refs to 'origin'\)/);
+    expect(h.logs.join('\n')).toContain("(the server's reason)");
+  });
+
   test('a failed push leaves the remote unchanged, so the re-run it asks for promotes cleanly', async () => {
     const h = harness();
     h.repo.failPush = true;

@@ -247,6 +247,7 @@
     "@jsquash/avif": "^2.1.1",
     "@jsquash/png": "^3.1.1",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "age-encryption": "0.3.1",
     "ai": "^6.0.168",
     "chokidar": "^4.0.3",
     "cookie-parser": "^1.4.7",
@@ -286,7 +287,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.885.0",
+  "version": "0.60.886.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",

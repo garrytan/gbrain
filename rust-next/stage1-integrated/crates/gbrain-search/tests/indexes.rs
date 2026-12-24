@@ -39,11 +39,11 @@ fn columns_facts_and_takes_never_replace_each_other() {
     index.purge(&[7, 101]).unwrap();
     assert_eq!(columns.map(|(c, _)| index.column(c).unwrap().len()), [0, 0, 23, 0]);
 
-    // A column that is no longer named goes, and the others stay.
+    // A column can be dropped, and the others stay.
     drop(index);
+    ["chunks", "chunks_large"].iter().for_each(|c| std::fs::remove_dir_all(temp.0.join(format!("vectors-{c}"))).unwrap());
     let index = Indexes::open(&temp.0, 1, &columns[2..]).unwrap();
     assert_eq!(index.column("facts").unwrap().len(), 23);
-    assert!(!temp.0.join("vectors-chunks").exists());
     assert!(Indexes::open(&temp.0, 1, &[("../up", 64)]).is_err());
 }
 
@@ -162,7 +162,6 @@ fn only_one_can_have_the_indexes_open() {
     index.put_text(2, 1, &[(0, "secret")]).unwrap();
     index.flush().unwrap();
     for brain in [1, 2] {
-        // It would also have removed the column that it doesn't name.
         assert_eq!(Indexes::open(&temp.0, brain, &[]).err().unwrap().kind(), ErrorKind::ResourceBusy);
     }
     assert!(temp.0.join("vectors-chunks").exists());
@@ -234,39 +233,18 @@ fn open_removes_nothing_but_its_own() {
         make(&temp.0.join(name));
         std::fs::write(temp.0.join("text/words-of-mine.txt"), "mine").unwrap();
         std::fs::write(temp.0.join("text/words-000000000000000A"), "mine").unwrap();
-        // Refused before anything goes, the dropped column included.
         let before = all_bytes(&temp.0).len();
-        assert_eq!(Indexes::open(&temp.0, 1, &columns[..1]).err().unwrap().kind(), ErrorKind::InvalidInput, "{name}");
+        assert_eq!(Indexes::open(&temp.0, 1, &columns).err().unwrap().kind(), ErrorKind::InvalidInput, "{name}");
         for bad in [&[("chunks-large", DIMS)][..], &[("chunks", DIMS), ("chunks", 128)]] {
             assert_eq!(Indexes::open(&temp.0, 1, bad).err().unwrap().kind(), ErrorKind::InvalidInput);
         }
         assert_eq!((all_bytes(&temp.0).len(), all_bytes(&elsewhere.0)), (before, vec![b"the only copy".to_vec()]));
 
         std::fs::rename(temp.0.join(name), elsewhere.0.join(name)).unwrap();
-        let index = Indexes::open(&temp.0, 1, &columns[..1]).unwrap();
-        assert!(index.text().whole() && !temp.0.join("vectors-facts").exists());
+        let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+        assert!(index.text().whole() && index.column("facts").unwrap().len() == 1);
         assert!(temp.0.join("text/words-of-mine.txt").exists() && temp.0.join("text/words-000000000000000A").exists());
         let _ = std::fs::remove_file(elsewhere.0.join(name)).or_else(|_| std::fs::remove_dir_all(elsewhere.0.join(name)));
-    }
-}
-
-/// A column whose removal was cut short, at any point, or that was never finished, is no reason to refuse.
-#[test]
-fn a_half_removed_column_goes_at_the_next_open() {
-    for left in [&["head", "slots"][..], &["head", "vectors"], &["head"], &[]] {
-        let temp = Temp::new();
-        let index = Indexes::open(&temp.0, 1, &[("facts", DIMS)]).unwrap();
-        index.put_vectors("facts", 1, 1, &[(0, &[1.0; DIMS])]).unwrap();
-        index.flush().unwrap();
-        drop(index);
-        let column = temp.0.join("vectors-facts");
-        ["head", "slots", "vectors"].iter().filter(|n| !left.contains(n)).for_each(|n| std::fs::remove_file(column.join(n)).unwrap());
-        if left.is_empty() {
-            std::fs::write(column.join("head"), "").unwrap();
-            std::fs::write(column.join("head.tmp"), "GB").unwrap();
-        }
-        Indexes::open(&temp.0, 1, &[]).unwrap();
-        assert!(!column.exists());
     }
 }
 
@@ -286,5 +264,82 @@ fn a_huge_count_finds_everything_and_takes_no_memory_for_the_rest() {
         assert_eq!(index.search_text("whale", every(), count).unwrap().hits.len(), 700);
         assert_eq!(index.search_vectors("chunks", &v, every(), count).unwrap().hits.len(), 1400);
         assert_eq!(index.column("chunks").unwrap().search(&v, None, count).unwrap().len(), 1400);
+    }
+}
+
+/// Nobody but the index has the embeddings, and making them again costs money. So what doesn't fit is refused, and every file stays as it was.
+#[test]
+fn an_open_that_does_not_fit_leaves_every_embedding() {
+    let temp = Temp::new();
+    let columns = [("chunks", DIMS), ("facts", DIMS)];
+    let v = Random(1).vector(DIMS);
+    let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+    for column in ["chunks", "facts"] {
+        index.put_vectors(column, 1, 1, &[(0, &v)]).unwrap();
+    }
+    index.flush().unwrap();
+    drop(index);
+    let head = temp.0.join("vectors-chunks/head");
+    let good = std::fs::read(&head).unwrap();
+    let files = || ["chunks/head", "chunks/slots", "chunks/vectors", "facts/head", "facts/slots", "facts/vectors"].map(|f| std::fs::read(temp.0.join(format!("vectors-{f}"))).ok());
+    let refused = |brain: u128, columns: &[(&str, usize)], why: &str| {
+        let before = files();
+        let error = Indexes::open(&temp.0, brain, columns).err();
+        assert_eq!(files(), before, "{why}");
+        let error = error.unwrap_or_else(|| panic!("opened: {why}")).to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    refused(1, &columns[..1], "vectors-facts isn't one of the columns named");
+    refused(1, &[], "isn't one of the columns named");
+    refused(2, &columns, "another brain");
+    refused(1, &[("chunks", 128), ("facts", DIMS)], "64 dimensions");
+    let bad: Vec<Vec<u8>> = (0..good.len() * 8).map(|bit| {
+        let mut bad = good.clone();
+        bad[bit / 8] ^= 1 << (bit % 8);
+        bad
+    }).chain([vec![], good[..20].to_vec()]).collect();
+    for bad in bad {
+        std::fs::write(&head, &bad).unwrap();
+        refused(1, &columns, "`head` can't be read");
+    }
+    std::fs::remove_file(&head).unwrap();
+    refused(1, &columns, "`head` can't be read");
+    std::fs::write(&head, &good).unwrap();
+    let index = Indexes::open(&temp.0, 1, &columns).unwrap();
+    assert_eq!(index.search_vectors("chunks", &v, every(), 5).unwrap().hits.len(), 1);
+}
+
+/// Without `slots` nobody knows whose the vectors are, until the file is put back.
+#[test]
+fn a_lost_slots_file_leaves_every_embedding() {
+    let temp = Temp::new();
+    let v = Random(1).vector(DIMS);
+    let open = || Indexes::open(&temp.0, 1, &[("chunks", DIMS)]);
+    let index = open().unwrap();
+    index.put_vectors("chunks", 1, 1, &[(0, &v)]).unwrap();
+    index.flush().unwrap();
+    drop(index);
+    let (slots, vectors) = (temp.0.join("vectors-chunks/slots"), temp.0.join("vectors-chunks/vectors"));
+    let (good, before) = (std::fs::read(&slots).unwrap(), std::fs::read(&vectors).unwrap());
+    for left in [Some(b""), None] {
+        std::fs::remove_file(&slots).unwrap();
+        left.iter().for_each(|l| std::fs::write(&slots, l).unwrap());
+        let error = open().and_then(|index| index.flush()).err();
+        assert_eq!(std::fs::read(&vectors).unwrap(), before);
+        assert!(error.unwrap().to_string().contains("`slots` is missing or empty"));
+        assert_eq!(std::fs::read(&slots).ok(), left.map(|l| l.to_vec()));
+        std::fs::write(&slots, &good).unwrap();
+    }
+    assert_eq!(open().unwrap().search_vectors("chunks", &v, every(), 5).unwrap().hits.len(), 1);
+}
+
+/// Another embedding model can still be chosen for a column that never held anything, however often it was opened and flushed.
+#[test]
+fn an_empty_column_can_change_its_dimensions() {
+    let temp = Temp::new();
+    for dims in [64, 64, 128, 128, 64] {
+        let index = Indexes::open(&temp.0, 1, &[("chunks", dims)]).unwrap();
+        index.flush().unwrap();
+        index.purge(&[1]).unwrap();
     }
 }

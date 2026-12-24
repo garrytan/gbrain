@@ -144,6 +144,14 @@ export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>,
     ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
 }
 
+/** Whether `page` waits for the owner's approval or used up its own cap, so nothing of it is sent. A hold for a page of any size counts before its row exists. */
+export async function pageEmbeddingOnHold(engine: Pick<BrainEngine, 'readPageEmbeddingBudget'>, page: BudgetPage): Promise<boolean> {
+  const { marker, state, reason } = await engine.readPageEmbeddingBudget(page.id);
+  if (state !== null && state !== 'open' && (isSegmentedPage(page) || isLargePageBytes(pageBodyBytes(page)))) return true;
+  const hold = state === null ? marker : state === 'held' ? reason : null;
+  return hold !== null && ANY_SIZE_HOLD_REASONS.includes(hold);
+}
+
 /**
  * Decide what one embedding run may spend on `page`. Small pages are
  * unmetered. A held page returns `held` unless the caller carries the user's

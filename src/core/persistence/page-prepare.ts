@@ -51,6 +51,7 @@ import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
+import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { plainFactsLayout, renderFactsBodies } from '../facts/withdrawal-overlay.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
@@ -62,7 +63,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
-import { fileIsOldRendering } from './unimported-file.ts';
+import { fileIsOldRendering, knownFileBytes } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
@@ -287,13 +288,29 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
   const bodies = (page: Pick<Page, 'compiled_truth' | 'timeline'>) => renderFacts ? renderFactsBodies(page) : ledgerApplies(snapshot) ? renderFactsBodies(page, plainFactsLayout) : page;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
   const expected = storedReadings(stored).map(page => canonical({ ...page, ...bodies(page) }, snapshot.tags));
-  const difference = async (content: string, inferred: boolean) => {
-    const parsed = parseMarkdown(content, slug, { activePack });
+  const compare = async (parsed: ReturnType<typeof parseMarkdown>, inferred: boolean) => {
     const type = importedFileType(parsed, snapshot.page, inferred);
     // Withdrawal overlays intentionally precede physical mirroring.
     const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...bodies(await overlayCanonicalBodies(engine.executeRaw.bind(engine),
       stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })) }, parsed.tags);
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
+  };
+  const difference = async (content: string, inferred: boolean) => {
+    const parsed = parseMarkdown(content, slug, { activePack });
+    const keys = await compare(parsed, inferred);
+    if (!keys.length) return keys;
+    // #13472: a purge took its rows out of the stored tables, and the file holds them until its rewrite. The purge's own rule
+    // finds them here, also a take or a claim with a line break. It drops whole rows, so only bytes gbrain itself wrote or
+    // imported are read this way: a note someone added to such a row since is an edit like any other.
+    const { source_id, id } = snapshot.page;
+    const compiled_truth = await dropPurgedFenceRows(engine, source_id, parsed.compiled_truth, snapshot.page.slug);
+    const timeline = await dropPurgedFenceRows(engine, source_id, parsed.timeline ?? '', snapshot.page.slug);
+    if (compiled_truth === parsed.compiled_truth && timeline === (parsed.timeline ?? '')) return keys;
+    const raw = Buffer.from(bytes);
+    const pins = { source_id, source_incarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, page_id: id, raw_file_hash: sha256(raw) };
+    if (!(await knownFileBytes(engine, pins, raw, { mirrors: true })).known) return keys;
+    const purged = await compare({ ...parsed, compiled_truth, timeline }, inferred);
+    return purged.length < keys.length ? purged : keys;
   };
   const raw = await difference(bytes, false);
   if (!raw.length) return raw;
