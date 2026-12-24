@@ -364,6 +364,20 @@ export function killProcessTreeSync(child: ChildProcess, signal: NodeJS.Signals 
  * truncated), with a bounded fallback timer after `exit` in case an orphan
  * grandchild inherited stdio file descriptors.
  */
+/** Final session state after the agent process ended on its own. An exit in the middle of a turn is a failure, whatever the exit code. */
+export function exitedSessionState(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  midTurn: boolean,
+): Record<string, unknown> {
+  return {
+    status: code === 0 && !midTurn ? 'completed' : 'failed',
+    ...(midTurn ? { error_code: 'exited_mid_turn' } : {}),
+    exit_code: code,
+    signal,
+  };
+}
+
 export function bindStdioCloseDrain(
   child: ChildProcess,
   onExited: (code: number | null, signal: NodeJS.Signals | null) => void,

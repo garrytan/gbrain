@@ -322,6 +322,19 @@ rl.on('line', (raw) => {
       return;
     }
 
+    if (promptText === 'EXIT_MID_TURN') {
+      process.exit(0);
+    }
+
+    if (promptText === 'LATE_ANSWER') {
+      activePromptId = null; // finishes in spite of session/cancel
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late but whole' } } } });
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      }, 600);
+      return;
+    }
+
     if (promptText === 'STEADY_TURN') {
       let step = 0;
       const tick = () => {
@@ -579,6 +592,15 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
       await expect(session.sendPromptTurn('SLOW_TURN:30000', { timeoutMs: 900 })).rejects.toThrow('ACP RPC timeout after 900ms');
       expect(events.some((e) => e.kind === 'error' && e.payload.error_code === 'prompt_timeout')).toBe(true);
       await waitFor(() => !session.isRunningTurn);
+
+      await expect(session.sendPromptTurn('LATE_ANSWER', { timeoutMs: 300 })).rejects.toThrow('ACP RPC timeout after 300ms');
+      await waitFor(() => !session.isRunningTurn);
+      expect(events.filter((e) => e.kind === 'message.complete').pop()?.payload).toMatchObject({ text: 'late but whole', stop_reason: 'end_turn' });
+
+      await expect(session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('ACP process exited (0)');
+      const lastState = () => events.filter((e) => e.kind === 'session.state').pop()?.payload;
+      await waitFor(() => lastState()?.status === 'failed');
+      expect(lastState()).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
     } finally {
       await session.stopGraceful();
     }

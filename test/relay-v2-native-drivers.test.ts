@@ -98,6 +98,27 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
   throw new Error(`waitFor timed out after ${timeoutMs}ms`);
 }
 
+function lastState(events: RelayV2DriverEmittedEvent[]): Record<string, unknown> | undefined {
+  return events.filter((e) => e.kind === 'session.state').pop()?.payload;
+}
+
+async function startFakeClaude(sessionId: string) {
+  const root = makeTmpDir('gbrain-rv2-claude-fake-');
+  const ws = join(root, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const events: RelayV2DriverEmittedEvent[] = [];
+  const session = await startClaudeCliSession({
+    sessionId,
+    cwd: ws,
+    configBaseDir: root,
+    env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, ANTHROPIC_API_KEY: 'test', [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${writeFakeClaudeScript(root)}` },
+    onEvent: (ev) => events.push(ev),
+  });
+  cleanups.push(async () => { await session.stopGraceful(500); });
+  await session.waitForInit();
+  return { session, events };
+}
+
 /**
  * Clean-room fake `claude -p --output-format stream-json --input-format stream-json`
  * subprocess script exercising:
@@ -203,13 +224,17 @@ async function callHookBridge(reqBody: Record<string, unknown>): Promise<Record<
 let inSlowTurn = false;
 let slowTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Real Claude Code prints the interrupted result and then exits 0 on SIGINT.
 process.on('SIGINT', () => {
-  if (inSlowTurn) {
-    inSlowTurn = false;
-    if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
-    emit({ type: 'result', subtype: 'interrupted', session_id: sessionId, is_error: false });
-  }
+  if (inSlowTurn) endSlowTurn();
+  process.exit(0);
 });
+
+function endSlowTurn(): void {
+  inSlowTurn = false;
+  if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
+  emit({ type: 'result', subtype: 'interrupted', session_id: sessionId, is_error: false });
+}
 
 process.on('SIGTERM', () => {
   process.exit(0);
@@ -230,7 +255,23 @@ process.stdin.on('data', (chunk: string) => {
 
 async function handleLine(line: string): Promise<void> {
   const msg = JSON.parse(line) as { type?: string; message?: { content?: Array<{ text?: string }> } };
+  if (msg.type === 'control_request') {
+    const req = msg as unknown as { request_id: string; request: { subtype: string } };
+    if (req.request.subtype !== 'interrupt') return;
+    emit({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id } });
+    if (inSlowTurn) endSlowTurn();
+    return;
+  }
   const text = msg.message?.content?.[0]?.text ?? '';
+
+  if (text === 'EXIT_MID_TURN') {
+    process.exit(0);
+  }
+
+  if (text === 'ANSWER_THEN_EXIT') {
+    emit({ type: 'result', subtype: 'end_turn', result: 'last words', session_id: sessionId });
+    process.exit(0);
+  }
 
   if (text === 'PROBE_META') {
     emit({
@@ -596,6 +637,11 @@ async function handleRpc(line: string): Promise<void> {
     if (text === 'HOLD_OPEN') {
       send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: 'holding-turn' } });
       activeTimer = setTimeout(() => completeTurn(tid), 30_000);
+      return;
+    }
+
+    if (text === 'EXIT_MID_TURN') {
+      setTimeout(() => process.exit(0), 50);
       return;
     }
 
@@ -972,7 +1018,7 @@ describe('Relay v2 PR 4 — Zero-Dep ClaudeCliDriver & ClaudeHookUdsBridge', () 
     expect(rawJoined).not.toContain('0123456789abcdef');
     expect(secretEvents.some((e) => e.redacted === true)).toBe(true);
 
-    // SIGINT interrupts an active slow turn without killing persistent session
+    // Interrupting an active slow turn leaves the persistent session alive
     const preSlowCount = events.length;
     const slowPromise = session.sendPromptTurn('SLOW_TURN');
     await waitFor(() => events.slice(preSlowCount).some((e) => e.kind === 'tool.start'));
@@ -1103,6 +1149,50 @@ describe('Relay v2 PR 4 — Zero-Dep ClaudeCliDriver & ClaudeHookUdsBridge', () 
     await expect(session.sendPromptTurn('SLOW_TURN', { timeoutMs: 900 })).rejects.toThrow('Claude CLI turn timeout after 900ms without output');
     expect(events.some((e) => e.kind === 'error' && e.payload.code === 'turn_timeout')).toBe(true);
     await waitFor(() => !session.isRunningTurn);
+    expect(session.isAlive).toBe(true);
+    expect((await session.sendPromptTurn('STEADY_TURN')).stopReason).toBe('end_turn');
+  });
+
+  test('interrupting a Claude turn keeps the session, and the next message is answered (#13496)', async () => {
+    const { session, events } = await startFakeClaude('ses_claude_interrupt');
+    void session.sendPromptTurn('SLOW_TURN').catch(() => {});
+    await waitFor(() => events.some((e) => e.kind === 'tool.start'));
+    const steered = await session.steer('STEADY_TURN', 'interrupt_and_steer', { waitForTurnCompletion: true });
+    expect(steered).toMatchObject({ delivery_state: 'applied', confirmed: true, stop_reason: 'end_turn' });
+    expect(session.isAlive).toBe(true);
+    expect(events.filter((e) => e.kind === 'message.complete').map((e) => e.payload.stop_reason)).toEqual(['interrupted', 'end_turn']);
+    expect(await session.interruptTurn()).toBe(true);
+    expect(session.isAlive).toBe(true);
+  });
+
+  test('a Claude turn that ignores the interrupt fails: interrupt_turn leaves it running, the silence limit ends the session as failed (#13496)', async () => {
+    const { session, events } = await startFakeClaude('ses_claude_deaf');
+    const turn = session.sendPromptTurn('SILENT_TURN', { timeoutMs: 600 });
+    turn.catch(() => {});
+    expect(await session.interruptTurn(200)).toBe(false);
+    expect(session.isAlive).toBe(true);
+    await expect(turn).rejects.toThrow('Claude CLI turn timeout after 600ms without output');
+    await waitFor(() => !session.isAlive);
+    await waitFor(() => lastState(events)?.status === 'failed');
+    expect(lastState(events)).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
+  });
+
+  test('Claude exiting with code 0 reads completed after its answer or a requested stop, and failed in the middle of a turn (#13496)', async () => {
+    const cut = await startFakeClaude('ses_claude_cut');
+    await expect(cut.session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('Claude CLI process exited (0)');
+    await waitFor(() => lastState(cut.events)?.status === 'failed');
+    expect(lastState(cut.events)).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
+
+    const answered = await startFakeClaude('ses_claude_answered');
+    await answered.session.sendPromptTurn('ANSWER_THEN_EXIT').catch(() => {});
+    await waitFor(() => lastState(answered.events)?.exit_code === 0);
+    expect(lastState(answered.events)).toEqual({ status: 'completed', exit_code: 0, signal: null });
+
+    const stopped = await startFakeClaude('ses_claude_stopped');
+    void stopped.session.sendPromptTurn('SLOW_TURN').catch(() => {});
+    await waitFor(() => stopped.events.some((e) => e.kind === 'tool.start'));
+    expect((await stopped.session.stopGraceful()).stopped).toBe(true);
+    expect(lastState(stopped.events)).toEqual({ status: 'completed', exit_code: 0, signal: null });
   });
 
   test('claude/channel notification bridge round-trips clean content and blocks secret payloads', () => {
@@ -1376,6 +1466,10 @@ describe('Relay v2 PR 4 — Flag-Gated CodexAppServerDriver', () => {
     expect(done.stopReason).toBe('completed');
     expect(completed()[1]).toContain('step12');
     expect(events.filter((e) => e.kind === 'error')).toEqual([]);
+
+    await expect(session.sendPromptTurn('EXIT_MID_TURN')).rejects.toThrow('Codex app-server exited (0)');
+    await waitFor(() => lastState(events)?.status === 'failed');
+    expect(lastState(events)).toEqual({ status: 'failed', error_code: 'exited_mid_turn', exit_code: 0, signal: null });
   });
 });
 

@@ -58,6 +58,7 @@ import {
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
+  exitedSessionState,
   killProcessTreeSync,
   type RelayV2ApprovalResolveInput,
   type RelayV2ApprovalResolveOutcome,
@@ -226,6 +227,8 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private fencedKilled = false;
   private closed = false;
   private exited = false;
+  private turnOpenAtExit: string | null = null;
+  private stopRequested = false;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -274,13 +277,14 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
           this.closed = true;
           this.exitCode = code;
           this.exitSignal = signal;
+          if (!this.stopRequested) this.turnOpenAtExit = this.activeTurnId;
           this.failAllPending(`Codex app-server exited (${code ?? signal ?? 'unknown'})`);
         },
         (code, signal) => {
           this.drainSanitizersOnClose();
           this.unixSocket?.destroy();
           this.unixSocket = null;
-          if (!this.fencedKilled) this.emitSafe('session.state', { status: code === 0 ? 'completed' : 'failed', exit_code: code, signal });
+          if (!this.fencedKilled) this.emitSafe('session.state', exitedSessionState(code, signal, this.turnOpenAtExit !== null));
           this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
           done(code, signal);
         },
@@ -653,6 +657,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       const msgThreadId = typeof params.threadId === 'string' ? params.threadId : null;
       if (msgThreadId && this.nativeSessionId && msgThreadId !== this.nativeSessionId) return;
       const rawTurnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : null;
+      if (!rawTurnId || rawTurnId === this.turnOpenAtExit) this.turnOpenAtExit = null;
       if (!this.activeTurnId || (rawTurnId && rawTurnId !== this.activeTurnId)) {
         if (rawTurnId) this.completedTurnIds.add(rawTurnId);
         return;
@@ -992,6 +997,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
 
   async stopGraceful(graceMs = 2_000): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }> {
     if (this.exited) return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
+    this.stopRequested = true;
     if (this.activeTurnId && this.nativeSessionId) {
       try { this.writeJsonRpc({ jsonrpc: '2.0', method: 'turn/interrupt', params: { threadId: this.nativeSessionId, turnId: this.activeTurnId } }); } catch { /* closed */ }
     }

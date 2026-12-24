@@ -38,6 +38,7 @@ import {
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
+  exitedSessionState,
   killProcessTreeSync,
   locateExecutableBinary,
   type RelayV2ApprovalResolveInput,
@@ -398,6 +399,8 @@ export class AcpStdioSession implements RelayV2ManagedSession {
   private fencedKilled = false;
   private closed = false;
   private exited = false;
+  private promptOpenAtExit: string | number | null = null;
+  private stopRequested = false;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -446,6 +449,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
           this.closed = true;
           this.exitCode = code;
           this.exitSignal = signal;
+          if (!this.stopRequested) this.promptOpenAtExit = this.activePromptRpcId;
           for (const [id, p] of this.pendingRpc) {
             clearTimeout(p.timer);
             p.reject(new Error(`ACP process exited (${code ?? signal ?? 'unknown'}) while awaiting ${p.method}`));
@@ -483,11 +487,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
             this.emitSafe('notice', { text: tailErr.emit, stream: 'stderr' });
           }
           if (!this.fencedKilled) {
-            this.emitSafe('session.state', {
-              status: code === 0 ? 'completed' : 'failed',
-              exit_code: code,
-              signal,
-            });
+            this.emitSafe('session.state', exitedSessionState(code, signal, this.promptOpenAtExit !== null));
           }
           this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
           resolve({ code, signal });
@@ -531,6 +531,7 @@ export class AcpStdioSession implements RelayV2ManagedSession {
     if (this.exited) {
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
+    this.stopRequested = true;
     if (this.nativeSessionId) {
       try {
         this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
@@ -683,41 +684,9 @@ export class AcpStdioSession implements RelayV2ManagedSession {
         opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS,
       )) as Record<string, unknown> | null;
 
-      const flushed = this.stdoutSanitizer.finish();
-      this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
-      if (flushed.redacted) this.turnRedacted = true;
-      if (flushed.redacted && !this.fencedKilled) {
-        this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, turnId, msgItemId, true);
-      } else if (flushed.emit && !this.fencedKilled) {
-        this.appendTurnText(flushed.emit);
-        this.emitSafe('message.delta', { text: flushed.emit, stream: 'stdout' }, turnId, msgItemId);
-      }
-      const flushedThought = this.thoughtSanitizer.finish();
-      this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
-      if (flushedThought.redacted && !this.fencedKilled) {
-        this.emitSafe('notice', { redacted: true, update_type: 'agent_thought_chunk' }, turnId, null, true);
-      } else if (flushedThought.emit && !this.fencedKilled) {
-        this.emitSafe('notice', { text: flushedThought.emit, update_type: 'agent_thought_chunk' }, turnId);
-      }
       const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn';
-      const finalText = this.currentTurnText;
-      const wasRedacted = this.turnRedacted;
-      this.lastStopReason = stopReason;
       this.lastConfirmedPromptTurnId = turnId;
-      this.activePromptRpcId = null;
-      this.activeTurnId = null;
-      this.activeMessageItemId = null;
-      this.currentTurnText = '';
-      this.currentTurnTextBytes = 0;
-      this.turnRedacted = false;
-      if (!this.fencedKilled && !this.closed) {
-        if (wasRedacted) {
-          this.emitSafe('message.complete', { redacted: true, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId, true);
-        } else {
-          this.emitSafe('message.complete', { text: finalText, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId);
-        }
-        this.emitSafe('session.state', { status: 'idle', stop_reason: stopReason, turn_id: turnId }, turnId);
-      }
+      this.finishPromptTurn(stopReason);
       return { stopReason, turnId };
     } catch (err) {
       const isTimeout = err instanceof AcpRpcTimeoutError;
@@ -747,6 +716,44 @@ export class AcpStdioSession implements RelayV2ManagedSession {
         }
       }
       throw err;
+    }
+  }
+
+  private finishPromptTurn(stopReason: string): void {
+    const turnId = this.activeTurnId;
+    const msgItemId = this.activeMessageItemId;
+    const flushed = this.stdoutSanitizer.finish();
+    this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+    if (flushed.redacted) this.turnRedacted = true;
+    if (flushed.redacted && !this.fencedKilled) {
+      this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, turnId, msgItemId, true);
+    } else if (flushed.emit && !this.fencedKilled) {
+      this.appendTurnText(flushed.emit);
+      this.emitSafe('message.delta', { text: flushed.emit, stream: 'stdout' }, turnId, msgItemId);
+    }
+    const flushedThought = this.thoughtSanitizer.finish();
+    this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+    if (flushedThought.redacted && !this.fencedKilled) {
+      this.emitSafe('notice', { redacted: true, update_type: 'agent_thought_chunk' }, turnId, null, true);
+    } else if (flushedThought.emit && !this.fencedKilled) {
+      this.emitSafe('notice', { text: flushedThought.emit, update_type: 'agent_thought_chunk' }, turnId);
+    }
+    const finalText = this.currentTurnText;
+    const wasRedacted = this.turnRedacted;
+    this.lastStopReason = stopReason;
+    this.activePromptRpcId = null;
+    this.activeTurnId = null;
+    this.activeMessageItemId = null;
+    this.currentTurnText = '';
+    this.currentTurnTextBytes = 0;
+    this.turnRedacted = false;
+    if (!this.fencedKilled && !this.closed) {
+      if (wasRedacted) {
+        this.emitSafe('message.complete', { redacted: true, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId, true);
+      } else {
+        this.emitSafe('message.complete', { text: finalText, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId);
+      }
+      this.emitSafe('session.state', { status: 'idle', stop_reason: stopReason, turn_id: turnId }, turnId);
     }
   }
 
@@ -1036,23 +1043,13 @@ export class AcpStdioSession implements RelayV2ManagedSession {
       const key = msg.id as string | number;
       const pending = this.pendingRpc.get(key);
       if (!pending) {
+        if (this.promptOpenAtExit === key) this.promptOpenAtExit = null;
         // Recover from a timed-out prompt turn once ANY correlated response (result or error) settles.
         if (this.turnUncertain && this.activePromptRpcId === key) {
           const resObj = msg.result && typeof msg.result === 'object' ? (msg.result as Record<string, unknown>) : null;
           const sr = typeof resObj?.stopReason === 'string' ? resObj.stopReason : msg.error ? 'error' : 'end_turn';
-          this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
-          this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
           this.turnUncertain = false;
-          this.activePromptRpcId = null;
-          this.activeTurnId = null;
-          this.activeMessageItemId = null;
-          this.currentTurnText = '';
-          this.currentTurnTextBytes = 0;
-          this.turnRedacted = false;
-          this.lastStopReason = sr;
-          if (!this.fencedKilled && !this.closed) {
-            this.emitSafe('session.state', { status: 'idle', stop_reason: sr }, null);
-          }
+          this.finishPromptTurn(sr);
         }
         return;
       }
