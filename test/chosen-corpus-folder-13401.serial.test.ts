@@ -262,6 +262,23 @@ describe('ending a session in a folder the user chose', () => {
     expect(readdirSync(dirname(file)).filter(name => name.startsWith('sess-grows.src-'))).toEqual(['sess-grows.src-_unresolved.txt']);
   });
 
+  test('a session is saved in a folder it may write to but not list or read back, as another program that collects the files may want', async () => {
+    const file = join(chosen, 'sourced', 'sess-drop.src-_unresolved.txt');
+    mkdirSync(dirname(file), { recursive: true });
+    fs.chmodSync(dirname(file), 0o300);
+    const read = fs.readFileSync;
+    try {
+      for (const question of ['a new question', 'a later question']) {
+        const refused = spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof read>) => {
+          if (String(args[0]).startsWith(`${file}.`)) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          return read(...args);
+        }) as typeof read);
+        try { await endSession('sess-drop', question); } finally { refused.mockRestore(); }
+        expect(readFileSync(file, 'utf8')).toContain(question);
+      }
+    } finally { fs.chmodSync(dirname(file), 0o700); }
+  });
+
   test("a new session never replaces a file of theirs that has its record's name", async () => {
     const record = aged(join(chosen, 'sourced', 'novel.source.json'), 1, 'chapter list\n');
     const lock = aged(join(chosen, 'sourced', 'novel.source.lock'), 1, 'chapter two\n');

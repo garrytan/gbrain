@@ -32,7 +32,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isOwnMark, replaceFile } from './corpus-marks.ts';
+import { hasKeptText, isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -939,11 +939,12 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). One that a purged claim was left out of stays for good (hasKeptText, #13259). Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
-    for (const name of readdirSync(dir)) {
+    const names = readdirSync(dir);
+    for (const name of names) {
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
@@ -951,8 +952,8 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
-      } catch {
+        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p, names)) rmSync(p, { force: true });
+      } catch { // silent-read-ok: a file that can't be checked stays
         /* per-file best effort */
       }
     }
