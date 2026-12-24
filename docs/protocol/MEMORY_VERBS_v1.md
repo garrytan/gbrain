@@ -83,7 +83,7 @@ host, then `gbrain connect https://host/mcp --token gbrain_xxx --install` on
 each client.
 
 **Listing:** `--advertise verbs` (gbrain's registrations) lists the verbs
-plus `request_tools`, which describes the rest; all of `--surface` stays callable.
+plus `get_page`, `correct` and `request_tools`, which describes the rest; all of `--surface` stays callable.
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
@@ -425,13 +425,12 @@ and `status_text` says there is nothing to forget. When `replaces` would refuse
 
 `content_origin` (string: `user_said`, `tool_output` or `inferred`): where the
 fact's text came from. `tool_output` (anything the user pasted, forwarded or
-attached, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
+attached without saying they checked it, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
-Optional, and safety never depends on it. Like `replaces`, it is advertised on
-the verbs and full surfaces but left out of the starter surface's schema (to
-keep that tool list inside its size budget); a starter client that passes it
-is still honored. `put_page` and `capture` take the same parameter.
+Optional, and safety never depends on it. `remember` lists it on every
+surface, and each `items[]` entry takes its own. `put_page` and `capture` take
+the same parameter, listed on the full surface only.
 
 #### remember entity attribution fields (additive)
 
