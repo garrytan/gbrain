@@ -419,8 +419,8 @@ const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS N
 async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
   const rows = await deps.engine.executeRaw<ItemPage>(
     `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} OR ${OLD_EVENT_PAGE} AS text FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $2::boolean)
-        AND frontmatter->>$3 IS NOT NULL AND ($4::text IS NULL OR frontmatter->>$3 = $4) ORDER BY id`, [deps.sourceId, !!deps.managed, key, id ?? null]);
+      WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
+        AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
   return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));
 }
 
