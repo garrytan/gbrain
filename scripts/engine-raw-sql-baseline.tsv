@@ -397,7 +397,7 @@ src/core/context/volunteer-events.ts	execute_raw	2
 src/core/context/volunteer.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	1
 src/core/conversation-parser/llm-base.ts	execute_raw	2
-src/core/core-memory.ts	execute_raw	2
+src/core/core-memory.ts	execute_raw	3	#13930: coreMembersDigest, one digest of the always-loaded pages that aren't owner-only for the core cache identity, beside listCorePages, whose raw read of the same rows it mirrors; both move behind a typed method when core memory converts
 src/core/cycle.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4

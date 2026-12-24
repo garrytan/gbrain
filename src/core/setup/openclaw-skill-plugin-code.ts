@@ -11,9 +11,10 @@ import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver/config.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
+import { SILENT_TURN_LOADER_JS } from './openclaw-silent-turn-code.ts';
 import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 21; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=21 applies OpenClaw's current agents.entries / agents.defaults skill list on every turn
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 22; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=22 keeps the last user turn's rule and pins on OpenClaw's own follow-up turns, so the system prompt stays the same
 export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -296,7 +297,8 @@ const LOADER_JS = String.raw`// Managed by gbrain setup openclaw; a re-run rewri
 // owner's rule, pins or brief, ranked against its own session dedupe; with owner senders set, every other turn in a
 // group withdraws the owner's context, since the owner's suggestions from an earlier turn stay in the shared transcript.
 // Every turn line says owner_sender (true only for a verified owner sender), never the sender's id.
-// Relay, cron, heartbeat, webhook and internal turns get nothing.
+// Relay, cron, heartbeat, webhook and internal turns get no suggestions and no brief; in a chat that had a user turn they
+// keep that turn's rule and pins (systemTurnOf), so the system prompt, and with it Claude's earlier thinking, stays valid.
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -835,28 +837,7 @@ function tierOf(cls) {
   return OWNER_CLASSES.has(cls) ? 'owner' : SILENT_CLASSES.has(cls) ? 'silent' : 'conversation';
 }
 
-// Opt-in fail-closed read-only eligibility for non-person agentTurn cron and relay turns (default off).
-// cron requires explicit 'cron' opt-in, trigger === 'cron', an isolated ':cron:' session key (never main/group/direct),
-// and absent or internal_system/cron provenance. relay requires explicit 'relay' opt-in, a non-subagent/non-webhook/non-cron
-// session key, and either authoritative inter_session provenance or a ':relay' session key with no contradictory trigger/provenance.
-function automatedEligible(cls, event, ctx, sessionKey, suggestIn) {
-  if (cls !== 'cron' && cls !== 'relay') return false;
-  if (!suggestIn.includes(cls)) return false;
-  const pick = (k) => (ctx && ctx[k] !== undefined ? ctx[k] : event && event[k]);
-  const trigger = pick('trigger');
-  const prov = pick('inputProvenance');
-  const kind = prov && typeof prov === 'object' ? prov.kind : undefined;
-  const keyed = keyClassOf(sessionKey);
-  if (cls === 'cron') {
-    if (trigger !== 'cron' || keyed !== 'cron') return false;
-    return kind === undefined || kind === 'internal_system' || kind === 'cron';
-  }
-  if (keyed === 'internal' || keyed === 'webhook' || keyed === 'cron') return false;
-  if (kind === 'inter_session') return trigger === undefined || trigger === 'user' || trigger === 'relay' || trigger === 'inter_session';
-  if (keyed === 'relay') return (trigger === undefined || trigger === 'user') && kind === undefined;
-  return false;
-}
-
+${SILENT_TURN_LOADER_JS}
 // Durable sessions that already had their session-start brief, one JSON line each, so a gateway restart never repeats one;
 // a reset or a compaction appends a drop line, so the next turn of that session gets a new brief even after a restart.
 function briefLedger() {
@@ -1117,39 +1098,39 @@ function agentIdOf(event, ctx) {
 
 async function resolveTurn(event, ctx, opts) {
   const s = readState();
-  if (!s) return undefined;
   const agentId = agentIdOf(event, ctx);
-  const a = s.agents[agentId];
-  if (!a || a.mode === 'off' || (a.mode !== 'live' && a.mode !== 'shadow')) return undefined;
-  checkSkew(s);
+  const a = s && s.agents[agentId];
+  if (!a) { unseenTurn(event, ctx); return undefined; }
   const t0 = Date.now();
   const sessionKey = sessionOf(event, ctx, agentId);
-  const arm = armFor(a, sessionKey);
   const { cls, audience, rejected } = sessionClassOf(event, ctx, a, sessionKey);
   const tier = tierOf(cls);
-  remember(recentClass, agentId + '\0' + sessionKey, { cls, human: tier !== 'silent' }, SESSIONS_MAX);
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
   const ownerSender = tier === 'silent' ? false : ownerSenderOf(owners, event, ctx);
   const groupOwner = cls === 'group' && ownerSender;
+  const shared = cls === 'group' ? owners.length > 0 && !groupOwner : cls !== 'channel' && (audience === 'host' || keyClassOf(sessionKey) === 'main' || !!rejected);
+  const sys = systemTurnOf(event, ctx, a, agentId + '\0' + sessionKey, tier, shared);
+  if (a.mode !== 'live' && a.mode !== 'shadow') return undefined;
+  checkSkew(s);
+  const arm = armFor(a, sessionKey);
+  remember(recentClass, agentId + '\0' + sessionKey, { cls, human: tier !== 'silent' }, SESSIONS_MAX);
   const suggestIn = Array.isArray(a.suggest_classes) ? a.suggest_classes : ['owner', 'conversation'];
   const automated = tier === 'silent' && automatedEligible(cls, event, ctx, sessionKey, suggestIn);
   const resolverSession = groupOwner ? ownerSessionOf(sessionKey) : sessionKey;
   const { offList, unlisted } = skillLimitOf(a, agentId);
   const result = {};
-  const stalePins = tier === 'conversation' && !!a.conversation_pinned_block && !pinsCurrent(a);
+  const stalePins = sys.tier === 'conversation' && !!a.conversation_pinned_block && !pinsCurrent(a);
   if (stalePins) refreshSoon('stale_pins');
-  const pinBlock = withoutPins(tier === 'owner' ? a.pinned_block : tier === 'conversation' && !stalePins ? a.conversation_pinned_block : '', unlisted);
-  const pinIds = ((tier === 'owner' ? a.pinned_ids : tier === 'conversation' ? a.conversation_pinned_ids : null) || []).filter((id) => !unlisted.includes(id));
+  const pinBlock = withoutPins(sys.tier === 'owner' ? a.pinned_block : sys.tier === 'conversation' && !stalePins ? a.conversation_pinned_block : '', unlisted);
+  const pinIds = ((sys.tier === 'owner' ? a.pinned_ids : sys.tier === 'conversation' ? a.conversation_pinned_ids : null) || []).filter((id) => !unlisted.includes(id));
   const briefIds = (tier === 'owner' && Array.isArray(a.brief_ids) ? a.brief_ids : []);
   const live = a.mode === 'live';
   const pinsOn = live && typeof pinBlock === 'string' && pinBlock !== '';
-  const briefRoute = tier === 'owner' && a.pins_route === 'first_turn';
+  const briefRoute = sys.tier === 'owner' && a.pins_route === 'first_turn';
   const listed = tier === 'owner' && live && typeof a.brief_block === 'string' ? withoutPins(a.brief_block, unlisted) : '';
-  const briefBlock = [briefRoute && pinsOn ? pinBlock : '', listed].filter(Boolean).join('\n\n');
-  const rule = live ? ruleBlock(tier === 'owner' ? a.operator_rule : tier === 'conversation' ? a.conversation_operator_rule : null) : '';
-  const keyed = keyClassOf(sessionKey);
-  const shared = cls === 'group' ? owners.length > 0 && !groupOwner : cls !== 'channel' && (audience === 'host' || keyed === 'main' || !!rejected);
-  const withdraw = live && tier === 'conversation' && shared;
+  const briefBlock = [tier === 'owner' && briefRoute && pinsOn ? pinBlock : '', listed].filter(Boolean).join('\n\n');
+  const rule = live ? ruleBlock(sys.tier === 'owner' ? a.operator_rule : sys.tier === 'conversation' ? a.conversation_operator_rule : null) : '';
+  const withdraw = live && sys.tier === 'conversation' && sys.shared;
   const system = [withdraw ? OWNER_WITHDRAWN : '', rule, pinsOn && !briefRoute ? pinBlock : ''].filter(Boolean).join('\n\n');
   if (system) result.appendSystemContext = system;
   const text = turnText(event);
@@ -1162,7 +1143,7 @@ async function resolveTurn(event, ctx, opts) {
   const briefDigest = briefBlock ? createHash('sha256').update(briefBlock).digest('hex').slice(0, 16) : '';
   const due = !!briefBlock && !prior && (rebrief.has(sessionKey) || briefLedger().get(briefKey) !== briefDigest);
   const finish = (line, block) => {
-    if (withdraw && !opts.selfTest && isActive(ctx)) markBriefed(briefKey, true);
+    if (withdraw && tier !== 'silent' && !opts.selfTest && isActive(ctx)) markBriefed(briefKey, true);
     const fresh = due && !opts.selfTest && isActive(ctx);
     if (fresh) {
       rebrief.delete(sessionKey);
@@ -1173,7 +1154,7 @@ async function resolveTurn(event, ctx, opts) {
     const brief = fresh ? briefBlock : prior && briefBlock && prior.brief && !carried(prior.brief) ? prior.brief : '';
     const ctxText = [brief, block || ''].filter(Boolean).join('\n\n');
     if (ctxText) result.appendContext = ctxText;
-    log({ agent: agentId, arm, session_class: cls, audience, owner_sender: ownerSender, ms: Date.now() - t0, pins: pinsOn ? pinIds.length : 0, ...(rule ? { rule: true } : {}), ...(withdraw ? { withdrawn: true } : {}), ...(fresh ? { brief: true } : {}), ...(stalePins ? { pins_stale: true } : {}), ...(automated ? { read_only: true } : {}), ...line });
+    log({ agent: agentId, arm, session_class: cls, audience, owner_sender: ownerSender, ms: Date.now() - t0, pins: pinsOn ? pinIds.length : 0, ...(rule ? { rule: true } : {}), ...(withdraw ? { withdrawn: true } : {}), ...(tier === 'silent' && system ? { kept: sys.tier } : {}), ...(fresh ? { brief: true } : {}), ...(stalePins ? { pins_stale: true } : {}), ...(automated ? { read_only: true } : {}), ...line });
     return Object.keys(result).length ? result : undefined;
   };
   if (tier === 'silent' && !automated) {
@@ -1439,13 +1420,14 @@ export default {
     const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
     const ceCfg = api?.config?.plugins?.entries?.['gbrain-context-engine']?.config; const rawOwnerCfg = Array.isArray(api?.pluginConfig?.ownerAgentIds) ? api.pluginConfig.ownerAgentIds : Array.isArray(ceCfg?.ownerAgentIds) ? ceCfg.ownerAgentIds : undefined; const rawPatCfg = Array.isArray(api?.pluginConfig?.ownerSessionPatterns) ? api.pluginConfig.ownerSessionPatterns : Array.isArray(ceCfg?.ownerSessionPatterns) ? ceCfg.ownerSessionPatterns : undefined; const rawStrictCfg = typeof api?.pluginConfig?.strictOwnerScope === 'boolean' ? api.pluginConfig.strictOwnerScope : typeof ceCfg?.strictOwnerScope === 'boolean' ? ceCfg.strictOwnerScope : undefined;
     const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } }; if (!api?.registrationMode || api.registrationMode === 'full') { policyExcluded = excluded; policyOwnerAgents = Array.isArray(rawOwnerCfg) ? rawOwnerCfg.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()) : undefined; policyOwnerPatterns = Array.isArray(rawPatCfg) ? rawPatCfg.map((v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 256) : '__malformed__')).slice(0, 64) : undefined; policyStrictOwner = rawStrictCfg; policySentinel = sentinel; }
-    const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? undefined : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
+    const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? (event === 'before_prompt_build' ? unseenTurn(ev, cx) : undefined) : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
     on('before_tool_call', onBeforeToolCall);
     on('after_tool_call', (event, ctx) => { if (!excluded.has(agentIdOf(event, ctx).toLowerCase())) onToolCall(event, ctx); onPolicyAfter(event, ctx); });
     on('after_compaction', onCompaction);
     on('before_reset', onReset);
     on('skill_changed', onSkillChanged);
+    on('subagent_spawned', onSubagentSpawned);
     // Warm the worker only for the gateway's own load: OpenClaw also registers plugins for discovery from a temporary
     // copy it deletes at once (tool-discovery at startup), and its contract says such loads start no workers.
     try {
