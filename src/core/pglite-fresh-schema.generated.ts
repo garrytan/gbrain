@@ -599,10 +599,10 @@ AS \$function\$
           WHERE p.part[1] <> '' OR p.part[2] <> ''
         ), near AS (
           SELECT ord, gap, word, number, COALESCE(pg_catalog.lag(word) OVER w, '') AS last_word, COALESCE(pg_catalog.lag(gap) OVER w, '') AS last_gap,
-            COALESCE(pg_catalog.lag(number) OVER w, false) AS follows, COALESCE(pg_catalog.lead(gap) OVER w, '') AS after, COALESCE(pg_catalog.lead(number) OVER w, false) AS leads
+            COALESCE(pg_catalog.lag(number) OVER w, false) AS follows, COALESCE(pg_catalog.lead(gap) OVER w, '') AS after, COALESCE(pg_catalog.lead(number) OVER w, false) AS leads, COALESCE(pg_catalog.lead(word) OVER w, '') AS next_word
           FROM piece WINDOW w AS (ORDER BY ord)
         ), coded AS (
-          SELECT *, last_word ~ '^[A-Za-z]{1,4}\$' AS short, last_word ~ '^([Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])\$' OR (last_word ~ '^[A-Za-z]{1,4}\$' AND pg_catalog.char_length(last_word) < 4 AND pg_catalog.left(gap, 1) = '\$') AS code
+          SELECT *, last_word ~ '^[A-Za-z]{1,4}\$' AS short, last_word ~ '^([Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])\$' OR (last_word ~ '^([Uu][Ss]|[Aa][Uu]|[Cc][Aa]|[Nn][Zz]|[Hh][Kk]|[Ss][Gg]|[Nn][Tt]|[Mm][Xx])\$' AND (pg_catalog.left(gap, 1) = '\$' OR pg_catalog.strpos(last_gap, '\$') > 0)) AS code
           FROM near WHERE number
         ), read AS (
           SELECT *, CASE WHEN code THEN last_gap || pg_catalog.ltrim(gap, ' ') ELSE gap END AS before,
@@ -610,16 +610,15 @@ AS \$function\$
           FROM coded
         ), marked AS (
           SELECT ord, run,
-            CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3}\$') THEN ':'
-              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN before ~ '[<>]' THEN pg_catalog.substring(before, '[<>]') || CASE WHEN pg_catalog.strpos(before, '=') > 0 THEN '=' ELSE '' END ELSE '' END AS compared,
-            CASE WHEN word ~ '^[\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]?\\.?[0-9]' AND before ~ '[^-\\u2014/]-[(\\["''*_~.]{0,3}([\$] ?)?[(\\["''*_.]{0,3}\$' AND NOT (code AND pg_catalog.left(gap, 1) = '-') THEN '-'
-              WHEN before ~ '-|\\u2014[\$(\\["''*_.]*\$' OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3}\$')
-                OR (before ~ '[(][\$"''*_.]*\$' AND after ~ '^([%\$ ]*[)]|,\$)') OR after ~ '^[%\$]?-([ .,;:)]|\$)' THEN '?' ELSE '' END AS sign,
-            CASE WHEN follows THEN '' ELSE pg_catalog.regexp_replace(pg_catalog.substring(before, '[\$% .()\\["''*_~<>=!\\u0002\\]-]*\$'), '[^\$%]', '', 'g') END
-              || pg_catalog.regexp_replace(CASE WHEN leads THEN after ELSE pg_catalog.substring(pg_catalog.regexp_replace(after, ' [\$]\$', ''), '^[\$% .)\\]"''*_]*') END, '[^\$%]', '', 'g') AS unit
+            CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?\$') THEN ':'
+              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
+            CASE WHEN word ~ '^[\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]?\\.?[0-9]' AND before ~ '[^-\\u2014/]-([\$] ?)?\$' AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[\$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '—') > 0 THEN '--' ELSE '-' END
+              WHEN before ~ '-|\\u2014[^ ]*\$' OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3} ?\$')
+                OR (before ~ '[(][^ ]* ?\$' AND after ~ '^( ?[^ ]*[)]|,\$)') OR after ~ '^[%\$]?-([ .,;:)]|\$)' THEN '?' WHEN pg_catalog.strpos(before, '—') > 0 THEN '~' ELSE '' END AS sign,
+            CASE WHEN follows THEN '' ELSE pg_catalog.regexp_replace(before, '[^\$%]', '', 'g') END || pg_catalog.regexp_replace(after, '[^\$%]', '', 'g') || CASE WHEN next_word <> '' AND NOT leads AND after ~ '[^\$%]+[\$][^\$% ]*\$' THEN '*' ELSE '' END AS unit
           FROM read
         ), runs AS (
-          SELECT run, pg_catalog.min(ord)::text AS start, pg_catalog.regexp_replace(pg_catalog.string_agg(unit, '' ORDER BY ord), '([\$%])\\1+', '\\1', 'g') AS units,
+          SELECT run, pg_catalog.min(ord)::text AS start, CASE WHEN pg_catalog.bool_or(unit ~ '[*]\$') THEN '*' ELSE pg_catalog.regexp_replace(pg_catalog.string_agg(unit, '' ORDER BY ord), '([\$%])\\1+', '\\1', 'g') END AS units,
             pg_catalog.string_agg(CASE WHEN compared = '' THEN '' ELSE ord::text || compared || ' ' END || CASE WHEN sign = '' THEN '' ELSE ord::text || sign || ' ' END, '' ORDER BY ord) AS signs
           FROM marked GROUP BY run
         ) SELECT COALESCE(pg_catalog.string_agg(CASE WHEN units = '' THEN '' ELSE start || units || ' ' END || signs, '' ORDER BY run), '') FROM runs) END
@@ -630,13 +629,13 @@ CREATE OR REPLACE FUNCTION public.gbrain_fact_marks_cover(a text, b text)
  LANGUAGE sql
  IMMUTABLE STRICT
 AS \$function\$
-      SELECT a = '*' OR b = '*' OR a = b OR (SELECT NOT (EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!\$%') AS place FROM pg_catalog.unnest(s.x) mark WHERE mark <> '' AND mark !~ '[?:]\$') m
-          WHERE CASE WHEN m.mark !~ '[\$%]\$' THEN NOT (m.mark = ANY(s.y) OR m.place || CASE WHEN m.mark ~ '-\$' THEN '?' ELSE ':' END = ANY(s.y))
-            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(s.y) held WHERE held ~ '[\$%]\$' AND pg_catalog.rtrim(held, '\$%') = m.place) THEN m.mark <> ALL(s.y)
+      SELECT a = '*' OR b = '*' OR a = b OR (SELECT NOT (EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!\$%') AS place FROM pg_catalog.unnest(s.x) mark WHERE mark <> '' AND mark !~ '[?:~*]\$') m
+          WHERE CASE WHEN m.mark !~ '[\$%]\$' THEN m.mark <> ALL(s.y) AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(CASE WHEN m.mark ~ '--\$' THEN ARRAY['-', '?'] WHEN m.mark ~ '-\$' THEN ARRAY['--', '?', '~'] ELSE ARRAY[':'] END) held WHERE m.place || held = ANY(s.y))
+            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(s.y) held WHERE held ~ '[\$%*]\$' AND pg_catalog.rtrim(held, '\$%*') = m.place) THEN m.mark <> ALL(s.y) AND m.place || '*' <> ALL(s.y)
             ELSE EXISTS (SELECT 1 FROM (VALUES ('\$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(s.y) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)
-        OR EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!\$%') AS place FROM pg_catalog.unnest(s.y) mark WHERE mark <> '' AND mark !~ '[?:]\$') m
-          WHERE CASE WHEN m.mark !~ '[\$%]\$' THEN NOT (m.mark = ANY(s.x) OR m.place || CASE WHEN m.mark ~ '-\$' THEN '?' ELSE ':' END = ANY(s.x))
-            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(s.x) held WHERE held ~ '[\$%]\$' AND pg_catalog.rtrim(held, '\$%') = m.place) THEN m.mark <> ALL(s.x)
+        OR EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!\$%') AS place FROM pg_catalog.unnest(s.y) mark WHERE mark <> '' AND mark !~ '[?:~*]\$') m
+          WHERE CASE WHEN m.mark !~ '[\$%]\$' THEN m.mark <> ALL(s.x) AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(CASE WHEN m.mark ~ '--\$' THEN ARRAY['-', '?'] WHEN m.mark ~ '-\$' THEN ARRAY['--', '?', '~'] ELSE ARRAY[':'] END) held WHERE m.place || held = ANY(s.x))
+            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(s.x) held WHERE held ~ '[\$%*]\$' AND pg_catalog.rtrim(held, '\$%*') = m.place) THEN m.mark <> ALL(s.x) AND m.place || '*' <> ALL(s.x)
             ELSE EXISTS (SELECT 1 FROM (VALUES ('\$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(s.x) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)) FROM (SELECT pg_catalog.string_to_array(a, ' ') AS x, pg_catalog.string_to_array(b, ' ') AS y) s)
     \$function\$;
 
@@ -982,12 +981,12 @@ AS \$function\$
       UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*');
     signed_takes := ARRAY(SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, hit[1] AS row_num, btrim(hit[2]) AS cell FROM regexp_matches(COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_match(line, '^\\s*\\|\\s*(\\d+)\\s*\\|((?:\\\\.|[^|\\\\])*)\\|') AS hit WHERE hit IS NOT NULL) was
+    IF EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
+          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit) was
         WHERE was.cell !~ '^~~.*~~\$' AND gbrain_fact_fingerprint(replace(regexp_replace(was.cell, '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE was.kind WHEN 'facts' THEN signed ELSE signed_takes END)
-          AND NOT EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, hit[1] AS row_num, btrim(hit[2]) AS cell FROM regexp_matches(COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_match(line, '^\\s*\\|\\s*(\\d+)\\s*\\|((?:\\\\.|[^|\\\\])*)\\|') AS hit WHERE hit IS NOT NULL) is_now
-            WHERE is_now.kind = was.kind AND is_now.row_num = was.row_num AND is_now.cell = was.cell))
+        GROUP BY was.kind, was.cell HAVING count(*) > (SELECT count(*) FROM (SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
+          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit) is_now
+          WHERE is_now.kind = was.kind AND is_now.cell = was.cell))
       OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))) THEN
       RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';

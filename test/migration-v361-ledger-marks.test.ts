@@ -8,7 +8,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readExportWithdrawals } from '../src/core/export-snapshot.ts';
+import { claimMarks } from '../src/core/facts-fence.ts';
 import { ledgerMarks, marksCover } from '../src/core/facts/claim-marks.ts';
+import { normalizeLoweredClaim } from '../src/core/facts/withdrawal-schema.ts';
 import { MIGRATIONS } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { v321 } from '../src/core/schema-migrations/v321-unbacked-entity-keys-guards.ts';
@@ -145,3 +147,25 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     expect(other.filter(p => marksCover(ledgerMarks(p.a), ledgerMarks(p.b))).slice(0, 5)).toEqual([]);
   }, 60_000);
 });
+
+// A save takes two claims with the same words and the same `claimMarks` for one that is only written differently.
+test('two spellings of one claim cover each other, whatever stands between a number and its sign', () => {
+  const words = ['5', '12', '1', '000', 'acme', 'thb', 'was', 'a', '2024'];
+  const gaps = [' ', '-', ' -', ' - ', '$', ' $', '-$', '$-', '%', '% ', '%-', '% - ', ' (', ') ', '(', ')', ',', ', ', '/', '"', ' "', '" ', '<', ' <', ' < ', '>', ' > ', '<=', ' \u2014 ', '\u2014', '\u2013',
+    '*', '**', '\\', '`', '\u201c', '\u201d', '{', '}', '.', '. ', '~', ' ~', ': ', "'", ' !=', ' != ', '=', '|', '_'];
+  let seed = 11, pairs = 0;
+  const next = (n: number) => { seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff; return (seed >> 8) % n; };
+  const gap = () => gaps[next(gaps.length)]! + (next(3) ? '' : gaps[next(gaps.length)]!);
+  const apart: string[][] = [];
+  for (let round = 0; round < 1_500; round++) {
+    const said = Array.from({ length: 1 + next(3) }, () => words[next(words.length)]!), alike = new Map<string, string>();
+    for (let i = 0; i < 400; i++) {
+      const claim = ((next(2) ? '' : gap()) + said.map((word, at) => word + (at < said.length - 1 || next(2) ? gap() : '')).join('')).trim();
+      const key = `${normalizeLoweredClaim(claim.replace(/\s+/g, ' '))} ${claimMarks(claim)}`, other = alike.get(key);
+      if (other !== undefined && other !== claim) { pairs++; if (!marksCover(ledgerMarks(other), ledgerMarks(claim))) apart.push([other, claim]); }
+      alike.set(key, claim);
+    }
+  }
+  expect(pairs).toBeGreaterThan(100_000);
+  expect(apart.slice(0, 5)).toEqual([]);
+}, 60_000);

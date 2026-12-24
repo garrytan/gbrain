@@ -41,16 +41,24 @@ const RE = {
   code: '^([Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Jj][Pp][Yy]|[Cc][Hh][Ff]|[Cc][Aa][Dd]|[Aa][Uu][Dd]|[Nn][Zz][Dd]|[Cc][Nn][Yy]|[Hh][Kk][Dd]|[Ss][Gg][Dd]|[Ii][Nn][Rr]|[Kk][Rr][Ww]|[Bb][Rr][Ll]|[Mm][Xx][Nn]|[Ss][Ee][Kk]|[Nn][Oo][Kk]|[Dd][Kk][Kk]|[Pp][Ll][Nn]|[Cc][Zz][Kk]|[Hh][Uu][Ff]|[Ii][Ll][Ss]|[Zz][Aa][Rr])$',
   short: '^[A-Za-z]{1,4}$',
   /** A minus that touches the amount after it and no word before it. */
-  minus: '[^-\\u2014/]-[(\\["\'*_~.]{0,3}([$] ?)?[(\\["\'*_.]{0,3}$',
+  minus: '[^-\\u2014/]-([$] ?)?$',
   /** Any other dash there, and an amount in parentheses, which is a loss in accounting. */
-  dash: '-|\\u2014[$(\\["\'*_.]*$', loss: '[(][$"\'*_.]*$', closed: '^([%$ ]*[)]|,$)', after: '^[%$]?-([ .,;:)]|$)',
-  before: '[$% .()\\["\'*_~<>=!\\u0002\\]-]*$', behind: '^[$% .)\\]"\'*_]*', ticker: ' [$]$',
+  dash: '-|\\u2014[^ ]*$', loss: '[(][^ ]* ?$', closed: '^( ?[^ ]*[)]|,$)', after: '^[%$]?-([ .,;:)]|$)',
+  /** "US$5" and "$US 5". */
+  dollar: '^([Uu][Ss]|[Aa][Uu]|[Cc][Aa]|[Nn][Zz]|[Hh][Kk]|[Ss][Gg]|[Nn][Tt]|[Mm][Xx])$',
+  /** A `$` after a number may as well belong to the word behind it ("5 $ACME"). */
+  ticker: '[^$%]+[$][^$% ]*$',
 } as const;
 const JS = Object.fromEntries(Object.entries(RE).map(([name, source]) => [name, new RegExp(source, 'gu')])) as Record<keyof typeof RE, RegExp>;
 const is = (name: keyof typeof RE, text: string) => text.search(JS[name]) >= 0;
-const only = (name: keyof typeof RE, text: string) => (text.match(JS[name])?.[0] ?? '').replace(/[^$%]/g, '');
+const unitsOf = (text: string) => text.replace(/[^$%]/g, '');
 
-/** The marks at each number of `claim`: `4-` for a minus at the fourth word, `4?` for what may be one, `4<`, `4<=`, `4>`, `4!` and `4:` alike, `4%` for the units of the numbers that start there. '*' stands for every spelling. */
+/**
+ * The marks at each number of `claim`, each after the number of its word. `-` is a minus, `--` one beside a long dash, `?`
+ * what may be one, `~` a long dash apart from the number. `<`, `<=`, `>`, `>=` and `!` compare, and `:` may be any of them.
+ * `$` and `%` are the units of the consecutive numbers that start there, and `*` is a unit in doubt. '*' alone stands for
+ * every spelling.
+ */
 export function ledgerMarks(claim: string): string {
   if (claim.length > LIMIT && [...claim].length > LIMIT) return '*';
   const text = ` ${claim} `.replace(JS.space, ' ').replace(/\u2013/g, '-').replace(/\u2015/g, '\u2014').replace(JS.arrow, '\u0002').replace(JS.bracket, '\u0002$1\u0002');
@@ -61,18 +69,18 @@ export function ledgerMarks(claim: string): string {
     if (!number) continue;
     const previous = words[i - 1], next = words[i + 1];
     const short = previous !== undefined && is('short', previous.word);
-    const code = previous !== undefined && (is('code', previous.word) || (short && previous.word.length < 4 && gap.startsWith('$')));
+    const code = previous !== undefined && (is('code', previous.word) || (is('dollar', previous.word) && (gap.startsWith('$') || previous.gap.includes('$'))));
     const before = code ? previous!.gap + gap.replace(/^ +/, '') : gap;
     const after = next?.gap ?? '';
-    const compared = before.includes('\u0002') || (before.includes('<') && before.includes('>')) || (short && !code && /[<>\u0002][^ ]{0,3}$/.test(previous!.gap)) ? ':'
-      : before.includes('!=') ? '!' : `${/[<>]/.exec(before)?.[0] ?? ''}${/[<>]/.test(before) && before.includes('=') ? '=' : ''}`;
-    const sign = is('amount', word) && is('minus', before) && !(code && gap.startsWith('-')) ? '-'
-      : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /-[^ ]{0,3}$/.test(previous!.gap)) || (is('loss', before) && is('closed', after)) || is('after', after) ? '?' : '';
-    if (!previous?.number) { start = i + 1; units = only('before', before); }
+    const compared = before.includes('\u0002') || (before.includes('<') && before.includes('>')) || /[<>].*[^<>!]=|=.*[<>]/.test(before) || (short && !code && /[<>\u0002][^ ]{0,3} ?$/.test(previous!.gap)) ? ':'
+      : before.includes('!=') ? '!' : /[<>]=?/.exec(before)?.[0] ?? '';
+    const sign = is('amount', word) && is('minus', before) && !(code && gap.startsWith('-')) && !(previous?.number && /^[$%]*-/.test(gap)) ? (before.includes('\u2014') ? '--' : '-')
+      : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /-[^ ]{0,3} ?$/.test(previous!.gap)) || (is('loss', before) && is('closed', after)) || is('after', after) ? '?' : before.includes('\u2014') ? '~' : '';
+    if (!previous?.number) { start = i + 1; units = unitsOf(before); }
     pending += `${compared && `${i + 1}${compared} `}${sign && `${i + 1}${sign} `}`;
-    units += next?.number ? after.replace(/[^$%]/g, '') : only('behind', after.replace(JS.ticker, ''));
+    units += next && !next.number && next.word && is('ticker', after) ? `${unitsOf(after)}*` : unitsOf(after);
     if (next?.number) continue;
-    units = units.replace(/([$%])\1+/g, '$1');
+    units = units.includes('*') ? '*' : units.replace(/([$%])\1+/g, '$1');
     marks += `${units && `${start}${units} `}${pending}`;
     pending = '';
   }
@@ -88,12 +96,12 @@ export function marksCover(a: string, b: string): boolean {
   const [left, right] = [a, b].map(marks => marks.split(' ').filter(Boolean)) as [string[], string[]];
   const fits = (marks: string[], other: string[]) => marks.every(mark => {
     const [place, sign] = [mark.replace(/[^0-9]+$/, ''), mark.replace(/^[0-9]+/, '')];
-    if (sign === '?' || sign === ':') return true;
-    if (!/[$%]/.test(sign)) return other.includes(mark) || other.includes(`${place}${sign === '-' ? '?' : ':'}`);
-    const units = other.filter(held => /[$%]$/.test(held));
+    if (/^[?:~*]$/.test(sign)) return true;
+    if (!/[$%]/.test(sign)) return [mark, ...(sign === '-' ? ['--', '?', '~'] : sign === '--' ? ['-', '?'] : [':']).map(held => `${place}${held}`)].some(held => other.includes(held));
+    const units = other.filter(held => /[$%*]$/.test(held));
     return units.find(held => held.replace(/[^0-9]+$/, '') === place) === undefined
       ? [...sign].every(unit => units.some(held => held.includes(unit)))
-      : units.includes(mark);
+      : units.includes(mark) || units.includes(`${place}*`);
   });
   return fits(left, right) && fits(right, left);
 }
@@ -113,10 +121,10 @@ const MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim T
           WHERE p.part[1] <> '' OR p.part[2] <> ''
         ), near AS (
           SELECT ord, gap, word, number, COALESCE(pg_catalog.lag(word) OVER w, '') AS last_word, COALESCE(pg_catalog.lag(gap) OVER w, '') AS last_gap,
-            COALESCE(pg_catalog.lag(number) OVER w, false) AS follows, COALESCE(pg_catalog.lead(gap) OVER w, '') AS after, COALESCE(pg_catalog.lead(number) OVER w, false) AS leads
+            COALESCE(pg_catalog.lag(number) OVER w, false) AS follows, COALESCE(pg_catalog.lead(gap) OVER w, '') AS after, COALESCE(pg_catalog.lead(number) OVER w, false) AS leads, COALESCE(pg_catalog.lead(word) OVER w, '') AS next_word
           FROM piece WINDOW w AS (ORDER BY ord)
         ), coded AS (
-          SELECT *, ${has('short', 'last_word')} AS short, ${has('code', 'last_word')} OR (${has('short', 'last_word')} AND pg_catalog.char_length(last_word) < 4 AND pg_catalog.left(gap, 1) = '$') AS code
+          SELECT *, ${has('short', 'last_word')} AS short, ${has('code', 'last_word')} OR (${has('dollar', 'last_word')} AND (pg_catalog.left(gap, 1) = '$' OR pg_catalog.strpos(last_gap, '$') > 0)) AS code
           FROM near WHERE number
         ), read AS (
           SELECT *, CASE WHEN code THEN last_gap || pg_catalog.ltrim(gap, ' ') ELSE gap END AS before,
@@ -124,24 +132,23 @@ const MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim T
           FROM coded
         ), marked AS (
           SELECT ord, run,
-            CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3}$') THEN ':'
-              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN before ~ '[<>]' THEN pg_catalog.substring(before, '[<>]') || CASE WHEN pg_catalog.strpos(before, '=') > 0 THEN '=' ELSE '' END ELSE '' END AS compared,
-            CASE WHEN ${has('amount', 'word')} AND ${has('minus', 'before')} AND NOT (code AND pg_catalog.left(gap, 1) = '-') THEN '-'
-              WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3}$')
-                OR (${has('loss', 'before')} AND ${has('closed', 'after')}) OR ${has('after', 'after')} THEN '?' ELSE '' END AS sign,
-            CASE WHEN follows THEN '' ELSE ${unitsSql(`pg_catalog.substring(before, ${sqlText(RE.before)})`)} END
-              || ${unitsSql(`CASE WHEN leads THEN after ELSE pg_catalog.substring(pg_catalog.regexp_replace(after, ${sqlText(RE.ticker)}, ''), ${sqlText(RE.behind)}) END`)} AS unit
+            CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?$') THEN ':'
+              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
+            CASE WHEN ${has('amount', 'word')} AND ${has('minus', 'before')} AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '--' ELSE '-' END
+              WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3} ?$')
+                OR (${has('loss', 'before')} AND ${has('closed', 'after')}) OR ${has('after', 'after')} THEN '?' WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '~' ELSE '' END AS sign,
+            CASE WHEN follows THEN '' ELSE ${unitsSql('before')} END || ${unitsSql('after')} || CASE WHEN next_word <> '' AND NOT leads AND ${has('ticker', 'after')} THEN '*' ELSE '' END AS unit
           FROM read
         ), runs AS (
-          SELECT run, pg_catalog.min(ord)::text AS start, pg_catalog.regexp_replace(pg_catalog.string_agg(unit, '' ORDER BY ord), '([$%])\\1+', '\\1', 'g') AS units,
+          SELECT run, pg_catalog.min(ord)::text AS start, CASE WHEN pg_catalog.bool_or(unit ~ '[*]$') THEN '*' ELSE pg_catalog.regexp_replace(pg_catalog.string_agg(unit, '' ORDER BY ord), '([$%])\\1+', '\\1', 'g') END AS units,
             pg_catalog.string_agg(CASE WHEN compared = '' THEN '' ELSE ord::text || compared || ' ' END || CASE WHEN sign = '' THEN '' ELSE ord::text || sign || ' ' END, '' ORDER BY ord) AS signs
           FROM marked GROUP BY run
         ) SELECT COALESCE(pg_catalog.string_agg(CASE WHEN units = '' THEN '' ELSE start || units || ' ' END || signs, '' ORDER BY run), '') FROM runs) END
     $fn$`;
 /** The marks in array `x` that `y` contradicts. */
-const conflictSql = (x: string, y: string) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:]$') m
-          WHERE CASE WHEN m.mark !~ '[$%]$' THEN NOT (m.mark = ANY(${y}) OR m.place || CASE WHEN m.mark ~ '-$' THEN '?' ELSE ':' END = ANY(${y}))
-            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE held ~ '[$%]$' AND pg_catalog.rtrim(held, '$%') = m.place) THEN m.mark <> ALL(${y})
+const conflictSql = (x: string, y: string) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:~*]$') m
+          WHERE CASE WHEN m.mark !~ '[$%]$' THEN m.mark <> ALL(${y}) AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(CASE WHEN m.mark ~ '--$' THEN ARRAY['-', '?'] WHEN m.mark ~ '-$' THEN ARRAY['--', '?', '~'] ELSE ARRAY[':'] END) held WHERE m.place || held = ANY(${y}))
+            WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE held ~ '[$%*]$' AND pg_catalog.rtrim(held, '$%*') = m.place) THEN m.mark <> ALL(${y}) AND m.place || '*' <> ALL(${y})
             ELSE EXISTS (SELECT 1 FROM (VALUES ('$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)`;
 const COVER_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks_cover(a TEXT, b TEXT) RETURNS BOOLEAN
     LANGUAGE SQL IMMUTABLE STRICT AS $fn$
@@ -232,15 +239,15 @@ DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
 CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
   FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`;
 
-/** Every row of the Facts and Takes tables in `body` with its number and its claim as written, padding aside. */
-const claimRowsSql = (body: string) => `(SELECT fence[1] AS kind, hit[1] AS row_num, btrim(hit[2]) AS cell FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
-          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_match(line, '^\\s*\\|\\s*(\\d+)\\s*\\|((?:\\\\.|[^|\\\\])*)\\|') AS hit WHERE hit IS NOT NULL)`;
+/** Every cell of the Facts and Takes tables in `body` as written, padding aside. Which column holds the claim is up to the table's header. */
+const claimCellsSql = (body: string) => `(SELECT fence[1] AS kind, btrim(hit[1]) AS cell FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence
+          CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line CROSS JOIN LATERAL regexp_matches(line, '((?:\\\\[|]|[^|])+)', 'g') AS hit)`;
 
 /**
  * A gbrain from before this migration drops or strikes every line on a page whose claim has a purged or forgotten
  * fingerprint, so saving a page there would remove the kept "12%" next to a purged "-12%" for good. Such a save is refused:
- * a write that knows the signs says so with the setting gbrain.ledger_marks. Any other must leave each active row of the
- * Facts and Takes tables with such a fingerprint as it is; the same words elsewhere on the page don't count. The body of a
+ * a write that knows the signs says so with the setting gbrain.ledger_marks. Any other must keep each active claim with
+ * such a fingerprint in the Facts and Takes tables; the same words elsewhere on the page don't count. The body of a
  * page stored in segments isn't in the row, so there no other write may change the body while the page has such a fact.
  */
 const UNSIGNED_PAGE_WRITE_SQL = `
@@ -254,10 +261,10 @@ CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
       UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*');
     signed_takes := ARRAY(SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT 1 FROM ${claimRowsSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")} was
+    IF EXISTS (SELECT 1 FROM ${claimCellsSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")} was
         WHERE was.cell !~ '^~~.*~~$' AND gbrain_fact_fingerprint(replace(regexp_replace(was.cell, '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE was.kind WHEN 'facts' THEN signed ELSE signed_takes END)
-          AND NOT EXISTS (SELECT 1 FROM ${claimRowsSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")} is_now
-            WHERE is_now.kind = was.kind AND is_now.row_num = was.row_num AND is_now.cell = was.cell))
+        GROUP BY was.kind, was.cell HAVING count(*) > (SELECT count(*) FROM ${claimCellsSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")} is_now
+          WHERE is_now.kind = was.kind AND is_now.cell = was.cell))
       OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))) THEN
       RAISE EXCEPTION 'writer_upgrade_required: this page holds a fact that differs only in its signs from a forgotten or purged one, and this gbrain would remove both; upgrade it, then save the page again' USING ERRCODE = '42501';
