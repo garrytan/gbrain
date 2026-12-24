@@ -1,4 +1,5 @@
 /** `performSync`: the library entrypoint (dispatch, filesystem lock, writer lock). */
+import { join } from 'node:path';
 import { serr } from '../../core/console-prefix.ts';
 import {
   assertSyncDispatchActive,
@@ -222,7 +223,9 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   const work = async (options: SyncOpts) => {
     if (plainRoot) return performPlainDirectorySync(engine, options, plainRoot, false);
     const result = await performSyncInner(engine, options);
-    if (!options.dryRun) await syncWithdrawalFiles(engine, options.sourceId ?? 'default', filesystemRoot, { write: true, log: serr });
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the local operator's --src-subpath, which the sync above already proved inside the git root
+    const sourceRoot = filesystemRoot && options.srcSubpath ? join(filesystemRoot, options.srcSubpath) : filesystemRoot;
+    if (!options.dryRun) await syncWithdrawalFiles(engine, options.sourceId ?? 'default', sourceRoot, { write: true, log: serr });
     return result;
   };
   if (opts.skipLock || opts.dryRun) {

@@ -12,12 +12,13 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { serializeWithdrawal, syncWithdrawalFiles, withdrawalPath } from '../src/core/facts/withdrawal-files.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
-import { call, commitEntry, databaseOnlyFact, entry, filed, ledger, person, setup, subjects, sync } from './helpers/withdrawal-files.ts';
+import { call, commitEntry, databaseOnlyFact, entry, filed, ledger, oldWithdrawal, person, setup, strict, subjects, sync } from './helpers/withdrawal-files.ts';
 
 const CLAIM = 'Works at Acme Example wload';
 const activeIds = async (engine: BrainEngine, ids: number[]) =>
@@ -152,4 +153,45 @@ for (const backend of testBackends()) describe(`[${backend}] loading forgotten f
       expect(await ledger(engine)).toEqual(['*']);
     } finally { await close(); rmSync(dir, { recursive: true, force: true }); }
   }, 180_000);
+
+  /** `/repo` with a forgotten claim of its own at the top, and another one in its folder `wiki`. */
+  const scopedRepo = async (engine: BrainEngine, repo: string) => {
+    mkdirSync(join(repo, 'wiki'), { recursive: true });
+    writeFileSync(join(repo, 'wiki/x.md'), person('X Example'));
+    durableGitRepo(repo, ['wiki/x.md']);
+    commitEntry(repo, await entry(engine, 'Forgotten in the parent folder', '*'));
+    const own = await entry(engine, 'Forgotten in the synced folder', 'people/alice-example');
+    commitEntry(repo, own, `wiki/${withdrawalPath(own)}`);
+  };
+  const paths = (repo: string) => git(repo, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').filter(path => path.includes('.gbrain/withdrawals/')).sort();
+
+  test('a sync of one folder of a repository reads and writes the files of that folder only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-withdrawal-scoped-'));
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      const repo = join(dir, 'repo');
+      await scopedRepo(engine, repo);
+      await engine.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [join(repo, 'wiki')]);
+      const kept = await databaseOnlyFact(engine, 'Forgotten in the parent folder', 'people/alice-example');
+      await oldWithdrawal(engine, 'Forgotten before the upgrade', '*');
+      const before = paths(repo);
+      await performSync(engine, { sourceId: 'default', repoPath: repo, srcSubpath: 'wiki', noPull: true, noEmbed: true, noExtract: true });
+      expect(await ledger(engine)).toEqual(['*', 'people/alice-example']);
+      expect(await activeIds(engine, [kept])).toEqual([kept]);
+      const added = paths(repo).filter(path => !before.includes(path));
+      expect(added).toHaveLength(1);
+      expect(added[0]).toStartWith('wiki/.gbrain/withdrawals/');
+    } finally { await close(); rmSync(dir, { recursive: true, force: true }); }
+  }, 180_000);
+
+  test('so does a managed sync that names the repository and the folder', () => managedBrain(async ({ engine, root }) => {
+    await oldWithdrawal(engine, 'Forgotten before the upgrade', '*');
+    await strict(engine);
+    const before = paths(root);
+    await performManagedSync(engine, { sourceId: 'default', repoPath: root, srcSubpath: 'wiki', noPull: true, noEmbed: true, noExtract: true });
+    expect(await ledger(engine)).toEqual(['*', 'people/alice-example']);
+    const added = paths(root).filter(path => !before.includes(path));
+    expect(added).toHaveLength(1);
+    expect(added[0]).toStartWith('wiki/.gbrain/withdrawals/');
+  }, { databaseUrl, sourceDir: 'wiki', setup: ({ engine, root }) => scopedRepo(engine, root) }), 180_000);
 });
