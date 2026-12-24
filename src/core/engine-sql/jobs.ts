@@ -8,6 +8,8 @@
  */
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+import { settledTransaction } from '../settled-transaction.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
@@ -269,7 +271,7 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
  * reads or writes, and its native `admitJob` member then serves the same admission inside this transaction.
  */
 export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobSpec, policy: AdmitJobPolicy): Promise<AdmitJobResult> {
-  return engine.transaction(async tx => {
+  return admitJobSettled(engine, async tx => {
     try {
       return await admitJob(tx, spec, policy);
     } catch (error) {
@@ -277,4 +279,20 @@ export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobS
       return await tx.admitJob(spec, policy);
     }
   });
+}
+
+/**
+ * Runs an admission's transaction so that a connection lost around its commit never queues the job twice: the original
+ * transaction is settled first, and one that stays unknown names the job to read instead of inviting a second submit.
+ */
+export function admitJobSettled(engine: BrainEngine, admit: (tx: BrainEngine) => Promise<AdmitJobResult>): Promise<AdmitJobResult> {
+  return settledTransaction(engine, admit, { unknown: ({ row }) => jobAdmissionUnknown(String(row.id)) });
+}
+
+export function jobAdmissionUnknown(id: string): OperationError {
+  return opError('write_outcome_unknown', `The database connection dropped while job ${id} was being queued, so whether it is queued is unknown.`,
+    `Read job ${id} before doing anything else. If it exists, it was queued: do not submit it again. If it does not exist, submit it again.`,
+    { reason: 'job_admission_unknown', retryable: false,
+      fix: { argv: ['gbrain', 'jobs', 'get', id], consent: [], actor: 'agent', requires_exclusive: false,
+        why: `Reads job ${id}, read-only: whether it exists is the answer the dropped connection could not deliver.` } });
 }
