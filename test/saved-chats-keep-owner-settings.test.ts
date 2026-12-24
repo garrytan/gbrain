@@ -14,6 +14,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled, type ArchiveChannel } from '../src/core/transcripts/archive.ts';
+import { keepPartSettings } from '../src/core/transcripts/ingest.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -104,7 +105,7 @@ function registerSuite(backend: TestBackend) {
         const { revision } = JSON.parse(await call('get_page', { slug }, false)) as { revision: string };
         expect(await call('delete_page', { slug, expected_revision: revision }, false)).toContain('"slug"');
       };
-      return { root, say, set, remove, agentReads };
+      return { source, root, say, set, remove, agentReads };
     }
 
     for (const mode of MODES) {
@@ -164,6 +165,29 @@ function registerSuite(backend: TestBackend) {
         } finally { await engine.setConfig('content_sanity.bytes_block', '400000'); }
       }, 180_000);
     }
+
+    test('when its earlier pages have two names or their numbers move', async () => {
+      const s = await start('database');
+      const page = async (slug: string, mark?: string) => {
+        await engine.putPage(slug, { type: 'conversation', title: slug, compiled_truth: 'My zebrafish note.', timeline: '', frontmatter: mark ? { visibility: mark } : {} } as never, { sourceId: s.source });
+        return slug;
+      };
+      const next = async (slugs: string[], stale: string[]) => {
+        const parts = slugs.map((slug, i) => ({ slug, part: i + 1, body: 'text', content: '', frontmatter: {} as Record<string, unknown> }));
+        await keepPartSettings(engine, s.source, parts as never, stale);
+        return parts.map(part => part.frontmatter.visibility);
+      };
+      const at = (name: string) => `conversations/codex/2026-10-01/${name}`;
+      const old = await page(at('old'));
+      const newer = await page(at('newer'), 'private');
+      expect(await next([at('last'), at('last-p2')], [old, newer])).toEqual(['private', 'private']);
+      const oldSecond = await page(at('old-p2'), 'private');
+      expect(await next([at('last'), at('last-p2')], [old, oldSecond])).toEqual([undefined, 'private']);
+      const first = await page(at('long'));
+      const third = await page(at('long-p3'), 'private');
+      const fourth = await page(at('long-p4'));
+      expect(await next([first, at('long-p2')], [third, fourth])).toEqual(['private', 'private']);
+    }, 180_000);
 
     test('when somebody wrote a header into its file that nobody can read', async () => {
       const s = await start('repo');

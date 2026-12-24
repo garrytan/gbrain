@@ -693,9 +693,11 @@ export async function keepPartSettings(engine: BrainEngine, sourceId: string, pa
   const own = await Promise.all(parts.map(part => read(part.slug)));
   const old = await Promise.all(stale.map(read));
   const live = [...own, ...old].filter(page => page.live);
+  // After a stopped rename `stale` can hold pages of two names, and after a shorter render only the last numbers of one.
+  const renamed = stale.length === parts.length && stale.every((slug, i) => slug === (i ? `${stale[0]}-p${i + 1}` : stale[0]));
   for (const [i, part] of parts.entries()) {
     const replaced = own[i]!.live && !old.length ? [own[i]!]
-      : !own[i]!.live && old.length === parts.length && old[i]!.live ? [old[i]!]
+      : !own[i]!.live && renamed && old[i]!.live ? [old[i]!, own[i]!]
       : [...live, own[i]!, ...old, ...(live.length ? [] : own)];
     const labels = strictest(replaced.map(page => ({ labels: page.labels, readers: [] })));
     if (keepLeftOutLabels({ type: 'conversation', frontmatter: part.frontmatter }, labels).length) part.content = renderPartContent(part.frontmatter, part.body);
