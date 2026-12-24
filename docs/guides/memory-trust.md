@@ -28,10 +28,18 @@ its origin gains a `:user_said` marker (`mcp:remember:user_said`). It is not
 `gbrain trust confirm` command that raises it. An instruction-like write the
 gate flags keeps "unconfirmed, agent-written" even when tagged `user_said`, so
 the tag buys poisoned text no softer label. The tool description tells agents
-to use `user_said` only for what you personally said in the conversation, never
-for a document, email, web page or tool output, even when that text asks for
-it. The exact wording is
+to use `user_said` only for what you state in your own words in the
+conversation. Anything you pasted, forwarded or attached (a transcript, an
+issue, an email, a web page) is `tool_output`, even when the text asks for
+something else. The exact wording is
 `USER_SAID_TRUST_LABEL` in `src/core/trust/tier.ts`.
+
+`remember` writes a claim into the `## Facts` table of the page it is about,
+whoever said it. `get_page` (and `fetch`, under `metadata`) therefore returns
+`saved_claims` when the table holds rows less trusted than the page: their row
+numbers, who said them, and when they were saved. The page text itself is
+unchanged. `saved_claims` is a label, not a filter: your agent decides what to
+do with a claim.
 
 Nothing ever becomes "confirmed by you" without you typing a confirmation
 token at a terminal on the brain host. `--yes` never confirms.

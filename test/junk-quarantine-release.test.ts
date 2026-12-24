@@ -7,16 +7,19 @@
  * list stays hidden, and so does a code page; the operator's choice to hide or refuse junk leaves every page alone; a second run writes nothing;
  * a run that hits its deadline continues on the next one. Runs unmanaged and on a managed brain.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { releaseJunkQuarantine } from '../src/core/junk-quarantine-release.ts';
 import { getContentFlag, isQuarantined, QUARANTINE_KEY } from '../src/core/quarantine.ts';
 import { beliefBrain } from './helpers/belief-ledger.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -58,6 +61,27 @@ describe('releaseJunkQuarantine', () => {
     expect(getContentFlag(after.frontmatter)?.reason).toBe('junk_pattern');
     expect(await releaseJunkQuarantine(engine)).toEqual({ released: 0, failed: [], remaining: 0 });
   }));
+
+  test('managed: a page that came from the user\'s own file keeps its tier, its origin and its file\'s frontmatter', () => managedBrain(async ({ engine, root }) => {
+    await engine.setConfig(HIDE, 'quarantine');
+    writeFileSync(join(root, 'note.md'), text('404'));
+    git(root, 'add', '--', 'note.md'); git(root, 'commit', '-q', '-m', 'note');
+    await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+    await engine.unsetConfig(HIDE);
+    const read = async () => (await engine.executeRaw<Record<string, unknown>>("SELECT trust_tier, write_origin, source_kind, ingested_via FROM pages WHERE slug = 'note'"))[0]!;
+    const before = await read();
+    expect(before.trust_tier).toBe('operator_curated');
+    expect(isQuarantined(await frontmatter(engine, 'note'))).toBe(true);
+
+    expect(await releaseJunkQuarantine(engine)).toEqual({ released: 1, failed: [], remaining: 0 });
+
+    await settleManagedGitEffects(engine);
+    expect(await read()).toEqual(before);
+    expect(Object.keys(await frontmatter(engine, 'note'))).toEqual(['content_flag']);
+    const file = readFileSync(join(root, 'note.md'), 'utf8');
+    expect(file).not.toContain('source_kind');
+    expect(file).not.toContain('quarantine:');
+  }, { setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 120_000);
 
   test('a page hidden for another reason stays hidden, and so does every page while the operator hides or refuses junk', () => unmanaged(async engine => {
     await hidden(engine, 'notes/building');

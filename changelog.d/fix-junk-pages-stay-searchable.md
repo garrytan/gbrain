@@ -5,5 +5,6 @@
 - `gbrain post-upgrade` makes pages an older version hid for that reason searchable again. Their text was never lost.
 - Your own junk list (`~/.gbrain/junk-substrings.txt`) still hides what it matches. To hide built-in matches as before, run `gbrain config set content_sanity.junk_disposition quarantine`. `reject` refuses them, and `flag` only marks them, also for your own list.
 - `gbrain doctor` lists such pages without a warning.
+- Making a hidden page searchable again, also with `gbrain quarantine clear`, keeps where the page came from and how far it is trusted. On a managed brain it used to reset both and to add `source_kind: put_page` to the file.
 
 <!-- behavior-change: junk_pages_stay_searchable -->

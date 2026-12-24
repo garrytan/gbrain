@@ -38,6 +38,12 @@ curl -X POST https://your-brain/ingest \
   -d "# a thought from a Shortcut"
 ```
 
+The 202 answer means queued, not stored: it carries a `job_id`. If gbrain
+cannot store the note, for example because its frontmatter cannot be read, the
+job ends `dead` with the reason and the line to fix. List such jobs on the
+brain host with `gbrain jobs list --status dead`, read one with
+`gbrain jobs get <job_id>`, then send the corrected note.
+
 For mobile capture, the inbox folder source watches `~/.gbrain/inbox/` for
 text files (`.md`, `.txt`, `.html`, `.json`) and convertible documents
 (`.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.svg`) dropped from iOS

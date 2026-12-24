@@ -5901,6 +5901,24 @@ function atomMovedOriginPrivateSql(a) {
     AND moved_to.slug=moved.new_slug WHERE moved.source_id=${a}.source_id AND moved.old_slug=(${a}.frontmatter->>'source_slug')
     AND moved_to.frontmatter->>'visibility'='private')`;
 }
+function chronicleOriginSlugsSql(e) {
+  const slug = `(${e}.frontmatter->'event'->>'depth')`;
+  return `ARRAY[${slug}, ${renamedSlugSql(`${e}.source_id`, slug)}]`;
+}
+function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) {
+  const depth = `(${p}.frontmatter->'event'->>'depth')`;
+  return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
+      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}))
+    OR EXISTS (SELECT 1 FROM (
+      SELECT co.source_id, co.type, co.frontmatter FROM pages co
+      WHERE co.source_id = ${p}.source_id AND co.slug = ANY(${chronicleOriginSlugsSql(p)})
+      UNION ALL
+      SELECT mo.source_id, mo.type, mo.frontmatter FROM slug_rename_history moved
+      JOIN pages mo ON mo.source_id = moved.source_id AND mo.slug = moved.new_slug
+      WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${depth}
+    ) chronicle_origin
+    WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
+}
 
 // src/core/derived-state-maintainers.ts
 function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
@@ -6603,14 +6621,8 @@ function derivedOriginPrivateSql(p, shadowedPages) {
           OR ${privateOrigin("derived_input", "derived_input_origin")} OR ${atomMovedOriginPrivateSql("derived_input")}))`;
   return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, "derived_origin")} OR ${atomMovedOriginPrivateSql(p)})
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, declaredLineagePrivateSql)}
     ELSE false END)`;
-}
-function chronicleOriginNotVisibleSql(p) {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
-      AND ${privateSnapshotFilterFragment("chronicle_origin")}
-      AND NOT ${declaredLineagePrivateSql("chronicle_origin")})`;
 }
 function hasPrivacyAlias(frontmatter) {
   return Object.entries(PRIVACY_ALIASES).some(([key, values]) => {
