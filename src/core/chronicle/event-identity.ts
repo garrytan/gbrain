@@ -19,10 +19,16 @@
  *     take a free base slug. A page extracted before disambiguation keeps
  *     its base slug.
  *
+ *   - A renamed page keeps its events at the slugs they were written with
+ *     (#13022), so a new page at its old slug can propose a slug that is
+ *     taken. `separateHeldEventSlugs` gives such a group its own base slug,
+ *     `<base>-<hash6>` over the page id, before the rules above run.
+ *
  * Ownership, operator protection and retirement stay with publish.ts: an
  * assigned slug is written only when the extractor owns it.
  */
 import type { BrainEngine } from '../engine.ts';
+import { liveEventsHeldElsewhere } from '../engine-sql/rename-derived-bindings.ts';
 import { computeContentHash } from '../ingestion/types.ts';
 import type { BuiltChronicleEvent } from './publish.ts';
 
@@ -92,4 +98,20 @@ export async function resolveChronicleEventSlugs(engine: BrainEngine, sourceId: 
        FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])`,
     [sourceId, [...candidates]]);
   return assignChronicleEventSlugs(events, new Map(rows.map((r) => [r.slug, eventDiscriminator(r)])));
+}
+
+/**
+ * Moves each group of proposals whose slug another page's live event holds onto a base slug of this page's own, and
+ * keeps a group there while an event of it is live.
+ */
+export async function separateHeldEventSlugs(engine: BrainEngine, page: { sourceId: string; pageId: number; ownerKey: string },
+  events: BuiltChronicleEvent[]): Promise<BuiltChronicleEvent[]> {
+  if (events.length === 0) return events;
+  const own = (base: string) => suffixedEventSlug(base, `page:${page.pageId}`);
+  const slugsOf = (base: string, key: string) => [base, suffixedEventSlug(base, key)];
+  const candidates = new Set(events.flatMap((ev) => [...slugsOf(ev.slug, discriminatorOf(ev)), ...slugsOf(own(ev.slug), discriminatorOf(ev))]));
+  const elsewhere = await liveEventsHeldElsewhere(engine, page, [...candidates]);
+  const separate = new Set(events.filter((ev) => slugsOf(ev.slug, discriminatorOf(ev)).some((slug) => elsewhere.get(slug) === true)
+    || slugsOf(own(ev.slug), discriminatorOf(ev)).some((slug) => elsewhere.get(slug) === false)).map((ev) => ev.slug));
+  return separate.size === 0 ? events : events.map((ev) => (separate.has(ev.slug) ? { ...ev, slug: own(ev.slug) } : ev));
 }

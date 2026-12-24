@@ -185,7 +185,7 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
     throw opError('invalid_params', `gbrain serve --advertise takes verbs, core, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, get_page, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -401,7 +401,6 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     valid_from: 'Already accepted per item in items; it only dates the fact being written, to the same source under the same grant, and reads nothing.',
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
-    content_origin: 'gbrain profile import labels each imported fact inferred; a starter caller may pass only inferred or tool_output (STARTER_PARAM_VALUES), which only lower a write\'s trust tier, and an inferred write never supersedes a user_said fact.',
     promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
   },
   recall: {
@@ -549,33 +548,6 @@ export function itemParamKeys(op: OperationMeta, params: Record<string, unknown>
 export const STARTER_PARAM_CEILINGS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
   submit_agent: { max_turns: SUBMIT_AGENT_DEFAULT_MAX_TURNS },
 };
-
-/** The only values a narrower surface accepts for a reviewed hidden parameter: starter callers may label a remember lower, never user_said. */
-export const STARTER_PARAM_VALUES: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  remember: { content_origin: ['inferred', 'tool_output'] },
-};
-
-/**
- * The first parameter value in `params` (top level, then remember's items) outside the values `surface` accepts for a
- * parameter it hides (STARTER_PARAM_VALUES), or undefined. Only a value the parameter's own enum accepts counts: anything
- * else is left to parameter validation, which never echoes it, and a refusal here can quote the value it names.
- */
-export function paramValueOffSurface(op: OperationMeta, params: Record<string, unknown>, surface: McpSurface): { param: string; value: unknown; allowed: readonly string[]; inItem: boolean } | undefined {
-  const values = STARTER_PARAM_VALUES[op.name];
-  if (surface === 'full' || !values) return undefined;
-  const listed = filterOpsForSurface([op], surface)[0];
-  const field = ITEM_PARAMS[op.name];
-  const items = field && Array.isArray(params[field]) ? (params[field] as unknown[]).filter((i): i is Record<string, unknown> => !!i && typeof i === 'object') : [];
-  for (const [param, allowed] of Object.entries(values)) {
-    if (listed?.params[param] !== undefined) continue;
-    const declared = (op.params[param] as { enum?: unknown[] } | undefined)?.enum ?? [];
-    for (const [where, inItem] of [[params, false], ...items.map(i => [i, true] as const)] as const) {
-      const value = where[param];
-      if (typeof value === 'string' && declared.includes(value) && !allowed.includes(value)) return { param, value, allowed, inItem };
-    }
-  }
-  return undefined;
-}
 
 /** The ceiling a surface puts on a parameter it hides, or undefined when it puts none. */
 export function paramCeiling(op: OperationMeta, param: string, surface: McpSurface): number | undefined {
@@ -734,12 +706,13 @@ export async function clientAdvertisedSurface(
 
 /**
  * Tools a narrowed list always keeps when they are callable. request_tools is
- * how an agent reaches the unlisted tools; correct (GST-4058) is the only tool
+ * how an agent reaches the unlisted tools; get_page is the call a cut recall
+ * result names for the full text; correct (GST-4058) is the only tool
  * for a user's standing rule, and agents that never saw it fell back to
- * remember plus forget. The verbs surface itself lists neither: it stays the
+ * remember plus forget. The verbs surface itself lists none of them: it stays the
  * seven frozen verbs.
  */
-const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
+const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct', 'get_page']);
 
 /** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
 const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };

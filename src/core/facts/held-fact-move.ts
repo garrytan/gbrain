@@ -14,7 +14,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { folderHoldingSlug, holdingSlugSql, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { maintenancePreflight, planHeldRowDrop, readFacts, submitMaintenanceIntent, submitPlannedFactFenceAdoption, type HeldDrop } from '../persistence/prepared-maintenance.ts';
+import { maintenancePreflight, planFactFenceAdoption, planHeldRowDrop, readFacts, submitMaintenanceIntent, submitPlannedFactFenceAdoption, type HeldDrop } from '../persistence/prepared-maintenance.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { assertStrictGitHome } from '../persistence/git-declared.ts';
@@ -24,6 +24,7 @@ import { registerEngineView } from '../persistence/switches.ts';
 import { syncPreparationBudgetMs } from '../persistence/sync-waivers.ts';
 import { requestConfigValue } from '../config-snapshot.ts';
 import { isRuleSlug } from '../rules/record.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { isFenceHold, pageHasFile, planManagedPage, type UnfencedFactRow } from './unfenced-facts.ts';
 
 export interface HeldFactMoveOutcome {
@@ -317,28 +318,44 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
         const [page] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
           'SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug], reads);
         if (!page) { unmovable(slug, group.map(r => r.id), kind === 'rehome' ? 'holding_page_deleted' : 'entity_page_deleted'); continue; }
+        const toDatabase = await isConnectorPage(engine, sourceId, slug);
         // A held row in Git moved into a page kept out of Git would be struck there with no file holding the fact; a row
         // re-homed because a folder rule now covers it moves whatever the folder's storage class (the rule applies at once).
         const [held] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
           'SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, from], reads);
-        if (kind !== 'rehome' && held && await pageHasFile(engine, sourceId, from, held) && !await pageHasFile(engine, sourceId, slug, page)) {
+        if (kind !== 'rehome' && !toDatabase && held && await pageHasFile(engine, sourceId, from, held) && !await pageHasFile(engine, sourceId, slug, page)) {
           unmovable(slug, group.map(r => r.id), 'entity_page_database_only'); continue;
         }
         const allowedIds = new Set((await readFacts(engine, sourceId, group.map(r => Number(r.id)), false, 'target', slug)).map(f => f.id));
         const liveGroup = group.filter(r => allowedIds.has(Number(r.id)));
         if (!liveGroup.length) continue;
         attemptedIds = liveGroup.map(r => r.id);
-        const plan = await planManagedPage(engine, authority, sourceId, slug, liveGroup, { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
-          ...(from === UNATTRIBUTED_MEMORY_SLUG ? {} : { from_slug: from }), ...(struck.length ? { drop: struck } : {}) });
-        if (plan.kind === 'no_page') continue;
-        if (plan.kind === 'warnings') { unmovable(slug, attemptedIds, `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
-        const rejected = plan.kind === 'unadoptable' ? plan.records : plan.fence.rejected;
-        for (const reason of new Set(rejected.map(r => r.class))) unmovable(slug, rejected.filter(r => r.class === reason).map(r => r.fact_id), reason);
-        if (plan.kind === 'unadoptable') continue;
-        requestId = plan.request.requestId;
-        await submitPlannedFactFenceAdoption(engine, authority, slug, plan.request, true);
-        if (kind === 'rehome') outcome.rehomed += plan.fence.assignments.length;
-        else { outcome.moved += plan.fence.assignments.length; outcome.moved_slugs.push(slug); }
+        const move = { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
+          ...(from === UNATTRIBUTED_MEMORY_SLUG ? {} : { from_slug: from }), ...(struck.length ? { drop: struck } : {}) };
+        if (toDatabase) {
+          // A page a connector writes takes no rows: its held facts leave the holding page and stay in the database.
+          const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+          if (!snapshot) continue;
+          const rows = (await readFacts(engine, sourceId, attemptedIds.map(Number))).filter(f => f.value.row_num !== null);
+          if (!rows.length) continue;
+          const request = await planFactFenceAdoption(engine, authority, slug, { content: '', expectedRevision: snapshot.revision,
+            assignments: rows.map(f => ({ id: f.id, row_num: Number(f.value.row_num) })), move: { ...move, to_database: true } });
+          if (request.kind === 'suppressed') { unmovable(slug, attemptedIds, 'prior_refusal'); continue; }
+          requestId = request.requestId;
+          await submitPlannedFactFenceAdoption(engine, authority, slug, request, true);
+          outcome.moved += rows.length; outcome.moved_slugs.push(slug);
+        } else {
+          const plan = await planManagedPage(engine, authority, sourceId, slug, liveGroup, move);
+          if (plan.kind === 'no_page') continue;
+          if (plan.kind === 'warnings') { unmovable(slug, attemptedIds, `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
+          const rejected = plan.kind === 'unadoptable' ? plan.records : plan.fence.rejected;
+          for (const reason of new Set(rejected.map(r => r.class))) unmovable(slug, rejected.filter(r => r.class === reason).map(r => r.fact_id), reason);
+          if (plan.kind === 'unadoptable') continue;
+          requestId = plan.request.requestId;
+          await submitPlannedFactFenceAdoption(engine, authority, slug, plan.request, true);
+          if (kind === 'rehome') outcome.rehomed += plan.fence.assignments.length;
+          else { outcome.moved += plan.fence.assignments.length; outcome.moved_slugs.push(slug); }
+        }
       }
       const [edited] = await engine.executeRaw<{ n: number | null }>(`SELECT (outcome->'held_versions_edited'->>'segmented_versions_not_edited')::int AS n
         FROM persistence_requests WHERE request_id = $1::uuid`, [requestId]);
