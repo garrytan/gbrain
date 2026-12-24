@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
@@ -194,4 +194,34 @@ for (const backend of testBackends()) describe(`[${backend}] loading forgotten f
     expect(added).toHaveLength(1);
     expect(added[0]).toStartWith('wiki/.gbrain/withdrawals/');
   }, { databaseUrl, sourceDir: 'wiki', setup: ({ engine, root }) => scopedRepo(engine, root) }), 180_000);
+
+  test('a managed source whose path is recorded only with its owner loads and writes there', () => managedBrain(async ({ engine, ctx, root }) => {
+    commitEntry(root, await entry(engine, CLAIM, 'people/alice-example'));
+    await sync(engine);
+    expect(await ledger(engine)).toEqual(['people/alice-example']);
+    const id = await databaseOnlyFact(engine, 'A claim said today', 'people/bob-example');
+    await call(ctx, 'put_page', { slug: 'people/bob-example', content: person('Bob Example') });
+    await call(ctx, 'forget', { id: String(id) });
+    expect(subjects(root)).toEqual(['people/alice-example', 'people/bob-example']);
+  }, { databaseUrl, setup: async ({ engine, root }) => {
+    setup({ root });
+    await strict(engine);
+    await engine.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`);
+  } }), 180_000);
+
+  test('a folder reached through a link gets its file and leaves nothing staged', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-withdrawal-link-'));
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      const repo = join(dir, 'repo'), link = join(dir, 'vault');
+      await scopedRepo(engine, repo);
+      symlinkSync(join(repo, 'wiki'), link);
+      await engine.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [link]);
+      await oldWithdrawal(engine, 'Forgotten before the upgrade', '*');
+      const before = paths(repo);
+      await syncWithdrawalFiles(engine, 'default', null, { write: true });
+      expect(paths(repo).filter(path => !before.includes(path))).toHaveLength(1);
+      expect(git(repo, 'status', '--porcelain')).toBe('');
+    } finally { await close(); rmSync(dir, { recursive: true, force: true }); }
+  }, 180_000);
 });

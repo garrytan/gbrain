@@ -27,8 +27,8 @@
  * `gbrain sources git-gap` counts what has a file, what the next sync will write and what stays in the database, by reason.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { JSON_SCHEMA } from 'js-yaml';
 import { isOwnerOnlySourceConfig, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql } from '../access/owner-only.ts';
 import { sourcePolicyRoot } from '../access/policy-git.ts';
@@ -46,6 +46,7 @@ import { declaredPathClass } from '../persistence/git-declared.ts';
 import { commitThroughDoor } from '../persistence/git-door.ts';
 import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { ignoredPaths, readBlobs, type TreeBlob } from '../persistence/git-gap.ts';
+import { hostIdFor } from '../persistence/identity.ts';
 import { acquireWorktree, getWorktreeBinding, managedPersistenceEnabled, type WorktreeBinding } from '../persistence/ownership.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { RestoreTargetError, restoreFilePath } from '../restore-target.ts';
@@ -285,7 +286,7 @@ async function planWithdrawalFiles(engine: BrainEngine, sourceId: string, root: 
 /** What the next sync would do with the source's withdrawals (`gbrain sources git-gap`); null when Git cannot answer. */
 export async function countWithdrawalFiles(engine: BrainEngine, sourceId: string, root: string | null): Promise<WithdrawalFileCounts | null> {
   // silent-read-ok: null is the typed "Git could not answer", which the census prints as such
-  try { return (await planWithdrawalFiles(engine, sourceId, root)).counts; } catch { return null; }
+  try { return (await planWithdrawalFiles(engine, sourceId, root && existsSync(root) ? realpathSync(root) : root)).counts; } catch { return null; }
 }
 
 /** Writes one file and returns whether it was not there before. A link or another content at the path is replaced: a path has one possible content. */
@@ -329,6 +330,13 @@ export async function writeWithdrawalFiles(engine: BrainEngine, sourceId: string
   } finally { await lock?.release(); }
 }
 
+/** The folder of the source on this host: on a managed brain the checkout this host owns, which `sources.local_path` need not name. */
+async function sourceRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  if (!await managedPersistenceEnabled(engine)) return sourcePolicyRoot(engine, sourceId);
+  const binding = await getWorktreeBinding(engine, sourceId);
+  return binding?.local_path && binding.state === 'active' && binding.owner_host_id === hostIdFor(engine) ? resolve(binding.local_path, binding.relative_path) : null;
+}
+
 /**
  * Sync's and forget's hook: loads what Git has and the database lacks (`rev`), and with `write` files what Git lacks.
  * `required` is the load before a sync imports pages: it throws, because an import without the withdrawals would bring
@@ -337,8 +345,10 @@ export async function writeWithdrawalFiles(engine: BrainEngine, sourceId: string
 export async function syncWithdrawalFiles(engine: BrainEngine, sourceId: string, root: string | null | undefined,
   opts: { rev?: string; write?: boolean; required?: boolean; log?: (line: string) => void } = {}): Promise<void> {
   try {
-    const dir = root ?? await sourcePolicyRoot(engine, sourceId);
-    if (!dir || !existsSync(dir)) return;
+    const given = root ?? await sourceRoot(engine, sourceId);
+    if (!given || !existsSync(given)) return;
+    // Git names a file by its real path: through a link, a commit leaves the index without it.
+    const dir = realpathSync(given);
     const { invalid, pagesLeft } = await loadWithdrawalFiles(engine, sourceId, dir, opts.rev);
     if (invalid.length) opts.log?.(`[facts] ${invalid.length} file(s) of forgotten facts in source ${sourceId} do not validate and were skipped: ${invalid.slice(0, 5).join(', ')}`);
     if (pagesLeft) opts.log?.(`[facts] ${pagesLeft} fact(s) of source ${sourceId} forgotten in another clone ended here, but a page that holds one could not be changed. Repair its facts table: gbrain repair fences --source ${sourceId}`);
