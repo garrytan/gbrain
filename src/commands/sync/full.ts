@@ -451,7 +451,7 @@ async function reportBlockedFullSync(
       serr(
         `\nFull sync blocked: ${fileFailCount} file(s) failed:\n` +
         `${codeBreakdown}\n${formatFailedFileList(result.failures)}\n\n` +
-        `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), ` +
+        `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix shows the repair), ` +
         `fix the YAML and re-run, or use '--skip-failed'. A file ` +
         `that keeps failing auto-skips after ${resolveAutoSkipThreshold()} consecutive syncs.`,
       );
