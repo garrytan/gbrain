@@ -981,12 +981,12 @@ AS \$function\$
       UNION SELECT fact_hash FROM fact_withdrawals WHERE source_id = OLD.source_id AND marks <> '*');
     signed_takes := ARRAY(SELECT claim_hash FROM take_purges WHERE source_id = OLD.source_id AND marks <> '*');
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+    IF EXISTS (SELECT 1 FROM (SELECT fence[1] AS kind, btrim(regexp_replace(line, '\\s+', ' ', 'g')) AS line
             FROM regexp_matches(COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line
-          EXCEPT ALL SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+          EXCEPT ALL SELECT fence[1] AS kind, btrim(regexp_replace(line, '\\s+', ' ', 'g')) AS line
             FROM regexp_matches(COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, ''), '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line) gone
-        CROSS JOIN LATERAL regexp_matches(gone.line, '((?:\\\\[|]|[^|])+)', 'g') AS cell
-        WHERE cell[1] !~ '^~~.*~~\$' AND gbrain_fact_fingerprint(replace(regexp_replace(cell[1], '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
+        CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(replace(replace(regexp_replace(cell, '<br\\s*/?>', E'\\n', 'gi'), '\\|', '|'), 'gbrain&#58;', 'gbrain:'))
+          FROM regexp_matches(gone.line, '((?:\\\\[|]|[^|])+)', 'g') AS part CROSS JOIN LATERAL regexp_replace(part[1], '^[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+|[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+\$', '', 'g') AS cell WHERE cell !~ '^~~.+~~\$') AS claims(hash) WHERE claims.hash = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
       OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND (EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))
         OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = OLD.id AND t.active AND gbrain_fact_fingerprint(t.claim) = ANY(signed_takes)))) THEN

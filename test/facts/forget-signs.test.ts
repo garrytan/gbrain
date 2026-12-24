@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runExtractFacts } from '../../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { escapeFenceCell } from '../../src/core/fence-shared.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { runPersistenceEffects } from '../../src/core/persistence/effects.ts';
@@ -238,6 +239,22 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     await expect(older(elsewhere)).rejects.toThrow('writer_upgrade_required');
     await older(stored!.body.replace('A synthetic company.', 'A synthetic company, checked again.'));
     expect(await active()).toEqual([kept, 'Alice Example keeps bees']);
+  }), 60_000);
+
+  test('an older gbrain is refused whatever else stands in the cell of the kept claim', inHome(async () => {
+    const claims = ['Free space changed by 14% on C:\\', 'Free space changed by 14% on a|b', 'Free space changed by 14%\non Monday', 'Free space changed by 14% \\| on b\\', 'Free space changed by 14% after gbrain:facts:begin'];
+    await importFromContent(engine, ENTITY, page([...claims.map((claim, i) => row(i + 1, escapeFenceCell(claim))), row(9, 'Alice Example keeps bees')]), { noEmbed: true, sourceId: 'default' });
+    await runExtractFacts(engine, { slugs: [ENTITY] });
+    expect(await active()).toEqual([...claims, 'Alice Example keeps bees']);
+    const [stored] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [ENTITY]);
+    const older = (body: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = $2, content_hash = md5($2), updated_at = now() WHERE slug = $1`, [ENTITY, body]);
+    for (const [i, claim] of claims.entries()) {
+      await engine.executeRaw('DELETE FROM fact_purges');
+      await engine.executeRaw(`INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, marks) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), gbrain_fact_marks($2))`, [ENTITY, claim.replace('14%', '-14%')]);
+      const without = stored!.body.split('\n').filter(line => !line.startsWith(`| ${i + 1} |`)).join('\n');
+      expect([claim, await older(without).then(() => 'saved', (e: Error) => /writer_upgrade_required/.exec(e.message)?.[0])]).toEqual([claim, 'writer_upgrade_required']);
+      await older(stored!.body.replace(/keeps bees[^\n|]*/, `keeps bees and ${i} goats `));
+    }
   }), 60_000);
 
   test('an older gbrain cannot drop a take beside its purged opposite, and may still change what is not in the tables', inHome(async () => {

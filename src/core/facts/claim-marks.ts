@@ -239,9 +239,13 @@ DROP TRIGGER IF EXISTS fact_withdrawals_mark_unmarked ON fact_withdrawals;
 CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
   FOR EACH ROW WHEN (NEW.marks IS NULL) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();`;
 
-/** Every line of the Facts and Takes tables in `body`, padding aside. */
-const tableLinesSql = (body: string) => `SELECT fence[1] AS kind, regexp_replace(btrim(line, E' \\t\\r'), '\\s*[|]\\s*', '|', 'g') AS line
+/** Every line of the Facts and Takes tables in `body`, the width of its padding aside. A space before a `|` stays: after a backslash it tells a cell's end from an escaped pipe. */
+export const tableLinesSql = (body: string) => `SELECT fence[1] AS kind, btrim(regexp_replace(line, '\\s+', ' ', 'g')) AS line
             FROM regexp_matches(${body}, '<!--- gbrain:(facts|takes){1,1}?:begin -->(.*?)<!--- gbrain:(?:facts|takes):end -->', 'g') AS fence CROSS JOIN LATERAL unnest(string_to_array(fence[2], E'\\n')) AS line`;
+
+/** The fingerprint of each cell of a row from `tableLinesSql`, but for struck ones, read as fence-shared.ts `parseRowCells` reads the claim. */
+export const rowClaimsSql = (line: string) => `(SELECT gbrain_fact_fingerprint(replace(replace(regexp_replace(cell, '<br\\s*/?>', E'\\n', 'gi'), '\\|', '|'), 'gbrain&#58;', 'gbrain:'))
+          FROM regexp_matches(${line}, '((?:\\\\[|]|[^|])+)', 'g') AS part CROSS JOIN LATERAL regexp_replace(part[1], '^${RE.space}|${RE.space}$', '', 'g') AS cell WHERE cell !~ '^~~.+~~$')`;
 
 /**
  * A gbrain from before this migration drops or strikes every line on a page whose claim has a purged or forgotten
@@ -264,8 +268,7 @@ CREATE OR REPLACE FUNCTION gbrain_keep_signed_claims() RETURNS trigger
     IF signed = '{}' AND signed_takes = '{}' THEN RETURN NEW; END IF;
     IF EXISTS (SELECT 1 FROM (${tableLinesSql("COALESCE(OLD.compiled_truth, '') || COALESCE(OLD.timeline, '')")}
           EXCEPT ALL ${tableLinesSql("COALESCE(NEW.compiled_truth, '') || COALESCE(NEW.timeline, '')")}) gone
-        CROSS JOIN LATERAL regexp_matches(gone.line, '((?:\\\\[|]|[^|])+)', 'g') AS cell
-        WHERE cell[1] !~ '^~~.*~~$' AND gbrain_fact_fingerprint(replace(regexp_replace(cell[1], '<br\\s*/?>', ' ', 'gi'), '\\|', '|')) = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
+        CROSS JOIN LATERAL ${rowClaimsSql('gone.line')} AS claims(hash) WHERE claims.hash = ANY(CASE gone.kind WHEN 'facts' THEN signed ELSE signed_takes END))
       OR ('segmented' IN (OLD.body_storage, NEW.body_storage) AND NEW.body_generation IS DISTINCT FROM OLD.body_generation AND (EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id = OLD.source_id AND f.source_markdown_slug = OLD.slug AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND gbrain_fact_fingerprint(f.fact) = ANY(signed))
         OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = OLD.id AND t.active AND gbrain_fact_fingerprint(t.claim) = ANY(signed_takes)))) THEN

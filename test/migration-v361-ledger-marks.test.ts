@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readExportWithdrawals } from '../src/core/export-snapshot.ts';
 import { claimMarks } from '../src/core/facts-fence.ts';
-import { ledgerMarks, marksCover } from '../src/core/facts/claim-marks.ts';
+import { escapeFenceCell, parseRowCells, stripStrikethrough } from '../src/core/fence-shared.ts';
+import { ledgerMarks, marksCover, rowClaimsSql, tableLinesSql } from '../src/core/facts/claim-marks.ts';
 import { normalizeLoweredClaim } from '../src/core/facts/withdrawal-schema.ts';
 import { MIGRATIONS } from '../src/core/migrate.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -127,6 +128,23 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     const covers = await engine.executeRaw<{ a: string; b: string; cover: boolean; back: boolean }>(`SELECT p.a, p.b, gbrain_fact_marks_cover(p.a, p.b) AS cover, gbrain_fact_marks_cover(p.b, p.a) AS back FROM jsonb_to_recordset($1::text::jsonb) p(a text, b text)`, [JSON.stringify(pairs)]);
     expect(covers.filter(p => p.cover !== marksCover(p.a, p.b) || p.back !== p.cover).slice(0, 5)).toEqual([]);
     expect(covers.filter(p => !p.cover).length).toBeGreaterThan(50);
+  }, 60_000);
+
+  test('the database finds the claim of every table row that gbrain reads', async () => {
+    const pieces = ['\\', '|', '<br>', '<br/>', '\n', '\r\n', '~~', 'gbrain:facts:begin', 'gbrain:takes:end', '&#58;', '&amp;', '5%', '-', '$', 'a', 'b7', ' ', '  ', '\t', '\u00a0', '.', '#', '"', '\u00e9', 'C:'];
+    let seed = 7;
+    const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const rows: Array<{ line: string; claim: string }> = [];
+    for (let i = 0; i < 6000; i++) {
+      const claim = Array.from({ length: 1 + pick(7) }, () => pieces[pick(pieces.length)]!).join('');
+      const line = [`| ${i} | ${escapeFenceCell(claim)} | fact |`, `|  ${i} | fact |  ${escapeFenceCell(claim)}  |\r`, `|${i}|fact| ${claim.replace(/[\n\r|]/g, '')} |`][i % 3]!;
+      const cells = parseRowCells(line)!, read = stripStrikethrough(cells[i % 3 === 0 ? 1 : 2]!);
+      if (cells.length === 3 && !read.struck) rows.push({ line, claim: read.text });
+    }
+    const body = `Text.\n<!--- gbrain:facts:begin -->\n${rows.map(r => r.line).join('\n')}\n<!--- gbrain:facts:end -->\n`;
+    const missed = await engine.executeRaw<{ claim: string }>(`SELECT r.claim FROM unnest($2::text[], $3::text[]) AS r(n, claim) LEFT JOIN (${tableLinesSql('$1::text')}) AS t ON t.kind = 'facts' AND substring(t.line, '^[|] ?([0-9]+) ?[|]') = r.n
+      WHERE t.line IS NULL OR gbrain_fact_fingerprint(r.claim) NOT IN ${rowClaimsSql('t.line')}`, [body, rows.map(r => /[0-9]+/.exec(r.line)![0]), rows.map(r => r.claim)]);
+    expect([rows.length > 4000, missed]).toEqual([true, []]);
   }, 60_000);
 
   test('a claim written another way has marks that cover it, and one with another sign or unit has not', async () => {
