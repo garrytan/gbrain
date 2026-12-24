@@ -204,6 +204,19 @@ function registerSuite(backend: TestBackend) {
       }, 180_000);
     }
 
+    test("slack, managed writes off: notes in a day's file that only the brain has too stay in the file when the day is gone at Slack", async () => {
+      const provider = slack();
+      const s = await start(provider, false);
+      appendFileSync(s.file, NOTE);
+      const edited = readFileSync(s.file, 'utf8');
+      await s.heard(() => importFromContent(engine, s.slug, edited, { sourceId: s.id, sourcePath: s.path, noEmbed: true }));
+      provider.gone!();
+      const said = await s.sync(NOW + HOUR);
+      expect(existsSync(s.file) && readFileSync(s.file, 'utf8')).toBe(edited);
+      expect(said).toContain(`its file ${s.path} has text that is neither in the brain nor in Git`);
+      expect(await s.page()).toBeUndefined();
+    }, 180_000);
+
     test('slack, managed writes off: the file of a day that is gone at Slack leaves the checkout', async () => {
       const provider = slack();
       const s = await start(provider, false);

@@ -790,6 +790,32 @@ function registerSuite(backend: TestBackend) {
         for (const change of [undefined, probe.provider.move]) expect(await carol.reads(await probe.update(change))).toBe(true);
       }, 180_000);
 
+      test(`slack: a page made over a connection where a day will be names no readers of the day, ${on}`, async () => {
+        const inDatabase = { bound: false, s_record: 'database' };
+        const there = await (await start(providers.slack!(home), managed, inDatabase)).update();
+        const s = await start(providers.slack!(home), managed, inDatabase);
+        const bob = await s.member();
+        expect(await bob.ask('put_page', { slug: there.slug, content_origin: 'tool_output', content: `---\ntype: note\ntitle: Theirs\nreadable_by: [${bob.name}]\n---\n\nTheir notes.\n` })).toContain('"slug"');
+        for (let run = 0; run < 2; run++) {
+          const page = await s.update();
+          expect({ slug: page.slug, readers: page.frontmatter.readable_by, read: await bob.reads(page) }).toEqual({ slug: there.slug, readers: [], read: false });
+        }
+      }, 180_000);
+
+      test(`calendar: an event that moves to where a private page made over a connection is stays private, ${on}`, async () => {
+        const probe = await start(providers.calendar!(home), managed);
+        const there = await probe.update(probe.provider.move);
+        const s = await start(providers.calendar!(home), managed);
+        const first = await s.update();
+        expect(first.slug).not.toBe(there.slug);
+        expect(await s.agentReads(first)).toBe(true);
+        const bob = await s.member();
+        expect(await bob.ask('put_page', { slug: there.slug, content_origin: 'tool_output', content: `---\ntype: note\ntitle: Theirs\nvisibility: private\nreadable_by: [${bob.name}]\n---\n\nTheir notes.\n` })).toContain('"slug"');
+        await s.sync(() => { s.provider.say('zebracorn2'); s.provider.move!(); });
+        const page = { ...(await s.pages()).find(row => row.slug === there.slug)!, text: 'zebracorn2' };
+        expect({ text: page.compiled_truth?.includes(page.text), visibility: page.frontmatter?.visibility, read: await s.agentReads(page) }).toEqual({ text: true, visibility: 'private', read: false });
+      }, 180_000);
+
       test(`github: a private issue comes back private while somebody has a page of their own about it, ${on}`, async () => {
         const fake = fakeGitHub();
         const issue = { number: 1, title: 'Example issue', body: 'zebracorn', updated_at: new Date(NOW + HOUR).toISOString() };

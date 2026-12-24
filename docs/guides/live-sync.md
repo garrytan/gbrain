@@ -680,9 +680,10 @@ vars — incident-time escape hatches, not everyday knobs.
    `sources.refresh_sync_budget_ms` (default 300000; `GBRAIN_REFRESH_SYNC_BUDGET_MS`),
    and each member gets an equal share of what is left, so a scheduled run
    never holds the refresh lock much longer than that and one stalled source
-   cannot starve the others. A member that ran out of time is `deferred`:
-   the run reports `sync_deferred`, the refresh still completes (writes to
-   the checkout are admitted again) and the next
+   cannot starve the others. A member that ran out of time, or that another
+   sync is importing at that moment, is `deferred`: the run reports
+   `sync_deferred`, the refresh still completes (writes to the checkout are
+   admitted again) and the next
    `gbrain sources refresh <source-id>` or sync continues from the member's
    last commit. When a refresh was abandoned or rolled back first and a member
    then stays behind, `refresh_status` still says how the refresh itself ended.

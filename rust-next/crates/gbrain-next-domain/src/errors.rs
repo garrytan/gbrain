@@ -142,7 +142,7 @@ pub enum KernelError {
     },
     /// Illegal trust or scope-widening attempt (`permission_denied`, exit 1).
     UnauthorizedScope {
-        /// Redacted refusal reason.
+        /// Refusal reason.
         message: String,
     },
     /// Absent, private, deleted, or out-of-grant record — byte-identical for remote callers (`not_found`).
@@ -202,12 +202,12 @@ pub enum KernelError {
     },
     /// Direction A rebuildable index corruption (`rust_next_index_corrupt`).
     IndexCorrupt {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Direction B authoritative store corruption (`rust_next_store_corrupt`).
     StoreCorrupt {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
     /// Direction A index is stale or rebuilding (`unavailable`).
@@ -219,7 +219,7 @@ pub enum KernelError {
     InternalInvariant {
         /// Opaque correlation id linking to host diagnostics.
         correlation_id: String,
-        /// Redacted message.
+        /// Diagnostic message.
         message: String,
         /// Whether a mutating operation was in progress.
         write_in_progress: bool,
@@ -231,7 +231,7 @@ pub enum KernelError {
     },
     /// Underlying storage I/O failure (`database_error`).
     IoFailure {
-        /// Redacted diagnostic message.
+        /// Diagnostic message.
         message: String,
     },
 }
@@ -270,11 +270,11 @@ impl KernelError {
         }
     }
 
-    /// Returns a copy of this `KernelError` with every string field redacted
-    /// for credentials/URLs and neutralized against agent-protocol markers.
+    /// Returns a copy of this `KernelError` with every string field neutralized
+    /// against agent-protocol markers.
     #[must_use]
     pub fn sanitized(&self) -> Self {
-        let clean = |s: &str| crate::redact::inert_text(&crate::redact::redact_secrets_and_urls(s));
+        let clean = |s: &str| crate::inert::inert_text(s);
         match self {
             Self::InvalidArgument { field, message } => Self::InvalidArgument {
                 field: clean(field),

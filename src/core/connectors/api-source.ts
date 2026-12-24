@@ -26,14 +26,14 @@ import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { carryStoredFences } from './fence-carry.ts';
+import { carryStoredFences, storedConnectorPage } from './fence-carry.ts';
 import { hasHeaderComment } from './header-comment.ts';
 import { setAsideLabelledPages, withStoredLabels } from './owner-labels.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
-import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -339,8 +339,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { engine, sourceId, managed, summary } = ctx;
   const { relPath } = page;
   const slug = slugifyPath(relPath);
-  const labelled = managed ? page.markdown : await withStoredLabels(engine, sourceId, page.markdown, slug);
-  let markdown = labelled;
+  let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
   if (managed) {
@@ -349,9 +348,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
-    const existing = await engine.getPage(slug, { sourceId });
-    if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
+    const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -435,31 +434,44 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       await page.onStage?.('imported');
     }
   } else {
-    const existing = await engine.getPage(slug, { sourceId });
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
-    const { type, frontmatter } = parseMarkdown(markdown, relPath);
-    const isPrivate = isPrivacyDerivationPrivate({ type, frontmatter });
+    const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
+    const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
+    const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       const disk = readWorkingFile(filePath);
-      if (disk && (!existing || (!isPrivate && existing.content_hash))) {
+      // Until #13252 no sync wrote the file of a page stored in segments, so edits someone made there may exist nowhere else.
+      if (disk && (!existing || existing.body_bytes || (isPrivate ? isPrivacyDerivationPrivate(existing) : existing.content_hash))) {
         await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
       }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
+      // The commit lock can take up to 30 s: an edit saved in that time stays, and only a file this sync wrote is put back.
+      let changed = false;
+      const change = (apply: () => void) => () => {
+        if (sha256FileIfExists(filePath) !== (disk?.sha ?? null)) {
+          throw new OperationError('revision_conflict', `Working-tree file ${relPath} changed while the sync was writing it.`, `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${sourceId}.`);
+        }
+        apply();
+        changed = true;
+      };
       if (isPrivate) {
         if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, existing)) {
           process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is private, so the brain alone keeps it, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
-        } else if (disk) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
+        } else if (disk) {
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000, beforeCommit: change(() => rmSync(filePath)) });
+        }
       } else {
-        mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-        atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
         try {
-          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true });
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true, beforeCommit: change(() => {
+            mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
+            atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+          }) });
         } catch (error) {
-          if (readWorkingFile(filePath)?.text === markdown) {
+          if (changed && readWorkingFile(filePath)?.text === markdown) {
             if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
             else try { rmSync(filePath); } catch { /* already gone */ }
           }
@@ -617,7 +629,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     const root = await gitCheckoutOf(ctx.dir);
     if (!root) throw connectorBindingMissing(ctx.label, sourceId);
     const disk = isWriteTargetContained(filePath, ctx.dir) ? readWorkingFile(filePath) : null;
-    if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, await engine.getPage(slug, { sourceId }))) {
+    if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, null)) {
       process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is gone at its source and leaves the brain, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
     } else if (disk) {
       rmSync(filePath);

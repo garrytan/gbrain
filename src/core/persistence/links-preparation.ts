@@ -17,6 +17,7 @@ import { SegmentDerivationRaced } from '../page-body/segment-derive.ts';
 import { temporalBodyOf, type TemporalBody } from '../link-temporal-apply.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { isQuarantined } from '../quarantine.ts';
+import { TextScanLimitError } from '../text-scan.ts';
 
 /** A body that moved under an incremental read: null, so the caller takes the full pass. */
 const raced = (error: unknown): null => {
@@ -24,12 +25,10 @@ const raced = (error: unknown): null => {
   throw error;
 };
 
-async function liveSlugAliases(
-  engine: BrainEngine,
-  originSourceId: string,
-  pairs: readonly { sourceId: string; targetSlug: string }[],
-): Promise<Map<string, string>> {
-  return loadScopedLiveSlugAliases(engine, originSourceId, pairs);
+/** The renames of a source that `targets` still name, by the rule of `loadScopedLiveSlugAliases`. */
+export async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
+  const found = await loadScopedLiveSlugAliases(engine, sourceId, targets.map(targetSlug => ({ sourceId, targetSlug })));
+  return new Map([...found].map(([key, canonical]) => [key.slice(sourceId.length + 1), canonical]));
 }
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
@@ -91,7 +90,7 @@ export const LINK_ENDPOINTS_SQL = `WITH own AS (
  * only the runs whose inputs changed are read, the rest come from their page_segment_derivations rows; a body that moves
  * during the read falls back to the full pass. Its temporal inputs are collected here; publication never reads a segmented body.
  */
-export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
+async function prepareFinishedLinks(engine: BrainEngine, slug: string,
   page: Pick<ParsedPage, 'type' | 'compiled_truth' | 'timeline' | 'frontmatter'> & { id?: number; source_kind?: string | null }, sourceId: string, primeSemantics = false) {
   if (primeSemantics) await primeRelationSemantics(engine);
   const readAt = await wantedReadAt(engine);
@@ -133,7 +132,7 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     const targetSrc = c.targetSourceId ?? sourceId;
     return targetSrc === sourceId || crossSourceAllowed ? [{ sourceId: targetSrc, targetSlug: c.targetSlug }] : [];
   });
-  const aliases = await liveSlugAliases(engine, sourceId, aliasPairs);
+  const aliases = await loadScopedLiveSlugAliases(engine, sourceId, aliasPairs);
   const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T => {
     const targetSrc = c.targetSourceId ?? sourceId;
     if (targetSrc !== sourceId && !crossSourceAllowed) return c;
@@ -153,7 +152,8 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
   // #4680: the source policy decides the target's source (shared with the reconciliation sweep).
   const sources = makeLinkSourceResolver(slug, sourceId, endpoints, policy);
   const { candidates, unresolved, attendanceComplete, temporalBody } = await extract(
-    { ...opts, temporal: true, targetType: (targetSlug, targetSourceId) => {
+    { ...opts, temporal: true, targetType: (written, targetSourceId) => {
+      const { targetSlug } = retarget({ targetSlug: written, targetSourceId });
       const resolved = sources.resolve({ targetSlug, targetSourceId, linkType: '', context: '' });
       return resolved.ok ? (targetSlug === slug && resolved.toSourceId === sourceId ? page.type
         : metadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type) : undefined;
@@ -199,4 +199,19 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
       return { created: 0, removed: 0, errors: 1, unresolved_count: Math.max(1, unresolved.length) };
     }
   } };
+}
+
+/**
+ * prepareFinishedLinks, or, for a page whose text took too long to read (`unfinished`), a preparation that keeps the
+ * page's earlier links and reports an error, so a write still commits and the page stays stale for link extraction.
+ */
+export async function prepareAutomaticLinks(...args: Parameters<typeof prepareFinishedLinks>) {
+  try {
+    return { ...await prepareFinishedLinks(...args), unfinished: null };
+  } catch (error) {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    const [, slug, , sourceId] = args;
+    return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings: null, unfinished: error,
+      apply: async () => ({ created: 0, removed: 0, errors: 1, unresolved_count: 1 }) };
+  }
 }
