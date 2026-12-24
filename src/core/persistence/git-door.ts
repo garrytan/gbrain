@@ -508,7 +508,37 @@ async function replacedEntries(session: GitSession, commit: string, targets: Tar
  * reclaimed under the caller's writer lock before the refresh gives up.
  */
 async function syncIndex(session: GitSession, root: string, prefix: string, index: string, targets: Target[], commit: string, seen: IndexSnapshot): Promise<void> {
-  let failure = '', restaged: Target[] = [], held = false, fd: number | null = null;
+  let restaged: Target[] = [];
+  const failure = await rewriteIndex(session, index, async (copy, lock) => {
+    if (indexSignature(index) !== seen.signature) {
+      const now = await readIndex({ ...session, indexFile: copy }, copy, targets);
+      restaged = targets.filter(target => now.entries.get(target.rel) !== seen.entries.get(target.rel));
+    }
+    const synced = targets.filter(target => !restaged.includes(target));
+    const kept = synced.filter(target => target.oid), removed = synced.filter(target => !target.oid);
+    if (!synced.length) return false;
+    const updated = await git({ ...session, indexFile: copy }, ['update-index', '--add', '--force-write-index', ...kept.flatMap(target => ['--cacheinfo', `${target.mode},${target.oid},${prefix}${target.rel}`]),
+      ...(removed.length ? ['--force-remove', '--', ...removed.map(target => target.rel)] : [])]);
+    if (updated.code !== 0) throw new Error(updated.stderr.trim().slice(0, 300) || `exit ${updated.code}`);
+    await doorSeams.indexLockHeld?.(lock);
+    return true;
+  });
+  if (!failure && !restaged.length) return;
+  const error = failure
+    ? opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was not updated for ${targets.map(target => target.rel).join(', ')}.`,
+      `git update-index failed (${failure}). Git holds the write; until the index is refreshed, git status lists those paths as staged reversions and a commit made from that index would undo them. Run git reset -q -- <those paths> in that checkout on the brain host.`)
+    : opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was left as it was for ${restaged.map(target => target.rel).join(', ')}: a change was staged there during the write.`,
+      'Git holds the write, and the staged change was not overwritten; git diff --cached -- <path> in that checkout shows it against the new commit. Commit it, or unstage it with git restore --staged -- <path> (the file stays on disk).');
+  landedFailures.add(error);
+  throw error;
+}
+
+/**
+ * Runs `edit` on a copy of the index while holding Git's own index lock, and puts the copy in place of the index when it
+ * returns true and the copy was written anew. '' when that went through or nothing was to change; otherwise why the index is as it was.
+ */
+export async function rewriteIndex(session: GitSession, index: string, edit: (copy: string, lock: string) => Promise<boolean>): Promise<string> {
+  let held = false, fd: number | null = null;
   const lock = `${index}.lock`, copy = `${index}.gbrain-${process.pid}-${randomBytes(6).toString('hex')}`;
   const take = () => {
     try { return openSync(lock, 'wx'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null; throw error; }
@@ -518,48 +548,26 @@ async function syncIndex(session: GitSession, root: string, prefix: string, inde
     const reclaimed = fd === null ? reclaimAbandonedIndexLock(session, lock) : true;
     if (fd === null && reclaimed === true) fd = take();
     held = fd !== null;
-    if (!held) failure = `Unable to create '${lock}': File exists; another git process holds the index lock${reclaimed === true ? '' : ` (not reclaimed: ${reclaimed})`}`;
-    if (held) {
-      sweepIndexCopies(index);
-      const moved = indexSignature(index) !== seen.signature;
-      // Git never rewrites an index in place (it writes <file>.lock and renames it), so a hard link is a safe copy.
-      if (existsSync(index)) try { linkSync(index, copy); } catch { copyFileSync(index, copy); }
-      if (moved) {
-        const now = await readIndex({ ...session, indexFile: copy }, copy, targets);
-        restaged = targets.filter(target => now.entries.get(target.rel) !== seen.entries.get(target.rel));
-      }
-      const synced = targets.filter(target => !restaged.includes(target));
-      const kept = synced.filter(target => target.oid), removed = synced.filter(target => !target.oid);
-      if (synced.length) {
-        const updated = await git({ ...session, indexFile: copy }, ['update-index', '--add', '--force-write-index', ...kept.flatMap(target => ['--cacheinfo', `${target.mode},${target.oid},${prefix}${target.rel}`]),
-          ...(removed.length ? ['--force-remove', '--', ...removed.map(target => target.rel)] : [])]);
-        if (updated.code !== 0) failure = updated.stderr.trim().slice(0, 300) || `exit ${updated.code}`;
-        else {
-          await doorSeams.indexLockHeld?.(lock);
-          const open = fd!;
-          fd = null;
-          indexCommitIo.close(open);
-          await renameIndex(copy, lock);
-          await renameIndex(lock, index);
-          held = false;
-        }
-      }
-    }
-  } catch (error) { failure = error instanceof Error ? error.message : String(error); }
+    if (!held) return `Unable to create '${lock}': File exists; another git process holds the index lock${reclaimed === true ? '' : ` (not reclaimed: ${reclaimed})`}`;
+    sweepIndexCopies(index);
+    // Git never rewrites an index in place (it writes <file>.lock and renames it), so a hard link is a safe copy.
+    let linked = false;
+    if (existsSync(index)) try { linkSync(index, copy); linked = true; } catch { copyFileSync(index, copy); }
+    if (!await edit(copy, lock) || linked && statSync(copy).ino === statSync(index).ino) return '';
+    const open = fd!;
+    fd = null;
+    indexCommitIo.close(open);
+    await renameIndex(copy, lock);
+    await renameIndex(lock, index);
+    held = false;
+    return '';
+  } catch (error) { return error instanceof Error ? error.message : String(error); }
   finally {
     if (fd !== null) try { closeSync(fd); } catch { /* the descriptor is released whether or not close reports an error */ }
     rmSync(copy, { force: true });
     rmSync(`${copy}.lock`, { force: true });
     if (held) rmSync(lock, { force: true });
   }
-  if (!failure && !restaged.length) return;
-  const error = failure
-    ? opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was not updated for ${targets.map(target => target.rel).join(', ')}.`,
-      `git update-index failed (${failure}). Git holds the write; until the index is refreshed, git status lists those paths as staged reversions and a commit made from that index would undo them. Run git reset -q -- <those paths> in that checkout on the brain host.`)
-    : opError('git_unavailable', `The strict source's commit ${commit.slice(0, 12)} landed, but the index of ${root} was left as it was for ${restaged.map(target => target.rel).join(', ')}: a change was staged there during the write.`,
-      'Git holds the write, and the staged change was not overwritten; git diff --cached -- <path> in that checkout shows it against the new commit. Commit it, or unstage it with git restore --staged -- <path> (the file stays on disk).');
-  landedFailures.add(error);
-  throw error;
 }
 
 const RENAME_RETRY_MS = [1, 10, 20, 40, 100];

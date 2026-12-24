@@ -415,6 +415,7 @@ export class ClaudeHookUdsBridge {
     this.sanitizeOpts = {
       ...(opts.sanitizeOpts ?? {}),
       allowedWorkspaceRoots: opts.sanitizeOpts?.allowedWorkspaceRoots ?? [opts.workspaceRoot],
+      extraNeedles: [...(opts.sanitizeOpts?.extraNeedles ?? []), hookToken],
     };
     this.hookTimeoutMs = Math.max(50, opts.hookTimeoutMs ?? CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS);
     this.server = server;
@@ -604,6 +605,7 @@ export class ClaudeHookUdsBridge {
     let envelope: ReturnType<typeof computeCanonicalApprovalEnvelope>;
     try {
       mapped = mapClaudeHookToApprovalAction(req, this.opts.workspaceRoot, this.sanitizeOpts);
+      if (!relayV2Sanitize([mapped.displayTitle, mapped.displaySummary], this.sanitizeOpts).ok) throw new Error('approval_display_secret_blocked');
       envelope = computeCanonicalApprovalEnvelope({
         session_id: this.sessionId,
         target_id: this.targetId,

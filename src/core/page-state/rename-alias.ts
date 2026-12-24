@@ -5,6 +5,7 @@ import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql/rename-derived-bindings.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
 
 /** The purge-style slug a merged or vacated tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
 export function purgedSlug(slug: string, pageId: number): string {
@@ -142,42 +143,21 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
 }
 
 /**
- * Move the page-id-keyed rows of a page whose rename fell back to add
- * semantics (#5431) onto the row that materialized at the destination, before
- * the stale row is soft-deleted: edges where it is the source, target or
- * origin, its timeline entries, its version history and its secret store
- * occurrences (the purge cascade finds a page's originals by page id), its attachments (page id and slug) and its quarantine holds
- * (`carryHoldsToPage`: a hold that differs from one the surviving page already has is kept and marked, never dropped).
- * Rows the surviving page already holds under the same unique key (`links` composite key,
- * timeline dedup indexes) are dropped from the stale side, never duplicated.
- * Runs inside the caller's transaction and is idempotent.
+ * Move every record of a page whose rename fell back to add semantics (#5431) onto the row that materialized at the
+ * destination, before the stale row is soft-deleted: a purge of the stale row later takes whatever is still on it.
+ * engine-sql/page-move.ts lists every table that names a page, says which rows move, and keeps a row the surviving
+ * page holds differently. Quarantine holds go through `carryHoldsToPage`: a hold that differs
+ * from one the surviving page already has is kept and marked, never dropped.
+ * Runs inside the caller's transaction and is idempotent. The rows keep their stored trust tier.
  */
 export async function movePageIdReferences(
-  tx: Pick<BrainEngine, 'executeRaw'>,
+  tx: Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   fromPageId: number,
   toPageId: number,
+  /** Set by the repair, where the old page is the provisional one. */
+  provisional: ProvisionalPage | null = null,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
-  const statements: Array<[string, unknown[]]> = [
-    [`DELETE FROM links s WHERE s.from_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.from_page_id = $2 AND o.to_page_id = s.to_page_id
-        AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
-    [`UPDATE links SET from_page_id = $2 WHERE from_page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM links s WHERE s.to_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.to_page_id = $2 AND o.from_page_id = s.from_page_id
-        AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source AND o.origin_page_id IS NOT DISTINCT FROM s.origin_page_id)`, [fromPageId, toPageId]],
-    [`UPDATE links SET to_page_id = $2 WHERE to_page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM links s WHERE s.origin_page_id = $1 AND EXISTS (SELECT 1 FROM links o WHERE o.origin_page_id = $2 AND o.from_page_id = s.from_page_id
-        AND o.to_page_id = s.to_page_id AND o.link_type = s.link_type AND o.link_source IS NOT DISTINCT FROM s.link_source)`, [fromPageId, toPageId]],
-    [`UPDATE links SET origin_page_id = $2 WHERE origin_page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM timeline_entries s WHERE s.page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.page_id = $2 AND o.date = s.date
-        AND md5(o.summary) = md5(s.summary) AND o.source = s.source)`, [fromPageId, toPageId]],
-    [`UPDATE timeline_entries SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
-    [`DELETE FROM timeline_entries s WHERE s.event_page_id = $1 AND EXISTS (SELECT 1 FROM timeline_entries o WHERE o.event_page_id = $2 AND o.date = s.date)`, [fromPageId, toPageId]],
-    [`UPDATE timeline_entries SET event_page_id = $2 WHERE event_page_id = $1`, [fromPageId, toPageId]],
-    [`UPDATE page_versions SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
-    [`UPDATE secret_store_occurrence SET page_id = $2 WHERE page_id = $1`, [fromPageId, toPageId]],
-    // Attachments: the surviving page owns them now (a purge of the retired row must not take them), under its slug.
-    [`UPDATE files SET page_id = $2, page_slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1`, [fromPageId, toPageId]],
-  ];
-  for (const [sql, params] of statements) await tx.executeRaw(sql, params);
+  await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, provisional));
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }

@@ -57,6 +57,7 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/atom-rescan-keeps-fields.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
@@ -84,6 +85,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-push-health-relocated-root-12084.test.ts
+test/bound-dates-utc-days-12516-12809.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -96,6 +98,7 @@ test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
 test/claude-cli-output-cap.test.ts
 test/cli-page-writes.test.ts
+test/cli-writes-reach-git.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
@@ -110,12 +113,14 @@ test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
 test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
+test/connected-agent-own-line-14179.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
+test/context-pack-entity-text-11552.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
@@ -174,6 +179,7 @@ test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
+test/dream-page-marks.test.ts
 test/dry-run-locks-12396.test.ts
 test/dry-run-sources-files-12321.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
@@ -555,6 +561,7 @@ test/gated-hold-strict-page-gst2535.test.ts
 test/gbev267-fixes-gst6435.test.ts
 test/generation-release-held-owner-edits-13265.test.ts
 test/get-chunks-paging.test.ts
+test/get-page-saved-claims.test.ts
 test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
@@ -578,6 +585,7 @@ test/git-door-plumbing-gbra133.test.ts
 test/git-door-remote-g7b.test.ts
 test/git-door-strict-gbra133.test.ts
 test/git-door-write-cost.test.ts
+test/git-effect-turned-off-13794.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
 test/google-classic-purged-item-8644.test.ts
@@ -636,6 +644,7 @@ test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
 test/ingest-refused-note-not-completed-13500.test.ts
 test/init-cold-home-embedding.test.ts
+test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
@@ -779,6 +788,7 @@ test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
 test/links-resolution-connection-loss.test.ts
 test/lint-data-loss-13005.test.ts
+test/lint-readonly-checkout.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
@@ -821,6 +831,7 @@ test/managed-sync-preparation-stalled-holds.test.ts
 test/managed-sync-row-parity.test.ts
 test/managed-sync-stale-group-head.test.ts
 test/mcp-sources-not-readable.test.ts
+test/meeting-timeline-entries.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
 test/memory-moment/scoped-corrections-draft-only.test.ts
@@ -879,6 +890,7 @@ test/page-embedding-content-validity.test.ts
 test/page-embedding-install-batch.test.ts
 test/page-embedding-lease.serial.test.ts
 test/page-history-guards-gbra286.test.ts
+test/page-move-keeps-records.test.ts
 test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts
 test/page-purge-claim-sweep-9743.test.ts
@@ -1051,6 +1063,8 @@ test/policy-hooks-b2.test.ts
 test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
+test/private-page-second-copy.test.ts
+test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
@@ -1087,6 +1101,8 @@ test/qm-personal-sources.test.ts
 test/qm-personal-tools.test.ts
 test/qm-scope-read.test.ts
 test/qm-scope-writes.test.ts
+test/queued-rebuild-kept-13556.test.ts
+test/queued-rebuild-segmented-13556.test.ts
 test/rank-entities-plan-parity.test.ts
 test/read-meta-diag.test.ts
 test/read-only-nowrite-guard.test.ts
@@ -1124,6 +1140,7 @@ test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
 test/remote-round-trips-13054.test.ts
 test/remote-save-unreadable-facts.test.ts
+test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
@@ -1242,6 +1259,7 @@ test/strict-background-writers-gst2492.test.ts
 test/strict-fact-paths-gst2692.test.ts
 test/strict-fallback-refusal-gst2635.test.ts
 test/strip-nul-page-writes-gst3170.test.ts
+test/stuck-recovery-keeps-text.test.ts
 test/sweep-segmented-entity-9279.test.ts
 test/sync-absent-from-worktree-s27.test.ts
 test/sync-admission-6712.test.ts
@@ -1385,6 +1403,7 @@ test/wave6-concept-provenance-beliefs.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts
+test/work-scope-isolation.test.ts
 test/worktree-refresh-recovery-row-gbra130.test.ts
 test/worktree-refresh-unexpected-throw.test.ts
 test/write-gate-hold-recheck.test.ts

@@ -29,7 +29,7 @@ import { linkExtractorWatermarkFor } from '../link-extraction-watermark.ts';
 import { NON_EMPLOYER_PREFIXES, NON_EMPLOYER_TYPES } from '../link-target-roles.ts';
 import { entityTypePredicateSql, resolvePersonTypes } from '../schema-pack/entity-types.ts';
 import { renderFragment, sqlFragment } from '../engine-sql/fragment.ts';
-import { createHash } from 'node:crypto';
+import { edgePairHash } from '../link-relationships.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
@@ -231,8 +231,7 @@ async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Pr
   return [...groups.values()];
 }
 
-const pairHash = (a: CandidateRow, b: CandidateRow) =>
-  createHash('sha256').update([a.evidence_hash, b.evidence_hash].sort().join(':')).digest('hex').slice(0, 32);
+const pairHash = (a: CandidateRow, b: CandidateRow) => edgePairHash(a.evidence_hash, b.evidence_hash);
 const ordered = (a: CandidateRow, b: CandidateRow): [CandidateRow, CandidateRow] => (Number(a.to_page_id) < Number(b.to_page_id) ? [a, b] : [b, a]);
 
 /** The timeline line an applied proposal writes. */
@@ -514,7 +513,7 @@ export async function applyEdgeProposal(engine: BrainEngine, id: number): Promis
        JOIN link_relationships lb ON lb.from_page_id = pr.from_page_id AND lb.to_page_id = pr.b_to_page_id AND lb.link_type = pr.link_type AND lb.scope = 'all'
       WHERE pr.id = $1`, [id]);
   const [stored] = await engine.executeRaw<{ evidence_hash: string }>(`SELECT evidence_hash FROM link_edge_proposals WHERE id = $1`, [id]);
-  const hashNow = current ? createHash('sha256').update([current.a, current.b].sort().join(':')).digest('hex').slice(0, 32) : null;
+  const hashNow = current ? edgePairHash(current.a, current.b) : null;
   if (hashNow !== stored?.evidence_hash) {
     await engine.executeRaw(`UPDATE link_edge_proposals SET status = 'stale', updated_at = now() WHERE id = $1`, [id]);
     return { status: 'stale', reason: 'the relationships changed since the judgment; the next dream cycle re-judges them' };
