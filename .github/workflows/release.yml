@@ -29,9 +29,9 @@ name: Release
 # src/core/binary-self-update.ts, pinned by test/release-workflow.test.ts.
 #
 # CI gate (docs/RELEASING.md#release-ci-gate): the `ci-gate` job waits for
-# the push-to-master runs of Test and E2E Tests on the release commit
-# (scripts/release-gate.ts). Build, publication and the latest-stable move
-# run only after both succeed. A failed or cancelled run publishes nothing
+# the push-to-master runs of Test and E2E Tests on the release commit and for
+# a macos-validation run of its code (scripts/release-gate.ts). Build,
+# publication and the latest-stable move run only after all succeed. A failed or cancelled run publishes nothing
 # and the job fails with the next step; master push runs are keyed by commit,
 # so no newer push cancels them, and no later commit is published in the
 # release commit's place (it may carry unreleased changes under the same
