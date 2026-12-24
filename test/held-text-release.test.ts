@@ -17,6 +17,7 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { parseFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { isQuarantined } from '../src/core/quarantine.ts';
 import { countHeldText, releaseHeldText } from '../src/core/trust/held-release.ts';
@@ -178,7 +179,44 @@ for (const backend of testBackends()) {
         expect(await releaseHeldText(engine)).toEqual({ released: { facts: 1, takes: 0, pages: 0 }, kept: { page_unknown: 1 } });
         expect(await facts(engine, `${HELD} for bob`)).toHaveLength(1);
       }), 240_000);
+
+      test(`${mode}: a run that dies while it stores an item stores it once in the end, and nothing is half done`, () => brain(async (engine: BrainEngine, ctx: OperationContext | null) => {
+        await page(engine, ctx, slug);
+        // The database refuses the last statement of an item (the hold's own mark): its row must not stay behind.
+        await engine.executeRaw(`CREATE FUNCTION test_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped (test)'; END $$`);
+        await engine.executeRaw(`CREATE TRIGGER test_stop BEFORE UPDATE OF status ON write_gate_holds FOR EACH ROW EXECUTE FUNCTION test_stop()`);
+        const ids = [await hold(engine, 'fact', slug, FACT), await hold(engine, 'fact', '', { ...FACT, fact: `${HELD} loose`, entity_slug: null }), await hold(engine, 'take', slug, TAKE)];
+        const stopped = await releaseHeldText(engine);
+        expect(stopped.released).toEqual(NONE);
+        expect(Object.values(stopped.kept).reduce((a, b) => a + b, 0)).toBe(3);
+        expect([...await facts(engine, HELD), ...await facts(engine, `${HELD} loose`), ...await takes(engine, TAKE.claim)]).toEqual([]);
+        await engine.executeRaw('DROP TRIGGER test_stop ON write_gate_holds');
+
+        expect(await releaseHeldText(engine)).toEqual({ released: { facts: 2, takes: 1, pages: 0 }, kept: {} });
+        for (const id of ids) expect((await status(engine, id)).status).toBe('released');
+        expect([(await facts(engine, HELD)).length, (await facts(engine, `${HELD} loose`)).length, (await takes(engine, TAKE.claim)).length]).toEqual([1, 1, 1]);
+      }), 240_000);
     }
+
+    test('managed: a crash at any step of writing the page\'s file leaves one row in the end', () => managed(async (engine, ctx, root) => {
+      await page(engine, ctx, slug);
+      for (const boundary of ['consumer:prepared', 'publication:before_publication', 'publication:after_publication', 'publication:before_commit', 'publication:after_commit'] as const) {
+        const fact = `${HELD} at ${boundary.replace(/\W/g, ' ')}`;
+        const id = await hold(engine, 'fact', slug, { ...FACT, fact });
+        let died = 0;
+        installFaultHook((point, detail) => { if (point === boundary && detail.operation === 'trust_release' && !died++) throw new Error('killed (test)'); });
+        try { await releaseHeldText(engine); } finally { installFaultHook(undefined); }
+        expect([boundary, died]).toEqual([boundary, 1]);
+
+        await releaseHeldText(engine);
+
+        expect([boundary, await countHeldText(engine), (await status(engine, id)).status]).toEqual([boundary, NONE, 'released']);
+        const rows = await facts(engine, fact);
+        expect([boundary, rows.length, rows[0]?.trust_tier]).toEqual([boundary, 1, 'external_untrusted']);
+        await settleManagedGitEffects(engine);
+        expect(parseFactsFence(readFileSync(join(root, `${slug}.md`), 'utf8')).facts.filter(f => f.claim === fact)).toHaveLength(1);
+      }
+    }), 300_000);
 
     test('the owner\'s own quarantine or reject leaves everything held', () => unmanaged(async engine => {
       const id = await hold(engine, 'fact', '', { ...FACT, entity_slug: null });

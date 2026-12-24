@@ -157,7 +157,7 @@ describe('verdict model by tier and mode (B2, ENG-20, DX-13)', () => {
     }
   });
 
-  test('a detector error quarantines external content under the owner's quarantine or reject, only marks it at the default, and allows agent content', () => {
+  test('a detector error quarantines external content when the owner set quarantine or reject, only marks it at the default, and allows agent content', () => {
     __setWriteGateDetectorForTests(() => { throw new Error('boom'); });
     expect(assessPageForGate(BENIGN, { tier: 'external_untrusted' }, CFG)).toMatchObject({ verdict: 'quarantine', detectorError: true });
     expect(assessPageForGate(BENIGN, { tier: 'external_untrusted' }, { ...CFG, externalMode: 'reject' }).verdict).toBe('quarantine');
