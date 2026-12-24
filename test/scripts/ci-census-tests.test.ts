@@ -34,8 +34,7 @@ describe('ci-census-tests.sh', () => {
       'test/cli-command-table.test.ts',
       'test/config-reader-keys-registered.test.ts',
       'test/locked-skills-bm25f-prefix.test.ts',
-      'test/locked-skills-remote-mode-notes.test.ts',
-      'test/phase-scope-coverage.test.ts',
+      'test/managed-phase-matrix.test.ts',
     ]) expect(files, file).toContain(file);
     const structuralTag = ['test-reads-source', 'ok\\[structural\\]'].join('-');
     const structural = spawnSync('git', ['grep', '-l', structuralTag, '--', 'test'], { cwd: root, encoding: 'utf8' }).stdout
