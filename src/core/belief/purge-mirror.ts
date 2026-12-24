@@ -304,11 +304,14 @@ interface ReplayedFact {
   own: SameStatement[]; maybe: SameStatement[]; takes: SameTake[]; maybeTakes: SameTake[];
   /** The visibilities and subjects under which the purged statement may not be saved again; none another fact here has. */
   tombstones: PurgeMirrorFact[];
+  /** The pages that say the same under another name, for a purge recorded under another identity of the source. */
+  elsewhere: string[];
 }
 /**
  * A fact is the purged one when the purge recorded its id, it says the same and it was made when that one was. Any other row that says the same of the
  * same person or thing may be someone else's by now, so it is hidden and named, never deleted. The person is found by the page the purge
- * recorded, whatever its name here, and by the purged rows; only a purge that recorded neither goes by the name.
+ * recorded, whatever its name here, and by the purged rows; only a purge that recorded neither goes by the name. One recorded under another
+ * identity of the source has no page here, and the recorded name may be from after a rename: whoever else says the same is in `elsewhere`.
  */
 async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promise<ReplayedFact> {
   const raw = tx.executeRaw.bind(tx), src = intent.source_id, hashes = [...new Set([...intent.facts.map(f => f.fact_hash), ...intent.takes])];
@@ -323,7 +326,16 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
   const levels = new Set([...own.map(r => r.visibility), ...intent.facts.map(f => f.visibility)]);
   const maybe = others.filter(r => r.named && (!own.length || levels.has(r.visibility)));
   const sameTakes = await listSameTakes(raw, src, hashes, ownIds, names, made('takes')), takeIds = new Set(intent.take_ids ?? []);
-  const takes = sameTakes.filter(t => takeIds.has(t.id) && t.dated), maybeTakes = sameTakes.filter(t => !takes.includes(t));
+  const otherTakes = intent.other ? (await listSameTakes(raw, src, hashes, ownIds, ['*'], made('takes'))).filter(t => !sameTakes.some(same => same.id === t.id)) : [];
+  const takes = [...sameTakes, ...otherTakes].filter(t => takeIds.has(t.id) && t.dated), maybeTakes = sameTakes.filter(t => !takes.includes(t));
+  const elsewhere = new Set<string>();
+  if (intent.other && !own.length) {
+    const unnamed = others.filter(o => !o.named), at = (o: SameStatement) => [o.slug, o.entity_slug].filter((n): n is string => n !== null);
+    const live = new Set((await readLivePageStorage(raw, src, unnamed.flatMap(at))).map(p => p.slug));
+    // One that no page holds is hidden instead.
+    for (const o of unnamed) { const pages = at(o).filter(n => live.has(n)); if (pages.length) elsewhere.add(pages[0]!); else maybe.push(o); }
+    for (const t of otherTakes) if (!takes.includes(t)) elsewhere.add(t.slug);
+  }
   const tombstones = new Map<string, PurgeMirrorFact>();
   const add = (fact_hash: string, visibility: string, subject: string) => {
     if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
@@ -335,7 +347,7 @@ async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promis
     // Someone else may have the name the fact had when it was purged.
     if (f.subject === '*' || f.page_id === undefined && !own.length || await readPageIdBySlug(raw, src, f.subject) === null) add(f.fact_hash, f.visibility, f.subject);
   }
-  return { own, maybe, takes, maybeTakes, tombstones: [...tombstones.values()] };
+  return { own, maybe, takes, maybeTakes, tombstones: [...tombstones.values()], elsewhere: [...elsewhere] };
 }
 
 /**
@@ -476,9 +488,10 @@ async function withhold(tx: BrainEngine, intent: PurgeMirrorIntent, run: ReplayR
 
 /** An entry that names a purged id stays out either way: whoever keeps the fact saves it in other words, under a new id. */
 async function withholdUnverified(tx: BrainEngine, intent: ReplayedIntent, run: ReplayRun) {
-  const { own, maybe, takes, maybeTakes } = await readReplayedFact(tx, intent), { ids, unclear } = await replayedFactIds(tx, intent, own.map(r => r.id));
+  const { own, maybe, takes, maybeTakes, elsewhere } = await readReplayedFact(tx, intent), { ids, unclear } = await replayedFactIds(tx, intent, own.map(r => r.id));
   if (ids.length && !intent.other && run.present.has('config')) await recordPurgedFacts(tx, intent.source_id, ids);
-  return { ...(own.length + maybe.length + takes.length + maybeTakes.length ? {} : { unresolved: true as const }), ...await withhold(tx, intent, run, [...own, ...maybe], [...takes, ...maybeTakes], [...ids, ...unclear]) };
+  const pages = elsewhere.length ? await readLivePageStorage(tx.executeRaw.bind(tx), intent.source_id, elsewhere) : [];
+  return { ...(own.length + maybe.length + takes.length + maybeTakes.length + pages.length ? {} : { unresolved: true as const }), ...(pages.length ? { open_pages: pages.map(({ id, slug }) => ({ id, slug })) } : {}), ...await withhold(tx, intent, run, [...own, ...maybe], [...takes, ...maybeTakes], [...ids, ...unclear]) };
 }
 
 /** Searches once for the text of every fact purge this run replayed, after the last one. */
@@ -838,6 +851,7 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
       if (facts.length || takes.length) notes.push(`${why} as ${[...(facts.length ? [`fact ${facts.join(', ')}`] : []), ...(takes.length ? [`take ${takes.map(t => `${t.row ?? '?'} on ${t.slug}`).join(', ')}`] : [])].join(' and ')}, which may be the purged one or another one. Search and recall do not show it.${pages.length ? ` On this machine it can still be read on ${pages.join(', ')}.` : ''} To delete this copy (save it in other words first if you want to keep it): ${[...facts.map(id => `gbrain forget ${id} --purge --dry-run${from} and then the command it prints`), ...(takes.length ? [`for the ${takes.length === 1 ? 'take' : 'takes'}, the command gbrain beliefs hidden prints`] : [])].join('; ')}.`);
       if (named.length) notes.push(`${named.join(', ')} ${named.length === 1 ? 'has an entry' : 'have entries'} that ${named.length === 1 ? 'names' : 'name'} a fact of purge ${r.request_id}, and this backup does not hold that fact. Take the entry off ${named.length === 1 ? 'the page' : 'the pages'} if it should go.`);
       else if (r.linked?.length) notes.push(`An entry that named a fact of purge ${r.request_id} is no longer there. If you did not take it off, its words may stand on another page now. Look for them with gbrain search.`);
+      if (r.open_pages?.length) notes.push(`${r.open_pages.slice(0, 20).map(p => p.slug).join(', ')}${r.open_pages.length > 20 ? ` and ${r.open_pages.length - 20} more` : ''} ${r.open_pages.length === 1 ? 'holds' : 'hold'} the statement of purge ${r.request_id} under another name than the purge recorded. It may be the purged one or another one; GBrain left it as it is. If it should go, find it with gbrain forget --purge --match "<the fact's text>"${from}.`);
       if (r.gone?.length) notes.push(`${r.gone.join(' and ')}, which GBrain hid for purge ${r.request_id}, ${r.gone.length === 1 ? 'is' : 'are'} no longer there. If you did not delete ${r.gone.length === 1 ? 'it' : 'them'}, the words may stand on another page now, for example after a rename. Look for them with gbrain search.`);
       if (r.unresolved) notes.push(finished ? `GBrain did not find ${facts.length || takes.length ? 'a fact it could prove to be ' : ''}the fact of purge ${r.request_id} in this backup, or could not check everything derived from it, so it cannot say that the fact is gone. If you know its words, look with gbrain forget --purge --match "<the fact's text>"${from}.`
         : `GBrain cannot tell whether purge ${r.request_id} finished before the original brain was lost, so it deleted nothing for it. It found no such fact in this backup.`);

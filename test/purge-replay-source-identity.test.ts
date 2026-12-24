@@ -210,6 +210,35 @@ for (const kind of testBackends()) {
     expect((await third.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'notes/%' AND deleted_at IS NULL")).map(p => p.slug)).toEqual([PLAN]);
   });
 
+  const LEE = 'people/bob-example-lee';
+  for (const when of ['the time of the backup', 'a later time']) {
+    brains(`a take is found after its page got another name before the purge, with ${when}`, async setup => {
+      const [{ id }] = await setup.first.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [PERSON]) as [{ id: number }];
+      await setup.first.executeRaw('DELETE FROM facts');
+      await setup.first.addTakesBatch([{ page_id: Number(id), row_num: 1, claim: FACT, kind: 'take', holder: 'world' }]);
+      const { second, archivedAt } = await setup.copy(), there = await setup.renewed(setup.first);
+      await there.updateSlug(PERSON, LEE, { sourceId: 'default' });
+      await there.insertFact({ fact: FACT, kind: 'fact', entity_slug: LEE, visibility: 'world', source: 'test' }, { source_id: 'default' });
+      await purgeFact(there, FACT);
+      const result = await setup.replay(second, when === 'a later time' ? new Date().toISOString() : archivedAt);
+      expect({ exit: purgeReplayExitCode(result), closed: await readClosedSources(second), takes: await rows(second, 'takes') }).toEqual({ exit: 19, closed: ['default'], takes: 1 });
+      expect([...result.replays[0]?.withheld_takes ?? [], ...result.replays[0]?.open_pages ?? []].map(at => at.slug)).toEqual([PERSON]);
+      expect(JSON.stringify((await dispatchToolCall(second, 'takes_list', {}, { remote: true, sourceId: 'default' })).content)).not.toContain('Acme Example leased');
+    });
+
+    brains(`a page with the fact is named after it got another name before the purge, by a record without numbers and with ${when}`, async setup => {
+      const { second, archivedAt } = await setup.copy(), there = await setup.renewed(setup.first);
+      await there.updateSlug(PERSON, LEE, { sourceId: 'default' });
+      await purgeFact(there, FACT);
+      const record = readPurgeRecord(purgeMirrorPath());
+      const lines = record.lines.map(line => { if (line.kind !== 'intent') return line; const { created: _c, fact_ids: _f, take_ids: _t, page_id: _p, ...rest } = line; return { ...rest, facts: rest.facts.map(({ page_id: _of, ...fact }) => fact) }; });
+      const result = await replayPurges(second, { lines, record: { ...record, lines }, archivedAt: when === 'a later time' ? new Date().toISOString() : archivedAt, apply: true });
+      expect({ exit: purgeReplayExitCode(result), closed: await readClosedSources(second), pages: result.replays[0]?.open_pages?.map(p => p.slug) }).toEqual({ exit: 19, closed: ['default'], pages: [PERSON] });
+      expect(await rows(second, 'facts WHERE fact = $1 AND expired_at IS NULL', [FACT])).toBe(1);
+      expect(await recalled(second)).not.toContain('Acme Example leased');
+    });
+  }
+
   if (kind === 'postgres') brains('so does the one it prints because the database is another one', async setup => {
     await sealPurgeRecord(setup.first);
     const { second } = await setup.copy(), there = await setup.renewed(setup.first);
