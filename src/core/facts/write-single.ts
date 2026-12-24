@@ -40,7 +40,7 @@
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
-import type { TaintInput, WriteTrust } from '../trust/tier.ts';
+import { compareTrust, guessKeepsFact, storedTrustTier, type TaintInput, type WriteTrust } from '../trust/tier.ts';
 import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
 import { supersededValidUntil } from './supersede-interval.ts';
 
@@ -194,7 +194,11 @@ export async function writeSingleFact(
       degraded_dedup: degradedDedup,
     };
   }
-  if (decision.status === 'superseded') supersedeId = decision.candidate!.id;
+  // As for remember: a fact taken from less trusted text ends no more trusted one, and a guess ends nothing the user said.
+  const kept = decision.status === 'superseded' && input.derivation !== undefined
+    && (compareTrust(input.derivation.trust.tier, storedTrustTier(decision.candidate!.trust_tier)) < 0
+      || guessKeepsFact(input.derivation.trust.origin?.content_origin, decision.candidate!.write_origin));
+  if (decision.status === 'superseded' && !kept) supersedeId = decision.candidate!.id;
 
   const newFact: NewFact = {
     fact: factText,

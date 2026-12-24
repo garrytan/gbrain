@@ -2,7 +2,7 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { guessKeepsFact, storedTrustTier } from '../trust/tier.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
@@ -271,9 +271,7 @@ async function resolveRememberCompanionBinding(
   }
   if (!candidate || !isHoldingSlug(candidate.source_markdown_slug) || slug === candidate.source_markdown_slug || candidate.row_num == null) return binding;
   const writerTier = requestChannelTrust({ id: '', operation: 'remember', authority, intent: p })?.tier ?? 'unknown';
-  const keepsUserSaid = p.content_origin === 'inferred'
-    && (candidate.write_origin as { content_origin?: unknown } | null | undefined)?.content_origin === 'user_said';
-  if (supersessionGuarded(writerTier, candidate.trust_tier) || keepsUserSaid) return binding;
+  if (supersessionGuarded(writerTier, candidate.trust_tier) || guessKeepsFact(p.content_origin, candidate.write_origin)) return binding;
   const companionSnapshot = await ctx.engine.readPageSnapshot(candidate.source_markdown_slug!, { sourceId, includeDeleted: true });
   const companionFileBacked = Boolean(companionSnapshot && !companionSnapshot.page.deleted_at && companionSnapshot.page.source_path?.trim());
   if (!companionFileBacked) return binding;
@@ -372,7 +370,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
+        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said' });
       if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
         replacedCandidate = replaced.candidate;
       }
