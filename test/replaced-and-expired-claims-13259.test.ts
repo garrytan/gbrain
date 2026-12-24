@@ -13,8 +13,8 @@
  * Runs on PGLite; also on Postgres when DATABASE_URL is set (testBackends).
  */
 import { describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { Check } from '../src/commands/doctor.ts';
@@ -691,6 +691,44 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(await at.read()).toBe(1);
     expect(await b.recalled()).toEqual([MOVED]);
     expect(at.calls).toBe(2);
+    expect(at.kept()).toBe(true);
+  }));
+
+  if (process.getuid?.() !== 0) part('when the copy cannot be made, the other facts wait in the stored request and nothing is read or paid for again', b => session(b, async at => {
+    await b.tombstone(OLD, null, 'retention purge');
+    // Stands in for a full disk: once the model has answered, the copy's name is taken by a file gbrain cannot read.
+    const taken = `${at.file}.kept-${createHash('sha256').update(readFileSync(at.file)).digest('hex').slice(0, 12)}`;
+    Object.defineProperty(at, 'found', { configurable: true, get: () => { writeFileSync(taken, 'something else', { mode: 0 }); return said; } });
+    for (let i = 0; i < 2; i++) expect(await at.read()).toBe(0);
+    expect(at.calls).toBe(1);
+    expect(await b.recalled()).toEqual([]);
+    expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
+    Object.defineProperty(at, 'found', { value: [] });
+    rmSync(taken);
+    expect(await at.read()).toBe(1);
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(at.calls).toBe(1);
+    expect(at.kept()).toBe(true);
+    expect(at.copies()).toHaveLength(1);
+    expect(statSync(join(dirname(at.file), at.copies()[0]!)).mode & 0o777).toBe(0o600);
+  }));
+
+  part('what a session says after the copy was made is kept too', b => session(b, async at => {
+    await b.tombstone(OLD, null, 'retention purge');
+    at.say(OLD);
+    at.found = [OLD];
+    expect(await at.read()).toBe(1);
+    expect(at.copies()).toHaveLength(1);
+    const before = readFileSync(at.page, 'utf8');
+    appendFileSync(at.page, '\nA line by hand.\n');
+    at.goesOn(TRIP);
+    at.found = [TRIP];
+    expect(await at.read()).toBe(0);
+    writeFileSync(at.page, before);
+    await at.expire();
+    at.found = [];
+    expect(await at.read()).toBe(1);
+    expect(await b.recalled()).toEqual([]);
     expect(at.kept()).toBe(true);
   }));
 

@@ -961,26 +961,32 @@ async function followEntityMoves(engine: BrainEngine, session: ManagedFactsSessi
  * #13259: the facts of a group to admit. A purged claim never enters a stored request: one the automatic purge took, or an
  * owner's purge at another visibility, is left out here, by name, and the rest are admitted, `narrowed` for a follow-up.
  * `owner` when an owner's purge covers a claim at its retained or narrowed visibility; that claim stays in at that
- * visibility, so the purge guard refuses the whole group.
+ * visibility, so the purge guard refuses the whole group. A new group (no `narrowed`) whose text could not be kept
+ * (`onPurgedClaim` threw) goes in whole: the guard refuses it, its stored request keeps the other facts, and every
+ * follow-up tries to keep the text again first. Throwing instead would store nothing and pay for a second read.
  */
 async function leaveOutPurged(engine: BrainEngine, session: ManagedFactsSession, group: Pick<ManagedFactIntent, 'facts' | 'left_out'>,
-  narrowed: (fact: FrozenExtractedFact) => FrozenExtractedFact = fact => fact): Promise<{ facts: FrozenExtractedFact[]; owner: boolean }> {
-  const kept: FrozenExtractedFact[] = [];
+  narrowed?: (fact: FrozenExtractedFact) => FrozenExtractedFact): Promise<{ facts: FrozenExtractedFact[]; owner: boolean }> {
+  const kept: FrozenExtractedFact[] = [], leftOut: SkippedClaim[] = [...group.left_out ?? []];
   let owner = false;
-  if (group.left_out) (session.leftOut ??= []).push(...group.left_out);
   for (const fact of group.facts!) {
     let purged = false, owned: string | undefined;
-    const visibilities: string[] = [fact.visibility ?? 'private', narrowed(fact).visibility ?? 'private'];
+    const saved = narrowed?.(fact) ?? fact, visibilities: string[] = [fact.visibility ?? 'private', saved.visibility ?? 'private'];
     for (const subject of new Set([fact.entity_slug ?? null, fact.original_entity_slug || fact.entity_slug || null])) {
       const purges = await readClaimPurges(engine, session.authority.sourceId, fact.fact, subject);
       owned ??= purges.owner.find(visibility => visibilities.includes(visibility));
       purged ||= purges.retention || purges.owner.length > 0;
     }
     owner ||= owned !== undefined;
-    if (purged && !owned) (session.leftOut ??= []).push({ entity_slug: fact.entity_slug ?? null, claim: fact.fact, reason: 'purged_content' });
-    else kept.push(owned ? { ...fact, visibility: owned as FrozenExtractedFact['visibility'] } : narrowed(fact));
+    if (purged && !owned) leftOut.push({ entity_slug: fact.entity_slug ?? null, claim: fact.fact, reason: 'purged_content' });
+    else kept.push(owned ? { ...fact, visibility: owned as FrozenExtractedFact['visibility'] } : saved);
   }
-  if (group.left_out || kept.length < group.facts!.length) session.onPurgedClaim?.();
+  if (!leftOut.length) return { facts: kept, owner };
+  try { session.onPurgedClaim?.(); } catch (error) {
+    if (narrowed) throw error;
+    return { facts: group.facts!, owner };
+  }
+  (session.leftOut ??= []).push(...leftOut);
   return { facts: kept, owner };
 }
 

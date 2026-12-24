@@ -24204,12 +24204,13 @@ var exports_corpus_marks = {};
 __export(exports_corpus_marks, {
   breakStaleLock: () => breakStaleLock,
   corpusLockText: () => corpusLockText,
+  corpusTextKeeper: () => corpusTextKeeper,
   isOwnMark: () => isOwnMark,
-  keepCorpusText: () => keepCorpusText,
   replaceFile: () => replaceFile
 });
 import { createHash as createHash15, randomInt } from "node:crypto";
-import { constants as constants3, copyFileSync, existsSync as existsSync16, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync16, lstatSync as lstatSync6, openSync as openSync2, readdirSync as readdirSync4, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { basename as basename5, dirname as dirname9 } from "node:path";
 function isOwnMark(path) {
   try {
     if (!lstatSync6(path).isFile())
@@ -24239,26 +24240,40 @@ function breakStaleLock(path) {
   rmSync4(path, { force: true });
   return true;
 }
-function keepCorpusText(file) {
-  if (existsSync16(file))
-    keepCopy(file, "kept");
+function corpusTextKeeper(file) {
+  const keep = () => {
+    if (existsSync16(file))
+      keepCopy(file, "kept");
+  };
+  if (readdirSync4(dirname9(file)).some((name) => name.startsWith(`${basename5(file)}.kept-`)))
+    keep();
+  return keep;
 }
-function copyToFreeName(file, copy) {
+function writeToFreeName(bytes, copy) {
+  let fd;
   try {
-    copyFileSync(file, copy, constants3.COPYFILE_EXCL);
-    return true;
+    fd = openSync2(copy, "wx", 384);
   } catch (e) {
     if (e.code === "EEXIST")
       return false;
     throw e;
   }
+  try {
+    writeFileSync7(fd, bytes);
+  } catch (e) {
+    rmSync4(copy, { force: true });
+    throw e;
+  } finally {
+    closeSync2(fd);
+  }
+  return true;
 }
 function keepCopy(file, label) {
   const bytes = readFileSync16(file);
   const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    if (copyToFreeName(file, copy))
+    if (writeToFreeName(bytes, copy))
       return;
     if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
       return;
@@ -24374,7 +24389,7 @@ var init_claude_code_user_inputs = __esm(() => {
 });
 
 // src/core/bootstrap/host-specs.ts
-import { basename as basename5, dirname as dirname9, join as join19 } from "node:path";
+import { basename as basename6, dirname as dirname10, join as join19 } from "node:path";
 var CLAUDE_CODE_SPEC_ID = "claude-code-2026-08", CODEX_SPEC_ID = "codex-2026-08", OPENCODE_SPEC_ID = "opencode-2026-08", TARGETS, CLAUDE_SETTINGS_FILE_RELPATH, CLAUDE_COMMITTED_SETTINGS_FILE_RELPATH, GBRAIN_HARNESS_MARKER_VALUE = "bootstrap-harness-v1", CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END;
 var init_host_specs = __esm(() => {
   TARGETS = {
@@ -24561,11 +24576,11 @@ var init_write_promise_ops = __esm(() => {
 });
 
 // src/libraries/transcript-side-reads.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
+import { closeSync as closeSync3, openSync as openSync3, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
 function observeSkippedRange(path, from, to, tracker) {
   if (to <= from || tracker.marked)
     return;
-  const fd = openSync2(path, "r");
+  const fd = openSync3(path, "r");
   try {
     if (!rangeMentions(fd, from, to, RELEVANT))
       return;
@@ -24594,7 +24609,7 @@ function observeSkippedRange(path, from, to, tracker) {
       offset += n;
     }
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
 }
 function rangeMentions(fd, from, to, words) {
@@ -25424,8 +25439,8 @@ __export(exports_corpus_segments, {
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
 import { createHash as createHash17 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync17, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
-import { basename as basename6, join as join20 } from "node:path";
+import { closeSync as closeSync4, existsSync as existsSync17, mkdirSync as mkdirSync10, openSync as openSync4, readdirSync as readdirSync5, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
+import { basename as basename7, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
@@ -25576,14 +25591,14 @@ function readOpenclawBoundaryTail(path, opts = {}) {
     if (size <= maxBytes) {
       raw = readFileSync18(path, "utf8");
     } else {
-      const fd = openSync3(path, "r");
+      const fd = openSync4(path, "r");
       try {
         const buf = Buffer.alloc(maxBytes);
         const n = readSync3(fd, buf, 0, maxBytes, size - maxBytes);
         raw = buf.subarray(0, n).toString("utf8");
         skippedBytes = size - n;
       } finally {
-        closeSync3(fd);
+        closeSync4(fd);
       }
     }
   } catch {
@@ -25665,7 +25680,7 @@ function corpusFileSessionId(name) {
   return parseSegmentFileName(name)?.sessionId ?? parseWbFileName(name)?.sessionId ?? parseSessionCorpusFileName(name)?.sessionId ?? name.replace(/\.txt$/, "");
 }
 function corpusTextForExtraction(path, text, opts) {
-  const isWb = Boolean(parseWbFileName(basename6(path)));
+  const isWb = Boolean(parseWbFileName(basename7(path)));
   const pasteStripped = isWb ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
   if (opts?.scrubberMode !== "on")
     return pasteStripped;
@@ -25888,7 +25903,7 @@ function corpusRefusedPages(records) {
 function listCorpusFailures(dir) {
   let names;
   try {
-    names = readdirSync4(dir);
+    names = readdirSync5(dir);
   } catch {
     return [];
   }
@@ -25905,7 +25920,7 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   const backlog = { pending: 0, oldestPendingMtimeMs: null, pastRetention: 0, held: 0 };
   let names;
   try {
-    names = readdirSync4(dir);
+    names = readdirSync5(dir);
   } catch {
     return backlog;
   }
@@ -25934,7 +25949,7 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
 }
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
-    for (const name of readdirSync4(dir)) {
+    for (const name of readdirSync5(dir)) {
       if (!name.endsWith(".txt"))
         continue;
       const p = join20(dir, name);
@@ -25953,10 +25968,10 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
 function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [dir]) {
   try {
     const cutoff = Date.now() - maxAgeMs;
-    const names = readdirSync4(dir);
+    const names = readdirSync5(dir);
     const liveSessions = new Set(liveSessionDirs.flatMap((d) => {
       try {
-        return d === dir ? names : readdirSync4(d);
+        return d === dir ? names : readdirSync5(d);
       } catch {
         return [];
       }
@@ -26032,7 +26047,7 @@ __export(exports_corpus_source, {
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync6, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -26246,7 +26261,7 @@ function listCorpusSourceHolds(corpusDir, soleSource, opts = {}) {
   const scan = (dir) => {
     let entries;
     try {
-      entries = readdirSync5(dir, { withFileTypes: true });
+      entries = readdirSync6(dir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -26306,7 +26321,7 @@ var init_corpus_source = __esm(() => {
 import { createHash as createHash18 } from "node:crypto";
 import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
+import { basename as basename8, dirname as dirname11, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
   return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
 }
@@ -26317,11 +26332,11 @@ function normalizeSeatLabel(raw) {
   return SEAT_LABEL_RE.test(label) ? label : null;
 }
 function parentOfNearestAncestor(path, name) {
-  let dir = dirname10(resolve9(path));
+  let dir = dirname11(resolve9(path));
   for (;; ) {
-    if (basename7(dir) === name)
-      return dirname10(dir);
-    const up = dirname10(dir);
+    if (basename8(dir) === name)
+      return dirname11(dir);
+    const up = dirname11(dir);
     if (up === dir)
       return null;
     dir = up;
@@ -26404,7 +26419,7 @@ var init_seat = __esm(() => {
 
 // src/core/context/hook-heartbeat.ts
 import { createHash as createHash19 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync5, constants as constants3, mkdirSync as mkdirSync12, openSync as openSync5, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
 function relayRefusalHeartbeat(hit) {
@@ -26520,14 +26535,14 @@ function readJsonlTailLines(path, maxBytes = JSONL_TAIL_MAX_BYTES) {
     const size = statSync9(path).size;
     for (let window = maxBytes;; window *= 2) {
       const start = Math.max(0, size - window);
-      const fd = openSync4(path, "r");
+      const fd = openSync5(path, "r");
       let raw;
       try {
         const buf = Buffer.alloc(size - start);
         readSync4(fd, buf, 0, buf.length, start);
         raw = buf.toString("utf8");
       } finally {
-        closeSync4(fd);
+        closeSync5(fd);
       }
       const lines = raw.split(`
 `).filter((l) => l.trim().length > 0);
@@ -26739,7 +26754,7 @@ function runnable(p) {
     if (!statSync9(p).isFile())
       return false;
     if (process.platform !== "win32")
-      accessSync2(p, constants4.X_OK);
+      accessSync2(p, constants3.X_OK);
     return true;
   } catch {
     return false;
@@ -27085,8 +27100,8 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync20, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
-import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
+import { closeSync as closeSync6, constants as constants4, existsSync as existsSync20, fstatSync as fstatSync2, openSync as openSync6, readdirSync as readdirSync7, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
     const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
@@ -27106,7 +27121,7 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
 `);
 }
 function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
+  const sidecar = readSpeakerSidecar(dirname12(full), corpusFileSessionId(basename9(full)));
   return sidecar ? { principal: sidecar.principal } : undefined;
 }
 function speakerOf(full) {
@@ -27116,7 +27131,7 @@ function speakerOf(full) {
 function sessionHasCorpusFiles(dir, sessionId) {
   const id = speakerFileName(sessionId).slice(0, -SPEAKER_SIDECAR_SUFFIX.length);
   try {
-    return readdirSync6(dir).some((name) => name.endsWith(".txt") && corpusFileSessionId(name) === id);
+    return readdirSync7(dir).some((name) => name.endsWith(".txt") && corpusFileSessionId(name) === id);
   } catch {
     return false;
   }
@@ -27370,7 +27385,7 @@ __export(exports_capture_consent, {
 import { createHash as createHash21 } from "node:crypto";
 import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename as basename9 } from "node:path";
+import { basename as basename10 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
@@ -27410,7 +27425,7 @@ function recordCaptureIfOff(cfg, file, text, source) {
   const path = captureOffRecordPath(file, brain);
   const prior = offTurns(file, brain);
   if (prior === "unreadable")
-    throw new Error(`capture-off record for ${basename9(file)} is unreadable; nothing was banked`);
+    throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
   const turns = new Set(prior);
   for (const t of parseCorpusTurns(text))
     turns.add(t.sha256);
@@ -27431,7 +27446,7 @@ async function resolveCaptureGate(engine) {
 async function applyCaptureGate(full, decision) {
   if (decision.action === "hold")
     return decision;
-  const name = basename9(full);
+  const name = basename10(full);
   await Promise.resolve().then(() => init_unused_dynamic_stub());
   if (decision.action === "retire") {
     if (parseWbFileName(name)) {
@@ -34019,7 +34034,7 @@ function createGBrainContextEngine(ctx) {
         return { status: "banked", reason: "writer_coordinator_required" };
       if (deadlineHit())
         return { status: "banked", reason: "deadline" };
-      const [{ runFactsPipeline }, { keepCorpusText }] = await Promise.all([Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub)), Promise.resolve().then(() => (init_corpus_marks(), exports_corpus_marks))]);
+      const [{ runFactsPipeline }, { corpusTextKeeper }] = await Promise.all([Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub)), Promise.resolve().then(() => (init_corpus_marks(), exports_corpus_marks))]);
       const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
       const abort = new AbortController;
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
@@ -34035,7 +34050,7 @@ function createGBrainContextEngine(ctx) {
           sessionId,
           source: "hook:compact",
           ...speaker,
-          onPurgedClaim: () => keepCorpusText(fullPath),
+          onPurgedClaim: corpusTextKeeper(fullPath),
           mode: "inline",
           remote: false,
           abortSignal: abort.signal

@@ -39,7 +39,7 @@ export function intentCarriesContent(intent: unknown): boolean {
  * the group and the purge refused it or took all of it: then intentCarriesPurgedContent decides as for any write.
  * An automatic group refused for another reason, such as an edited file, is stored as `purged_content` with that reason
  * beside it (`refused_as`, asRefused): a version that doesn't know `left_out` would save the rest and count the text it
- * came from as read, without keeping a copy of that text (keepCorpusText).
+ * came from as read, without keeping a copy of that text (corpusTextKeeper).
  */
 export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id' | 'intent'>, done: Pick<WriteRequest, 'state' | 'error_code' | 'error_message' | 'error_detail'>): Promise<WriteRequest | null> {
   const intent = row.intent as Record<string, unknown> | null;

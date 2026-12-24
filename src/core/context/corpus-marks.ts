@@ -4,7 +4,8 @@
  * holds what gbrain writes under that name. Engine-free: the session hooks load it.
  */
 import { createHash, randomInt } from 'node:crypto';
-import { constants, copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import {
   CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
   SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX, parseCorpusFailure,
@@ -90,20 +91,29 @@ export function keepReplacedText(file: string, next: string): void {
 }
 
 /**
- * #13259: a read left a purged claim out of the transcript `file`, so its part counts as read. Whether that read found
- * every fact an earlier one failed to save cannot be known, so the text stays beside it under a name no sweep and no
- * version's retention touches. Called before the read's batch is stored.
+ * #13259: for a read of the transcript `file`: what to call when it leaves a purged claim out, before its batch is stored.
+ * The part then counts as read. Whether the read found every fact an earlier one failed to save cannot be known, so the
+ * text stays beside it under a name no sweep and no version's retention touches. A transcript with such a copy may have
+ * grown since, so it is copied again before the read.
  */
-export function keepCorpusText(file: string): void {
-  if (existsSync(file)) keepCopy(file, 'kept');
+export function corpusTextKeeper(file: string): () => void {
+  const keep = () => { if (existsSync(file)) keepCopy(file, 'kept'); };
+  if (readdirSync(dirname(file)).some(name => name.startsWith(`${basename(file)}.kept-`))) keep();
+  return keep;
 }
 
-/** Copies `file` to `copy`; false when something has that name already. */
-function copyToFreeName(file: string, copy: string): boolean {
-  try { copyFileSync(file, copy, constants.COPYFILE_EXCL); return true; } catch (e) {
+/** Writes `bytes` to `copy` for its owner alone; false when something has that name already. A copy that fails halfway is removed. */
+function writeToFreeName(bytes: Buffer, copy: string): boolean {
+  let fd: number;
+  try { fd = openSync(copy, 'wx', 0o600); } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw e;
   }
+  try { writeFileSync(fd, bytes); } catch (e) {
+    rmSync(copy, { force: true });
+    throw e;
+  } finally { closeSync(fd); }
+  return true;
 }
 
 /** Copies `file` to a free name beside it, unless a copy with exactly these bytes is there already. No file is overwritten. */
@@ -112,7 +122,7 @@ export function keepCopy(file: string, label: string): void {
   const stem = `${file}.${label}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
   for (let n = 1; ; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    if (copyToFreeName(file, copy)) return;
+    if (writeToFreeName(bytes, copy)) return;
     if (lstatSync(copy).isFile() && readFileSync(copy).equals(bytes)) return; // a copy may have been edited or replaced since
   }
 }
