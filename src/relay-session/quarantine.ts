@@ -399,7 +399,7 @@ export class RelayV2ArtifactQuarantine {
 
     const wholeSan = relayV2Sanitize(
       wholeRaw,
-      input.kind === 'handoff_manifest' ? { ...input.sanitizeOpts, detectOnly: true } : input.sanitizeOpts,
+      input.kind === 'handoff_manifest' ? { ...input.sanitizeOpts, detectOnly: true, blockLikelyKeys: true } : input.sanitizeOpts,
     );
     if (!wholeSan.ok) {
       const err = relaySecretBlockedError('artifact rejected in non-persistent quarantine: ' + wholeSan.reason);

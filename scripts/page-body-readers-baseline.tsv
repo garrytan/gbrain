@@ -147,6 +147,10 @@ src/core/cycle/concept-publication.ts	preserveCanonicalFences	call:serializeMark
 src/core/cycle/concept-publication.ts	preserveCanonicalFences	field	INLINE	assertInlineBody: refuses a segmented page (concept pages inline; enrich/connector callers SEGW)
 src/core/cycle/concept-publication.ts	publishClassicConcept	call:serializeMarkdown	INLINE	
 src/core/cycle/concept-publication.ts	publishClassicConcept	field	INLINE	
+src/core/cycle/dream-visibility.ts	privateTranscripts	sql	INLINE	compares a transcript with private pages of the same length by hash inside SQL; a segmented page has no inline body, so it matches by its file, name or session only
+src/core/cycle/dream-visibility.ts	readFile	field	INLINE	the parsed transcript file, never a stored body
+src/core/cycle/dream-visibility.ts	withPrivateMark	call:serializeMarkdown	INLINE	serializes the content of a page write that is about to happen, never a stored body
+src/core/cycle/dream-visibility.ts	withPrivateMark	field	INLINE	serializes the content of a page write that is about to happen, never a stored body
 src/core/cycle/drift.ts	runPhaseDrift	call:serializeMarkdown	INLINE	
 src/core/cycle/edge-contradictions.ts	removeTimelineLine	call:serializeMarkdown	SEGW	
 src/core/cycle/edge-contradictions.ts	removeTimelineLine	field	SEGW	
@@ -213,6 +217,7 @@ src/core/cycle/transcript-discovery.ts	discoverConversationPages	field	STREAM
 src/core/cycle/transcript-discovery.ts	discoverConversationPages	sql	STREAM	
 src/core/eligibility/fence-overlay.ts	loadFenceChunkOverlay	field	STREAM	
 src/core/eligibility/fence-overlay.ts	worldLinkContexts	field	INLINE	segmented from page: body never read, its link contexts are emptied for world-only callers (fail closed)
+src/core/eligibility/saved-claims.ts	savedClaimsOf	field	INLINE	get_page and fetch call it after a segmented page was served as a window or refused
 src/core/eligibility/scan.ts	SELECT	sql	STREAM	
 src/core/eligibility/scan.ts	assess	field	STREAM	
 src/core/embed-consent.ts	textWork	sql	META	
@@ -566,10 +571,21 @@ src/core/persistence/facts-prepare.ts	prepareManagedFactsMutation	field	SEGW	ass
 src/core/persistence/file-repair.ts	canonicalRepairFields	field	META	
 src/core/persistence/file-wins-content.ts	appendedParts	field	INLINE	compares the parsed canonical file with the reconcile result (ParsedPage strings readReconcileState builds through wholeBodySnapshot: a segmented page up to 24 MiB is read whole, a larger one refuses first); no page row is read
 src/core/persistence/file-wins-content.ts	fileWinsContent	field	INLINE	compares the parsed canonical file with the reconcile result (ParsedPage strings readReconcileState builds through wholeBodySnapshot: a segmented page up to 24 MiB is read whole, a larger one refuses first); no page row is read
+src/core/persistence/folder-import-merge.ts	baseOf	field	INLINE	digests or merges a parsed file and a materialized snapshot (the callers materialize a segmented page first)
+src/core/persistence/folder-import-merge.ts	holdsNoText	field	INLINE	digests or merges a parsed file and a materialized snapshot (the callers materialize a segmented page first)
+src/core/persistence/folder-import-merge.ts	mergeFolderImport	field	INLINE	digests or merges a parsed file and a materialized snapshot (the callers materialize a segmented page first)
+src/core/persistence/folder-import-merge.ts	partsOf	field	INLINE	digests or merges a parsed file and a materialized snapshot (the callers materialize a segmented page first)
+src/core/persistence/folder-import-merge.ts	readImportBases	sql	INLINE	reads the saved version of a page an older gbrain imported, for its digests; a segmented version holds NULL and never matches
 src/core/persistence/forget-prepare.ts	prepareForgetMutation	call:serializePageToMarkdown	INLINE	a segmented page's struck file streams through unreadPageFile (its segments under the ledger plus the withdrawal) and returns before this render
 src/core/persistence/forget-prepare.ts	prepareForgetMutation	field	INLINE	the inline body materializedPage returns; a segmented page streams through unreadPageFile and returns before this read
 src/core/persistence/git-gap.ts	readDirectionEvidence	field	INLINE	direction evidence (d4) compares inline page_versions bodies only: segmented versions are skipped, and a segmented page is compared by its streamed export blob id (no_evidence otherwise)
 src/core/persistence/git-gap.ts	readDirectionEvidence	sql	INLINE	direction evidence (d4) compares inline page_versions bodies only: segmented versions are skipped, and a segmented page is compared by its streamed export blob id (no_evidence otherwise)
+src/core/persistence/hidden-text.ts	assertNoHiddenText	field	INLINE	inline page only: a segmented page is read by region through bodyBlocks and its manifest
+src/core/persistence/hidden-text.ts	keepHiddenText	field	SEGW	called from prepareInlineOrSegmentedMutation with its snapshot, whose body is inline or materialized; otherwise the getter throws page_body_segmented
+src/core/persistence/hidden-text.ts	readUnchanged	field	SEGW	called from keepHiddenText with its snapshot, whose body is inline or materialized; otherwise the getter throws page_body_segmented
+src/core/persistence/hidden-text.ts	readViews	call:serializePageToMarkdown	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
+src/core/persistence/hidden-text.ts	readViews	field	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
+src/core/persistence/hidden-text.ts	sectionsOf	field	NONE	splits a parsed read view (parseMarkdown output); no stored page body is read
 src/core/persistence/import-prepare.ts	prepareManagedImportMutation	call:serializePageToMarkdown	SEGW	
 src/core/persistence/kept-import-file.ts	fields	field	NONE	not a stored page body: the parsed markdown of the file an import read, and the page prepared from it
 src/core/persistence/kept-import-file.ts	readImported	field	NONE	not a stored page body: parses the bytes of the file an import read
@@ -610,7 +626,7 @@ src/core/persistence/page-prepare.ts	canonical	field	SEGW	lane 1d file; segmente
 src/core/persistence/page-prepare.ts	fileSnapshotDifference	field	SEGW	lane 1d file; segmented page: getter throws page_body_segmented
 src/core/persistence/page-prepare.ts	frontmatterDriftWrite	field	SEGW	#8109: called only for an inline page (bodyUnread excluded at the call site); compares the file's parsed body with the snapshot body
 src/core/persistence/page-prepare.ts	prepareInlineOrSegmentedMutation	call:serializePageToMarkdown	SEGW	lane 1d file
-src/core/persistence/page-prepare.ts	prepareInlineOrSegmentedMutation	field	SEGW	lane 1d file: preserveProtectedTakes reads the snapshot body; segmented page: getter throws page_body_segmented
+src/core/persistence/page-prepare.ts	prepareInlineOrSegmentedMutation	field	SEGW	lane 1d file: keepHiddenText reads the snapshot body; segmented page: getter throws page_body_segmented
 src/core/persistence/page-prepare.ts	remoteCoreMarkingKept	call:serializePageToMarkdown	SEGW	lane 1d file: the remote core-marking carry moved out of prepareInlineOrSegmentedMutation (GST-2518, function size); same read as before
 src/core/persistence/page-prepare.ts	segmentedFileMatches	field	NONE	the body fields hold region digests (body-digests.ts) for the canonical comparison; no page body is read
 src/core/persistence/page-prepare.ts	storedReadings	field	SEGW	the timeline-split reading of the snapshot body, for fileSnapshotDifference and frontmatterDriftWrite only (both read an inline or materialized body); segmented page: getter throws page_body_segmented
