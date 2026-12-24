@@ -27,7 +27,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { replaceFile } from '../src/core/context/corpus-marks.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, CORPUS_PROGRESS_SUFFIX, gcCorpusArtifacts, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, CORPUS_PROGRESS_SUFFIX, gcCorpusArtifacts, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -548,6 +548,9 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(read).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
     expect(read.skipped_claims).toEqual([purged()]);
   });
+
+  /** As the session hook writes a transcript: a new file takes the old one's place. */
+  const replaceFile = (file: string, text: string) => { writeFileSync(`${file}.next`, text, { mode: 0o600 }); fs.renameSync(`${file}.next`, file); };
 
   /** One captured session: a sweep reads it, and `found` is what the model finds. */
   const session = async (b: NoteFactsBrain, run: (at: { file: string; page: string; say(text: string, file?: string): void; goesOn(text: string): void; found: string[]; calls: number;
