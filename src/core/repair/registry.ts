@@ -520,13 +520,13 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
     consentText: {
       what: 'Resolve the previewed stuck publication recovery by keeping the chosen version of each blocked file',
       why: 'The preview listed each blocked file with its recorded prior and its bytes on disk and wrote their diff; the apply keeps the version the user chose so the owner can finish the recovery.',
-      risk: 'Both the disk bytes and the prior bytes are backed up under ~/.gbrain/backups/stuck-recovery/ before anything changes. --keep prior overwrites the edited file and lets the accepted write publish again; --keep disk keeps the edit and abandons the write (it ends conflict). Terminal requests are never changed.',
-      user_message: 'Resolve the stuck recovery as previewed? The other version is kept only in the backup directory',
+      risk: 'The disk bytes, the prior bytes and the write\'s request are backed up under ~/.gbrain/backups/stuck-recovery/ before anything changes. --keep prior overwrites the edited file and lets the accepted write publish again; --keep disk keeps the edit and abandons the write (it ends conflict). Terminal requests are never changed.',
+      user_message: 'Resolve the stuck recovery as previewed? The versions you do not keep, and what an abandoned write was given, stay only in the backup directory',
     },
     summary: 'Resolve a page publication recovery blocked on unexpected_file_bytes (#6650): a file that matches neither its recorded prior nor its '
       + 'published bytes, which stops every write on its worktree. The preview starts from the head blocker, lists each file of each blocked record '
       + '(prior and disk hash, size and mode) and writes a private diff to ~/.gbrain/backups/stuck-recovery/. --request-id <uuid> selects one request. '
-      + 'Apply on the owner host with --apply --expect <hash> --keep prior|disk --yes (no default): both versions are backed up first; prior writes the recorded '
+      + 'Apply on the owner host with --apply --expect <hash> --keep prior|disk --yes (no default): both versions and the write\'s request are backed up first; prior writes the recorded '
       + 'bytes back and the accepted write publishes again, disk keeps the edit and abandons the write (reconcile the page afterwards). A file over 24 MiB is '
       + 'hashed, copied and compared in pieces, and its diff is a bounded summary. A terminal request is '
       + 'refused (recovery_choice_refused). Runs only when named.',
