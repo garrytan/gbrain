@@ -99,7 +99,7 @@ async function local(what: string, values: Values, queue: MessageQueue | null, i
   }
   if (what === 'chats') {
     const limit = limitOf(values.limit);
-    const list = queue ? listChats(queue, limit) : { connection: { state: 'off', problem: null }, chats: [], drafts: [] };
+    const list = queue ? listChats(queue, limit) : { connection: { state: 'off', problem: null, report_good_until: null }, chats: [], drafts: [] };
     return { exit: 0, answer: { api: API, ...list }, words: list.chats.map(chat => `${chat.last?.at ?? ''}  ${chat.chat}  ${chat.name ?? chat.number ?? ''}`).join('\n') || 'No messages have been collected yet.' };
   }
   if (what === 'read') {

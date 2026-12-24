@@ -11,7 +11,7 @@ import { makeDirectory } from './whatsapp/directory.ts';
 
 export interface ChatRow { chat: string; name: string | null; group: boolean; number: string | null; writable: boolean; last: Omit<MessageRow, 'key' | 'change' | 'send'> | null }
 export interface MessageRow { key: string; at: string; direction: 'in' | 'out'; sender_name: string | null; text: string | null; attachments: string[]; change: ChatMessage['change'] | null; send: string | null }
-export type Connection = Pick<MessageConnection, 'state' | 'problem'>;
+export type Connection = Pick<MessageConnection, 'state' | 'problem' | 'report_good_until'>;
 export interface ChatList { connection: Connection; chats: ChatRow[]; drafts: DraftRow[] }
 export interface ChatPage { connection: Connection; chat: ChatRow; messages: MessageRow[]; sends: Outgoing[]; drafts: DraftRow[]; before: string | null }
 export type DraftRow = Omit<Draft, 'at'> & { at: string } & Pick<ChatRow, 'name' | 'group' | 'number'>;
@@ -22,7 +22,7 @@ export class WrongCursor extends Error {}
 
 const isGroup = (chat: string): boolean => chat.endsWith('@g.us');
 const numberOf = (chat: string): string | null => (chat.endsWith('@s.whatsapp.net') ? `+${chat.split('@')[0]}` : null);
-const connectionOf = (queue: MessageQueue): Connection => { const { state, problem } = messageConnection(queue); return { state, problem }; };
+const connectionOf = (queue: MessageQueue): Connection => { const { state, problem, report_good_until } = messageConnection(queue); return { state, problem, report_good_until }; };
 
 /** Every ID a chat goes by: messages that were saved before two of them were known to be one keep the old one. */
 const idsOf = (queue: MessageQueue, chat: string): string[] => [chat, ...queue.db.query<{ alias: string }, [string]>('SELECT alias FROM aliases WHERE chat=?').all(chat).map(row => row.alias)];

@@ -65,6 +65,7 @@ gbrain messages cancel whatsapp --id approval-19 --json
   you changed it yourself. A draft gives one message at most; it is open again only if nothing went out.
 - **`cancel`** makes an ID unusable, so a request that arrives late can't send any more. What is on its way stays as it is.
 - **`chats` and `read`** show messages until 30 days after they were saved on a page; older ones are on the pages.
+  `connection` says whether collecting works; after `report_good_until` nobody has reported any more, so the server may be stopped.
 - `code` says why something failed: `not_connected`, `no_connection_now`, `no_account`, `other_number`, `group_not_joined`,
   `draft_changed`, `draft_closed`, `cancelled`, `refused`, `id_used`.
 

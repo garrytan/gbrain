@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { splitFlagEquals } from '../src/cli/flag-equals.ts';
 import { runMessages } from '../src/commands/messages.ts';
 import { Outbox, TAKE_WITHIN_MS } from '../src/core/messages/outbox.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
@@ -49,6 +50,13 @@ function setUp(connected = true) {
 const send = (id: string, to: string, ...more: string[]) => ['send', '--to', to, '--text-file', '-', '--id', id, ...more];
 const draft = (id: string, to: string, ...more: string[]) => ['draft', '--to', to, '--text-file', '-', '--id', id, ...more];
 
+test('every value may be written as --name=value too, through the check in front of the command', async () => {
+  const flags = ['to', 'text-file', 'id', 'name', 'member', 'draft', 'by', 'chat', 'before', 'limit'];
+  expect(await splitFlagEquals('messages', ['send', 'whatsapp', ...flags.map(flag => `--${flag}=a=b`), '--edited', '--json']))
+    .toEqual({ args: ['send', 'whatsapp', ...flags.flatMap(flag => [`--${flag}`, 'a=b']), '--edited', '--json'] });
+  expect(await splitFlagEquals('messages', ['send', 'whatsapp', '--edited=no'])).toHaveProperty('refusal');
+});
+
 describe('the chats', () => {
   test('come newest first, one for each person however he is named, with what may be written to', async () => {
     const { queue, outbox, run } = setUp();
@@ -61,6 +69,7 @@ describe('the chats', () => {
     queue.receive([message(DANA, 'new', 6, { attachments: ['photo'] })]);
     const list = await run(['chats']);
     expect(list).toMatchObject({ exit: 0, api: 1, connection: { state: 'working', problem: null }, drafts: [] });
+    expect(Date.parse(list.connection.report_good_until)).toBeGreaterThan(0);
     expect(list.chats).toEqual([
       { chat: DANA, name: 'Dana Example', group: false, number: '+15550001111', writable: true, last: { at: at(6), direction: 'in', sender_name: 'Dana', text: 'new', attachments: ['photo'] } },
       { chat: EVE, name: null, group: false, number: '+15550002222', writable: true, last: expect.objectContaining({ text: 'hi', sender_name: null }) },
@@ -117,7 +126,7 @@ describe('the chats', () => {
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const said: string[] = [];
     expect(await runMessages(['chats', 'whatsapp', '--json'], { root, print: line => said.push(line) })).toBe(0);
-    expect(JSON.parse(said[0]!)).toEqual({ api: 1, connection: { state: 'off', problem: null }, chats: [], drafts: [] });
+    expect(JSON.parse(said[0]!)).toEqual({ api: 1, connection: { state: 'off', problem: null, report_good_until: null }, chats: [], drafts: [] });
   });
 
   test('a message gbrain sent names the ID it was sent under, and what failed is shown with its reason', async () => {
