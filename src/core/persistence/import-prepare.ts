@@ -20,7 +20,7 @@ import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { isWriteTargetContained, realpathOrResolve } from '../path-confine.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
-import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { materializedSnapshot, sealAppliedPage } from './segmented-apply.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { importStreamedMarkdownFile, type StreamedPreparedImport } from '../page-body/streamed-import.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES, readPageBodyPolicy, type PageBodyPolicy } from '../page-body/limits.ts';
@@ -351,7 +351,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
         if (!ready.noop) {
           await verifyPageReadable(tx, row.slug, ready.contentHash!, row.source_id, 'importFromContent', live?.page ?? null);
           await project(tx, final?.page.id);
-          if (applied?.segmented) { if (applied.segmented.complete && live) await sealSegmentedPage(tx, Number(live.page.id)); }
+          if (applied?.segmented) { if (live) await sealAppliedPage(tx, Number(live.page.id), applied.segmented); }
           else if (applied?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, applied.chunkerSeal, applied.pageId);
           else if (live && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);
         }

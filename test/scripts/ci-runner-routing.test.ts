@@ -181,8 +181,14 @@ describe('CI runner routing', () => {
     expect(load('e2e.yml').jobs['coverage-full-report']!['runs-on']).toBe(report);
   });
 
-  test('small pull request checks use Ubicloud only for this repository\'s own branches, only without secrets or write rights, and one repository variable sends them back', () => {
-    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'readme-quickstart.yml': 'readme-quickstart', 'actionlint.yml': 'actionlint' };
+  test('small pull request checks use Ubicloud only for this repository\'s own branches, and one repository variable sends them back', () => {
+    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'readme-quickstart.yml': 'readme-quickstart', 'actionlint.yml': 'actionlint', 'fix-wave-gate.yml': 'contributor-gate', 'fix-wave-closeout.yml': 'close-superseded', 'harness-check.yml': 'keyless' };
+    // These may hold more than a read-only token. Each one's own workflow test pins what it checks out.
+    const elevated: Record<string, { trigger?: true; write?: string[]; secrets?: string[] }> = {
+      'fix-wave-gate.yml': { trigger: true },
+      'fix-wave-closeout.yml': { write: ['pull-requests'] },
+      'harness-check.yml': { secrets: ['HARNESS_EVALS_READ_TOKEN'] },
+    };
     const own = 'garrytan/gbrain';
     const runner = (expression: string, repository: string, head: string | undefined, vars: Record<string, string>) =>
       runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace('github.event.pull_request.head.repo.full_name', 'head'), { github: { repository }, head, vars }, { timeout: 100 });
@@ -195,10 +201,22 @@ describe('CI runner routing', () => {
       expect(runner(expression, own, 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, 'outside-example/gbrain', 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, own, undefined, {}), `${file} without a pull request`).toBe('ubuntu-latest');
-      expect(Object.keys(workflow.on), file).not.toContain('pull_request_target');
-      expect(Object.values(job.permissions ?? workflow.permissions).every(access => access === 'read'), file).toBe(true);
-      expect(JSON.stringify(job), file).not.toContain('secrets.');
+      const { trigger = false, write = [], secrets = [] } = elevated[file] ?? {};
+      expect(Object.keys(workflow.on).includes('pull_request_target'), file).toBe(trigger);
+      expect(Object.entries(job.permissions ?? workflow.permissions).filter(([, access]) => access !== 'read').map(([scope]) => scope), file).toEqual(write);
+      const text = JSON.stringify(job);
+      for (const secret of secrets) expect(text, file).toContain(`secrets.${secret} }}`);
+      expect(secrets.reduce((rest, secret) => rest.replaceAll(`secrets.${secret} }}`, ''), text), file).not.toMatch(/\bsecrets\b/);
     }
+    // These two run only master's code, so their bun never comes from a cache a pull request's own runs can write.
+    for (const [file, name] of [['fix-wave-gate.yml', 'contributor-gate'], ['fix-wave-closeout.yml', 'close-superseded']] as const) {
+      const workflow = loadYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { jobs: Record<string, { steps: Array<{ uses?: string; with?: Record<string, unknown> }> }> };
+      const steps = workflow.jobs[name]!.steps;
+      expect(steps.filter(step => step.uses?.startsWith('oven-sh/setup-bun@')).map(step => step.with?.['no-cache']), file).toEqual([true]);
+      expect(steps.some(step => step.uses?.startsWith('actions/cache')), file).toBe(false);
+    }
+    // Only an outside pull request gets the welcome comment, so it stays on GitHub.
+    expect(load('fix-wave-gate.yml').jobs['welcome-comment']!['runs-on']).toBe('ubuntu-latest');
   });
 
   test('rust-engine.yml routes its long, first and last Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
