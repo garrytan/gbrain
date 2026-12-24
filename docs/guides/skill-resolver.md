@@ -1491,7 +1491,9 @@ suggestions and it restarts with backoff. Report it if it repeats.
 
 ### skill_resolver_worker_stuck
 
-The worker missed the deadline three turns in a row and was restarted. A
+The worker missed the deadline three turns in a row and was restarted. Turns
+that arrive while the worker is still loading get no suggestions but don't
+count, unless loading takes longer than about 10 seconds. A
 loaded host misses more often; `gbrain doctor --only skill_resolver` shows the
 miss rate.
 
@@ -1526,7 +1528,9 @@ version 8 it counts a main or direct session as the owner's from the sender
 id alone, without the trigger and chat checks, and before version 10 its turn
 lines do not say `owner_sender` and a verified owner sender's group turns get
 no owner-only suggestions, and before version 18 it does not record skill
-activations in `skill-activated.json`. This happens when only the state was refreshed
+activations in `skill-activated.json`, and before version 23 it can restart its
+worker while that is still loading, which delays suggestions after a start on a
+busy machine. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

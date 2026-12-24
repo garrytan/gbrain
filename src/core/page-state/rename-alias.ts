@@ -84,7 +84,7 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * Move the slug-keyed rows that belong to a renamed page (#5431): facts about
  * it (`entity_slug`), facts read from its `## Facts` fence
  * (`source_markdown_slug`), its free-text search aliases (`page_aliases`), and
- * its fact withdrawals (a forgotten claim stays forgotten), and the places the
+ * its fact withdrawals (a forgotten claim stays forgotten), its fact and take purges (a purged claim stays purged), and the places the
  * secret store redactor recorded on it (GST-2988: the purge cascade and a backup
  * restore find a page's originals by slug). Runs inside the
  * caller's rename transaction. The new slug is free (the page UPDATE
@@ -116,6 +116,11 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
+    // Copied, not moved: the old name stays covered for a page that takes it again and for a replay into a backup made before the rename.
+    sql(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at)
+       SELECT source_id, visibility, $3, fact_hash, request_id, actor, reason, purged_at FROM fact_purges WHERE source_id = $1 AND subject = $2 ON CONFLICT DO NOTHING`),
+    sql(`INSERT INTO take_purges (source_id, subject, claim_hash, request_id, purged_at)
+       SELECT source_id, $3, claim_hash, request_id, purged_at FROM take_purges WHERE source_id = $1 AND subject = $2 ON CONFLICT DO NOTHING`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2`),
     sql(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
@@ -137,7 +142,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'access_pending_coverage', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_items']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }

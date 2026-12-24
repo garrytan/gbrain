@@ -15,12 +15,14 @@
  * back to the cached verdict + age (cache-derived exit code), never a crash;
  */
 
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import { purgeMirrorPath } from '../core/belief/purge-record.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactUrlsInText } from '../core/url-redact.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
+import type { PURGE_UNPROVEN_EXIT_CODE } from '../core/exit-codes.ts';
 import { formatGiB } from '../core/backup/preflight.ts';
 import type { BackupSize } from '../core/backup/source-files.ts';
 import { getBackupStatus } from '../core/backup/coverage.ts';
@@ -79,7 +81,7 @@ export function backupFailureMessage(error: unknown): string {
 }
 
 export interface BackupCliResult {
-  exitCode: 0 | 1 | 2;
+  exitCode: 0 | 1 | 2 | typeof PURGE_UNPROVEN_EXIT_CODE;
 }
 
 const HELP =
@@ -217,6 +219,12 @@ async function runVerifyStore(args: string[]): Promise<BackupCliResult> {
   }
 }
 
+/** Where the archive's own brain keeps its record of purges; the restore reports an archive that cannot be read. */
+async function originalPurgeMirror(archive: string): Promise<string | undefined> {
+  const { readBackupManifest } = await import('../core/backup/archive.ts');
+  try { return purgeMirrorPath(join(String((readBackupManifest(resolve(archive)) as { original_root?: unknown }).original_root), '.gbrain')); } catch { return undefined; } // silent-read-ok: restoreBackup names the fault
+}
+
 export async function runBackupCli(
   args: string[],
   connect: () => Promise<BrainEngine>,
@@ -258,6 +266,7 @@ export async function runBackupCli(
         return { exitCode: 0 };
       }
       const { createBackup, restoreBackup } = await import('../core/backup/rust-snapshot.ts');
+      const { purgeReplayExitCode } = await import('../core/belief/purge-mirror.ts');
       if (sub === 'create') {
         if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes --output <absolute archive path>, and only --skip-source and --no-source-files beside it.');
         const result = await createBackup({ output: values['--output'], skipSources: noSourceFiles ? 'all' : skipped,
@@ -270,11 +279,14 @@ export async function runBackupCli(
         if (!values['--into'] || values['--output'] || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup restore takes one ARCHIVE and --into <absolute new root>.');
         if (values['--mode'] !== undefined && !['new-brain', 'recovery'].includes(values['--mode'])) throw new Error('Restore --mode must be new-brain or recovery.');
         if (values['--purge-mirror'] !== undefined && !isAbsolute(values['--purge-mirror'])) throw backupUsageError(sub, '--purge-mirror takes an absolute path to a copy of the original brain\'s .gbrain/purge-events.jsonl.');
-        const result = await restoreBackup({ archive: positional[0], into: values['--into'], mode: values['--mode'] === 'recovery' ? 'recovery' : 'new_brain',
+        const { ownerConfirmsRecord } = await import('./beliefs-replay-purges.ts'), mirror = values['--purge-mirror'] ?? await originalPurgeMirror(positional[0]);
+        const recordConfirmed = mirror !== undefined && await ownerConfirmsRecord(mirror);
+        const result = await restoreBackup({ recordConfirmed, archive: positional[0], into: values['--into'], mode: values['--mode'] === 'recovery' ? 'recovery' : 'new_brain',
           confirmQuiesced: confirmations.has('--confirm-quiesced'), confirmBackupCompatible: confirmations.has('--confirm-backup-compatible'),
           confirmAuthorityReviewed: confirmations.has('--confirm-authority-reviewed'), ...(values['--purge-mirror'] ? { purgeMirror: values['--purge-mirror'] } : {}) });
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
         else console.log(`Restored memory: ${result.root}\n${result.quarantined_jobs} unfinished jobs quarantined; no automation started.\n${result.reconnect_required.join('\n')}\n${'brain_id' in result ? 'Then' : 'Run setup-in-agent.sh for this root to restore its runtime, then'} reconnect excluded credentials/services and verify memory.`);
+        return { exitCode: purgeReplayExitCode(result.purge_replay) };
       }
       return { exitCode: 0 };
     } catch (error) {

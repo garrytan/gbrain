@@ -9,6 +9,7 @@
  * published, a refusal that leaves the retry in the dark.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
 import { createBackup as create, readMirrorForRestore, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
-import { PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
+import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeReplayExitCode, type PurgeReplayResult } from '../src/core/belief/purge-mirror.ts';
 import { brainDir, forgeArchive, liveAuthority, makeHome, queueWrite, seedBrain, QUEUED_REQUEST, WRITER } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
@@ -328,6 +329,8 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
     describe('purges, by request id', () => {
       const intent = (request: string, sources: Array<{ id: string; incarnation: string }>) => ({ kind: 'intent', request, request_id: 'r1', source_id: sources[0]!.id, source_incarnation: sources[0]!.incarnation,
         scope: 'page', recorded_at: new Date().toISOString(), purge_epoch: 1, slug: 'notes/a', facts: [], takes: [], lifetimes: [] });
+      /** What GBrain keeps beside a record of these purges. */
+      const marker = (requests: string[]) => JSON.stringify({ request: requests.at(-1) ?? null, request_id: 'r1', purges: requests.length, digest: createHash('sha256').update(requests.join('\n')).digest('hex'), recorded_at: new Date().toISOString() });
       async function withMirror(lines: (sources: Array<{ id: string; incarnation: string }>) => unknown[] | string | null) {
         const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
         const archive = `${root}.gbrain-backup`;
@@ -336,6 +339,7 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         const content = lines(sources);
         const mirror = join(root, '.gbrain', PURGE_MIRROR_FILE);
         if (content !== null) writeFileSync(mirror, typeof content === 'string' ? content : content.map(l => JSON.stringify(l)).join('\n') + '\n');
+        if (Array.isArray(content)) writeFileSync(join(root, '.gbrain', PURGE_LAST_FILE), marker((content as Array<{ kind: string; request: string }>).filter(l => l.kind === 'intent').map(l => l.request)));
         return { root, archive };
       }
       const PURGE = '0c0c0c0c-0000-4000-8000-0000000000c1';
@@ -425,6 +429,21 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         expect(result.purge_replay.state).toBe('unavailable');
         const other = await withMirror(s => [{ ...intent(PURGE, s), source_incarnation: '00000000-0000-4000-8000-000000000000' }, { kind: 'committed', request: PURGE }]);
         expect((await restoreBackup({ archive: other.archive, into: fresh('restored'), addon }) as { purge_replay: { state: string } }).purge_replay.state).toBe('none');
+      });
+      test('a record that lost its last purge restores as incomplete and names it; with no record and no sign of one, the restore warns', async () => {
+        const named = async (last: string | null) => {
+          const { root, archive } = await withMirror(() => null), into = fresh('restored');
+          if (last) writeFileSync(join(root, '.gbrain', PURGE_LAST_FILE), marker([last]));
+          const { purge_replay, reconnect_required } = await restoreBackup({ archive, into, addon }) as { purge_replay: PurgeReplayResult; reconnect_required: string[] };
+          expect(JSON.parse(readFileSync(join(into, '.gbrain', PURGE_LAST_FILE), 'utf8')).request).toBeNull();
+          return { purge_replay, exit: purgeReplayExitCode(purge_replay), said: reconnect_required.join('\n') };
+        };
+        const lost = await named(PURGE), never = await named(null);
+        expect(lost).toMatchObject({ purge_replay: { state: 'incomplete', record: { state: 'incomplete', lost_requests: ['r1'] } }, exit: 19 });
+        expect(lost.said).toContain('is incomplete: purge r1 is not in it any more');
+        expect(never).toMatchObject({ purge_replay: { state: 'none', record: { state: 'missing' } }, exit: 0 });
+        expect(never.said).toContain('GBrain cannot tell whether there were any');
+        expect(never.said).toContain("This backup can't show what was purged after it was made.");
       });
     });
   });
