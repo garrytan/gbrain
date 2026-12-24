@@ -1,8 +1,8 @@
 /**
- * Which live pages have the text of the owner's copies of deleted pages (persistence/kept-pages.ts). A copy lies under the
+ * Which live pages have the text of the owner's copies of deleted pages (kept-pages.ts). A copy lies under the
  * name its page had, but a purge of the page that has everything now must find it too. So a copy holds a `now_at` row,
  * {page, slug}, for each page it was brought back as and each page GBrain moved its page's records to: a rename that fell
- * back to a page already at the new name (page-move.ts), a phantom folded into its canonical page, a merged duplicate.
+ * back to a page already at the new name (engine-sql/page-move.ts), a phantom folded into its canonical page, a merged duplicate.
  *
  * A page moved that way is soft-deleted, and only erased and copied days later. Until then `op_checkpoints` says where it
  * went. That mark names exactly one deletion: the page by number and source, and its `deleted_at`. A page that was

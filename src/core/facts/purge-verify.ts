@@ -61,7 +61,7 @@ import { persistenceConsumerConfig } from '../persistence/service.ts';
 import { CONSUMER_LIVE_MS, RESIDENT_CONSUMER_KINDS } from '../persistence/consumer-heartbeat.ts';
 import { PENDING_WRITE_EXIT_CODE, PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { describePlaces, readPurgeCheck, savePurgeCheck, SEARCH_DID_NOT_FINISH, searchPurgePlaces, shownName, unchecked, withKept, type PlaceSearch, type PurgePlace } from './purge-places.ts';
-import { keptOfPagesSql } from '../engine-sql/moved-on.ts';
+import { keptOfPagesSql } from '../persistence/moved-on.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;

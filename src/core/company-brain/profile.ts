@@ -17,7 +17,7 @@ import { companyBrainProfile, companyBrainPolicyFingerprint, type CompanyBrainPr
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordKeptDeletions } from '../persistence/sync-delete-tombstones.ts';
 import { syncDispatchRow } from '../sync-dispatch-read.ts';
-import { markMovedOn } from '../engine-sql/moved-on.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 export { companyBrainProfile, type CompanyBrainProfile } from './policy.ts';
 
 function statusFix(sourceId: string): Action {
