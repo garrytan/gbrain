@@ -13,6 +13,7 @@ import { reservedIfKnown } from './places.ts';
 import { grantText, policyProblem, readPolicy, unmatched, type PolicyMode } from './policy.ts';
 import { leftoverNotice, readableLeft, readableNotice } from './readable.ts';
 import { repairOf, resolveStored, standingOf, type Standing } from './resolver.ts';
+import { behindNotices, whatIsBehind } from './seal.ts';
 import { shellPath } from './shown.ts';
 import type { CustodyState, VersionRecord } from './types.ts';
 
@@ -27,9 +28,9 @@ const liveState = (path: string | null): ListRow['live'] => {
 };
 
 /** `ready` also for a credential that never had a native file: the owner can still get it, and only programs find nothing. */
-async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | null, record: VersionRecord, waiting: boolean, storage: string | null, reserved: ReservedPlaces | null): Promise<ListRow> {
+async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | null, record: VersionRecord, waiting: boolean, storage: string | null, reserved: ReservedPlaces | null, behind: ReadonlySet<string>): Promise<ListRow> {
   const path = waiting ? versionPath(dirs, record.version_id) : currentPath(dirs, record.id);
-  const summary = summaryOf(state, record, storage);
+  const summary = summaryOf(state, record, storage), old = !waiting && behind.has(record.id);
   let reason: string | null = null, description: string | null = null, standing: Standing | null = null;
   if (!Buffer.isBuffer(readSealed(dirs, state, record, path))) reason = 'damaged';
   else if (!session) reason = 'machine_key_missing';
@@ -40,7 +41,7 @@ async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | 
   }
   return {
     id: record.id, type: record.type, state: reason ? 'invalid' : waiting ? 'unverified' : standing?.state ?? 'ready', reason: reason ?? standing?.reason ?? null, description, source: record.described_path, live: liveState(record.described_path),
-    sealed: reason !== 'damaged', backup: summary.backup, protected: summary.protected && reason === null, origin: record.origin.status,
+    sealed: reason !== 'damaged', backup: old && summary.backup !== 'none' ? 'stale' : summary.backup, protected: summary.protected && reason === null && !old, origin: record.origin.status,
   };
 }
 
@@ -54,9 +55,9 @@ export async function listCredentials(dirs: CustodyDirs, storage: string | null,
   if (storeStatus(dirs) === 'absent') return [];
   const session = await sessionOrNull(dirs);
   const state = session?.state ?? readState(dirs);
-  const rows: ListRow[] = [], reserved = reservedIfKnown(dirs, state, sources);
-  for (const entry of state.credentials) rows.push(await rowOf(dirs, state, session, entry.current, false, storage, reserved));
-  for (const id of new Set(state.unverified.map(record => record.id))) rows.push(await rowOf(dirs, state, session, state.unverified.find(record => record.id === id && record.role === 'current') ?? state.unverified.find(record => record.id === id)!, true, storage, reserved));
+  const rows: ListRow[] = [], reserved = reservedIfKnown(dirs, state, sources), { behind } = await whatIsBehind(dirs, state, reserved);
+  for (const entry of state.credentials) rows.push(await rowOf(dirs, state, session, entry.current, false, storage, reserved, behind));
+  for (const id of new Set(state.unverified.map(record => record.id))) rows.push(await rowOf(dirs, state, session, state.unverified.find(record => record.id === id && record.role === 'current') ?? state.unverified.find(record => record.id === id)!, true, storage, reserved, behind));
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') rows.push({ id: stray.id, type: null, state: 'invalid', reason: stray.reason, description: null, source: null, live: 'none', sealed: false, backup: 'none', protected: false, origin: null });
   return rows.sort((a, b) => a.id < b.id ? -1 : 1);
 }
@@ -68,6 +69,7 @@ export async function statusOf(dirs: CustodyDirs, id: string, storage: string | 
   const entry = state.credentials.find(item => item.id === id);
   const waiting = state.unverified.filter(record => record.id === id);
   const damaged = damagedVersions(dirs, state);
+  // The version in use is a good copy of what it holds, also when the native file is newer.
   return { ...row, versions: [...(entry ? [entry.current, ...entry.previous] : []), ...waiting].map(record => ({ version_id: record.version_id, role: waiting.includes(record) ? 'unverified' : record.role, created_at: record.updated_at, origin: record.origin.status, protected: whyUnprotected(state, record, storage, damaged) === null })) };
 }
 
@@ -87,18 +89,18 @@ export async function storeSummary(dirs: CustodyDirs, storage: string | null, st
   const left = readableLeft(dirs);
   const rows = await listCredentials(dirs, storage, sources);
   const notices = await keyFileNotices(state);
-  const files = keyFilesPresent(state);
+  const files = keyFilesPresent(state), behind = await whatIsBehind(dirs, state, reservedIfKnown(dirs, state, sources));
   const last = state.receipts.at(-1);
   const full = nearlyFull(state);
   return {
     initialized: true, recovery_id: state.recovery.recovery_id, confirmed: state.recovery.confirmed_at !== null, recovery_key_on_machine: files.length > 0,
-    credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(dirs, state, storage).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: [],
+    credentials: state.credentials.length, invalid: rows.filter(row => row.state === 'invalid').length, unprotected: notProtected(dirs, state, storage, behind.behind).length, unverified: new Set(state.unverified.map(record => record.id)).size, blocked: behindNotices(state, behind, storage).flatMap(notice => notice.code === 'custody_seal_blocked' ? notice.ids ?? [] : []),
     last_backup: last ? { at: last.at, destination: last.destination, state: last.state } : null, policy_mode, auto_backup: state.auto_backup, storage_configured: storageConfigured, store_usage: usageOf(state), known_key_files: files,
     machine_key: { id: state.machine_key.id, path: state.machine_key.path, state: await keyFileStatus(state) }, drafts: state.drafts.map(draft => draft.draft_id), pending_bundles: pending, old_stores: oldStores(dirs),
     live_pending: state.live_pending.map(item => ({ id: item.id, version_id: item.version_id, native_file: null, peer_paths: item.peer_paths })), keys_still_needed: state.keys_still_needed, managed_inventory: state.managed_inventory, readable_pending: readableLeft(dirs)?.folder ?? null, leftovers: await leftovers(dirs),
     notices: [
       ...(left ? [readableNotice(left)] : []),
-      ...notices,
+      ...notices, ...behindNotices(state, behind, storage),
       ...(full ? [{ code: 'custody_store_nearly_full', message: `The store has used ${full.percent}% of its ${full.limit} limit. Preview gbrain custody remove for a credential the owner no longer needs.`, detail: full }] : []),
       ...(fileInTheWay(state) ? [{ code: 'custody_entry_damaged', message: `A file that this store did not write is in the way of an unfinished change, so nothing can be stored or backed up: ${shellPath(fileInTheWay(state)!)}. Run gbrain custody doctor.`, detail: { path: fileInTheWay(state) } }] : []),
       ...leftAside(dirs, state).map(({ path, was }) => ({ code: 'custody_entry_damaged', message: asideText(path, was), detail: { path, was } })),
@@ -140,7 +142,10 @@ export async function examineStore(dirs: CustodyDirs, storage: string | null, so
   }
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') found.push(finding('custody_unknown_copy', `This store does not know the encrypted file ${shellPath(stray.path)}, so it is never used, and no backup holds it. It may be the only copy of something. Move it to another private folder, and keep it until you know what it is.`, { id: stray.id, path: stray.path }));
     else found.push(finding('custody_older_copy', 'An older copy was put in place of the current one. Restore the current file, or read the older version with --previous.', { id: stray.id }));
-  for (const { id, reason } of notProtected(dirs, state, storage)) {
+  const behind = await whatIsBehind(dirs, state, reservedIfKnown(dirs, state, sources));
+  for (const { code, message, ids } of behindNotices(state, behind, storage)) for (const id of ids ?? []) found.push(finding(code, message, { id }));
+  for (const { id, reason } of notProtected(dirs, state, storage, behind.behind)) {
+    if (reason === 'custody_native_changed') continue;
     if (found.some(item => item.code === reason && item.id === id)) continue;
     const fix = reason === 'custody_entry_damaged' ? 'An older version of it is missing or altered. Keep every backup, and look for that version in one of them.' : reason === 'custody_unverified' ? `Preview gbrain custody accept ${id}.` : reason === 'custody_recovery_unconfirmed' ? 'Pipe the saved recovery key into gbrain custody recovery confirm --recovery-key-stdin.' : reason === 'custody_restore_unproven' ? 'Run gbrain custody recovery confirm with the saved key.' : reason === 'custody_backup_location_unknown' ? 'gbrain can only check a backup in storage that it is set up to use. Keep the exported file off this machine, or set up storage and run gbrain custody backup --to-storage.' : 'Run gbrain custody backup.';
     found.push(finding(reason, fix, { id }));

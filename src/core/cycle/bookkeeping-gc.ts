@@ -8,7 +8,8 @@ import type { PhaseResult } from '../cycle.ts';
  * applied captures and retrieval feedback (their own retention settings), and
  * GST-2988's publish-redaction upkeep (git/redact-finish.ts: spooled secret
  * originals into the store, pending redactions, backup refs past 7 days, Git
- * pushes parked on publish_secret_found retried). It never deletes a page, so unattended upkeep may run it (decision C1).
+ * pushes parked on publish_secret_found retried), and the encrypted copies of changed credential files with their
+ * backup (custody/upkeep.ts). It never deletes a page, so unattended upkeep may run it (decision C1).
  */
 export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean): Promise<PhaseResult> {
   if (dryRun) {
@@ -78,10 +79,11 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   }
   let secretPublish: Record<string, number> = {};
   try { secretPublish = await (await import('../git/redact-finish.ts')).secretPublishMaintenance(engine); } catch { /* never fatal */ }
+  const custody = await (await import('../custody/upkeep.ts')).custodyUpkeep(engine);
   const rechecks = await heldWriteRechecks(engine, false);
   // A sweep that failed or could not see its evidence leaves held text it owes; the phase says so instead of ok.
   const sweepOwed = rechecks?.status === 'fail' || rechecks?.status === 'unknown';
-  const warn = sweepOwed || receiptPruneError !== null;
+  const warn = sweepOwed || receiptPruneError !== null || custody.custody_error !== undefined;
   return {
     phase: 'bookkeeping_gc',
     status: warn ? 'warn' : 'ok',
@@ -90,6 +92,7 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
       `${purgedCheckpoints} stale op_checkpoint(s), ${purgedBrainstormCheckpoints} stale brainstorm checkpoint(s), ` +
       `${purgedBatchRetryAuditFiles} stale batch-retry audit file(s) and ${purgedVolunteerEvents} stale volunteer event(s)` +
       (receiptPruneError ? `; write-gate receipt prune failed (${receiptPruneError})` : '') +
+      (custody.custody_error ? `; encrypted credentials were not checked or backed up (${custody.custody_error}): run gbrain custody status` : '') +
       (sweepOwed ? `; the held-write recheck did not run to the end (${rechecks!.status}${rechecks!.reason ? `: ${String(rechecks!.reason)}` : ''})` : ''),
     details: {
       purged_checkpoints_count: purgedCheckpoints,
@@ -102,6 +105,7 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
       ...(purgedWriteGateReceipts > 0 ? { purged_write_gate_receipts_count: purgedWriteGateReceipts } : {}),
       ...(receiptPruneError ? { write_gate_receipt_prune_error: receiptPruneError } : {}),
       ...secretPublish,
+      ...custody,
       ...(rechecks ? { held_write_rechecks: rechecks } : {}),
     },
   };

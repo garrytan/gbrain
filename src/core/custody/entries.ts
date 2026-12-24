@@ -43,6 +43,7 @@ export const EXPLAIN_UNPROTECTED: Record<UnprotectedReason, string> = {
   custody_unverified: 'it was restored and nobody has accepted it yet',
   custody_entry_damaged: 'its encrypted file here is missing or altered',
   custody_unknown_copy: 'this store does not know that encrypted file, so no backup holds it',
+  custody_native_changed: 'its native file changed since it was stored, or cannot be read',
   excluded: 'its owner left it out of backups',
 };
 
@@ -264,6 +265,46 @@ function requireSameBytes(described: string, { type, remote, bytes }: PutInput, 
 
 export type HeldElsewhere = (state: CustodyState, records: readonly VersionRecord[]) => Promise<Cover | null>;
 
+/** Everything about one new version except whether its older ones may go: `cover` says that. */
+export interface NewVersion {
+  id: string; type: CredentialType; bytes: Buffer; /** The credential file so far, or a new one. */ text: string; filename: string | null; mode: number | null;
+  facts: ReturnType<typeof checkContent>; existing: IndexEntry | null;
+  /** The file it was read from, and every file that is known to hold it. */
+  from: { path: string; stat: BigIntStats } | null; seen: ReadonlyArray<{ path: string | null; stat: BigIntStats | null }>;
+}
+/** The text of a version as it will be stored. */
+export function newVersionText({ text, bytes, mode, filename, existing }: Pick<NewVersion, 'text' | 'bytes' | 'mode' | 'filename' | 'existing'>, at: string): CredentialDocument {
+  try { return finishDocument(text, { value: bytes, mode }, { version_id: newId('cu'), filename, size: bytes.length, created_at: existing?.current.created_at ?? at, updated_at: at }); }
+  catch (error) {
+    if (error instanceof DocumentError) throw invalid('The credential cannot be stored exactly as given.', { reason: error.reason, detail: { field: error.field ?? 'content' } });
+    throw error;
+  }
+}
+/** Puts a new version to use. The one before it becomes the older one, and those before that go. */
+export async function storeVersion(session: Session, input: NewVersion, kind: string, cover: Cover | null): Promise<{ state: CustodyState; record: VersionRecord }> {
+  const { dirs, state } = session, { id, type, bytes, facts, existing, from } = input, at = now();
+  const document = newVersionText(input, at);
+  const sealed = await sealDocument(document, session.authKey, recipientsOf(state), session.machine.identity);
+  const record: VersionRecord = {
+    id, version_id: document.meta!.version_id, type, size: bytes.length, created_at: document.meta!.created_at, updated_at: at,
+    public_fingerprint: facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest,
+    source_stat: from ? sourceStat(from.stat) : null, source_path: from?.path ?? null, described_path: document.descriptor.path,
+    role: 'current', contested: false, excluded: !document.descriptor.backup || keptOut(state, id, document.descriptor.path), origin: localOrigin(at),
+  };
+  const [matchKey] = await openMatchKeys(state, session.machine.identity);
+  const next: CustodyState = {
+    ...state,
+    credentials: [...state.credentials.filter(entry => entry.id !== id), { id, current: record, previous: existing ? [{ ...existing.current, role: 'previous' as const }] : [] }].sort((a, b) => a.id < b.id ? -1 : 1),
+    never_readable: neverReadable(state, matchKey!, input.seen.map(({ path, stat }) => ({ id, path, stat, bytes }))),
+  };
+  requireRoom(next);
+  const files: PlannedFile[] = [
+    { target: currentPath(dirs, id), bytes: sealed.bytes, old: existing?.current.sealed_sha256 ?? null, ...(existing ? { keepAs: versionPath(dirs, existing.current.version_id) } : {}) },
+    ...(existing?.previous ?? []).map(old => ({ target: versionPath(dirs, old.version_id), bytes: null, old: recordedDigest(old, versionPath(dirs, old.version_id)) })).filter(file => file.old !== null),
+  ];
+  return { state: applyChange(dirs, kind, next, files, cover), record };
+}
+
 export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise<{ entry: EntrySummary; replaced: boolean; notices: Notice[]; recovery_id: string }> {
   requireId(input.id);
   if (input.filename !== null && !isSafeFilename(input.filename)) throw invalid('The file name has to be one plain name of at most 255 bytes, with no slash.', { detail: { field: 'filename' } });
@@ -285,41 +326,16 @@ export async function putCredential(dirs: CustodyDirs, input: PutInput): Promise
     const described = base ? base.descriptor.path : input.source === null ? null : describedPath(input.source);
     if (base && input.source !== null && (described === null || resolveReal(nativePath(describedPath(input.source))) !== resolveReal(nativePath(described)))) throw invalid(described === null ? 'This credential is stored without a native file, and a replacement keeps it that way.' : 'This credential is stored for another file, and a replacement keeps that one.', { next: 'Leave out --source, or store the new value under another name.', detail: { field: 'source' } });
     const native = described === null ? null : requireSameBytes(described, { ...input, remote: base ? base.descriptor.remote : input.remote }, input.reserved(state), existing !== null);
-    const at = now();
-    let document: CredentialDocument;
-    try {
-      document = finishDocument(base?.text ?? newDocumentText({ id: input.id, type: input.type, remote: input.remote, path: described }), { value: input.bytes, mode: input.mode }, {
-        version_id: newId('cu'), filename: input.filename ?? base?.meta?.filename ?? null, size: input.bytes.length, created_at: existing?.current.created_at ?? at, updated_at: at,
-      });
-    } catch (error) {
-      if (error instanceof DocumentError) throw invalid('The credential cannot be stored exactly as given.', { reason: error.reason, detail: { field: error.field ?? 'content' } });
-      throw error;
-    }
-    const sealed = await sealDocument(document, session.authKey, recipientsOf(state), session.machine.identity);
-    const record: VersionRecord = {
-      id: input.id, version_id: document.meta!.version_id, type: input.type, size: input.bytes.length, created_at: document.meta!.created_at, updated_at: at,
-      public_fingerprint: facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest,
-      source_stat: input.file ? sourceStat(input.file.stat) : null, source_path: input.file?.path ?? null, described_path: document.descriptor.path,
-      role: 'current', contested: false, excluded: !document.descriptor.backup || keptOut(state, input.id, document.descriptor.path), origin: localOrigin(at),
-    };
     const lost = existing ? [existing.current, ...existing.previous].filter(old => whyUnprotected(state, old, input.storage) !== null) : [];
     if (lost.length > 0 && !input.acceptLoss) {
       throw custodyError('custody_unprotected_loss', 'The stored version has no proven backup, and a later replacement would delete it.', { detail: { id: input.id, versions: lost.map(old => ({ version_id: old.version_id, reason: whyUnprotected(state, old, input.storage) })) } });
     }
     const unread = (existing?.previous ?? []).filter(old => !isCovered(cover, old.sealed_sha256));
     if (unread.length > 0) throw custodyError('custody_unprotected_loss', 'This would delete an older version, and no backup of it could be read back just now.', { reason: 'stored_backup_missing_or_changed', next: 'Run gbrain custody backup, then try again. Ask the owner before accepting a loss.', detail: { id: input.id, versions: unread.map(old => ({ version_id: old.version_id, reason: 'stored_backup_missing_or_changed' })) } });
-    const [matchKey] = await openMatchKeys(state, session.machine.identity);
-    const next: CustodyState = {
-      ...state,
-      credentials: [...state.credentials.filter(entry => entry.id !== input.id), { id: input.id, current: record, previous: existing ? [{ ...existing.current, role: 'previous' as const }] : [] }].sort((a, b) => a.id < b.id ? -1 : 1),
-      never_readable: neverReadable(state, matchKey!, [{ id: input.id, path: input.file?.path ?? null, stat: input.file?.stat ?? null, bytes: input.bytes }, ...(native && native.path !== input.file?.path ? [{ id: input.id, path: native.path, stat: native.stat, bytes: input.bytes }] : [])]),
-    };
-    requireRoom(next);
-    const files: PlannedFile[] = [
-      { target: currentPath(dirs, input.id), bytes: sealed.bytes, old: existing?.current.sealed_sha256 ?? null, ...(existing ? { keepAs: versionPath(dirs, existing.current.version_id) } : {}) },
-      ...(existing?.previous ?? []).map(old => ({ target: versionPath(dirs, old.version_id), bytes: null, old: recordedDigest(old, versionPath(dirs, old.version_id)) })).filter(file => file.old !== null),
-    ];
-    const done = applyChange(dirs, existing ? 'replace' : 'put', next, files, cover);
+    const { state: done, record } = await storeVersion(session, {
+      id: input.id, type: input.type, bytes: input.bytes, text: base?.text ?? newDocumentText({ id: input.id, type: input.type, remote: input.remote, path: described }),
+      filename: input.filename ?? base?.meta?.filename ?? null, mode: input.mode, facts, existing, from: input.file, seen: [input.file ?? { path: null, stat: null }, ...(native && native.path !== input.file?.path ? [native] : [])],
+    }, existing ? 'replace' : 'put', cover);
     return { entry: summaryOf(done, record, input.storage), replaced: existing !== null, notices: await safetyNotices(done, record, input.storage), recovery_id: state.recovery.recovery_id };
   });
 }
