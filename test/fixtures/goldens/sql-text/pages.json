@@ -2230,6 +2230,12 @@
           },
           {
             "lane": "tx",
+            "params": [],
+            "sql": "SELECT to_regclass('kept_pages') IS NOT NULL AS there",
+            "textSha256": "a4ae92741bab63467da7d564061551b01fb501bcd60a7f8ecc3e770793c5d118"
+          },
+          {
+            "lane": "tx",
             "params": [
               "array<string>",
               "array<string>"
