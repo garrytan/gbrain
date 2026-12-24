@@ -216,7 +216,7 @@ import {
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { configDir, effectiveEnvDatabaseUrl } from './config.ts';
 import { bunSpawn } from './spawn.ts';
-import { missingBunStartFlags } from './bun-start-flags.ts';
+import { BUN_START_FLAGS, isBun, missingBunStartFlags } from './bun-start-flags.ts';
 import { noteJsonDocumentDelegated } from './json-document-delegation.ts';
 
 /**
@@ -378,7 +378,7 @@ function resolveRuntimePaths(execArgv: readonly string[], cwd: string): string[]
 export function isScriptRuntime(): boolean {
   const entry = process.argv[1];
   const bunfsEntry = entry !== undefined && (/^\/\$bunfs\//.test(entry) || /[\\/]~BUN[\\/]/.test(entry));
-  const devRuntime = /[/\\](bun|node)(\.exe)?$/.test(process.execPath);
+  const devRuntime = isBun(process.execPath) || /[/\\]node(\.exe)?$/i.test(process.execPath);
   return !bunfsEntry && devRuntime;
 }
 
@@ -389,7 +389,7 @@ export function isScriptRuntime(): boolean {
 export const SCRIPT_MODE_BUNFIG_WARNING =
   '[env] gbrain is running as a bun script (not the compiled binary) and the bunfig.toml in the current ' +
   'directory declares a top-level preload — Bun ran it before gbrain started. A cwd bunfig.toml is untrusted: ' +
-  'run gbrain from a directory you control, or start it as `bun --config=/dev/null <path-to-gbrain/src/cli.ts> …`.';
+  'run gbrain from a directory you control, or start it as `bun ' + BUN_START_FLAGS[1] + ' <path-to-gbrain/src/cli.ts> …`.';
 
 /**
  * Does `bunfig.toml` in `dir` declare a TOP-LEVEL `preload` (the one Bun
@@ -423,7 +423,7 @@ function cwdIsOwnCheckout(startupCwd: string): boolean {
   }
 }
 
-/** A `--config` naming a file replaces the cwd's bunfig.toml; an empty one (Bun's Windows launcher) does not. */
+/** A `--config` naming a file replaces the cwd's bunfig.toml; an empty one does not. */
 function configFlagGiven(execArgv: readonly string[]): boolean {
   const last = execArgv.findLastIndex((a) => a === '-c' || a === '--config' || a.startsWith('--config='));
   if (last === -1) return false;

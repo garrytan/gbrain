@@ -1,0 +1,161 @@
+//! Who is in. The owner decides who gets into the brain and which sources each member and each credential may read, and whoever is in reads those sources.
+//! Only what is marked private is for whom it belongs to alone.
+
+use crate::rows::{Member, Settings, Source};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub fn is_id(s: &str) -> bool {
+    let letter = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    s.len() <= 64
+        && s.bytes().next().is_some_and(letter)
+        && s.bytes()
+            .all(|c| letter(c) || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// Who is asking, as the host has authenticated it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Caller {
+    /// The command line on the brain's own machine. Reads everything.
+    pub local: bool,
+    /// The member the credential belongs to.
+    pub member: Option<String>,
+    /// The people, groups and guests a shared agent speaks for: `member:alice`, `group:team`, `guest`. It reads what all of them may read, what is
+    /// private to one it speaks for alone included, and nothing for a member who isn't in. So the host takes this only from a credential that the owner
+    /// lets speak for others.
+    pub acting_for: Option<Vec<String>>,
+    /// Sources the credential covers. It never opens one that its member may not read. `None` is all, but a credential that belongs to no member has to name them.
+    pub sources: Option<BTreeSet<String>>,
+}
+impl Caller {
+    pub fn local() -> Self {
+        Self {
+            local: true,
+            ..Self::default()
+        }
+    }
+    pub fn member(id: &str) -> Self {
+        Self {
+            member: Some(id.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// What a caller may read under the members of one moment. Ask for it anew with each question, so that a change counts from the next one on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    local: bool,
+    /// Everybody who gets the answer. A text has to be open to each of them.
+    who: Vec<Person>,
+    /// Those the credential covers.
+    sources: Option<BTreeSet<String>>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Person {
+    /// `None` for a guest, a group, and a credential that belongs to nobody.
+    member: Option<String>,
+    /// Those the owner has named for him.
+    sources: Option<BTreeSet<String>>,
+}
+
+/// Members, sources and settings at one moment. Small, and always in memory.
+#[derive(Clone, Debug, Default)]
+pub struct Access {
+    pub members: BTreeMap<String, Member>,
+    pub sources: Vec<Source>,
+    pub settings: Settings,
+}
+
+impl Access {
+    /// `None` for a caller that reads nothing: a member that is disabled or unknown, one that speaks for such a member, or nobody in particular.
+    pub fn rights(&self, caller: &Caller) -> Option<Rights> {
+        if caller.local {
+            return Some(Rights {
+                local: true,
+                ..Rights::default()
+            });
+        }
+        if caller.member.is_none() && caller.sources.is_none() {
+            return None;
+        }
+        let person = |id: &str| {
+            let m = self.members.get(id).filter(|m| !m.disabled)?;
+            Some(Person {
+                member: Some(id.into()),
+                sources: m.sources.clone(),
+            })
+        };
+        let mut who = Vec::new();
+        if let Some(id) = &caller.member {
+            who.push(person(id)?);
+        } else if caller.acting_for.is_none() {
+            who.push(Person {
+                member: None,
+                sources: caller.sources.clone(),
+            });
+        }
+        for p in caller.acting_for.iter().flatten() {
+            who.push(match p.split_once(':') {
+                Some(("member", id)) => person(id)?,
+                Some(("group", _)) => Person::default(),
+                _ if p == "guest" => Person::default(),
+                _ => return None,
+            });
+        }
+        if caller.acting_for.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        Some(Rights {
+            local: false,
+            who,
+            sources: caller.sources.clone(),
+        })
+    }
+
+    pub(crate) fn may_read(&self, r: &Rights, source: &str, private: bool) -> bool {
+        r.local
+            || r.sources.as_ref().is_none_or(|s| s.contains(source))
+                && r.who.iter().all(|p| self.covers(p, source))
+                && (!private || r.who.iter().all(|p| self.owns(p, source)))
+    }
+    /// Only the brain's owner gets the answer.
+    pub(crate) fn is_for_the_owner(&self, r: &Rights) -> bool {
+        r.local || !r.who.is_empty() && r.who.iter().all(|p| self.is_owner(p))
+    }
+    /// Whose the private pages and facts in this source are: the members' the source belongs to, or else the brain owner's. Nobody else reads them, so a
+    /// host refuses to save one for anybody who isn't among these. The store doesn't know who saves.
+    pub fn owners_of(&self, source: &str) -> &[String] {
+        match self.bound_to(source) {
+            [] if self.settings.owner.is_empty() => &[],
+            [] => std::slice::from_ref(&self.settings.owner),
+            members => members,
+        }
+    }
+    pub(crate) fn is_archived(&self, source: &str) -> bool {
+        self.sources.iter().any(|s| s.id == source && s.archived)
+    }
+    fn owns(&self, p: &Person, source: &str) -> bool {
+        let id = p.member.as_ref();
+        id.is_some_and(|id| self.owners_of(source).contains(id))
+    }
+    /// Whether he reads this source. Without a list of his own, that's all but the brain owner's alone and those that belong to somebody else.
+    fn covers(&self, p: &Person, source: &str) -> bool {
+        let named = p.sources.as_ref().map(|s| s.contains(source));
+        let owner_only = self.sources.iter().any(|s| s.id == source && s.owner_only);
+        named != Some(false)
+            && (self.is_owner(p)
+                || !owner_only
+                    && (named == Some(true)
+                        || self.bound_to(source).is_empty()
+                        || self.owns(p, source)))
+    }
+    fn is_owner(&self, p: &Person) -> bool {
+        p.member.as_ref() == Some(&self.settings.owner)
+    }
+    fn bound_to(&self, source: &str) -> &[String] {
+        let source = self.sources.iter().find(|s| s.id == source);
+        source.map_or(&[], |s| &s.owners)
+    }
+}

@@ -98,6 +98,7 @@ import {
 } from './extract-facts-helpers.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
+import { connectorPages } from '../facts/connector-pages.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
@@ -958,8 +959,8 @@ export interface ExtractFactsResult {
 async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const managed = await managedPersistenceEnabled(engine);
-  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
-    `SELECT f.entity_slug, COUNT(*) AS n
+  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string; on_page: boolean }>(
+    `SELECT f.entity_slug, COUNT(*) AS n, bool_or(f.source_markdown_slug IS NOT NULL) AS on_page
        FROM facts f
        JOIN pages p
          ON p.source_id = f.source_id
@@ -980,7 +981,10 @@ async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise
       GROUP BY f.entity_slug`,
     [sourceId],
   )));
-  return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
+  // A fact about a page a connector writes stays unfenced for good. A row with no page coordinate is out of the
+  // reconciler's reach, so those pages reconcile like any other.
+  const connector = await connectorPages(engine, sourceId, legacy.filter(row => !row.on_page).map(row => row.entity_slug));
+  return new Map(legacy.filter(row => !connector.has(row.entity_slug)).map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
 }
 
 /** Pages between macrotask yields in the reconcile walk (about 10 ms of work on PGLite). */
