@@ -42,17 +42,33 @@ const EXPLAIN_FLAGS: Readonly<Record<string, string>> = {
   '--source': 'source_id', '--entity': 'entity', '--project': 'project_id', '--room': 'room_key', '--action': 'action_class', '--limit': 'limit',
 };
 
-function parse(args: string[], allowedFlags: Readonly<Record<string, string>>): { values: Record<string, string>; words: string[] } {
+const TEXT_FLAGS = new Set(['--corrected-fact', '--provenance', '--question']);
+
+function parse(args: string[]): { values: Record<string, string>; words: string[] } {
+  const firstWord = firstPositionalWord(args);
+  const allowedFlags = firstWord === 'explain' ? EXPLAIN_FLAGS : CORRECT_FLAGS;
+  const isRule = !ROUTERS.correct.subcommands.includes(firstWord ?? '');
   const values: Record<string, string> = {};
   const words: string[] = [];
+  let precedingFlag: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (!a.startsWith('--')) { words.push(a); continue; }
+    if (!a.startsWith('--')) {
+      if (precedingFlag && (TEXT_FLAGS.has(precedingFlag) || (isRule && words.length > 0))) {
+        const word = a.slice(0, 60).replace(/[\p{C}\p{Zl}\p{Zp}\[]/gu, ' ');
+        throw usageError(`Unexpected extra argument '${word}' after ${precedingFlag}.`,
+          'Put the rule words together before the options. Wrap flag values containing spaces in quotes.');
+      }
+      words.push(a);
+      precedingFlag = undefined;
+      continue;
+    }
     const name = allowedFlags[a];
     if (!name) throw usageError(`Unknown flag for gbrain correct: ${a}.`, `Use one of: ${Object.keys(allowedFlags).join(', ')}, --json.`, { code: 'unknown_flag' });
     const v = args[i + 1];
     if (v === undefined || v.startsWith('--')) throw usageError(`${a} needs a value.`, 'Example: gbrain correct "Alice-example is VP Engineering; never call her the CTO." --fact-id 42 --corrected-fact "Alice-example is VP Engineering."');
     values[name] = v; i++;
+    precedingFlag = a;
   }
   return { values, words };
 }
@@ -93,8 +109,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
   let isStatusRead = false;
   try {
     const filtered = args.filter(a => a !== '--json');
-    const isExplain = firstPositionalWord(filtered) === 'explain';
-    const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : CORRECT_FLAGS);
+    const { values, words } = parse(filtered);
     let params: Record<string, unknown>;
     if (words[0] === 'explain') {
       let parsedLimit: number | undefined;

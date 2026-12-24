@@ -56,6 +56,8 @@ function flags(args: string[], name: string): string[] {
   return args.flatMap((a, i) => (a === name && args[i + 1] !== undefined ? [args[i + 1]!] : []));
 }
 
+const ADD_VALUE_FLAGS = new Set(['--status', '--period', '--summary', '--counterparty', '--at', '--currency', '--spent', '--saved', '--evidence']);
+
 function numberFlag(args: string[], name: string): number | undefined {
   const raw = flag(args, name);
   if (raw === undefined) return undefined;
@@ -126,6 +128,15 @@ export async function runLedger(engine: BrainEngine, args: string[]): Promise<vo
       case 'add': {
         const verb = rest[0];
         if (!isAgentVerb(verb)) throw opError('invalid_params', `Unknown verb ${verb ?? '(none)'}.`, `Pass one of: ${AGENT_VERBS.join(', ')}.`);
+        for (let i = 1; i < rest.length; i++) {
+          const arg = rest[i];
+          if (ADD_VALUE_FLAGS.has(arg)) { i++; continue; }
+          if (!arg.startsWith('--')) {
+            const word = arg.slice(0, 60).replace(/[\p{C}\p{Zl}\p{Zp}\[]/gu, ' ');
+            throw opError('invalid_params', `Unexpected extra argument '${word}' for 'gbrain ledger add'.`,
+              'Wrap flag values containing spaces in quotes.');
+          }
+        }
         const status = flag(rest, '--status') ?? 'done';
         if (!(ACTION_STATUSES as readonly string[]).includes(status)) throw opError('invalid_params', `--status must be one of ${ACTION_STATUSES.join(', ')}.`, 'Pass --status done.');
         const period = flag(rest, '--period');
