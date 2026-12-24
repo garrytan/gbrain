@@ -796,7 +796,7 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
         server: { name: 'gbrain', version: '9.0.0.0' },
         tools: [
           { name: 'recall', description: 'Recall', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } } },
-          { name: 'get_page', description: 'Read page', inputSchema: { type: 'object' as const, properties: { slug: { type: 'string' } } } },
+          { name: 'resolve_slugs', description: 'Read page', inputSchema: { type: 'object' as const, properties: { slug: { type: 'string' } } } },
           { name: 'request_tools', description: 'Discover', inputSchema: { type: 'object' as const, properties: { pack: { type: 'string' }, tools: { type: 'array', items: { type: 'string' } } } } },
         ],
       };
@@ -817,16 +817,16 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
           forward: async (_cfg, toolName, args) => {
             forwardCount++;
             if (toolName === 'request_tools' && Array.isArray(args?.tools)) {
-              return { content: [{ type: 'text', text: JSON.stringify({ tools: [{ name: 'get_page', description: 'Read page', inputSchema: { type: 'object', properties: { slug: { type: 'string' } } } }] }) }] };
+              return { content: [{ type: 'text', text: JSON.stringify({ tools: [{ name: 'resolve_slugs', description: 'Read page', inputSchema: { type: 'object', properties: { slug: { type: 'string' } } } }] }) }] };
             }
             return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
           },
         });
         await client.connect(clientTransport);
         const before = (await client.listTools()).tools.map(t => t.name);
-        expect(before).not.toContain('get_page');
+        expect(before).not.toContain('resolve_slugs');
 
-        const preview = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', tools: ['get_page'], dry_run: true } });
+        const preview = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', tools: ['resolve_slugs'], dry_run: true } });
         expect(preview.isError).toBeFalsy();
         const body = JSON.parse((preview.content as Array<{ text: string }>)[0]!.text);
         expect(body.dry_run).toBe(true);
@@ -834,12 +834,12 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
         expect(forwardCount).toBe(0);
 
         const afterPackDryRun = (await client.listTools()).tools.map(t => t.name);
-        expect(afterPackDryRun).not.toContain('get_page');
+        expect(afterPackDryRun).not.toContain('resolve_slugs');
 
-        const toolsDryRun = await client.callTool({ name: 'request_tools', arguments: { tools: ['get_page'], dry_run: true } });
+        const toolsDryRun = await client.callTool({ name: 'request_tools', arguments: { tools: ['resolve_slugs'], dry_run: true } });
         expect(toolsDryRun.isError).toBeFalsy();
         const afterToolsDryRun = (await client.listTools()).tools.map(t => t.name);
-        expect(afterToolsDryRun).not.toContain('get_page');
+        expect(afterToolsDryRun).not.toContain('resolve_slugs');
       } finally {
         await client.close().catch(() => {});
       }

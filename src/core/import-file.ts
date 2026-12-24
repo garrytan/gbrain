@@ -1020,7 +1020,7 @@ export async function importFromFile(
     /** Wave B: the segmented-storage policy, read once per command; with the switch on, a Markdown file over the single-string ceiling imports streamed. Absent: it refuses as before. */
     bodyPolicy?: PageBodyPolicy;
     /** GST-4056: the channel of this write, stored as the page's content author (importFromContent `content_author`). */
-    content_author?: string | null;
+    content_author?: string | null; /** The file's text, when the caller has already acted on it: the file is not read again. */ text?: string;
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
@@ -1039,7 +1039,7 @@ export async function importFromFile(
       refusal: { code: 'file_too_large', message: `File too large (${stat.size} bytes, max ${maxBytes}).` }, skip_reason: 'file_too_large' };
   }
 
-  let content = readSourceFileSync(filePath, 'utf-8').replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
+  let content = (opts.text ?? readSourceFileSync(filePath, 'utf-8')).replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
 
   // Defense-in-depth for callers that bypass the sync/import classifiers
   // (direct importFromFile, reindex, capture paths): a malformed filename is

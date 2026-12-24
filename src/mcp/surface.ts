@@ -185,7 +185,7 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
     throw opError('invalid_params', `gbrain serve --advertise takes verbs, core, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, get_page, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -401,7 +401,6 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     valid_from: 'Already accepted per item in items; it only dates the fact being written, to the same source under the same grant, and reads nothing.',
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
-    content_origin: 'The verbs listing gbrain setup gives Claude Code and Codex shows it with "Set it"; user_said changes only a fact\'s label, never its trust tier, and inferred and tool_output only lower a write.',
     promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
   },
   recall: {
@@ -707,12 +706,13 @@ export async function clientAdvertisedSurface(
 
 /**
  * Tools a narrowed list always keeps when they are callable. request_tools is
- * how an agent reaches the unlisted tools; correct (GST-4058) is the only tool
+ * how an agent reaches the unlisted tools; get_page is the call a cut recall
+ * result names for the full text; correct (GST-4058) is the only tool
  * for a user's standing rule, and agents that never saw it fell back to
- * remember plus forget. The verbs surface itself lists neither: it stays the
+ * remember plus forget. The verbs surface itself lists none of them: it stays the
  * seven frozen verbs.
  */
-const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
+const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct', 'get_page']);
 
 /** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
 const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };

@@ -615,7 +615,19 @@ var init_env_trust = __esm(() => {
     "WAKESHIFT_API_KEY",
     "ZHIPUAI_API_KEY",
     "GOOGLE_CLIENT_ID",
-    "GOOGLE_CLIENT_SECRET"
+    "GOOGLE_CLIENT_SECRET",
+    "DEEPGRAM_API_KEY",
+    "EXA_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "X_API_BEARER_TOKEN",
+    "CIRCLEBACK_TOKEN",
+    "CLAWVISOR_AGENT_TOKEN",
+    "CLAWVISOR_URL",
+    "NGROK_AUTHTOKEN",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "X_HANDLE"
   ];
   REFUSED_ACCOUNTS = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
   PROTECTED_EXACT = new Set([
@@ -5025,6 +5037,10 @@ var init_effective_date = __esm(() => {
 // src/core/data-frontmatter.ts
 function loadBoundedYaml(text, opts = {}) {
   const value = load(text, opts);
+  refuseAliasExpansion(text, value);
+  return value;
+}
+function refuseAliasExpansion(text, value) {
   const limit = text.length + MAX_YAML_ALIAS_EXPANSION;
   const sizes = new Map;
   const size = (node) => {
@@ -5055,7 +5071,7 @@ function loadBoundedYaml(text, opts = {}) {
     return total;
   };
   if (size(value) <= limit)
-    return value;
+    return;
   const lines = text.split(`
 `);
   const line = Math.max(0, lines.findIndex((row) => ALIAS_TOKEN.test(row.replace(QUOTED_SCALAR, ""))));
@@ -6442,6 +6458,9 @@ var init_owner_only = __esm(() => {
     AND held.objsubid = 0 AND held.description = '${OWNER_ONLY_HELD}'))`;
 });
 
+// src/core/search/meeting-timeline-access.ts
+var init_meeting_timeline_access = () => {};
+
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
@@ -6778,6 +6797,7 @@ var init_private_visibility = __esm(() => {
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
+  init_meeting_timeline_access();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
@@ -8291,7 +8311,7 @@ function trustRankSql(expr) {
 function trustRankArmsSql() {
   return ` ${TRUST_TIERS.map((tier) => `WHEN '${tier}' THEN ${TRUST_TIER_RANK[tier]}`).join(" ")} ELSE 0 END)`;
 }
-var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this (not yet confirmed)", USER_SAID_ORIGIN_MARKER = "user_said";
+var TRUST_TIERS, TRUST_TIER_RANK, TRUST_TIER_LABELS, OWNER_TIER_FLOOR = "operator_curated", USER_SAID_TRUST_LABEL = "you told your agent this", USER_SAID_ORIGIN_MARKER = "user_said";
 var init_tier = __esm(() => {
   init_contract();
   TRUST_TIERS = [
@@ -11983,6 +12003,87 @@ var init_guards = __esm(() => {
   init_transactions();
 });
 
+// src/core/scope.ts
+var WORK_SCOPES, WORK_OPERATION_REQUIRED_SCOPE, WORK_OPERATIONS, ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
+var init_scope = __esm(() => {
+  WORK_SCOPES = new Set([
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  WORK_OPERATION_REQUIRED_SCOPE = Object.freeze({
+    work_get_status: "work_read",
+    work_get_decision_context: "work_read",
+    work_list_actionable: "work_read",
+    work_shadow_diff: "work_read",
+    work_claim: "work_claim",
+    work_create_objective: "work_claim",
+    work_recover_unclaimed: "work_claim",
+    work_record_wake_event: "work_claim",
+    work_report: "work_report",
+    work_attach_evidence: "work_report",
+    work_block: "work_report",
+    work_request_judgment: "work_report",
+    work_verify_close: "work_verify"
+  });
+  WORK_OPERATIONS = Object.freeze(Object.keys(WORK_OPERATION_REQUIRED_SCOPE));
+  ALLOWED_SCOPES = new Set([
+    "read",
+    "write",
+    "admin",
+    "sources_admin",
+    "users_admin",
+    "agent",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "memory_confirm",
+    "known_names",
+    "work_read",
+    "work_claim",
+    "work_report",
+    "work_verify"
+  ]);
+  ALLOWED_SCOPES_LIST = Object.freeze([
+    "admin",
+    "agent",
+    "known_names",
+    "memory_confirm",
+    "read",
+    "skill_editor",
+    "skill_publisher",
+    "skills_member_self",
+    "sources_admin",
+    "users_admin",
+    "work_claim",
+    "work_read",
+    "work_report",
+    "work_verify",
+    "write"
+  ]);
+  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
+  DCR_MACHINE_SCOPES = new Set(["read"]);
+  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
+  IMPLIES = {
+    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
+    write: new Set(["write", "read"]),
+    sources_admin: new Set(["sources_admin"]),
+    users_admin: new Set(["users_admin"]),
+    read: new Set(["read"]),
+    agent: new Set(["agent"]),
+    skill_editor: new Set(["skill_editor"]),
+    skill_publisher: new Set(["skill_publisher"]),
+    skills_member_self: new Set(["skills_member_self"]),
+    memory_confirm: new Set(["memory_confirm"]),
+    known_names: new Set(["known_names"]),
+    work_read: new Set(["work_read"]),
+    work_claim: new Set(["work_claim"]),
+    work_report: new Set(["work_report"]),
+    work_verify: new Set(["work_verify"])
+  };
+});
+
 // src/core/ops/op-fix.ts
 function readFix(why, step) {
   return {
@@ -11995,6 +12096,7 @@ function readFix(why, step) {
   };
 }
 var init_op_fix = __esm(() => {
+  init_scope();
   init_contract();
 });
 
@@ -12266,53 +12368,6 @@ var init_actor_model = __esm(() => {
     "policy_reserve",
     "correct"
   ]);
-});
-
-// src/core/scope.ts
-var ALLOWED_SCOPES, ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES, DCR_MACHINE_SCOPES, LOCAL_CLI_ONLY_SCOPES, IMPLIES;
-var init_scope = __esm(() => {
-  ALLOWED_SCOPES = new Set([
-    "read",
-    "write",
-    "admin",
-    "sources_admin",
-    "users_admin",
-    "agent",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "memory_confirm",
-    "known_names"
-  ]);
-  ALLOWED_SCOPES_LIST = Object.freeze([
-    "admin",
-    "agent",
-    "known_names",
-    "memory_confirm",
-    "read",
-    "skill_editor",
-    "skill_publisher",
-    "skills_member_self",
-    "sources_admin",
-    "users_admin",
-    "write"
-  ]);
-  DCR_REGISTRABLE_SCOPES = new Set(["read", "write"]);
-  DCR_MACHINE_SCOPES = new Set(["read"]);
-  LOCAL_CLI_ONLY_SCOPES = new Set(["memory_confirm"]);
-  IMPLIES = {
-    admin: new Set(["admin", "sources_admin", "users_admin", "write", "read", "known_names"]),
-    write: new Set(["write", "read"]),
-    sources_admin: new Set(["sources_admin"]),
-    users_admin: new Set(["users_admin"]),
-    read: new Set(["read"]),
-    agent: new Set(["agent"]),
-    skill_editor: new Set(["skill_editor"]),
-    skill_publisher: new Set(["skill_publisher"]),
-    skills_member_self: new Set(["skills_member_self"]),
-    memory_confirm: new Set(["memory_confirm"]),
-    known_names: new Set(["known_names"])
-  };
 });
 
 // src/core/legacy-token-scope.ts
@@ -16551,9 +16606,14 @@ function isOwnScript(file) {
 }
 function missingBunStartFlags(execArgv) {
   return BUN_START_FLAGS.filter((flag) => {
-    const name = flag.split("=")[0];
-    return !execArgv.some((a) => a.split("=")[0] === name || name === "--no-env-file" && a.split("=")[0] === "--env-file" || name === "--config" && a === "-c");
+    const name = nameOf(flag);
+    const last = execArgv.findLast((a) => nameOf(a) === name || name === "--no-env-file" && nameOf(a) === "--env-file");
+    return last === undefined || last === `${name}=`;
   });
+}
+function bunStartArgs(given) {
+  const missing = missingBunStartFlags(given);
+  return [...missing, ...given.filter((a) => !missing.some((flag) => nameOf(flag) === nameOf(a)))];
 }
 function withBunStartFlags(argv) {
   const at = argv.findIndex(isBun);
@@ -16564,12 +16624,11 @@ function withBunStartFlags(argv) {
     script++;
   if (!isOwnScript(argv[script]))
     return [...argv];
-  const missing = missingBunStartFlags(argv.slice(at + 1, script));
-  return [...argv.slice(0, at + 1), ...missing, ...argv.slice(at + 1)];
+  return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
 }
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file);
+var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
 var init_bun_start_flags = __esm(() => {
-  BUN_START_FLAGS = process.platform === "win32" ? ["--no-env-file"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
+  BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
 });
 
 // src/core/spawn.ts
@@ -21861,6 +21920,59 @@ var init_reflex_reads = __esm(() => {
   init_bounded_lead();
 });
 
+// src/core/pg-address.ts
+function addressKey(url) {
+  const [, login = "", rest] = /^postgres(?:ql)?:\/\/(?:([^/?#]*)@)?(.*)$/is.exec(url) ?? [];
+  if (rest === undefined)
+    return url;
+  const user = login.split(":")[0];
+  return user ? `//${user}@${rest}` : `//${rest}`;
+}
+function addressOf(pool) {
+  const { host, port, path, database, user, connection } = pool.options ?? {};
+  const startup = connection ?? {};
+  return { host, port, path, database: startup.database ?? database, user: startup.user ?? user };
+}
+function keepAddress(url, pool, beside = new Map) {
+  const key = addressKey(url);
+  const place = addressOf(pool);
+  const first = kept.get(key);
+  if (!first) {
+    kept.set(key, { place, beside });
+    return;
+  }
+  if (JSON.stringify(first.place) !== JSON.stringify(place))
+    throw addressMismatchError();
+  for (const [direct, led] of beside)
+    if (!first.beside.has(direct))
+      first.beside.set(direct, led);
+}
+function atUnchangedAddress(url, opts, now) {
+  const place = namesAPlace(opts) ? undefined : kept.get(addressKey(url))?.place;
+  if (!place)
+    return opts;
+  const today = addressOf(now());
+  if (JSON.stringify(today) !== JSON.stringify(place))
+    throw addressChangedError(place, today);
+  return { ...opts, ...place };
+}
+function written({ host, port, path, database, user }) {
+  const hosts = [host].flat().map((name, i) => `${name || "localhost"}:${[port].flat()[i] ?? [port].flat()[0]}`);
+  return `${path || hosts.join(",")}/${database} as ${user}`;
+}
+function addressChangedError(before, now) {
+  return new GBrainError("Database connection address mismatch", `the brain's address first connected to ${written(before)}, and now leads to ${written(now)}, because it leaves a part out and a PG variable changed`, "Put the host, port, database and user in the address of each brain. To move this brain instead, restart gbrain", undefined, "database_url_mismatch");
+}
+function addressMismatchError() {
+  return new GBrainError("Database connection address mismatch", "the shared connection leads to another host, port, database or user than this brain, or has other startup options, because the address of the brain leaves one out and a PG variable changed, or because the connection was opened again", "Name the host, port, database and user in the brain's address, then start gbrain again", undefined, "database_url_mismatch");
+}
+var kept, NAMES_A_PLACE, namesAPlace = (opts) => NAMES_A_PLACE.some((name) => opts[name]);
+var init_pg_address = __esm(() => {
+  init_types();
+  kept = new Map;
+  NAMES_A_PLACE = ["host", "hostname", "port", "path", "database", "db", "user", "username"];
+});
+
 // src/core/pg-tls-roots.ts
 import tls2 from "node:tls";
 function getDefaultCaCerts() {
@@ -21925,7 +22037,7 @@ function pgConnectHosts(url, opts = {}, env = processEnv2()) {
     return [opts.path];
   const optHost = opts.hostname || opts.host;
   if (Array.isArray(optHost))
-    return optHost.map(String).map(stripPort);
+    return optHost.map((host) => stripPort(String(host)) || "localhost");
   let urlHost = "";
   const afterScheme = url.indexOf("://") >= 0 ? url.slice(url.indexOf("://") + 3) : "";
   const authority = afterScheme.split(/[?/#]/)[0] ?? "";
@@ -21998,8 +22110,11 @@ function resolveHostTls(host, parsed) {
   }
   return { source: "default", mode: "require", caSource: "none", ...policy, sslOption: "require", needsOverride: true };
 }
-function withPgTls(url, opts, env = processEnv2()) {
-  if (opts[GBRAIN_PG_TLS_META] || opts.ssl?.[GBRAIN_PG_TLS_META] || typeof opts.ssl_for_host === "function")
+function withPgTls(url, given, env = processEnv2()) {
+  if (given[GBRAIN_PG_TLS_META])
+    return given;
+  const opts = atUnchangedAddress(url, given, () => src_default(url, withPgTls(url, AS_WRITTEN)));
+  if (opts.ssl?.[GBRAIN_PG_TLS_META] || typeof opts.ssl_for_host === "function")
     return opts;
   const parsed = src_default.parseSecurityOptions(opts, urlQuery(url), env);
   const hosts = pgConnectHosts(url, opts, env);
@@ -22023,13 +22138,15 @@ function withPgTls(url, opts, env = processEnv2()) {
   const ssl_for_host = (dialedHost) => resolveHostTls(dialedHost, parsed).sslOption;
   return Object.defineProperty({ ...opts, ...primary.needsOverride ? { ssl } : {}, ssl_for_host }, GBRAIN_PG_TLS_META, { value: meta });
 }
-var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, NOT_A_TLS_REFUSAL, CERT_ERRORS;
+var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, AS_WRITTEN, NOT_A_TLS_REFUSAL, CERT_ERRORS;
 var init_pg_tls = __esm(() => {
   init_src();
+  init_pg_address();
   init_pg_tls_roots();
   GBRAIN_PG_TLS_META = Symbol("GBRAIN_PG_TLS_META");
   supabase = new RegExp(`^(?:(?:${label}\\.)+pooler\\.supabase\\.(?:com|co)|db\\.${label}\\.supabase\\.co)\\.?$`, "i");
   neon = new RegExp(`^(?:${label}\\.)+neon\\.tech\\.?$`, "i");
+  AS_WRITTEN = Object.defineProperty({}, GBRAIN_PG_TLS_META, { value: {} });
   NOT_A_TLS_REFUSAL = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "CONNECT_TIMEOUT", "ENETUNREACH", "EHOSTUNREACH"]);
   CERT_ERRORS = new Set([
     "SELF_SIGNED_CERT_IN_CHAIN",
@@ -22286,6 +22403,7 @@ class SlimPostgresContextEngine {
     const sql = src_default(url, opts);
     try {
       await sql.unsafe("SELECT 1");
+      keepAddress(url, sql);
     } catch (err) {
       await sql.end({ timeout: 1 }).catch(() => {});
       throw err;
@@ -22484,6 +22602,7 @@ var init_openclaw_slim_postgres = __esm(() => {
   init_sources();
   init_page_snapshot_batch();
   init_snapshot();
+  init_pg_address();
   init_pg_tls();
   init_read_enrichment();
   TRANSACTION_POOLER_PORTS = new Set(["6543"]);
