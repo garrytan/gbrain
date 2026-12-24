@@ -4,3 +4,6 @@ Takes with their outcomes and decisions, attached raw data, relationship answers
 
 ### Fixed
 - Every record of a page moves along when the page takes another page's place. If both pages hold the same record it stays one record, and if they differ both are kept.
+
+### Known issues
+- When a take isn't in its page's takes table, the next takes step still retires it. Its claim and outcome are kept, but the drift decision and the citations that refer to it are removed. This happens on renamed and unrenamed pages alike, as before.
