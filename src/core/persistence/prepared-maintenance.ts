@@ -838,6 +838,13 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
   } };
 }
 
+/** #13156: a merge or delete of a likely duplicate page that an older gbrain queued. */
+async function refusePageMerge(row: WriteRequest): Promise<never> {
+  throw opError('invalid_params', 'GBrain no longer merges duplicate pages by itself.',
+    `Request ${row.request_id} for ${row.slug} in ${row.source_id} was queued by an older gbrain to merge or delete a likely duplicate page. It changed nothing. The nightly run lists likely duplicates; a person decides.`,
+    { fix: receiptFix(row) });
+}
+
 /** `clock` (#6278): the claim's phase clock, threaded to the page and adoption preparers' step boundaries. */
 async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   if (row.authority.remote) throw trustedCliRequired('Remote maintenance publication is not supported.');
@@ -898,9 +905,8 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     } };
   }
   if (row.intent?.kind === 'managed_maintenance_adopt_fact_fence' || row.intent?.kind === 'managed_maintenance_move_held_fact') return prepareFactFenceAdoption(engine, row, config, clock);
-  if (row.intent?.kind === 'managed_maintenance_phantom_merge') return (await import('../cycle/phantom-redirect-managed.ts')).preparePhantomMerge(engine, row, config);
+  if (row.intent?.kind === 'managed_maintenance_phantom_merge' || row.intent?.kind === 'managed_maintenance_phantom_delete') return refusePageMerge(row);
   if (row.intent?.kind === 'managed_maintenance_concept_purge') return (await import('./concept-rebuild.ts')).prepareConceptPurge(engine, row, config, clock);
-  if (row.intent?.kind === 'managed_maintenance_phantom_delete') return (await import('../cycle/phantom-redirect-managed.ts')).preparePhantomDelete(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_chronicle_event' || row.intent?.kind === 'managed_maintenance_chronicle_retire') {
     return (await import('../chronicle/publish.ts')).prepareChronicleMutation(engine, row, config);
   }

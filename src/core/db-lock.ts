@@ -849,7 +849,6 @@ export async function reapDeadHolderLocks(
  * Audit: `SYNC_LOCK_ID` (back-compat alias) resolves to `syncLockId('default')`.
  * Every consumer in src/ MUST namespace by source. Tracked consumers:
  *   - src/commands/sync.ts:performSync (per-source)
- *   - src/core/cycle/phantom-redirect.ts (per-source, D16)
  */
 export function syncLockId(sourceId: string): string {
   return `gbrain-sync:${sourceId}`;

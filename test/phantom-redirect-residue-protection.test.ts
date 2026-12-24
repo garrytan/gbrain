@@ -1,22 +1,14 @@
 /**
- * Regression & concurrency suite for #13009 / #12737 (superseding #12752):
- * phantom redirect must never automatically soft-delete or unlink a stub page
- * that holds unaccounted-for data (attachments incl. slug-only & NULL-source
- * rows, raw_data, entity_identities, takes, non-empty tags, timeline event
- * references, dated link transitions, aliases, open loops, holds, etc.), while
- * still redirecting genuinely empty stubs (including empty tags: []).
- *
- * Dual-engine (PGLite + PostgreSQL 16) coverage pins all four guarantees:
- *  1. Already-soft-deleted phantom tombstones with unmoved residue remain
- *     recoverable past retention under automatic: true purge (unmanaged + managed).
- *  2. Bare phantom redirects and intentional user deletes retain existing behavior.
- *  3. Safety checks apply at every destructive boundary (unmanaged soft-delete tx,
- *     managed preparePhantomDelete validate(tx), unmanaged purgeExpired FOR UPDATE tx,
- *     and managed prepareDeletePageMutation validate(tx)), including concurrent writers
- *     and true concurrent PostgreSQL 16 FOR KEY SHARE vs FOR UPDATE transactions.
- *  4. Read-only detection/output (gbrain pages purge-deleted --dry-run) distinguishes
- *     recoverable tombstones from already-purged records requiring backup restoration.
- *  5. Schema-coverage guard pins every live table referencing pages(id) or page_slug.
+ * Pages an older gbrain merged at night (#13009, #12737): it soft-deleted a root
+ * page and moved only its fenced facts and links. This version merges nothing
+ * (#13156, test/duplicate-pages-13156.test.ts), but the automatic purge must still
+ * keep such a page while it holds data that was never moved, on PGLite and Postgres:
+ *  1. it stays recoverable past retention, unmanaged and managed, also when the
+ *     data arrives while the purge runs;
+ *  2. empty merged pages and pages a person deleted are purged as before;
+ *  3. facts the merge moved survive the purge of the page they came from;
+ *  4. gbrain pages purge-deleted --dry-run names the kept pages;
+ *  5. every table referencing pages(id) or page_slug is classified.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -35,19 +27,13 @@ import {
   IS_PHANTOM_RESIDUE_TOMBSTONE_SQL,
   PHANTOM_PAGE_REF_TABLES,
   PHANTOM_RESIDUE_TOMBSTONES_SQL,
-  PHANTOM_UNMOVED_ROWS_SQL,
   isPhantomResidueTombstone,
-  phantomHasUnmovedRows,
   preservePhantomTombstoneMarkersForCanonicalSlugs,
   readPhantomResidueTombstones,
   readPhantomUnrepointableDerivedTargets,
 } from '../src/core/engine-sql/phantom-residue.ts';
-import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
 import { assertPurgeParams } from '../src/core/persistence/purge-params.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import { phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
-import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import {
   purgeConsentRequest,
   purgeDeletedPagesCoordinated,
@@ -101,6 +87,42 @@ async function runPagesCli(engine: BrainEngine, args: string[]): Promise<string>
   try { await withEnv({ GBRAIN_CONSENT: undefined }, () => runPages(engine, args)); }
   finally { log.mockRestore(); err.mockRestore(); }
   return out.join('\n');
+}
+
+/** Would the automatic purge keep this page if an older gbrain had merged it? Puts the page into that state, asks, and puts it back. */
+async function keptIfMerged(engine: BrainEngine, pageId: number): Promise<boolean> {
+  const [page] = await engine.executeRaw<{ slug: string; source_id: string }>('SELECT slug, source_id FROM pages WHERE id = $1', [pageId]);
+  const alias = [page!.source_id, page!.slug, `people/${page!.slug}-example`];
+  await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, $3, 'rename')", alias);
+  await engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE id = $1', [pageId]);
+  try { return await isPhantomResidueTombstone(engine, pageId); }
+  finally {
+    await engine.executeRaw('UPDATE pages SET deleted_at = NULL WHERE id = $1', [pageId]);
+    await engine.executeRaw('DELETE FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2 AND canonical_slug = $3', alias);
+  }
+}
+
+/** Leave a managed page as an older gbrain's merge did: file gone, page soft-deleted, alias to the canonical, and that merge's delete receipt. */
+async function mergedByOlderManagedGbrain(engine: BrainEngine, sourceId: string, slug: string): Promise<number> {
+  const snap = (await engine.readPageSnapshot(slug, { sourceId }))!;
+  const requestId = randomUUID();
+  await submitPageMutation(makeCtx(engine, sourceId) as never, {
+    operation: 'delete_page',
+    params: { slug, source_id: sourceId, expected_revision: snap.revision, request_id: requestId },
+  });
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  const receipts = await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    await recordRenameAlias(tx, sourceId, slug, `people/${slug}-example`);
+    return tx.executeRaw(
+      `UPDATE persistence_requests SET intent = jsonb_build_object('kind', 'managed_maintenance_phantom_delete', 'canonical_slug', $3::text)
+       WHERE source_id = $1 AND slug = $2 AND request_id::text = $4 AND state = 'committed' RETURNING id`,
+      [sourceId, slug, `people/${slug}-example`, requestId],
+    );
+  });
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  expect(receipts).toHaveLength(1);
+  return Number(snap.page.id);
 }
 
 interface UnmanagedTarget {
@@ -185,19 +207,17 @@ describe('schema-coverage guard for phantom residue queries', () => {
         expect(['residue', 'migrated', 'derived']).toContain(disposition);
         if (disposition === 'residue') {
           const rx = new RegExp(`\\bFROM\\s+${table}\\b`);
-          expect(PHANTOM_UNMOVED_ROWS_SQL).toMatch(rx);
           expect(PHANTOM_RESIDUE_TOMBSTONES_SQL).toMatch(rx);
           expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toMatch(rx);
           expect(FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL).toMatch(rx);
         }
       }
-      // links.from_page_id/to_page_id are migrated, while links.origin_page_id must remain blocked in all four SQL statements
-      expect(PHANTOM_UNMOVED_ROWS_SQL).toContain('l.origin_page_id = $1::int');
+      // links.from_page_id/to_page_id are migrated, while links.origin_page_id must remain blocked in all three SQL statements
       expect(PHANTOM_RESIDUE_TOMBSTONES_SQL).toContain('l.origin_page_id = p.id');
       expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toContain('l.origin_page_id = p.id');
       expect(FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL).toContain('l.origin_page_id = p.id');
       // v322/v328 non-owner contract: never plan a static FROM owner_only_marks scan; always use PL/pgSQL gbrain_owner_only_lineage + gbrain_owner_only_marks_denied
-      for (const sql of [PHANTOM_UNMOVED_ROWS_SQL, PHANTOM_RESIDUE_TOMBSTONES_SQL, IS_PHANTOM_RESIDUE_TOMBSTONE_SQL, FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL]) {
+      for (const sql of [PHANTOM_RESIDUE_TOMBSTONES_SQL, IS_PHANTOM_RESIDUE_TOMBSTONE_SQL, FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL]) {
         expect(sql).not.toMatch(/\bFROM\s+owner_only_marks\b/);
         expect(sql).toContain('gbrain_owner_only_lineage');
         expect(sql).toContain("gbrain_owner_only_marks_denied('r')");
@@ -208,12 +228,8 @@ describe('schema-coverage guard for phantom residue queries', () => {
 });
 
 describe('unmanaged phantom redirect residue protection & purge-boundary holds (PGLite + Postgres 16)', () => {
-  test('blocks deletion across all residue categories while still redirecting bare stubs, empty tags, and link_relationships', async () => {
+  test('keeps a merged page across all residue categories while bare stubs, empty tags, and link_relationships are not kept', async () => {
     for (const { label, engine } of unmanagedTargets) {
-      const brainDir = join(root, `unmanaged-${label}-${randomUUID().slice(0, 8)}`);
-      mkdirSync(join(brainDir, 'people'), { recursive: true });
-      mkdirSync(join(brainDir, 'companies'), { recursive: true });
-
       const seedPair = async (
         stub: string,
         canonical: string,
@@ -223,39 +239,28 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         await engine.putPage(canonical, {
           title: canonical, type: 'person' as never, compiled_truth: `# ${canonical}\n`, frontmatter: {}, timeline: '',
         }, { sourceId });
-        writeFileSync(join(brainDir, `${canonical}.md`), `---\ntype: person\ntitle: ${canonical}\n---\n\n# ${canonical}\n`);
         await engine.putPage(stub, {
           title: stub, type: 'person' as never, compiled_truth: `# ${stub}\n`,
           frontmatter: opts?.frontmatter ?? {}, timeline: '', tags: opts?.tags,
         }, { sourceId });
-        writeFileSync(join(brainDir, `${stub}.md`), `# ${stub}\n`);
         return (await engine.getPage(stub, { sourceId }))!;
       };
 
-      const redirect = (stub: string, sourceId = 'default') =>
-        withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () =>
-          tryRedirectPhantom(engine, (await engine.getPage(stub, { sourceId }))!, sourceId, brainDir, false));
-
-      const assertKept = async (stub: string, sourceId = 'default') => {
-        expect(await engine.getPage(stub, { sourceId })).not.toBeNull();
-        expect(existsSync(join(brainDir, `${stub}.md`))).toBe(true);
-      };
+      const kept = async (stub: string, sourceId = 'default') => keptIfMerged(engine, (await engine.getPage(stub, { sourceId }))!.id);
 
       // Controls: bare stub, empty tags: [], bare stub with links (populates link_relationships)
       await seedPair('anika', 'people/anika-example');
-      expect((await redirect('anika')).outcome).toBe('redirected');
-      expect(await engine.getPage('anika', { sourceId: 'default' })).toBeNull();
-      expect(existsSync(join(brainDir, 'anika.md'))).toBe(false);
+      expect(await kept('anika')).toBe(false);
 
       await seedPair('bram', 'people/bram-example', { frontmatter: { title: 'bram', type: 'person', tags: [] }, tags: [] });
-      expect((await redirect('bram')).outcome).toBe('redirected');
+      expect(await kept('bram')).toBe(false);
 
       await seedPair('cora', 'people/cora-example');
       await engine.putPage('companies/acme-example', {
         title: 'Acme', type: 'company' as never, compiled_truth: '# Acme\n', frontmatter: {}, timeline: '',
       });
       await engine.addLink('companies/acme-example', 'cora', 'mentions', 'mentions');
-      expect((await redirect('cora')).outcome).toBe('redirected');
+      expect(await kept('cora')).toBe(false);
 
       // Source isolation control: slug-only file in another source must not block default bare stub
       const otherSource = `other_${randomUUID().slice(0, 6)}`;
@@ -265,7 +270,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         [otherSource, `${otherSource}/devon/other.pdf`],
       );
       await seedPair('devon', 'people/devon-example');
-      expect((await redirect('devon')).outcome).toBe('redirected');
+      expect(await kept('devon')).toBe(false);
 
       // 1a. files bound by page_id
       {
@@ -274,9 +279,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         writeFileSync(f, 'signed-contract');
         expect(await operationsByName.file_upload!.handler(makeCtx(engine, 'default') as never, { path: f, page_slug: 'carla' }))
           .toMatchObject({ status: 'uploaded' });
-        expect((await redirect('carla')).outcome).toBe('not_phantom');
-        await assertKept('carla');
-        await engine.purgeDeletedPages(0);
+        expect(await kept('carla')).toBe(true);
         expect((await engine.executeRaw('SELECT page_id FROM files WHERE page_id = $1', [p.id])).length).toBe(1);
       }
 
@@ -287,17 +290,14 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           "INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata) VALUES ('default', 'diego', NULL, 'slugonly.pdf', $1, 'h1', '{}'::jsonb)",
           [`diego/slugonly-${label}.pdf`],
         );
-        expect((await redirect('diego')).outcome).toBe('not_phantom');
-        await assertKept('diego');
+        expect(await kept('diego')).toBe(true);
       }
 
       // 2. raw_data
       {
         const p = await seedPair('elena', 'people/elena-example');
         await engine.putRawData('elena', 'enrich:example', { role: 'procurement' }, { sourceId: 'default' });
-        expect((await redirect('elena')).outcome).toBe('not_phantom');
-        await assertKept('elena');
-        await engine.purgeDeletedPages(0);
+        expect(await kept('elena')).toBe(true);
         expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [p.id])).length).toBe(1);
       }
 
@@ -305,9 +305,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       {
         const p = await seedPair('farid', 'people/farid-example');
         await linkEntityIdentity(engine, { entityId: 'person-farid-example', slug: 'farid', sourceId: 'default' });
-        expect((await redirect('farid')).outcome).toBe('not_phantom');
-        await assertKept('farid');
-        await engine.purgeDeletedPages(0);
+        expect(await kept('farid')).toBe(true);
         expect((await engine.executeRaw('SELECT 1 FROM entity_identities WHERE page_id = $1', [p.id])).length).toBe(1);
       }
 
@@ -318,9 +316,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           page_id: p.id, row_num: 1, claim: 'Greta prefers async written updates', kind: 'fact',
           holder: 'world', weight: 0.9, active: true,
         }]);
-        expect((await redirect('greta')).outcome).toBe('not_phantom');
-        await assertKept('greta');
-        await engine.purgeDeletedPages(0);
+        expect(await kept('greta')).toBe(true);
         const takes = await operationsByName.takes_list!.handler(makeCtx(engine, 'default', true) as never, { page_slug: 'greta' }) as Array<{ claim: string }>;
         expect(takes.length).toBe(1);
         expect(takes[0]!.claim).toContain('Greta prefers async written updates');
@@ -329,14 +325,12 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       // 5a & 5b. tags via frontmatter-only and DB-only addTag
       {
         await seedPair('hugo', 'people/hugo-example', { frontmatter: { title: 'hugo', type: 'person', tags: ['vip'] } });
-        expect((await redirect('hugo')).outcome).toBe('not_phantom');
-        await assertKept('hugo');
+        expect(await kept('hugo')).toBe(true);
         expect((await engine.getPage('hugo', { sourceId: 'default' }))!.frontmatter?.tags).toEqual(['vip']);
 
         const p2 = await seedPair('iris', 'people/iris-example');
         await engine.addTag('iris', 'strategic', { sourceId: 'default' });
-        expect((await redirect('iris')).outcome).toBe('not_phantom');
-        await assertKept('iris');
+        expect(await kept('iris')).toBe(true);
         expect(await engine.getTags('iris', { sourceId: 'default' })).toEqual(['strategic']);
         expect((await engine.executeRaw('SELECT 1 FROM tags WHERE page_id = $1', [p2.id])).length).toBe(1);
       }
@@ -349,8 +343,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           "INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) VALUES ($1, '2026-04-01', 'chronicle', 'Jules summit', 'details', $2)",
           [holder.id, p.id],
         );
-        expect((await redirect('jules')).outcome).toBe('not_phantom');
-        await assertKept('jules');
+        expect(await kept('jules')).toBe(true);
       }
 
       // 7. link_transitions
@@ -361,261 +354,68 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           "INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, date_precision, producer) VALUES ('default', $1, $2, 'works_at', 'start', '2025-01-15', 'day', 'explicit')",
           [p.id, org.id],
         );
-        expect((await redirect('kiran')).outcome).toBe('not_phantom');
-        await assertKept('kiran');
+        expect(await kept('kiran')).toBe(true);
       }
 
       // 8-10. page_aliases, open_loops, page_label_guards, guest_marks, core_edit_notices, write_gate_holds, take_proposals, pinned_questions, link_edge_proposals, secret_store_occurrence
       {
         await seedPair('leila', 'people/leila-example');
         await engine.executeRaw("INSERT INTO page_aliases (source_id, alias_norm, slug, origin, alias_text) VALUES ('default', 'leila alias', 'leila', 'declared', 'Leila Alias')");
-        expect((await redirect('leila')).outcome).toBe('not_phantom');
+        expect(await kept('leila')).toBe(true);
 
         await seedPair('mateo', 'people/mateo-example');
         await engine.executeRaw("INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector, page_slug) VALUES ('default', $1, 'decision_pending', 'Follow up with Mateo', 'manual', 'mateo')", [`loop-${label}`]);
-        expect((await redirect('mateo')).outcome).toBe('not_phantom');
+        expect(await kept('mateo')).toBe(true);
 
         const p1 = await seedPair('nadia', 'people/nadia-example');
         await engine.executeRaw("INSERT INTO page_label_guards (page_id, tier) VALUES ($1, 'user_confirmed')", [p1.id]);
-        expect((await redirect('nadia')).outcome).toBe('not_phantom');
+        expect(await kept('nadia')).toBe(true);
 
         const p2 = await seedPair('omar', 'people/omar-example');
         await engine.executeRaw("INSERT INTO guest_marks (page_id, source_id, slug_at_write, audience_member, group_slug, sender_label, saved_at, writer_kind, writer_id) VALUES ($1, 'default', 'omar', 'member-1', 'group-a', 'guest', now(), 'mcp', 'w1')", [p2.id]);
-        expect((await redirect('omar')).outcome).toBe('not_phantom');
+        expect(await kept('omar')).toBe(true);
 
         await seedPair('priya', 'people/priya-example');
         await engine.executeRaw("INSERT INTO core_edit_notices (source_id, slug, actor) VALUES ('default', 'priya', 'owner')");
-        expect((await redirect('priya')).outcome).toBe('not_phantom');
+        expect(await kept('priya')).toBe(true);
 
         const p4 = await seedPair('quinn', 'people/quinn-example');
         await engine.executeRaw("INSERT INTO write_gate_holds (kind, source_id, slug, page_id, fingerprint, detector_version, tier, payload) VALUES ('fact', 'default', 'quinn', $1, $2, 1, 'external_untrusted', '{}'::jsonb)", [p4.id, `fp-${label}`]);
-        expect((await redirect('quinn')).outcome).toBe('not_phantom');
+        expect(await kept('quinn')).toBe(true);
 
         await seedPair('ravi', 'people/ravi-example');
         await engine.executeRaw("INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id) VALUES ('default', 'ravi', 'h', 'v1', 'r1', 'Ravi ships weekly', 'fact', 'default', 0.8, 'test')");
-        expect((await redirect('ravi')).outcome).toBe('not_phantom');
+        expect(await kept('ravi')).toBe(true);
 
         await seedPair('sana', 'people/sana-example');
         await engine.executeRaw("INSERT INTO pinned_questions (source_id, slug, question, created_by) VALUES ('default', 'sana', 'What is Sana working on?', 'owner')");
-        expect((await redirect('sana')).outcome).toBe('not_phantom');
+        expect(await kept('sana')).toBe(true);
 
         const p7 = await seedPair('tomas', 'people/tomas-example');
         const org = (await engine.getPage('companies/acme-example', { sourceId: 'default' }))!;
         await engine.executeRaw("INSERT INTO link_edge_proposals (source_id, from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash, status) VALUES ('default', $1, $2, $2, 'works_at', $3, 'rejected')", [p7.id, org.id, `ev-${label}`]);
-        expect((await redirect('tomas')).outcome).toBe('not_phantom');
+        expect(await kept('tomas')).toBe(true);
 
         const p8 = await seedPair('uma', 'people/uma-example');
         const ssId = `ss_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         await engine.executeRaw("INSERT INTO secret_store (id, source_id, rule, ciphertext, nonce, tag, key_id, value_mac) VALUES ($1, 'default', 'api_key', 'ct', 'nc', 'tg', '0123456789abcdef', $2)", [ssId, 'a'.repeat(64)]);
         await engine.executeRaw("INSERT INTO secret_store_occurrence (entry_id, source_id, page_id, slug, field, origin) VALUES ($1, 'default', $2, 'uma', 'body', 'capture')", [ssId, p8.id]);
-        expect((await redirect('uma')).outcome).toBe('not_phantom');
+        expect(await kept('uma')).toBe(true);
       }
     }
   }, 180_000);
 
-  test('legacy files row with page_id IS NULL and source_id IS NULL blocks redirect (parity with deletePurgedPageFiles)', async () => {
+  test('legacy files row with page_id IS NULL and source_id IS NULL keeps a merged page (parity with deletePurgedPageFiles)', async () => {
     const legacy = legacyEngine!;
     await legacy.executeRaw('ALTER TABLE files ALTER COLUMN source_id DROP NOT NULL');
     await legacy.putPage('people/vikram-example', { title: 'vikram-example', type: 'person' as never, compiled_truth: '# vikram-example\n', frontmatter: {}, timeline: '' });
     await legacy.putPage('vikram', { title: 'vikram', type: 'person' as never, compiled_truth: '# vikram\n', frontmatter: {}, timeline: '' });
     await legacy.executeRaw("INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata) VALUES (NULL, 'vikram', NULL, 'legacy.pdf', 'vikram/legacy.pdf', 'hl', '{}'::jsonb)");
     const stub = (await legacy.getPage('vikram', { sourceId: 'default' }))!;
-    expect(await phantomHasResidue(legacy, stub)).toBe(true);
+    expect(await keptIfMerged(legacy, stub.id)).toBe(true);
   }, 60_000);
 
-  test('destructive soft-delete boundary: concurrent attachment arriving right before soft-delete aborts deletion and preserves file', async () => {
-    for (const { label, engine } of unmanagedTargets) {
-      const brainDir = join(root, `unmanaged-race-${label}-${randomUUID().slice(0, 8)}`);
-      mkdirSync(join(brainDir, 'people'), { recursive: true });
-      const stub = `wren${label[0]}`;
-      const canonical = `people/${stub}-example`;
-      await engine.putPage(canonical, { title: canonical, type: 'person' as never, compiled_truth: `# ${canonical}\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${canonical}.md`), `---\ntype: person\ntitle: ${canonical}\n---\n\n# ${canonical}\n`);
-      const fenceStubBody = ['# ' + stub, '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Founded Wren Labs | fact | 1.0 | private | high | 2025-01-01 |  | note |  |', '<!--- gbrain:facts:end -->', ''].join('\n');
-      await engine.putPage(stub, { title: stub, type: 'person' as never, compiled_truth: fenceStubBody, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${stub}.md`), fenceStubBody);
-      const page = (await engine.getPage(stub, { sourceId: 'default' }))!;
-      await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, source) VALUES ('default', $1, $1, 1, 'Founded Wren Labs', 'fence:reconcile')", [stub]);
-      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, 'hash_wren_secret')", [stub]);
-
-      const origTx = engine.transaction;
-      let injected = false;
-      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (this === engine && !injected && new Error().stack?.includes('tryRedirectPhantom')) {
-          injected = true;
-          await engine.putRawData(stub, 'race:concurrent', { urgent: true }, { sourceId: 'default' });
-        }
-        return origTx.call(this, fn) as Promise<T>;
-      }) as BrainEngine['transaction'];
-
-      let res: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-      try {
-        res = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, page, 'default', brainDir, false));
-      } finally {
-        engine.transaction = origTx;
-      }
-
-      expect(injected).toBe(true);
-      expect(res.outcome).toBe('drift');
-      expect(await engine.getPage(stub, { sourceId: 'default' })).not.toBeNull();
-      expect(existsSync(join(brainDir, `${stub}.md`))).toBe(true);
-      expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [page.id])).length).toBe(1);
-      // #13009 p1/red-team#2 + p2/adversarial-native#2 + p3/red-team#1: aborted redirect leaves ZERO canonical DB/disk writes, ZERO .tmp leftovers, and ZERO moved withdrawals, facts, or aliases!
-      expect((await engine.getPage(canonical, { sourceId: 'default' }))?.compiled_truth).not.toContain('Founded Wren Labs');
-      expect(readFileSync(join(brainDir, `${canonical}.md`), 'utf-8')).not.toContain('Founded Wren Labs');
-      expect(existsSync(join(brainDir, `${canonical}.md.tmp`))).toBe(false);
-      expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', ['default', stub])).length).toBe(0);
-      expect((await engine.executeRaw('SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug = $2', ['default', stub])).length).toBe(0);
-      expect((await engine.executeRaw("SELECT 1 FROM fact_withdrawals WHERE source_id = 'default' AND subject = $1 AND fact_hash = 'hash_wren_secret'", [stub])).length).toBe(1);
-      expect((await engine.executeRaw("SELECT 1 FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [stub])).length).toBe(1);
-
-      // p3/red-team#1 defense-in-depth: even on a clean redirect, an unstruck fence row backed by fact_withdrawals is overlaid as withdrawn before merging onto canonical
-      const wStub = `viva${label[0]}`;
-      const wCanon = `people/${wStub}-example`;
-      await engine.putPage(wCanon, { title: wCanon, type: 'person' as never, compiled_truth: `# ${wCanon}\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${wCanon}.md`), `---\ntype: person\ntitle: ${wCanon}\n---\n\n# ${wCanon}\n`);
-      const wFenceBody = ['# ' + wStub, '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Withdrawn secret claim | fact | 1.0 | private | high | 2025-01-01 |  | note |  |', '<!--- gbrain:facts:end -->', ''].join('\n');
-      await engine.putPage(wStub, { title: wStub, type: 'person' as never, compiled_truth: wFenceBody, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${wStub}.md`), wFenceBody);
-      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint('Withdrawn secret claim'))", [wStub]);
-      const wPage = (await engine.getPage(wStub, { sourceId: 'default' }))!;
-      expect((await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, wPage, 'default', brainDir, false))).outcome).toBe('redirected');
-      expect((await engine.getPage(wCanon, { sourceId: 'default' }))?.compiled_truth).toContain('withdrawn');
-
-      // red-team#1: concurrent body prose edit arriving right before FOR UPDATE aborts soft-delete + preserves file + leaves no alias
-      const proseStub = `milo${label[0]}`;
-      await engine.putPage(`people/${proseStub}-example`, { title: `${proseStub}-example`, type: 'person' as never, compiled_truth: `# ${proseStub}-example\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `people/${proseStub}-example.md`), `---\ntype: person\ntitle: ${proseStub}-example\n---\n\n# ${proseStub}-example\n`);
-      await engine.putPage(proseStub, { title: proseStub, type: 'person' as never, compiled_truth: `# ${proseStub}\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${proseStub}.md`), `# ${proseStub}\n`);
-      const prosePage = (await engine.getPage(proseStub, { sourceId: 'default' }))!;
-
-      let injectedProse = false;
-      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (this === engine && !injectedProse && new Error().stack?.includes('tryRedirectPhantom')) {
-          injectedProse = true;
-          await engine.putPage(proseStub, { title: proseStub, type: 'person' as never, compiled_truth: `# ${proseStub}\n\nConcurrent user prose.\n`, frontmatter: { custom_key: 'keep' }, timeline: '' });
-        }
-        return origTx.call(this, fn) as Promise<T>;
-      }) as BrainEngine['transaction'];
-      let proseRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-      try {
-        proseRes = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, prosePage, 'default', brainDir, false));
-      } finally {
-        engine.transaction = origTx;
-      }
-      expect(injectedProse).toBe(true);
-      expect(proseRes.outcome).toBe('drift');
-      expect((await engine.getPage(proseStub, { sourceId: 'default' }))?.compiled_truth).toContain('Concurrent user prose');
-      expect(existsSync(join(brainDir, `${proseStub}.md`))).toBe(true);
-      expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', ['default', proseStub])).length).toBe(0);
-
-      // red-team#1 ('gone' branch): page deleted right before FOR UPDATE aborts without unlinking file or adding alias
-      const goneStub = `theo${label[0]}`;
-      await engine.putPage(`people/${goneStub}-example`, { title: `${goneStub}-example`, type: 'person' as never, compiled_truth: `# ${goneStub}-example\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `people/${goneStub}-example.md`), `---\ntype: person\ntitle: ${goneStub}-example\n---\n\n# ${goneStub}-example\n`);
-      await engine.putPage(goneStub, { title: goneStub, type: 'person' as never, compiled_truth: `# ${goneStub}\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${goneStub}.md`), `# ${goneStub}\n`);
-      const gonePage = (await engine.getPage(goneStub, { sourceId: 'default' }))!;
-
-      let injectedGone = false;
-      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (this === engine && !injectedGone && new Error().stack?.includes('tryRedirectPhantom')) {
-          injectedGone = true;
-          await engine.softDeletePage(goneStub, { sourceId: 'default' });
-        }
-        return origTx.call(this, fn) as Promise<T>;
-      }) as BrainEngine['transaction'];
-      let goneRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-      try {
-        goneRes = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, gonePage, 'default', brainDir, false));
-      } finally {
-        engine.transaction = origTx;
-      }
-      expect(injectedGone).toBe(true);
-      expect(goneRes.outcome).toBe('drift');
-      expect(existsSync(join(brainDir, `${goneStub}.md`))).toBe(true);
-      expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', ['default', goneStub])).length).toBe(0);
-
-      // Capy R1 deadlock regression: canonical created BEFORE phantom (canonical.id < phantom.id,
-      // while phantom.slug < canonical.slug). commitPhantomRedirectTx must acquire both page keys
-      // through tx.lockPageKeys in canonical (sourceId, slug) order so concurrent lockPageKeys
-      // writers (e.g. autoLinkWrittenPage) never AB-BA deadlock on PostgreSQL.
-      const lockStub = `loki${label[0]}`;
-      const lockCanonical = `people/${lockStub}-example`;
-      await engine.putPage(lockCanonical, { title: `${lockStub}-example`, type: 'person' as never, compiled_truth: `# ${lockStub}-example\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${lockCanonical}.md`), `---\ntype: person\ntitle: ${lockStub}-example\n---\n\n# ${lockStub}-example\n`);
-      await engine.putPage(lockStub, { title: lockStub, type: 'person' as never, compiled_truth: `# ${lockStub}\n`, frontmatter: {}, timeline: '' });
-      writeFileSync(join(brainDir, `${lockStub}.md`), `# ${lockStub}\n`);
-      const lockCanPage = (await engine.getPage(lockCanonical, { sourceId: 'default' }))!;
-      const lockStubPage = (await engine.getPage(lockStub, { sourceId: 'default' }))!;
-      expect(lockCanPage.id).toBeLessThan(lockStubPage.id);
-      expect(lockStub < lockCanonical).toBe(true);
-
-      const lockedPairs: Array<Array<{ sourceId: string; slug: string }>> = [];
-      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        return origTx.call(this, async tx => {
-          const origLock = tx.lockPageKeys.bind(tx);
-          tx.lockPageKeys = async keys => {
-            lockedPairs.push(keys.map(k => ({ sourceId: k.sourceId, slug: k.slug })));
-            return origLock(keys);
-          };
-          return fn(tx);
-        }) as Promise<T>;
-      }) as BrainEngine['transaction'];
-
-      let peer: PostgresEngine | null = null;
-      let releasePeer!: () => void;
-      const peerHeld = new Promise<void>(r => { releasePeer = r; });
-      let peerReady!: () => void;
-      const peerLocked = new Promise<void>(r => { peerReady = r; });
-      let peerTx: Promise<void> | null = null;
-      try {
-        const target = unmanagedTargets.find(t => t.engine === engine)!;
-        if (target.databaseUrl) {
-          peer = new PostgresEngine();
-          await peer.connect({ database_url: target.databaseUrl, poolSize: 2 });
-          peerTx = peer.transaction(async ptx => {
-            // Mimics runAutoLink/lockPageKeys locking lockStub ('loki*') first, then lockCanonical ('people/loki*').
-            // Under the old ascending-id lock order (canonical.id < phantom.id), acquiring lockCanonical here
-            // after redirect held lockCanonical and waited on lockStub caused a PostgreSQL 40P01 deadlock.
-            await ptx.lockPageKeys([{ sourceId: 'default', slug: lockStub }]);
-            peerReady();
-            await peerHeld;
-            await ptx.lockPageKeys([{ sourceId: 'default', slug: lockCanonical }]);
-          });
-          await peerLocked;
-        }
-        const redirectPromise = withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, lockStubPage, 'default', brainDir, false));
-        if (peerTx && peer) {
-          const deadline = Date.now() + 10_000;
-          let contended = false;
-          while (Date.now() < deadline) {
-            const blocked = await peer.executeRaw<{ n: number }>(
-              `SELECT 1 AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`,
-            );
-            if (blocked.length > 0) { contended = true; break; }
-            await Bun.sleep(10); // gstack-timing-ok: yields event loop while polling pg_stat_activity for lock contention
-          }
-          expect(contended).toBe(true);
-          releasePeer();
-          await peerTx;
-        }
-        const lockRes = await redirectPromise;
-        expect(lockRes.outcome).toBe('redirected');
-      } finally {
-        engine.transaction = origTx;
-        releasePeer();
-        if (peer) await peer.disconnect();
-      }
-      expect(lockedPairs.some(pair =>
-        pair.some(k => k.sourceId === 'default' && k.slug === lockStub)
-        && pair.some(k => k.sourceId === 'default' && k.slug === lockCanonical),
-      )).toBe(true);
-    }
-  }, 120_000);
-
-  test('unmoved active facts and scalar string frontmatter.tags block redirect and hold tombstones without falsely blocking other-page facts', async () => {
+  test('unmoved active facts and scalar string frontmatter.tags keep a merged page while facts another page owns do not', async () => {
     for (const { label, engine } of unmanagedTargets) {
       const sourceId = `uf_${label[0]}_${randomUUID().slice(0, 6)}`;
       await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}')", [sourceId]);
@@ -629,27 +429,27 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       // 1. Active fact with entity_slug = stub and source_markdown_slug IS NULL
       const fEntity = await seedPair('fentity');
       await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, source) VALUES ($1, 'fentity', 'Founded Unfenced Co', 'manual')", [sourceId]);
-      expect(await phantomHasResidue(engine, fEntity)).toBe(true);
+      expect(await keptIfMerged(engine, fEntity.id)).toBe(true);
 
       // 2. Active unfenced fact with source_markdown_slug = stub and row_num IS NULL
       const fUnfenced = await seedPair('funfenced');
       await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, source) VALUES ($1, 'people/other', 'funfenced', NULL, 'Unfenced row', 'manual')", [sourceId]);
-      expect(await phantomHasResidue(engine, fUnfenced)).toBe(true);
+      expect(await keptIfMerged(engine, fUnfenced.id)).toBe(true);
 
       // 3. Active extractedFromPageSql fact (source_markdown_slug IS NULL, source='mcp:put_page', context='<slug> — ...')
       const fExtracted = await seedPair('fextracted');
       await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, context, source) VALUES ($1, 'people/other', NULL, 'Extracted claim', 'fextracted — paragraph 1', 'mcp:put_page')", [sourceId]);
-      expect(await phantomHasResidue(engine, fExtracted)).toBe(true);
+      expect(await keptIfMerged(engine, fExtracted.id)).toBe(true);
 
       // 4. Scalar string frontmatter.tags ('vip') with no tags-table row
       const fStrTag = await seedPair('fstrtag', { tags: 'vip' });
-      expect(await phantomHasResidue(engine, fStrTag)).toBe(true);
+      expect(await keptIfMerged(engine, fStrTag.id)).toBe(true);
 
-      // 5. Control: active fact with entity_slug = stub owned by ANOTHER live page does NOT falsely block redirect!
+      // 5. Control: active fact with entity_slug = stub owned by ANOTHER live page does not keep it
       await engine.putPage('meetings/standup', { title: 'standup', type: 'meeting' as never, compiled_truth: '# standup\n', frontmatter: {}, timeline: '' }, { sourceId });
       const fOtherPage = await seedPair('fother');
       await engine.executeRaw("INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, source) VALUES ($1, 'fother', 'meetings/standup', 1, 'Mentioned in standup', 'fence:reconcile')", [sourceId]);
-      expect(await phantomHasResidue(engine, fOtherPage)).toBe(false);
+      expect(await keptIfMerged(engine, fOtherPage.id)).toBe(false);
 
       // Pre-fix tombstones for all 4 residue cases are held by readPhantomResidueTombstones / automatic purge
       for (const p of [fEntity, fUnfenced, fExtracted, fStrTag]) {
@@ -662,10 +462,10 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(autoPurge.count).toBe(0);
       expect(autoPurge.blocked.filter(b => b.source_id === sourceId).map(b => b.slug).sort()).toEqual(['fentity', 'fextracted', 'fstrtag', 'funfenced']);
 
-      // r4/specialist#3: open_loops.counterparty_slug, memory_proposals, and trust_proposals block redirect!
+      // r4/specialist#3: open_loops.counterparty_slug, memory_proposals, and trust_proposals keep it
       const fLoop = await seedPair('floop');
       await engine.executeRaw("INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, summary, detector) VALUES ($1, 'k-cp', 'commitment_owed_by_me', 'floop', 'Follow up', 'manual')", [sourceId]);
-      expect(await phantomHasResidue(engine, fLoop)).toBe(true);
+      expect(await keptIfMerged(engine, fLoop.id)).toBe(true);
 
       const fMemProp = await seedPair('fmemp');
       await engine.executeRaw(
@@ -673,7 +473,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
          VALUES ('agent', 'a1', $1::uuid, 'sys', 'ext1', 'm1', $2, $3::uuid, 'timeline', 'add_timeline_entry', 'fmemp', 'dig', '{}'::jsonb, now() + interval '1 day')`,
         [randomUUID(), sourceId, randomUUID()],
       );
-      expect(await phantomHasResidue(engine, fMemProp)).toBe(true);
+      expect(await keptIfMerged(engine, fMemProp.id)).toBe(true);
 
       const fTrustProp = await seedPair('ftrust');
       await engine.executeRaw(
@@ -681,79 +481,13 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
          VALUES ('lower_page', $1, 'pages', $2, 'agent')`,
         [sourceId, fTrustProp.id],
       );
-      expect(await phantomHasResidue(engine, fTrustProp)).toBe(true);
-
-      // r4/red-team#6: segmented root page returns true from phantomHasResidue without throwing page_body_segmented
-      const segStub = await seedPair('fseg');
-      const segFake = { ...segStub, body_storage: 'segmented' as const };
-      Object.defineProperty(segFake, 'compiled_truth', { get() { throw new Error('page_body_segmented'); } });
-      expect(await phantomHasResidue(engine, segFake as never)).toBe(true);
+      expect(await keptIfMerged(engine, fTrustProp.id)).toBe(true);
 
       // r4/specialist#2: assertPurgeParams rejects remote or malformed automatic_retention
       expect(() => assertPurgeParams({ slug: 'x', purge: true, retention: true, automatic_retention: true }, false)).not.toThrow();
       expect(() => assertPurgeParams({ slug: 'x', automatic_retention: true }, true)).toThrow(/automatic_retention/i);
       expect(() => assertPurgeParams({ slug: 'x', purge: true, automatic_retention: true }, false)).toThrow(/automatic_retention/i);
       expect(() => assertPurgeParams({ slug: 'x', purge: true, retention: true, automatic_retention: 'yes' }, false)).toThrow(/automatic_retention/i);
-
-      // r4/red-team#2: concurrent withdrawal committed after preserveWithdrawnFenceRows aborts redirect instead of writing un-struck claim to canonical.md
-      const brainDir = join(root, `unmanaged-wd-${label}-${randomUUID().slice(0, 6)}`);
-      mkdirSync(join(brainDir, 'people'), { recursive: true });
-      const wdStub = `nora${label[0]}`;
-      const wdCanon = `people/${wdStub}-example`;
-      await engine.putPage(wdCanon, { title: wdCanon, type: 'person' as never, compiled_truth: `# ${wdCanon}\n`, frontmatter: {}, timeline: '' }, { sourceId });
-      writeFileSync(join(brainDir, `${wdCanon}.md`), `---\ntype: person\ntitle: ${wdCanon}\n---\n\n# ${wdCanon}\n`);
-      const wdFence = ['# ' + wdStub, '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Concurrent forget claim | fact | 1.0 | private | high | 2025-01-01 |  | note |  |', '<!--- gbrain:facts:end -->', ''].join('\n');
-      await engine.putPage(wdStub, { title: wdStub, type: 'person' as never, compiled_truth: wdFence, frontmatter: {}, timeline: '' }, { sourceId });
-      writeFileSync(join(brainDir, `${wdStub}.md`), wdFence);
-      const wdPage = (await engine.getPage(wdStub, { sourceId }))!;
-      const origTxWd = engine.transaction;
-      let injectedWd = false;
-      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (this === engine && !injectedWd && new Error().stack?.includes('commitPhantomRedirectTx')) {
-          injectedWd = true;
-          await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Concurrent forget claim'))", [sourceId, wdStub]);
-        }
-        return origTxWd.call(this, fn) as Promise<T>;
-      }) as BrainEngine['transaction'];
-      let wdRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-      try {
-        wdRes = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, wdPage, sourceId, brainDir, false));
-      } finally {
-        engine.transaction = origTxWd;
-      }
-      expect(injectedWd).toBe(true);
-      expect(wdRes.outcome).toBe('drift');
-      expect(readFileSync(join(brainDir, `${wdCanon}.md`), 'utf-8')).not.toContain('Concurrent forget claim');
-      expect((await engine.getPage(wdCanon, { sourceId }))?.compiled_truth).not.toContain('Concurrent forget claim');
-
-      // r4/red-team#3: zero-fact phantom aborts if canonical is deleted concurrently, preserving phantom + inbound links
-      const linkStub = `omar${label[0]}`;
-      const linkCanon = `people/${linkStub}-example`;
-      await engine.putPage(linkCanon, { title: linkCanon, type: 'person' as never, compiled_truth: `# ${linkCanon}\n`, frontmatter: {}, timeline: '' }, { sourceId });
-      await engine.putPage(linkStub, { title: linkStub, type: 'person' as never, compiled_truth: `# ${linkStub}\n`, frontmatter: {}, timeline: '' }, { sourceId });
-      await engine.putPage('notes/ref-omar', { title: 'ref-omar', type: 'note' as never, compiled_truth: '# ref-omar\n', frontmatter: {}, timeline: '' }, { sourceId });
-      const linkStubPage = (await engine.getPage(linkStub, { sourceId }))!;
-      const refPage = (await engine.getPage('notes/ref-omar', { sourceId }))!;
-      await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type) VALUES ($1, $2, 'mention')", [refPage.id, linkStubPage.id]);
-      let injectedDelCanon = false;
-      engine.transaction = (async function <T>(this: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-        if (this === engine && !injectedDelCanon && new Error().stack?.includes('commitPhantomRedirectTx')) {
-          injectedDelCanon = true;
-          await engine.softDeletePage(linkCanon, { sourceId });
-        }
-        return origTxWd.call(this, fn) as Promise<T>;
-      }) as BrainEngine['transaction'];
-      let linkRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-      try {
-        linkRes = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, linkStubPage, sourceId, brainDir, false));
-      } finally {
-        engine.transaction = origTxWd;
-      }
-      expect(injectedDelCanon).toBe(true);
-      expect(linkRes.outcome).toBe('drift');
-      expect(await engine.getPage(linkStub, { sourceId })).not.toBeNull();
-      expect((await engine.executeRaw('SELECT 1 FROM links WHERE from_page_id = $1 AND to_page_id = $2', [refPage.id, linkStubPage.id])).length).toBe(1);
-      expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', [sourceId, linkStub])).length).toBe(0);
     }
   }, 120_000);
 
@@ -925,7 +659,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
     }
   }, 180_000);
 
-  test('blocks links.origin_page_id, unmapped active facts, expired ontology stints, owner_only_marks, and derivation_inputs (live + tombstone purge)', async () => {
+  test('keeps a merged page with links.origin_page_id, unmapped active facts, expired ontology stints, owner_only_marks, and derivation_inputs (live + tombstone purge)', async () => {
     for (const { label, engine } of unmanagedTargets) {
       const sourceId = `rt4-${label}-${randomUUID().slice(0, 6)}`;
       await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
@@ -958,10 +692,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         "INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id) VALUES ($1, $2, 'related', 'manual', NULL), ($1, $2, 'related', 'manual', $3)",
         [endA.id, endB.id, helen.id],
       );
-      expect(await phantomHasResidue(engine, helen)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, helen, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
+      expect(await keptIfMerged(engine, helen.id)).toBe(true);
 
       // Tombstone carrying links.origin_page_id is held out of automatic retention purge (no 23505 crash)
       const { stubPage: helenTomb } = await seedPair('helentomb', 'people/helentomb-example');
@@ -987,10 +718,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         "INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, source) VALUES ($1, 'frank', 'frank', 7, 'Unfenced active fact on frank', 'manual')",
         [sourceId],
       );
-      expect(await phantomHasResidue(engine, frank)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, frank, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
+      expect(await keptIfMerged(engine, frank.id)).toBe(true);
       const [frankFact] = await engine.executeRaw<{ expired_at: unknown; row_num: number | null }>(
         "SELECT expired_at, row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = 'frank'",
         [sourceId],
@@ -1006,23 +734,16 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
                 ($1, 'grace', 'grace', 'role', 'CEO', 'vh1', '2025-01-01T00:00:00Z'::timestamptz, now(), 'Grace was CEO', 'manual')`,
         [sourceId],
       );
-      expect(await phantomHasResidue(engine, grace)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, grace, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
+      expect(await keptIfMerged(engine, grace.id)).toBe(true);
 
       // 3a. owner_only_marks on phantom stub prevents leaking private fenced facts into unrestricted canonical page
       const secretFence = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Private medical fact on carol | fact | 1.0 | private | high | 2026-01-01 |  | imessage |  |\n<!--- gbrain:facts:end -->';
-      const { stubPage: carolMark, canonicalPage: carolMarkCanon } = await seedPair('carolmark', 'people/carolmark-example', secretFence);
+      const { stubPage: carolMark } = await seedPair('carolmark', 'people/carolmark-example', secretFence);
       await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', $1)", [String(carolMark.id)]);
-      expect(await phantomHasResidue(engine, carolMark)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, carolMark, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(carolMarkCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Private medical fact');
+      expect(await keptIfMerged(engine, carolMark.id)).toBe(true);
 
       // 3b. derivation_inputs linking phantom stub to an owner-only source prevents privacy escape into unrestricted canonical
-      const { stubPage: carolDeriv, canonicalPage: carolDerivCanon } = await seedPair('carolderiv', 'people/carolderiv-example', secretFence);
+      const { stubPage: carolDeriv } = await seedPair('carolderiv', 'people/carolderiv-example', secretFence);
       const privSrc = `priv-${label}-${randomUUID().slice(0, 6)}`;
       await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [privSrc, privSrc, JSON.stringify({ owner_only: true })]);
       await engine.putPage('messages/thread-1', { title: 'Thread 1', type: 'note' as never, compiled_truth: '# Thread 1\n', frontmatter: {}, timeline: '' }, { sourceId: privSrc });
@@ -1031,11 +752,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, $3)",
         [String(carolDeriv.id), String(privPage.id), sourceId],
       );
-      expect(await phantomHasResidue(engine, carolDeriv)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, carolDeriv, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(carolDerivCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Private medical fact');
+      expect(await keptIfMerged(engine, carolDeriv.id)).toBe(true);
     }
   }, 180_000);
 
@@ -1071,55 +788,42 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [stubId]);
       };
 
-      // 1a. access_rules page rule (--slug acrule) + folder_rule_ids must block redirect and hold tombstones
+      // 1a. access_rules page rule (--slug acrule) + folder_rule_ids must hold tombstones
       await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [sourceId]);
       await engine.executeRaw(
         "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'owner-only-stub', 'acrule', ARRAY['member:owner'], 1)",
         [sourceId],
       );
       const { stubPage: acRule, canonicalPage: acRuleCanon } = await seedPair('acrule', 'people/acrule-example');
-      expect(await phantomHasResidue(engine, acRule)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, acRule, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(acRuleCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, acRule.id)).toBe(true);
       await softDeleteAsExpiredPhantom(acRule.id, 'acrule', acRuleCanon.slug);
       expect(await isPhantomResidueTombstone(engine, acRule.id)).toBe(true);
 
       // 1b. Direct access_rules match even if folder_rule_ids was not stamped on an existing row
-      const { stubPage: acRuleUnstamped, canonicalPage: acRuleUnstampedCanon } = await seedPair('acunstamped', 'people/acunstamped-example');
+      const { stubPage: acRuleUnstamped } = await seedPair('acunstamped', 'people/acunstamped-example');
       await engine.executeRaw(
         "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'late-rule', 'acunstamped', ARRAY['member:owner'], 2)",
         [sourceId],
       );
-      expect(await phantomHasResidue(engine, acRuleUnstamped)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, acRuleUnstamped, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(acRuleUnstampedCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, acRuleUnstamped.id)).toBe(true);
 
-      // 1c. access_pending_coverage matching root stub slug must block redirect and hold tombstones
+      // 1c. access_pending_coverage matching root stub slug must hold tombstones
       const { stubPage: acPend, canonicalPage: acPendCanon } = await seedPair('acpend', 'people/acpend-example');
       await engine.executeRaw(
         "INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, 'acpend', 'pending', 1)",
         [sourceId],
       );
-      expect(await phantomHasResidue(engine, acPend)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, acPend, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(acPendCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, acPend.id)).toBe(true);
       await softDeleteAsExpiredPhantom(acPend.id, 'acpend', acPendCanon.slug);
       expect(await isPhantomResidueTombstone(engine, acPend.id)).toBe(true);
 
       // 1d. pages.page_readers restriction must block direct SQL check and tombstone purge
       const { stubPage: acReaders, canonicalPage: acReadersCanon } = await seedPair('acreaders', 'people/acreaders-example');
       await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(COALESCE(frontmatter, '{}'::jsonb), '{readable_by}', '["member:owner"]'::jsonb) WHERE id = $1`, [acReaders.id]);
-      expect(await phantomHasUnmovedRows(engine, acReaders.id, sourceId, 'acreaders', [1])).toBe(true);
       await softDeleteAsExpiredPhantom(acReaders.id, 'acreaders', acReadersCanon.slug);
       expect(await isPhantomResidueTombstone(engine, acReaders.id)).toBe(true);
 
-      // 2a. facts-level owner_only_marks ('facts', fact.id) must block redirect and hold tombstones
+      // 2a. facts-level owner_only_marks ('facts', fact.id) must hold tombstones
       const { stubPage: ooFactStub, canonicalPage: ooFactCanon } = await seedPair('oofact', 'people/oofact-example');
       const [ooFactRow] = await engine.executeRaw<{ id: number }>(
         `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
@@ -1127,15 +831,11 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         [sourceId],
       );
       await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1)", [String(ooFactRow!.id)]);
-      expect(await phantomHasResidue(engine, ooFactStub)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, ooFactStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(ooFactCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, ooFactStub.id)).toBe(true);
       await softDeleteAsExpiredPhantom(ooFactStub.id, 'oofact', ooFactCanon.slug);
       expect(await isPhantomResidueTombstone(engine, ooFactStub.id)).toBe(true);
 
-      // 2b. facts-level derivation_inputs pointing to an external page must block redirect and hold tombstones
+      // 2b. facts-level derivation_inputs pointing to an external page must hold tombstones
       const { stubPage: derivFactStub, canonicalPage: derivFactCanon } = await seedPair('derivfact', 'people/derivfact-example');
       const [derivFactRow] = await engine.executeRaw<{ id: number }>(
         `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
@@ -1148,25 +848,17 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, $3)",
         [String(derivFactRow!.id), String(originSecret.id), sourceId],
       );
-      expect(await phantomHasResidue(engine, derivFactStub)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, derivFactStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(derivFactCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, derivFactStub.id)).toBe(true);
       await softDeleteAsExpiredPhantom(derivFactStub.id, 'derivfact', derivFactCanon.slug);
       expect(await isPhantomResidueTombstone(engine, derivFactStub.id)).toBe(true);
 
-      // 2c. needs_rederive on pages OR facts must block redirect and hold tombstones
+      // 2c. needs_rederive on pages OR facts must hold tombstones
       const { stubPage: nrPageStub, canonicalPage: nrPageCanon } = await seedPair('nrpage', 'people/nrpage-example');
       await engine.executeRaw(
         "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, $2, 'fact_purged')",
         [String(nrPageStub.id), sourceId],
       );
-      expect(await phantomHasResidue(engine, nrPageStub)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, nrPageStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(nrPageCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, nrPageStub.id)).toBe(true);
       await softDeleteAsExpiredPhantom(nrPageStub.id, 'nrpage', nrPageCanon.slug);
       expect(await isPhantomResidueTombstone(engine, nrPageStub.id)).toBe(true);
 
@@ -1180,32 +872,11 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, $2, 'fact_purged')",
         [String(nrFactRow!.id), sourceId],
       );
-      expect(await phantomHasResidue(engine, nrFactStub)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, nrFactStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
-      expect((await engine.getPage(nrFactCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      expect(await keptIfMerged(engine, nrFactStub.id)).toBe(true);
       await softDeleteAsExpiredPhantom(nrFactStub.id, 'nrfact', nrFactCanon.slug);
       expect(await isPhantomResidueTombstone(engine, nrFactStub.id)).toBe(true);
 
-      // 2d. Negative control: normal self-derived fence fact (extract-facts.ts:263 shape) on an unrestricted bare stub MUST still redirect
-      const openFence = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Open harmless fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->';
-      const { stubPage: selfDerivStub } = await seedPair('selfderiv', 'people/selfderiv-example', openFence);
-      const [selfFactRow] = await engine.executeRaw<{ id: number }>(
-        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
-         VALUES ($1, 'selfderiv', 'selfderiv', 1, 'Open harmless fact', 'fact', 'world', 'manual') RETURNING id`,
-        [sourceId],
-      );
-      await engine.executeRaw(
-        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, $3)",
-        [String(selfFactRow!.id), String(selfDerivStub.id), sourceId],
-      );
-      expect(await phantomHasResidue(engine, selfDerivStub)).toBe(false);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, selfDerivStub, sourceId, brainDir, false)).outcome).toBe('redirected');
-      });
-
-      // 3. Cross-source open_loops via counterparty_source_id must block redirect and hold tombstones
+      // 3. Cross-source open_loops via counterparty_source_id must hold tombstones
       const gmailSrc = `gmail-${label}-${randomUUID().slice(0, 6)}`;
       await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [gmailSrc, gmailSrc, '{}']);
       const { stubPage: evaStub, canonicalPage: evaCanon } = await seedPair('eva', 'people/eva-example', '');
@@ -1214,10 +885,7 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
          VALUES ($1, $2, 'commitment_owed_by_me', 'emails/thread-99', $3, 'eva', 'Follow up with Eva', 'manual')`,
         [gmailSrc, `xsrc-eva-${label}`, sourceId],
       );
-      expect(await phantomHasResidue(engine, evaStub)).toBe(true);
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-        expect((await tryRedirectPhantom(engine, evaStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
-      });
+      expect(await keptIfMerged(engine, evaStub.id)).toBe(true);
       await softDeleteAsExpiredPhantom(evaStub.id, 'eva', evaCanon.slug);
       expect(await isPhantomResidueTombstone(engine, evaStub.id)).toBe(true);
 
@@ -1233,65 +901,12 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
 
   const fenceBlock = (c: string) => `## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | ${c} | fact | 0.9 | private | high | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->\n`;
 
-  test('R196 blocker 1: clean redirect repoints moved fact derivation_inputs so 72h automatic purge preserves canonical facts, and holds pre-existing un-repointed tombstones', async () => {
+  test('R196 blocker 1: purging an earlier merged page repoints moved fact derivation_inputs, preserves canonical facts, and holds a page it cannot repoint', async () => {
     for (const { label, engine } of unmanagedTargets) {
       const sourceId = `r196b1-${label}-${randomUUID().slice(0, 6)}`;
       await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
       const brainDir = join(root, `r196b1-${sourceId}`);
-      const canonicalSlug = 'people/repoint-example';
-      const phantomSlug = 'repoint';
-      const claim = 'Founded Widget Labs in Lisbon';
-      const canonContent = '---\ntype: person\ntitle: Repoint Example\n---\n\n# Repoint Example\n';
-      const phantomBody = '# repoint\n\n' + fenceBlock(claim);
-      const phantomContent = '---\ntype: person\ntitle: repoint\n---\n\n' + phantomBody;
       mkdirSync(join(brainDir, 'people'), { recursive: true });
-      writeFileSync(join(brainDir, 'people/repoint-example.md'), canonContent);
-      writeFileSync(join(brainDir, 'repoint.md'), phantomContent);
-      await engine.putPage(canonicalSlug, {
-        title: 'Repoint Example', type: 'person' as never, compiled_truth: '# Repoint Example\n', frontmatter: { type: 'person', title: 'Repoint Example' }, timeline: '', source_path: 'people/repoint-example.md',
-      }, { sourceId });
-      await engine.putPage(phantomSlug, {
-        title: 'repoint', type: 'person' as never, compiled_truth: phantomBody, frontmatter: { type: 'person', title: 'repoint' }, timeline: '', source_path: 'repoint.md',
-      }, { sourceId });
-      const canonPage = (await engine.getPage(canonicalSlug, { sourceId }))!;
-      const phantomPage = (await engine.getPage(phantomSlug, { sourceId }))!;
-      const [insertedFact] = await engine.executeRaw<{ id: number }>(
-        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
-         VALUES ($1, $2, $3, $2, 1, 0.9, 'private', 'manual') RETURNING id`,
-        [sourceId, phantomSlug, claim],
-      );
-      await engine.executeRaw(
-        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
-         VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
-        [insertedFact.id, phantomPage.id, sourceId],
-      );
-
-      // 1a. Live redirect succeeds and atomically repoints derivation_inputs from phantom.id -> canonical.id
-      const res = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, phantomPage, sourceId, brainDir, false));
-      expect(res.outcome).toBe('redirected');
-      expect((await engine.executeRaw(
-        `SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text`,
-        [insertedFact.id, phantomPage.id],
-      )).length).toBe(0);
-      expect((await engine.executeRaw(
-        `SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text`,
-        [insertedFact.id, canonPage.id],
-      )).length).toBe(1);
-
-      // 1b. Automatic retention purge past 72h purges the bare phantom WITHOUT scrubbing or expiring the moved canonical fact
-      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [phantomPage.id]);
-      const purged = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
-      expect(purged.slugs).toContain(phantomSlug);
-      const [factAfter] = await engine.executeRaw<{ source_markdown_slug: string; expired_at: string | null }>(
-        'SELECT source_markdown_slug, expired_at FROM facts WHERE id = $1',
-        [insertedFact.id],
-      );
-      expect(factAfter.source_markdown_slug).toBe(canonicalSlug);
-      expect(factAfter.expired_at).toBeNull();
-      const canonAfter = (await engine.getPage(canonicalSlug, { sourceId }))!;
-      expect(canonAfter.compiled_truth).toContain(claim);
-      expect(readFileSync(join(brainDir, 'people/repoint-example.md'), 'utf-8')).toContain(claim);
-      expect((await engine.executeRaw("SELECT 1 FROM fact_purges WHERE source_id = $1 AND fact_hash = gbrain_fact_fingerprint($2)", [sourceId, claim])).length).toBe(0);
 
       // 1c. Blocker C (manual --yes directly on pre-existing legacy redirected phantom, WITHOUT deleting derivation_inputs first):
       //     must repoint moved-fact edge to canonical BEFORE derived walk so --yes purges ONLY phantom and preserves canonical DB + file + empty fact_purges!
@@ -1893,69 +1508,38 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
     }
   }, 180_000);
 
-  test('R196 Blocker E2a (real extract_facts): repeated legacy redirect holds unmoved raw_data after canonical reconcile moves derivation_inputs and lets bare repeated stubs purge', async () => {
+  test('R196 Blocker E2a: repeated legacy redirect holds unmoved raw_data after canonical reconcile moves derivation_inputs and lets bare repeated stubs purge', async () => {
     for (const { label, engine } of unmanagedTargets) {
       const sourceId = `r196e2a-${label}-${randomUUID().slice(0, 6)}`;
-      const brainDir = join(root, sourceId);
-      mkdirSync(join(brainDir, 'people'), { recursive: true });
-      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, JSON.stringify({ path: brainDir })]);
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
 
-      // (1) Real runExtractFacts redirects a repeated stub with a moved fact: reconcile rewrites
-      //     facts on the canonical so derivation_inputs points at canonical (not the deleted stub).
-      //     Simulate a pre-upgrade repeated legacy redirect (older alias timestamp, no op_checkpoints
-      //     marker, plus unmoved raw_data on the stub) -> automatic purge must hold raw_data.
+      // (1) An older gbrain merged this stub twice: both facts are on the canonical, derivation_inputs
+      //     points there too, the alias dates from the first merge, and there is no op_checkpoints marker.
       const canonSlug = 'people/e2areal-example';
-      const firstClaim = 'First pass real extract_facts claim';
-      const secondClaim = 'Second pass real extract_facts claim';
+      const claims = ['First pass claim', 'Second pass claim'];
       await engine.putPage(canonSlug, {
         title: 'E2areal Example', type: 'person' as never, compiled_truth: '# E2areal Example\n\nCanonical body.\n', frontmatter: {}, timeline: '',
       }, { sourceId });
-      writeFileSync(join(brainDir, 'people/e2areal-example.md'), '---\ntype: person\ntitle: E2areal Example\n---\n\n# E2areal Example\n\nCanonical body.\n');
-
-      // First redirect through real runExtractFacts.
       await engine.putPage('e2areal', {
-        title: 'e2areal', type: 'person' as never, compiled_truth: '# e2areal\n\n' + fenceBlock(firstClaim), frontmatter: {}, timeline: '',
+        title: 'e2areal', type: 'person' as never, compiled_truth: '# e2areal\n\n' + fenceBlock(claims[1]!), frontmatter: {}, timeline: '',
       }, { sourceId });
-      writeFileSync(join(brainDir, 'e2areal.md'), '---\ntype: person\ntitle: e2areal\n---\n\n# e2areal\n\n' + fenceBlock(firstClaim));
-      await withEnv({ GBRAIN_AUDIT_DIR: join(root, `audit-${sourceId}`) }, () =>
-        runExtractFacts(engine, { sourceId, brainDir, dryRun: false }));
-      const stub1 = (await engine.getPage('e2areal', { sourceId, includeDeleted: true }))!;
-      expect(stub1.deleted_at).not.toBeNull();
-      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '10 days' WHERE id = $1", [stub1.id]);
-      await purgeDeletedPagesCoordinated(engine, 72, {
-        automatic: true,
-        allowBulkPurge: true,
-        only: p => p.source_id === sourceId && p.slug === 'e2areal',
-      });
-      await engine.executeRaw(
-        "UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e2areal'",
-        [sourceId],
-      );
-      await engine.executeRaw(
-        "UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e2areal' AND new_slug = $2",
-        [sourceId, canonSlug],
-      );
-
-      // Second redirect through real runExtractFacts (leaves derivation_inputs pointing at canonical).
-      await engine.putPage('e2areal', {
-        title: 'e2areal', type: 'person' as never, compiled_truth: '# e2areal\n\n' + fenceBlock(secondClaim), frontmatter: {}, timeline: '',
-      }, { sourceId });
-      writeFileSync(join(brainDir, 'e2areal.md'), '---\ntype: person\ntitle: e2areal\n---\n\n# e2areal\n\n' + fenceBlock(secondClaim));
-      await withEnv({ GBRAIN_AUDIT_DIR: join(root, `audit-${sourceId}`) }, () =>
-        runExtractFacts(engine, { sourceId, brainDir, dryRun: false }));
-      const stub2 = (await engine.getPage('e2areal', { sourceId, includeDeleted: true }))!;
-      expect(stub2.deleted_at).not.toBeNull();
-      // Confirm no derivation_inputs row points at stub2 (real reconcile pointed it at canonical).
-      const [diStub] = await engine.executeRaw<{ n: string }>(
-        "SELECT count(*)::text AS n FROM derivation_inputs WHERE input_table = 'pages' AND input_id = $1::text",
-        [stub2.id],
-      );
-      expect(Number(diStub?.n ?? 0)).toBe(0);
-      // Simulate pre-upgrade DB state: drop post-upgrade marker, attach unmoved raw_data, age past 72h.
-      await engine.executeRaw(
-        "DELETE FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = $1::text",
-        [String(stub2.id)],
-      );
+      const canon = (await engine.getPage(canonSlug, { sourceId }))!;
+      const stub2 = (await engine.getPage('e2areal', { sourceId }))!;
+      for (const [i, claim] of claims.entries()) {
+        const [fact] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+           VALUES ($1, $2, $3, $2, $4, 0.9, 'private', 'manual') RETURNING id`,
+          [sourceId, canonSlug, claim, i + 1],
+        );
+        await engine.executeRaw(
+          `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+           VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
+          [fact!.id, canon.id, sourceId],
+        );
+      }
+      await engine.transaction(tx => recordRenameAlias(tx, sourceId, 'e2areal', canonSlug));
+      await engine.executeRaw("UPDATE slug_aliases SET created_at = now() - interval '10 days' WHERE source_id = $1 AND alias_slug = 'e2areal'", [sourceId]);
+      await engine.executeRaw("UPDATE slug_rename_history SET created_at = now() - interval '10 days' WHERE source_id = $1 AND old_slug = 'e2areal'", [sourceId]);
       await engine.executeRaw(
         'INSERT INTO raw_data (page_id, source, data) VALUES ($1, $2, $3::jsonb)',
         [stub2.id, 'enrich:e2a', JSON.stringify({ keep: true })],
@@ -2516,70 +2100,15 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
     }
   }, 180_000);
 
-  test('R196 blocker 3: canonical soft-deleted mid-redirect (missing before commit) aborts as drift without soft-deleting phantom or stranding links', async () => {
-    for (const { label, engine } of unmanagedTargets) {
-      const sourceId = `r196b3-${label}-${randomUUID().slice(0, 6)}`;
-      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
-      const brainDir = join(root, `r196b3-${sourceId}`);
-      const canonicalSlug = 'people/vanish-example';
-      const phantomSlug = 'vanish';
-      const referrerSlug = 'notes/vanish-referrer';
-      mkdirSync(join(brainDir, 'people'), { recursive: true });
-      writeFileSync(join(brainDir, 'people/vanish-example.md'), '---\ntype: person\ntitle: Vanish Example\n---\n\n# Vanish Example\n');
-      writeFileSync(join(brainDir, 'vanish.md'), '---\ntype: person\ntitle: vanish\n---\n\n# vanish\n');
-      await engine.putPage(canonicalSlug, {
-        title: 'Vanish Example', type: 'person' as never, compiled_truth: '# Vanish Example\n', frontmatter: { type: 'person', title: 'Vanish Example' }, timeline: '', source_path: 'people/vanish-example.md',
-      }, { sourceId });
-      await engine.putPage(phantomSlug, {
-        title: 'vanish', type: 'person' as never, compiled_truth: '# vanish\n', frontmatter: { type: 'person', title: 'vanish' }, timeline: '', source_path: 'vanish.md',
-      }, { sourceId });
-      await engine.putPage(referrerSlug, {
-        title: 'Vanish Referrer', type: 'note' as never, compiled_truth: '# Vanish Referrer\nSee [[vanish]].\n', frontmatter: {}, timeline: '',
-      }, { sourceId });
-      const phantomPage = (await engine.getPage(phantomSlug, { sourceId }))!;
-      const referrerPage = (await engine.getPage(referrerSlug, { sourceId }))!;
-      await engine.executeRaw(
-        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'mentions', 'manual')`,
-        [referrerPage.id, phantomPage.id],
-      );
-
-      // Soft-delete the canonical page right when tryRedirectPhantom calls engine.getPage(canonical) after resolvePhantomCanonical
-      const origGetPage = engine.getPage;
-      let vanished = false;
-      engine.getPage = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['getPage']>[1]) {
-        if (this === engine && slug === canonicalSlug && !vanished) {
-          vanished = true;
-          await engine.softDeletePage(canonicalSlug, { sourceId });
-        }
-        return origGetPage.call(this, slug, opts);
-      }) as BrainEngine['getPage'];
-      let res: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-      try {
-        res = await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => tryRedirectPhantom(engine, phantomPage, sourceId, brainDir, false));
-      } finally {
-        engine.getPage = origGetPage;
-      }
-      expect(vanished).toBe(true);
-      expect(res.outcome).toBe('drift');
-      expect(await engine.getPage(phantomSlug, { sourceId })).not.toBeNull();
-      expect(existsSync(join(brainDir, 'vanish.md'))).toBe(true);
-      expect((await engine.executeRaw('SELECT 1 FROM links WHERE from_page_id = $1 AND to_page_id = $2', [referrerPage.id, phantomPage.id])).length).toBe(1);
-    }
-  }, 180_000);
-
   test('r4/p5 non-owner privilege contract: role omitting SELECT ON owner_only_marks resolves without 42501 on never-owner-only brain and fails closed once owner-only held', async () => {
     for (const { engine } of neverOwnerOnlyTargets) {
         const sourceId = 'default';
         await engine.putPage('people/clean-example', {
           title: 'Clean Example', type: 'person' as never, compiled_truth: '# Clean Example\n', frontmatter: {}, timeline: '',
         }, { sourceId });
-        await engine.putPage('cleanstub', {
-          title: 'cleanstub', type: 'person' as never, compiled_truth: '# cleanstub\n', frontmatter: {}, timeline: '',
-        }, { sourceId });
         await engine.putPage('cleantomb', {
           title: 'cleantomb', type: 'person' as never, compiled_truth: '# cleantomb\n', frontmatter: {}, timeline: '',
         }, { sourceId });
-        const cleanStub = (await engine.getPage('cleanstub', { sourceId }))!;
         const cleanTomb = (await engine.getPage('cleantomb', { sourceId }))!;
         await engine.executeRaw(
           "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, 'cleantomb', 'people/clean-example', 'rename')",
@@ -2605,7 +2134,6 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           // Subcase A (never-owner-only brain, NOBYPASSRLS omitting SELECT ON owner_only_marks): MUST resolve without 42501!
           await expect(readPhantomResidueTombstones(tx, 72)).resolves.toBeInstanceOf(Array);
           await expect(isPhantomResidueTombstone(tx, cleanTomb.id)).resolves.toEqual(expect.any(Boolean));
-          await expect(phantomHasUnmovedRows(tx, cleanStub.id, sourceId, 'cleanstub')).resolves.toEqual(expect.any(Boolean));
 
           // Subcase A2 (never-owner-only brain, BYPASSRLS still omitting SELECT ON owner_only_marks): exact false (zero 42501, zero false positive)!
           await tx.executeRaw('RESET ROLE');
@@ -2615,7 +2143,6 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${bypassRole}"`);
           await tx.executeRaw(`REVOKE ALL PRIVILEGES ON TABLE owner_only_marks FROM "${bypassRole}"`);
           await tx.executeRaw(`SET LOCAL ROLE "${bypassRole}"`);
-          expect(await phantomHasUnmovedRows(tx, cleanStub.id, sourceId, 'cleanstub')).toBe(false);
           expect(await isPhantomResidueTombstone(tx, cleanTomb.id)).toBe(false);
           expect((await readPhantomResidueTombstones(tx, 72)).some(r => r.id === cleanTomb.id)).toBe(false);
 
@@ -2624,7 +2151,6 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
           await tx.executeRaw('SELECT gbrain_owner_only_hold()');
           for (const checkRole of [role, bypassRole]) {
             await tx.executeRaw(`SET LOCAL ROLE "${checkRole}"`);
-            expect(await phantomHasUnmovedRows(tx, cleanStub.id, sourceId, 'cleanstub')).toBe(true);
             expect(await isPhantomResidueTombstone(tx, cleanTomb.id)).toBe(true);
             const heldList = await readPhantomResidueTombstones(tx, 72);
             expect(heldList.some(r => r.id === cleanTomb.id)).toBe(true);
@@ -2646,16 +2172,14 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
 for (const backend of backends) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
-  describe(`managed phantom redirect, destructive boundary races & retention purge hold (${backend})`, () => {
-    const pairs = ['yara', 'zain', 'alba', 'cyrus', 'daria', 'emil', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'kora', 'liam', 'maya', 'nico', 'omar', 'pola', 'quinn', 'rory', 'sara', 'tara'] as const;
+  describe(`managed pages an older gbrain merged: purge races & retention purge hold (${backend})`, () => {
+    const pairs = ['alba', 'farah', 'gavin', 'hana', 'ivan', 'juno', 'pola', 'quinn', 'rory', 'sara', 'tara'] as const;
     const setup = ({ root: repoDir }: { root: string }) => {
       mkdirSync(join(repoDir, 'people'), { recursive: true });
       git(repoDir, 'init', '-q');
       for (const name of pairs) {
         writeFileSync(join(repoDir, `people/${name}-example.md`), `---\ntype: person\ntitle: ${name}-example\n---\n\n# ${name}-example\n`);
-        if (name === 'omar') {
-          writeFileSync(join(repoDir, 'omar.md'), `---\ntype: person\ntitle: omar\n---\n\n# omar\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Managed redirect claim stays active after purge | fact | 0.9 | private | high | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->\n`);
-        } else if (name === 'quinn' || name === 'rory' || name === 'tara') {
+        if (name === 'quinn' || name === 'rory' || name === 'tara') {
           const claim = name === 'quinn'
             ? 'Legacy managed phantom claim survives manual purge'
             : name === 'rory'
@@ -2670,97 +2194,25 @@ for (const backend of backends) {
       commitAll(repoDir, 'seed stubs and canonicals');
     };
 
-    test('protects bound/slug-only attachments, blocks preparePhantomDelete & purge boundary races, holds pre-existing stranded tombstones, and preserves bare redirects & user deletes', async () => {
+    test('holds stranded tombstones, also when data arrives while the purge runs, and purges bare merged pages & user deletes', async () => {
       let isolatedPgUrl: string | undefined;
       await managedBrain(async ({ engine, root: repoDir }) => {
       await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
         const sourceId = 'default';
         await performManagedSync(engine, { sourceId, noPull: true, noEmbed: true, noExtract: true });
 
-        // 1. Bound attachment on yara -> kept through redirect and coordinated purge
-        const yaraDoc = join(root, `yara-${backend}-${randomUUID().slice(0, 6)}.pdf`);
-        writeFileSync(yaraDoc, 'yara-contract-bytes');
-        await operationsByName.file_upload!.handler(makeCtx(engine, sourceId) as never, { path: yaraDoc, page_slug: 'yara' });
-
-        // 2. Slug-only attachment (page_id IS NULL) on zain -> kept through redirect and coordinated purge
-        await engine.executeRaw(
-          "INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata) VALUES ($1, 'zain', NULL, 'zain.pdf', $2, 'hz', '{}'::jsonb)",
-          [sourceId, `${sourceId}/zain/zain.pdf`],
-        );
-
-        // 3. Bare stub alba -> still redirected cleanly!
-        expect((await tryRedirectPhantom(engine, (await engine.getPage('yara', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('not_phantom');
-        expect((await tryRedirectPhantom(engine, (await engine.getPage('zain', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('not_phantom');
-        expect(await tryRedirectPhantom(engine, (await engine.getPage('alba', { sourceId }))!, sourceId, repoDir, false))
-          .toMatchObject({ outcome: 'redirected', canonical: 'people/alba-example' });
-
-        await purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true });
-        expect(await engine.getPage('yara', { sourceId })).not.toBeNull();
-        expect(existsSync(join(repoDir, 'yara.md'))).toBe(true);
-        expect((await engine.executeRaw('SELECT 1 FROM files WHERE source_id = $1 AND page_slug = $2', [sourceId, 'yara'])).length).toBe(1);
-        expect(await engine.getPage('zain', { sourceId })).not.toBeNull();
-        expect(existsSync(join(repoDir, 'zain.md'))).toBe(true);
-        expect((await engine.executeRaw('SELECT 1 FROM files WHERE source_id = $1 AND page_slug = $2', [sourceId, 'zain'])).length).toBe(1);
-        expect(await engine.getPage('alba', { sourceId })).toBeNull();
+        // A merged page that holds nothing is purged after retention
+        await mergedByOlderManagedGbrain(engine, sourceId, 'alba');
         expect(existsSync(join(repoDir, 'alba.md'))).toBe(false);
-
-        // 4. Managed preparePhantomDelete destructive boundary: attachment uploaded AFTER merge commits, BEFORE delete runs
-        const authority = (await maintenancePreflight(engine, sourceId))!;
-        const cyrusTarget = (await engine.readPageSnapshot('people/cyrus-example', { sourceId }))!;
-        const cyrusStub = (await engine.readPageSnapshot('cyrus', { sourceId }))!;
-        await submitMaintenanceIntent(engine, authority, 'people/cyrus-example', {
-          kind: 'managed_maintenance_phantom_merge',
-          expected_revision: cyrusTarget.revision,
-          content: '---\ntype: person\ntitle: cyrus-example\n---\n\n# cyrus-example\n',
-          phantom_slug: 'cyrus',
-          phantom_page_id: cyrusStub.page.id,
-          phantom_revision: cyrusStub.revision,
-          row_map: [],
-        });
-
-        const cyrusDoc = join(root, `cyrus-${backend}-${randomUUID().slice(0, 6)}.pdf`);
-        writeFileSync(cyrusDoc, 'cyrus-race-bytes');
-        await operationsByName.file_upload!.handler(makeCtx(engine, sourceId) as never, { path: cyrusDoc, page_slug: 'cyrus' });
-        expect((await engine.readPageSnapshot('cyrus', { sourceId }))!.revision).toBe(cyrusStub.revision);
-
-        await expect(submitMaintenanceIntent(engine, authority, 'cyrus', {
-          kind: 'managed_maintenance_phantom_delete',
-          expected_revision: cyrusStub.revision,
-          canonical_slug: 'people/cyrus-example',
-        })).rejects.toThrow(/unmoved data|revision_conflict/i);
-        expect(await engine.getPage('cyrus', { sourceId })).not.toBeNull();
-        expect(existsSync(join(repoDir, 'cyrus.md'))).toBe(true);
-
-        // 5. Managed preparePhantomDelete destructive boundary for raw_data on daria
-        const dariaTarget = (await engine.readPageSnapshot('people/daria-example', { sourceId }))!;
-        const dariaStub = (await engine.readPageSnapshot('daria', { sourceId }))!;
-        await submitMaintenanceIntent(engine, authority, 'people/daria-example', {
-          kind: 'managed_maintenance_phantom_merge',
-          expected_revision: dariaTarget.revision,
-          content: '---\ntype: person\ntitle: daria-example\n---\n\n# daria-example\n',
-          phantom_slug: 'daria',
-          phantom_page_id: dariaStub.page.id,
-          phantom_revision: dariaStub.revision,
-          row_map: [],
-        });
-        await engine.putRawData('daria', 'enrich:race', { score: 42 }, { sourceId });
-        expect((await engine.readPageSnapshot('daria', { sourceId }))!.revision).toBe(dariaStub.revision);
-        await expect(submitMaintenanceIntent(engine, authority, 'daria', {
-          kind: 'managed_maintenance_phantom_delete',
-          expected_revision: dariaStub.revision,
-          canonical_slug: 'people/daria-example',
-        })).rejects.toThrow(/unmoved data|revision_conflict/i);
-        expect(await engine.getPage('daria', { sourceId })).not.toBeNull();
-        // red-team#2: aborted managed preparePhantomDelete leaves ZERO slug_aliases / slug_rename_history rows on both engines!
-        expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug IN ($2, $3)', [sourceId, 'cyrus', 'daria'])).length).toBe(0);
-        expect((await engine.executeRaw('SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug IN ($2, $3)', [sourceId, 'cyrus', 'daria'])).length).toBe(0);
+        await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
+        expect((await engine.executeRaw("SELECT 1 FROM pages WHERE source_id = $1 AND slug = 'alba'", [sourceId])).length).toBe(0);
 
         // 6. Managed retention-window automatic purge hold + destructive boundary check + read-only preview + restore:
         //    farah: pre-existing stranded phantom tombstone (files + raw_data) -> HELD by automatic purge
         //    hana:  bare phantom tombstone that gains residue AFTER selection right at validate(tx) boundary -> HELD by automatic purge
         //    gavin: intentional user delete with raw_data -> PURGED normally
-        expect((await tryRedirectPhantom(engine, (await engine.getPage('farah', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('redirected');
-        expect((await tryRedirectPhantom(engine, (await engine.getPage('hana', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('redirected');
+        await mergedByOlderManagedGbrain(engine, sourceId, 'farah');
+        await mergedByOlderManagedGbrain(engine, sourceId, 'hana');
         const farahRow = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, 'farah']))[0]!;
         const hanaRow = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, 'hana']))[0]!;
         const gavinSnap = (await engine.readPageSnapshot('gavin', { sourceId }))!;
@@ -2812,7 +2264,7 @@ for (const backend of backends) {
         expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id=$1', [hanaRow.id])).length).toBe(1);
 
         // specialist-batched#1: runCoordinatedPurgeWaves classifies post-selection PHANTOM_RESIDUE_HELD_CODE as held with failed=0 (not parked)
-        expect((await tryRedirectPhantom(engine, (await engine.getPage('juno', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('redirected');
+        await mergedByOlderManagedGbrain(engine, sourceId, 'juno');
         const junoRow = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, 'juno']))[0]!;
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1", [junoRow.id]);
@@ -2857,115 +2309,6 @@ for (const backend of backends) {
         expect((await engine.executeRaw('SELECT 1 FROM files WHERE page_id=$1', [farahRow.id])).length).toBe(1);
         expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id=$1', [farahRow.id])).length).toBe(1);
 
-        // p3/specialist-batched#1: preparePhantomMerge.validate(tx) rejects with revision_conflict when residue arrives before merge commits,
-        // and redirectManagedPhantom returns drift without submitting managed_maintenance_phantom_delete when residue arrives right after merge!
-        const koraTarget = (await engine.readPageSnapshot('people/kora-example', { sourceId }))!;
-        const koraStub = (await engine.readPageSnapshot('kora', { sourceId }))!;
-        await engine.putRawData('kora', 'race:pre-merge', { score: 7 }, { sourceId });
-        await expect(submitMaintenanceIntent(engine, authority, 'people/kora-example', {
-          kind: 'managed_maintenance_phantom_merge',
-          expected_revision: koraTarget.revision,
-          content: '---\ntype: person\ntitle: kora-example\n---\n\n# kora-example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Should never merge | fact | 1.0 | private | high | 2025-01-01 |  | note |  |\n<!--- gbrain:facts:end -->\n',
-          phantom_slug: 'kora',
-          phantom_page_id: koraStub.page.id,
-          phantom_revision: koraStub.revision,
-          row_map: [],
-        })).rejects.toThrow(/revision_conflict|phantom page changed/i);
-        expect((await engine.getPage('people/kora-example', { sourceId }))?.compiled_truth).not.toContain('Should never merge');
-        expect(await engine.getPage('kora', { sourceId })).not.toBeNull();
-
-        const liamPage = (await engine.getPage('liam', { sourceId }))!;
-        const origSnapForLiam = engine.readPageSnapshot;
-        let liamReads = 0;
-        let injectedAfterMerge = false;
-        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
-          if (this === engine && slug === 'liam' && !opts?.includeDeleted) {
-            liamReads++;
-            // Call 1: initial read in redirectManagedPhantom; Call 2: preparePhantomMerge precheck (validate(tx) uses tx !== engine);
-            // Call 3 is redirectManagedPhantom's post-merge read right before line 69's phantomHasResidue check!
-            if (liamReads === 3 && !injectedAfterMerge) {
-              injectedAfterMerge = true;
-              await engine.putRawData('liam', 'race:post-merge', { keep: true }, { sourceId });
-            }
-          }
-          return origSnapForLiam.call(this, slug, opts);
-        }) as BrainEngine['readPageSnapshot'];
-        let liamRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-        try {
-          liamRes = await tryRedirectPhantom(engine, liamPage, sourceId, repoDir, false);
-        } finally {
-          engine.readPageSnapshot = origSnapForLiam;
-        }
-        expect(injectedAfterMerge).toBe(true);
-        expect(liamRes.outcome).toBe('drift');
-        expect(await engine.getPage('liam', { sourceId })).not.toBeNull();
-        expect(existsSync(join(repoDir, 'liam.md'))).toBe(true);
-
-        // r4/specialist#1 (CRITICAL): post-merge residue abort on a managed phantom preserves fact_withdrawals on the surviving phantom!
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        await engine.executeRaw(
-          "INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', 'maya', gbrain_fact_fingerprint('Forgotten Maya secret'))",
-          [sourceId],
-        );
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        expect(await isFactWithdrawn(engine, sourceId, 'private', 'Forgotten Maya secret', 'maya')).toBe(true);
-        const mayaPage = (await engine.getPage('maya', { sourceId }))!;
-        const origSnapMaya = engine.readPageSnapshot;
-        let mayaReads = 0;
-        let injectedMaya = false;
-        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
-          if (this === engine && slug === 'maya' && !opts?.includeDeleted) {
-            mayaReads++;
-            if (mayaReads === 3 && !injectedMaya) {
-              injectedMaya = true;
-              await engine.putRawData('maya', 'race:post-merge-wd', { keep: true }, { sourceId });
-            }
-          }
-          return origSnapMaya.call(this, slug, opts);
-        }) as BrainEngine['readPageSnapshot'];
-        let mayaRes: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-        try {
-          mayaRes = await tryRedirectPhantom(engine, mayaPage, sourceId, repoDir, false);
-        } finally {
-          engine.readPageSnapshot = origSnapMaya;
-        }
-        expect(injectedMaya).toBe(true);
-        expect(mayaRes.outcome).toBe('drift');
-        expect(await isFactWithdrawn(engine, sourceId, 'private', 'Forgotten Maya secret', 'maya')).toBe(true);
-        expect(await isFactWithdrawn(engine, sourceId, 'private', 'Forgotten Maya secret', 'people/maya-example')).toBe(true);
-
-        // r4/red-team#4: transient non-revision-advancing residue race returns drift (not thrown error) AND clears cleanly on retry after residue is removed!
-        const nicoPage = (await engine.getPage('nico', { sourceId }))!;
-        const origSnapNico = engine.readPageSnapshot;
-        let nicoReads = 0;
-        let injectedNico = false;
-        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
-          if (this === engine && slug === 'nico' && !opts?.includeDeleted) {
-            nicoReads++;
-            // Call 2 is preparePhantomMerge's unlocked precheck: inject raw_data right before it so merge conflicts on deterministic requestId!
-            if (nicoReads === 2 && !injectedNico) {
-              injectedNico = true;
-              await engine.putRawData('nico', 'race:transient', { tmp: true }, { sourceId });
-            }
-          }
-          return origSnapNico.call(this, slug, opts);
-        }) as BrainEngine['readPageSnapshot'];
-        let nicoRes1: Awaited<ReturnType<typeof tryRedirectPhantom>>;
-        try {
-          nicoRes1 = await tryRedirectPhantom(engine, nicoPage, sourceId, repoDir, false);
-        } finally {
-          engine.readPageSnapshot = origSnapNico;
-        }
-        expect(injectedNico).toBe(true);
-        expect(nicoRes1.outcome).toBe('drift');
-        // Clear transient residue; next redirect must NOT remain poisoned by the cached deterministic conflict receipt!
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        await engine.executeRaw('DELETE FROM raw_data WHERE page_id = $1', [nicoPage.id]);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        const nicoRes2 = await tryRedirectPhantom(engine, (await engine.getPage('nico', { sourceId }))!, sourceId, repoDir, false);
-        expect(nicoRes2.outcome).toBe('redirected');
-        expect(await engine.getPage('nico', { sourceId })).toBeNull();
-
         // p3/red-team#4: deferred automatic purge whose real coordinator receipt ended in revision_conflict for phantom residue reconciles as a hold (failed=0), not managed_purge_failed!
         const hanaPrincipal = await requestPrincipalForContext(makeCtx(engine, sourceId) as never);
         await deferDreamWrite(engine, { phase: 'purge', sourceId, subject: `${sourceId}/hana`, requestId: hanaReqId, principal: hanaPrincipal });
@@ -2982,7 +2325,7 @@ for (const backend of backends) {
         expect(managedPreview.phantom_residue_pages).toContainEqual({ source_id: sourceId, slug: 'juno' });
         expect(managedPreview.slugs.sort()).toEqual(['farah', 'hana', 'juno']);
 
-        // Restoring farah recovers page + rows and prevents re-deletion!
+        // Restoring farah recovers page + rows
         const farahDeletedSnap = (await engine.readPageSnapshot('farah', { sourceId, includeDeleted: true }))!;
         await submitPageMutation(makeCtx(engine, sourceId) as never, {
           operation: 'restore_page',
@@ -2990,49 +2333,11 @@ for (const backend of backends) {
         });
         expect(await engine.getPage('farah', { sourceId })).not.toBeNull();
         expect(existsSync(join(repoDir, 'farah.md'))).toBe(true);
-        expect((await tryRedirectPhantom(engine, (await engine.getPage('farah', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('not_phantom');
 
-        // 6b. R196 blockers 1 & 2 on managed brains:
-        //  - omar: managed redirect repoints derivation_inputs so 72h automatic purge keeps canonical moved fact active
-        //  - pola: managed phantom tombstone with raw_data stays held after canonical purge AND receipt compaction
-        const omarCanon = (await engine.getPage('people/omar-example', { sourceId }))!;
-        const omarStub = (await engine.getPage('omar', { sourceId }))!;
-        const omarClaim = 'Managed redirect claim stays active after purge';
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        const [omarFact] = await engine.executeRaw<{ id: number }>(
-          `SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = 'omar' AND row_num = 1`,
-          [sourceId],
-        );
-        expect(omarFact).toBeDefined();
-        await engine.executeRaw(
-          `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
-           VALUES ('facts', $1::text, 'pages', $2::text, $3)`,
-          [omarFact.id, omarStub.id, sourceId],
-        );
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        const omarRes = await tryRedirectPhantom(engine, (await engine.getPage('omar', { sourceId }))!, sourceId, repoDir, false);
-        expect(omarRes.outcome).toBe('redirected');
-        expect((await engine.executeRaw(
-          `SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text`,
-          [omarFact.id, omarCanon.id],
-        )).length).toBe(1);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [omarStub.id]);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        const omarPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
-        expect(omarPurge.slugs).toContain('omar');
-        const [omarFactAfter] = await engine.executeRaw<{ source_markdown_slug: string; expired_at: string | null }>(
-          'SELECT source_markdown_slug, expired_at FROM facts WHERE id = $1',
-          [omarFact.id],
-        );
-        expect(omarFactAfter.source_markdown_slug).toBe('people/omar-example');
-        expect(omarFactAfter.expired_at).toBeNull();
-
-        // pola: redirect cleanly, attach late raw_data to the tombstone, purge canonical, compact phantom-delete receipt, then auto-purge -> pola MUST stay held!
+        // pola: merged by an older gbrain; attach late raw_data to the tombstone, purge canonical, compact phantom-delete receipt, then auto-purge -> pola MUST stay held!
         const polaStub = (await engine.getPage('pola', { sourceId }))!;
         const polaCanon = (await engine.getPage('people/pola-example', { sourceId }))!;
-        const polaRes = await tryRedirectPhantom(engine, polaStub, sourceId, repoDir, false);
-        expect(polaRes.outcome).toBe('redirected');
+        await mergedByOlderManagedGbrain(engine, sourceId, 'pola');
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         await engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'managed:durable', '{"hold":true}'::jsonb)`, [polaStub.id]);
         await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [polaStub.id]);
@@ -3198,47 +2503,12 @@ for (const backend of backends) {
           [taraFact.id, taraCanon.id],
         )).length).toBe(1);
 
-        // 7. True concurrent PostgreSQL 16 transaction races (FOR KEY SHARE vs FOR UPDATE + fresh MVCC snapshot)
-        //    at BOTH preparePhantomDelete validate(tx) AND managed automatic purge validate(tx)
+        // 7. True concurrent PostgreSQL 16 transaction race (FOR KEY SHARE vs FOR UPDATE + fresh MVCC snapshot)
+        //    at the managed automatic purge validate(tx)
         if (backend === 'postgres' && isolatedPgUrl) {
-          const emilTarget = (await engine.readPageSnapshot('people/emil-example', { sourceId }))!;
-          const emilStub = (await engine.readPageSnapshot('emil', { sourceId }))!;
-          await submitMaintenanceIntent(engine, authority, 'people/emil-example', {
-            kind: 'managed_maintenance_phantom_merge',
-            expected_revision: emilTarget.revision,
-            content: '---\ntype: person\ntitle: emil-example\n---\n\n# emil-example\n',
-            phantom_slug: 'emil',
-            phantom_page_id: emilStub.page.id,
-            phantom_revision: emilStub.revision,
-            row_map: [],
-          });
-
           const peer = new PostgresEngine();
           await peer.connect({ database_url: isolatedPgUrl, poolSize: 2 });
           try {
-            // 7a. Concurrent raw_data INSERT holding FOR KEY SHARE during preparePhantomDelete
-            let releaseWriter!: () => void;
-            const writerHeld = new Promise<void>(resolve => { releaseWriter = resolve; });
-            let writerInserted!: () => void;
-            const insertedReady = new Promise<void>(resolve => { writerInserted = resolve; });
-
-            const writerTx = peer.transaction(async tx => {
-              await tx.executeRaw(
-                `INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'concurrent:pg16', '{"live":true}'::jsonb)`,
-                [emilStub.page.id],
-              );
-              writerInserted();
-              await writerHeld;
-            });
-
-            await insertedReady;
-
-            const deletePromise = submitMaintenanceIntent(engine, authority, 'emil', {
-              kind: 'managed_maintenance_phantom_delete',
-              expected_revision: emilStub.revision,
-              canonical_slug: 'people/emil-example',
-            });
-
             const waitForLock = async () => {
               const deadline = Date.now() + 10_000;
               while (Date.now() < deadline) {
@@ -3250,20 +2520,8 @@ for (const backend of backends) {
               }
               throw new Error('Timed out waiting for FOR UPDATE to block on concurrent FOR KEY SHARE transaction');
             };
-            await waitForLock();
-            releaseWriter();
-            await writerTx;
-
-            await expect(deletePromise).rejects.toThrow(/unmoved data|revision_conflict/i);
-            expect(await engine.getPage('emil', { sourceId })).not.toBeNull();
-            expect(existsSync(join(repoDir, 'emil.md'))).toBe(true);
-            expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [emilStub.page.id])).length).toBe(1);
-            // red-team#2: aborted managed delete leaves ZERO slug_aliases / slug_rename_history rows!
-            expect((await engine.executeRaw('SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', [sourceId, 'emil'])).length).toBe(0);
-            expect((await engine.executeRaw('SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug = $2', [sourceId, 'emil'])).length).toBe(0);
-
             // 7b. Concurrent raw_data INSERT holding FOR KEY SHARE during automatic_retention purge validate(tx)
-            expect((await tryRedirectPhantom(engine, (await engine.getPage('ivan', { sourceId }))!, sourceId, repoDir, false)).outcome).toBe('redirected');
+            await mergedByOlderManagedGbrain(engine, sourceId, 'ivan');
             const ivanRow = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, 'ivan']))[0]!;
             await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
             await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1", [ivanRow.id]);
@@ -3299,39 +2557,6 @@ for (const backend of backends) {
             expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NOT NULL', [ivanRow.id])).length).toBe(1);
             expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [ivanRow.id])).length).toBe(1);
 
-            // 7c. r4/specialist#5: True PG16 FOR KEY SHARE vs FOR UPDATE concurrency during preparePhantomMerge.validate(tx)!
-            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-            await engine.executeRaw('DELETE FROM raw_data WHERE page_id = $1', [koraStub.page.id]);
-            await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-            const koraTarget2 = (await engine.readPageSnapshot('people/kora-example', { sourceId }))!;
-            const koraStub2 = (await engine.readPageSnapshot('kora', { sourceId }))!;
-            let releaseMergeWriter!: () => void;
-            const mergeWriterHeld = new Promise<void>(resolve => { releaseMergeWriter = resolve; });
-            let mergeWriterInserted!: () => void;
-            const mergeInsertedReady = new Promise<void>(resolve => { mergeWriterInserted = resolve; });
-            const mergeWriterTx = peer.transaction(async tx => {
-              await tx.executeRaw(
-                `INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'concurrent:merge', '{"live":true}'::jsonb)`,
-                [koraStub2.page.id],
-              );
-              mergeWriterInserted();
-              await mergeWriterHeld;
-            });
-            await mergeInsertedReady;
-            const mergePromise = submitMaintenanceIntent(engine, authority, 'people/kora-example', {
-              kind: 'managed_maintenance_phantom_merge',
-              expected_revision: koraTarget2.revision,
-              content: '---\ntype: person\ntitle: kora-example\n---\n\n# kora-example\n',
-              phantom_slug: 'kora',
-              phantom_page_id: koraStub2.page.id,
-              phantom_revision: koraStub2.revision,
-              row_map: [],
-            }, randomUUID());
-            await waitForLock();
-            releaseMergeWriter();
-            await mergeWriterTx;
-            await expect(mergePromise).rejects.toThrow(/revision_conflict|phantom page changed/i);
-
             // 7d. r4/red-team#1 (CRITICAL): RLS fail-closed under a non-owner NOSUPERUSER NOBYPASSRLS role on Postgres 16!
             const rlsRole = `gbrain_rls_probe_${randomUUID().slice(0, 8)}`;
             await peer.transaction(async tx => {
@@ -3341,8 +2566,7 @@ for (const backend of backends) {
               await tx.executeRaw('ALTER TABLE raw_data ENABLE ROW LEVEL SECURITY');
               await tx.executeRaw(`CREATE POLICY "p_${rlsRole}" ON pages FOR SELECT TO "${rlsRole}" USING (true)`);
               await tx.executeRaw(`SET LOCAL ROLE "${rlsRole}"`);
-              // Even though raw_data and slug_aliases have 0 policies for rlsRole (invisible rows), all 3 SQL guards MUST fail closed!
-              expect(await phantomHasUnmovedRows(tx, koraStub2.page.id, sourceId, 'kora')).toBe(true);
+              // Even though raw_data and slug_aliases have 0 policies for rlsRole (invisible rows), both SQL guards MUST fail closed!
               expect(await isPhantomResidueTombstone(tx, ivanRow.id)).toBe(true);
               const rlsTombstones = await readPhantomResidueTombstones(tx, 72);
               expect(rlsTombstones.some(r => r.id === ivanRow.id)).toBe(true);
