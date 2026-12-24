@@ -1568,7 +1568,7 @@ async function hookStop(io: HookIo): Promise<number> {
       const ws = io.cwd ?? (typeof j?.cwd === 'string' ? j.cwd : hookSessionCwd());
       if (isClaudeCliSelfTranscriptPath(conf.path) || isClaudeCliSelfTranscriptPath(ws)) return 'self_capture';
       const findLastUser = (parsed: ReturnType<typeof parseTranscript>): WindowTurn | undefined => {
-        const index = parsed.genuineUserTurnIndexes.at(-1);
+        const index = (parsed.openingUserTurnIndexes ?? parsed.genuineUserTurnIndexes).at(-1); // the request, not an answer given while it ran
         return index === undefined ? undefined : parsed.turns[index];
       };
       let lastUser: WindowTurn | undefined;
