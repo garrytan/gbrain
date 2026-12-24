@@ -400,8 +400,9 @@ export async function restoreSource(
     const result=await runManagedSourceLifecycle(engine,{operation:'restore',sourceId,refederate});return !result.noop;
   }
   await assertUnmanagedCanonicalWriter(engine, 'sources restore');
-  // GST-1113: a scope source is never federated, so restore leaves it unfederated.
-  const federate = refederate && !(await (await import('./access/attest-sources.ts')).markedScopeSources(engine, [sourceId])).size;
+  // GST-1113: a scope source is never federated, nor is a private source (#295631), so restore leaves it unfederated.
+  const federate = refederate && !(await (await import('./access/attest-sources.ts')).markedScopeSources(engine, [sourceId])).size
+    && !await (await import('./access/private-source.ts')).isPrivateSource(engine, sourceId);
   return engine.restoreArchivedSource(sourceId, federate);
 }
 

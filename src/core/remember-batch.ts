@@ -112,6 +112,7 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
         ...(out?.page !== undefined ? { page: out.page } : {}), ...(typeof out?.page_revision === 'string' ? { page_revision: out.page_revision } : {}), ...(out?.visibility !== undefined ? { visibility: out.visibility } : {}),
         // GST-2446: where the item landed (a page file, or the database alone and why), as the single form reports it.
         ...(out?.persistence !== undefined ? { persistence: out.persistence } : {}), ...(out?.write_through !== undefined ? { write_through: out.write_through } : {}),
+        ...(out?.database_only === true ? { database_only: true, note: out.note } : {}),
         ...(out?.superseded_fact_id !== undefined ? { superseded_fact_id: out.superseded_fact_id } : {}), ...claimColumns(out),
         // The fact was not stored as sent: a replacement or a share that waits for the owner, a flagged text, a secret taken out.
         ...Object.fromEntries(['contested', 'held', 'gate', 'secrets_redacted'].flatMap(key => (out?.[key] ? [[key, out[key]]] : []))),

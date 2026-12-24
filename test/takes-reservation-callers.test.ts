@@ -15,6 +15,7 @@ const REVIEWED: Record<string, string> = {
   'src/core/cycle/concept-publication.ts': 'compares rows of fence blocks it copies verbatim, reservations included',
   'src/core/cycle/extract-takes.ts': 'projects takes only; a reserved number has no take, so rebuild prunes its stale index row',
   'src/core/cycle/grade-takes.ts': 'looks up live fence rows by number; a reserved number is not a gradeable take',
+  'src/core/engine-sql/page-move.ts': 'gives takes that move onto a page free numbers past the fence\'s rows and reservations, and never pairs a take with a reservation; it renders nothing',
   'src/core/extract-takes-from-pages.ts': 'dedupes held claims against live takes only',
   'src/core/facts/purge-overlay.ts': 're-renders through renderTakesFence with the fence\'s reservations plus the purged rows\' numbers, so a purged number is never reused (like takes remove)',
   'src/core/facts/purge-verify.ts': 'reads the live takes of a page file, and of its last commit, to tell whether one is a purged fact; a reservation carries no claim, and it renders nothing',

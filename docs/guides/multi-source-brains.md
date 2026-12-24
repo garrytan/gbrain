@@ -123,6 +123,17 @@ fixed when the upload began, so running it from inside a source's checkout
 does not count as naming a source; only the flag, `GBRAIN_SOURCE` or a
 `.gbrain-source` file does.
 
+Over MCP the check is narrower. A `put_page`, `put_pages`, `capture` or
+`begin_page_upload` (mode `create`) without `source_id` is refused with the
+same `detail` when the write source has no page with that slug and the caller
+can read a private page with it in another source: one marked private, or any
+page in a [private source](#private-sources). Otherwise an agent that reads a
+private page and saves it back would leave an open copy in the shared source.
+To change the page, repeat the call with `source_id` set to the source the
+refusal names, over a connection that may write there. For a separate page,
+pass the write source as `source_id`. An open page in another source stops
+nothing, and a caller who can't read the private page isn't told about it.
+
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
 `append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
 shares a normalized Git `origin` with a registered canonical source—and
@@ -133,6 +144,37 @@ explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
 worktrees and read-only, code, or storage-manifest mirror sources stay
 unblocked when resolving from the ambient working directory; `gbrain import
 --allow-noncanonical-root` overrides the check deliberately.
+
+## Private sources
+
+A private source is one whose Git repository belongs to one person. On a
+[git-canonical](git-canonical.md) source gbrain keeps private pages out of
+Git, because others may be able to read the repository. In a private source it
+commits them like any other page:
+
+```bash
+gbrain sources set-private private-notes --to owner --dry-run
+gbrain sources set-private private-notes --to owner
+```
+
+`--to` takes `owner` (the brain's owner) or a member ID, and is stored as
+`config.private_to`. What it changes:
+
+- **Files and commits.** New and changed private pages get a file and a
+  commit, and are pushed when the source pushes. Everyone who can read that
+  repository can read them, so check who has access to it first.
+- **Pages saved earlier** have no file yet.
+  `gbrain sources canonical <id> --to git --dry-run` lists them, and the same
+  command with `--apply` adds them.
+- **Not who reads through gbrain.** It grants no access. The private mark on
+  each page still decides who gets it.
+
+`default`, a federated source, a read-only mirror and a second private source
+for the same person are refused. A private source can't be federated, and one
+that was archived comes back unfederated when you restore it.
+`--off` turns it off: files and commits stay, and the next change to a private
+page takes its file out of the repository again. Earlier commits keep the
+text.
 
 ## Federation flag
 
@@ -156,7 +198,7 @@ The seeded `default` source is `federated=true` so single-source brains
 behave as you'd expect — every page appears in search.
 
 Flip later with `gbrain sources federate <id>` / `unfederate <id>`. Federating
-a source (or restoring it, which re-federates) lets every connection with no
+a source (or restoring it, which re-federates any but a private source) lets every connection with no
 source grant read it (except a key bound to another member when the source is
 someone's personal source; see below), including pages a member-bound credential wrote there
 without `readable_by`. The command still federates, and it lists the pages a
@@ -534,6 +576,10 @@ gbrain sources set-extract-atoms <id> <on|off> [--dry-run] [--expect <on|off>]
                                --drain and the auto-drain skip it, and doctor counts
                                its pages apart instead of warning. Preview-first like
                                set-sync.
+gbrain sources set-private <id> --to <owner|member> | --off [--dry-run] [--json]
+                               Say whose private repository the source is, so
+                               pages marked private are committed there too
+                               (see Private sources above).
 gbrain sources rebind <id> [--expect <current-push-urls>] [--yes] [--json]
                                iMessage sources: record a changed push destination
                                for the source's .gbrain-owned/ folder. Previews

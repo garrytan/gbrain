@@ -160,7 +160,7 @@ export function factRowEditor<T extends { compiled_truth: string; timeline: stri
         const parsed = parseFactsFenceFor(current[key], opts);
         if (!parsed.facts.some(fact => fact.rowNum === rowNum)) continue;
         const next = hasRepeatedFactsFenceMarker(current[key]) ? null : endFactRow(current[key], rowNum,
-          fact => ({ ...fact, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) }), opts);
+          fact => ({ ...fact, active: false, ...(by === null ? { context: 'superseded' } : { supersededBy: by, context: `superseded by #${by}` }), ...(validUntil ? { validUntil } : {}) }), opts);
         if (next === null) throw new FenceRewriteRefusal('facts', parsed.warnings);
         current = { ...current, [key]: next };
         return;
