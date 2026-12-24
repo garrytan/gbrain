@@ -6,12 +6,14 @@
  * Serial: subprocess CLIs over temp PGLite brains.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DoctorHome } from './helpers/doctor-json-golden.ts';
 import { MARKER, changelogSection, cleanUp, run, runNet, upgradedBrain, upgradeHome } from './helpers/agent-journey-upgrade.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+
+const CHANGELOG = readFileSync(join(import.meta.dir, '..', 'CHANGELOG.md'), 'utf8');
 
 afterAll(cleanUp);
 
@@ -29,7 +31,7 @@ describe('(2) scheduled jobs: cron and autopilot invocations, non-TTY', () => {
   }, 180_000);
 
   test('the one listed flip: doctor --remediate with runnable work now stops for consent (exit 3, nothing submitted)', async () => {
-    const table = changelogSection('### Behavior changes for scripts and agents');
+    const table = changelogSection(CHANGELOG, '### Behavior changes for scripts and agents');
     expect(table).toContain('| `gbrain doctor --remediate` without a terminal | ran paid and mutating work');
     const r = await run(h, ['doctor', '--remediate', '--target-score', '30', '--json']);
     expect(r.exitCode, r.stdout + r.stderr).toBe(3);

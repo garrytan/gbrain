@@ -1,13 +1,16 @@
 /**
  * GST-2476 G2: enforced member mode (GBRAIN_ENFORCED_MEMBER) as real CLI subprocesses against a repo-less brain on
- * disk (PGLite, and Postgres when DATABASE_URL is set): writes. Reads live in test/enforced-member.serial.test.ts, refusals
- * in test/enforced-member-refusals.serial.test.ts, receipts, --source and mentions in
- * test/enforced-member-receipts.serial.test.ts, git commit-push and sync in
- * test/enforced-member-commit-push.serial.test.ts; each file seeds its own brain.
+ * disk (PGLite, and Postgres when DATABASE_URL is set): writes. Points 1 and 2 also hold for the two files split from this one to
+ * keep each under the pool's per-file wall clock: test/enforced-member-receipts.serial.test.ts (receipts, --source,
+ * mentions) and test/enforced-member-commit-push.serial.test.ts (git commit-push and sync on a repo brain). Reads live in
+ * test/enforced-member.serial.test.ts, refusals in test/enforced-member-refusals.serial.test.ts; each file seeds its own brain.
  *
  * 1. Protects: writes refuse a page the member cannot read and every label change, and an allowed write lands exactly
- *    as a trusted local write (an owner-bound key reads it); timeline-add refuses a gbrain fence.
- * 2. Fails when: a write reaches a hidden page or changes a label, or a mode write lands member-private.
+ *    as a trusted local write (an owner-bound key reads it); write-request shows only the member's own receipts;
+ *    timeline-add refuses a gbrain fence; --source reads carry the scope; entity mentions leave a hidden page out;
+ *    commit-push refuses a hidden file, a label change and a policy file.
+ * 2. Fails when: a write reaches a hidden page or changes a label, a mode write lands member-private, another
+ *    member's receipt is distinguishable from an unknown id, or commit-push commits a refused path.
  * 3. Existing coverage: test/enforced-member.serial.test.ts (reads), test/enforced-member-writes-off.test.ts (the key).
  * 4. Real seams: src/cli.ts dispatch, local writes, MCP dispatch as an owner-bound key.
  */

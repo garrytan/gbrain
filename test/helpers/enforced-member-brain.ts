@@ -6,7 +6,8 @@
  * Each suite file that calls enforcedMemberBrain() inside its describe gets its own brain, seeded the same way, so a
  * file never sees another file's writes. Used by test/enforced-member.serial.test.ts (reads),
  * test/enforced-member-refusals.serial.test.ts (refusals),
- * test/enforced-member-writes.serial.test.ts (writes) and test/enforced-member-writes-setting.serial.test.ts
+ * test/enforced-member-writes.serial.test.ts and test/enforced-member-receipts.serial.test.ts (writes) and
+ * test/enforced-member-writes-setting.serial.test.ts
  * (access.enforced_member_writes).
  */
 import { afterAll, beforeAll } from 'bun:test';

@@ -4,7 +4,7 @@
  * Keyless PGLite in hermetic HOME = GBRAIN_HOME; real subprocess CLI (`bun --no-env-file src/cli.ts`), hard timeouts.
  */
 import { expect } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { makeDoctorHome, runGbrain, type DoctorHome, type GbrainRun } from './doctor-json-golden.ts';
 import { PROVIDER_ENV_KEYS } from './provider-env.ts';
@@ -74,9 +74,9 @@ export async function runNet(h: DoctorHome, args: string[], env: Record<string, 
   }
 }
 
-/** A section of the contract v1 release entry (v0.60.46.0), which later entries may repeat headings of. */
-export function changelogSection(heading: string): string {
-  const entry = readFileSync(join(REPO, 'CHANGELOG.md'), 'utf8').split('\n## [0.60.46.0]')[1] ?? '';
+/** A section of the contract v1 release entry (v0.60.46.0) of CHANGELOG.md, which later entries may repeat headings of. */
+export function changelogSection(changelog: string, heading: string): string {
+  const entry = changelog.split('\n## [0.60.46.0]')[1] ?? '';
   const after = entry.split(heading)[1] ?? '';
   return after.split('\n## [')[0];
 }

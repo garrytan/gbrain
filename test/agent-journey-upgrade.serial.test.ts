@@ -57,6 +57,7 @@ import { extractToolErrorDetail } from '../src/core/mcp-client.ts';
 const FROZEN = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'agent-contract', 'v0.60.37-json-documents.json'), 'utf8')) as {
   commands: Record<string, { exit: number; keys?: string[]; error?: string; json?: false }>;
 };
+const CHANGELOG = readFileSync(join(import.meta.dir, '..', 'CHANGELOG.md'), 'utf8');
 
 afterAll(cleanUp);
 
@@ -98,7 +99,7 @@ describe('(1) existing scripts after the upgrade', () => {
   }, 300_000);
 
   test('the renumbered exits are the documented ones, on every lane that reaches them', async () => {
-    const changed = changelogSection('#### Exit code changes by command');
+    const changed = changelogSection(CHANGELOG, '#### Exit code changes by command');
     for (const { now, docRow } of Object.values(RENUMBERED)) expect(changed).toContain(`| ${docRow} | 3 | ${now} |`);
     expect(changed).toContain('| `gbrain call` invalid parameters | 1 | 2 |');
 
