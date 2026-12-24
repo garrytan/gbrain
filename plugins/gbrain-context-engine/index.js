@@ -25572,6 +25572,8 @@ function writeSegment(dir, sessionId, text, stamp) {
   return { file, hash, existed: false };
 }
 async function readSessionFile(file, turns, redact = {}) {
+  if (!existsSync16(file))
+    return null;
   let text;
   let session;
   try {
@@ -25842,8 +25844,11 @@ async function bankWritebackTurn(dir, sessionId, normalizedTurn, hash24, stamp) 
 async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, opts) {
   try {
     const windowTurns = opts.saved ? allTurns.filter((_, i) => i >= (boundaryTurnIndexes.at(-1) ?? 0) && !opts.saved[i]) : sliceBoundaryWindow(allTurns, boundaryTurnIndexes, { ...opts.maxTurns ? { maxTurns: opts.maxTurns } : {} });
-    if (windowTurns.length === 0)
-      return { segment: "empty_window" };
+    if (windowTurns.length === 0) {
+      if (allTurns.length === (boundaryTurnIndexes.at(-1) ?? 0))
+        return { segment: "empty_window" };
+      return { segment: "segment_dup", ordinal: appendSegmentLedger(dir, sessionId, segmentHash("")) };
+    }
     if (opts.remainingMs() < opts.minScanMs)
       return { segment: "deadline_scan" };
     const rendered = await renderSegmentText(windowTurns);

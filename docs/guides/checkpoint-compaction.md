@@ -114,7 +114,7 @@ hard-error rate and deliberately ignores typed degrades). Counts and codes
 only — never content.
 
 - `compact` events carry a `segment` code: `segment_banked` / `segment_dup`
-  (idempotent retry) / `empty_window` / `deadline_scan` (budget too tight to
+  (saved already, by a retry or by an earlier session end) / `empty_window` / `deadline_scan` (budget too tight to
   scan — a window is NEVER written unscanned) / `deadline_write` /
   `scan_unavailable` — plus a `flush` code echoing serve's schedule ack:
   `scheduled` / `skip_queue_full` / `skip_not_found` / `skip_bad_basename` /

@@ -337,12 +337,13 @@ export interface SessionFileText { text: string; saved: boolean[]; end: number }
  * Null when there is no file, nothing can be scanned, or a run doesn't stand in the session: then the file is written new.
  */
 export async function readSessionFile(file: string, turns: WindowTurn[], redact: RedactOpts = {}): Promise<SessionFileText | null> {
+  if (!existsSync(file)) return null;
   let text: string;
   let session: string[];
   try {
     text = readFileSync(file, 'utf8');
     session = corpusBlocks(redactCorpusText(await import('../secret-scan.ts'), turns, redact).text);
-  } catch {
+  } catch { // silent-read-ok: null counts nothing as saved, so the whole session is saved again and nothing is left out
     return null;
   }
   const first = [0];
@@ -698,7 +699,10 @@ export async function bankCompactSegment(
     const windowTurns = opts.saved
       ? allTurns.filter((_, i) => i >= (boundaryTurnIndexes.at(-1) ?? 0) && !opts.saved![i])
       : sliceBoundaryWindow(allTurns, boundaryTurnIndexes, { ...(opts.maxTurns ? { maxTurns: opts.maxTurns } : {}) });
-    if (windowTurns.length === 0) return { segment: 'empty_window' };
+    if (windowTurns.length === 0) {
+      if (allTurns.length === (boundaryTurnIndexes.at(-1) ?? 0)) return { segment: 'empty_window' };
+      return { segment: 'segment_dup', ordinal: appendSegmentLedger(dir, sessionId, segmentHash('')) }; // the session's own file has all of it
+    }
     if (opts.remainingMs() < opts.minScanMs) return { segment: 'deadline_scan' };
     const rendered = await renderSegmentText(windowTurns);
     if (!rendered) return { segment: 'scan_unavailable' };
