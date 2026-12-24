@@ -9,8 +9,10 @@
  * put_page renders `readable_by`, is replaced together with its item lines.
  */
 import { opError } from '../ops/contract.ts';
-import { ACCESS_ID_RE } from '../access/principals.ts';
+import { ACCESS_ID_RE, hasReaders } from '../access/principals.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
+import { noncanonicalPrivateRequest } from './visibility-request.ts';
+import { HOUSEHOLD_TYPE } from '../household/record.ts';
 
 /** The frontmatter keys a label edit may touch: visibility and the privacy aliases (search/private-visibility.ts PRIVACY_ALIASES). */
 export const LABEL_KEYS: readonly string[] = ['visibility', 'access', 'confidentiality'];
@@ -59,7 +61,8 @@ const KEY_LINES: Record<string, RegExp> = {
  */
 export function withStoredLabels(text: string, stored: Record<string, unknown> | null | undefined, incoming: Record<string, unknown>): string | null {
   const kept = storedLabelsToKeep(stored, incoming);
-  if (!kept.length) return null;
+  const blankVisibility = isBlankVisibility(incoming);
+  if (!kept.length && !(stored && blankVisibility)) return null;
   const lines = kept.map(key => `${key}: ${JSON.stringify(stored![key])}\n`).join('');
   const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
   const body = text.slice(bom.length);
@@ -75,16 +78,44 @@ export function withStoredLabels(text: string, stored: Record<string, unknown> |
   }
   if (!open || !close || !mapping) return `${bom}---\n${lines}---\n${body}`;
   const from = lead.length + open[0].length, at = from + close.index;
-  const blank = (line: string) => kept.includes(BLANK_LABEL_LINE.exec(line)?.[1] ?? '');
+  const gone = blankVisibility ? [...kept, 'visibility'] : kept;
+  const blank = (line: string) => gone.includes(BLANK_LABEL_LINE.exec(line)?.[1] ?? '');
   const block = body.slice(from, at).split('\n').filter((line, i, all) => !(i < all.length - 1 && blank(line))).join('\n');
   return bom + body.slice(0, from) + block + lines + body.slice(at);
 }
 
-const BLANK_LABEL_LINE = /^(visibility|access|confidentiality|readable_by)[ \t]*:[ \t]*(?:~|null|Null|NULL|''|"")?[ \t]*\r?$/;
+const BLANK_LABEL_LINE = /^(visibility|access|confidentiality|readable_by)[ \t]*:[ \t]*(?:~|null|Null|NULL|'[ \t]*'|"[ \t]*")?[ \t]*\r?$/;
+
+/** A label that states nothing: absent, null or blank. */
+const blankLabel = (value: unknown) => value == null || (typeof value === 'string' && value.trim() === '');
+
+/** Text without a word in `visibility` states nothing, yet with it there `access` and `confidentiality` do not count, so it never stays on a page that is replaced. */
+export const isBlankVisibility = (frontmatter: Record<string, unknown>) => typeof frontmatter.visibility === 'string' && blankLabel(frontmatter.visibility);
 
 /** GST-2519: the privacy labels the stored page holds that the incoming frontmatter does not state (absent, null or blank). */
 export function storedLabelsToKeep(stored: Record<string, unknown> | null | undefined, incoming: Record<string, unknown>): string[] {
-  return EDIT_KEYS.filter(key => stored?.[key] != null && (incoming[key] == null || incoming[key] === ''));
+  return EDIT_KEYS.filter(key => stored?.[key] != null && blankLabel(incoming[key]));
+}
+
+/**
+ * A text that replaces a page whole keeps what the page says about who reads it: each such key the text leaves out is
+ * put into its frontmatter, and only a value the text states changes one. Without `readers`, a missing `readable_by` is
+ * left to the caller, which refuses it. Answers the keys that were kept.
+ */
+export function keepLeftOutLabels({ type, frontmatter }: { type: string; frontmatter: Record<string, unknown> }, stored: Record<string, unknown> | null | undefined, readers = true): string[] {
+  if (!stored) return [];
+  const asksPrivate = stored.visibility === 'private' || noncanonicalPrivateRequest('', stored);
+  // `visibility` decides over the other labels, so one that opens the page never comes back over one the text states.
+  const opens = !asksPrivate && LABEL_KEYS.some(key => key !== 'visibility' && !blankLabel(frontmatter[key]));
+  const kept = storedLabelsToKeep(stored, frontmatter).filter(key => key !== READERS_KEY && !(opens && key === 'visibility'));
+  if (asksPrivate && !kept.includes('visibility') && blankLabel(frontmatter.visibility)) kept.unshift('visibility');
+  // Its key alone closes the page, also without a value.
+  if ('pinned_question' in stored && frontmatter.pinned_question == null) kept.push('pinned_question');
+  // Who reads a household record follows from its subjects (household/placement.ts).
+  if (readers && hasReaders(stored) && !hasReaders(frontmatter) && type !== HOUSEHOLD_TYPE) kept.push(READERS_KEY);
+  for (const key of kept) frontmatter[key] = key === 'visibility' && asksPrivate ? 'private' : stored[key];
+  if (isBlankVisibility(frontmatter)) delete frontmatter.visibility;
+  return kept;
 }
 
 const listEntry = (entry: string) => (loadBoundedYaml(`[${entry}]`) as unknown[])[0] === entry ? entry : `'${entry}'`;
