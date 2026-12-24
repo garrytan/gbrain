@@ -226,8 +226,8 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
 
   if (snapshot && await isConnectorPage(engine, row.source_id, row.slug)) {
     // The page's text stays as it is, except that the row this fact replaces is struck in the table that holds it.
-    const struck = input.supersede ? await prepareFenceRowRetirement(engine, row, config, row.slug,
-      { rowNum: input.supersede.rowNum, note: 'superseded', validUntil: input.supersede.validUntil, ownPage: true }, signal) : null;
+    const struck = input.supersede?.length ? await prepareFenceRowRetirement(engine, row, config, row.slug,
+      { rowNum: input.supersede.map(old => old.rowNum), note: 'superseded', validUntil: input.supersede[0]!.validUntil, ownPage: true }, signal) : null;
     if (struck && struck.observedRevision !== snapshot.revision) throw pageMovedDuringAppend(row);
     return { prepared: struck?.mutation ?? null, rowNum: null, fencesNormalized: {}, apply: async tx => {
       const pageReceipt = struck ? await withPageTierKept(tx, page, () => struck.mutation.apply(tx)) : undefined;
