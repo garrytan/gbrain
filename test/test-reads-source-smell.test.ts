@@ -111,7 +111,7 @@ const GRANDFATHERED: Record<string, number> = {
   'schema-pack/suggest.test.ts': 1,
   'search/knobs-hash-reranker.test.ts': 2,
   'skillpack-scaffold.test.ts': 1,
-  'spend-off-switch.test.ts': 3,
+  'spend-off-switch.test.ts': 2,
   'sync-failures.test.ts': 1,
   'transcript-adapters.test.ts': 1,
   'transcription-injection.test.ts': 1,

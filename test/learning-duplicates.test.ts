@@ -234,7 +234,7 @@ for (const backend of testBackends()) {
       for (const withKey of [false, true]) {
         resetGateway();
         if (withKey) __setChatTransportForTests(async () => { throw new Error('no chat call expected'); });
-        expect((await derive()).details.thin_contacts).toEqual({ count: 2, pages: thinPages });
+        expect((await derive()).details.thin_contacts).toEqual({ count: 2, by_source: { default: 2 }, pages: thinPages });
         const view = await local();
         expect(view.thin_contacts).toEqual({ count: 2, pages: thinPages, text: thinLine });
         expect(formatLearned(view)).toContain(thinLine);
@@ -265,6 +265,24 @@ for (const backend of testBackends()) {
       await derive();
       expect((await remote('unbound')).thin_contacts).toBeNull();
       expect((await remote('owner')).thin_contacts).toMatchObject({ count: 2 });
+    });
+
+    test("the line names only pages in the caller's sources, and a deleted page drops out", async () => {
+      await thinContacts();
+      await importFromContent(engine, 'people/erin-example', person('erin'), { sourceId: 'source-b', noEmbed: true });
+      await importFromContent(engine, 'meetings/standup-erin', '---\ntype: meeting\ntitle: Standup erin\n---\nMet erin.', { sourceId: 'source-b', noEmbed: true });
+      await engine.executeRaw("UPDATE pages SET effective_date = now() WHERE slug = 'meetings/standup-erin'");
+      await engine.addLink('meetings/standup-erin', 'people/erin-example', '', '', undefined, undefined, undefined, { fromSourceId: 'source-b', toSourceId: 'source-b' });
+      expect((await derive()).details.thin_contacts).toMatchObject({ count: 3, by_source: { default: 2, 'source-b': 1 } });
+      const inSourceB = parse(await dispatchToolCall(engine, 'learned', { since: '2000-01-01' }, { remote: false, sourceId: 'source-b' })) as LearnedView;
+      expect(inSourceB.thin_contacts).toMatchObject({ count: 1, pages: [{ source_id: 'source-b', slug: 'people/erin-example' }] });
+      const oneSource = parse(await dispatchToolCall(engine, 'learned', { since: '2000-01-01' }, {
+        remote: true, transport: 'http', auth: { ...(await provider().verifyAccessToken(tokens.owner!)), allowedSources: ['default'], hasSourceGrant: true } as unknown as AuthInfo, sourceId: 'default', takesHoldersAllowList: ['world'],
+      })) as LearnedView;
+      expect(oneSource.thin_contacts).toMatchObject({ count: 2, pages: thinPages });
+      expect(JSON.stringify(oneSource.thin_contacts)).not.toContain('erin');
+      await engine.softDeletePage('people/bob-example', { sourceId: 'default' });
+      expect((await local()).thin_contacts).toMatchObject({ count: 1, pages: [{ source_id: 'default', slug: 'people/carol-example' }] });
     });
 
     test('a second cycle records the same groups once', async () => {

@@ -11,7 +11,7 @@ export const CHANGE_KINDS: readonly LearningKind[] = ['fact_added', 'promise_fou
 /** Things the brain asks about: answered, never kept, never counted. */
 export const QUESTION_KINDS: readonly LearningKind[] = ['conflict_found', 'duplicate_to_confirm'];
 
-/** The owner's thin close contacts as of the last learning_derive pass ({count, pages, recorded_at}); learned reads it. */
+/** The owner's thin close contacts as of the last learning_derive pass ({count, by_source, pages, recorded_at}); learned reads it. */
 export const THIN_CONTACTS_KEY = 'learning.keyless_thin_contacts';
 
 export const CLAIM_CONFLICT_SWEEP_SQL = "d.sweep_id LIKE 'claim_conflicts:%'";

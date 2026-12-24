@@ -112,19 +112,21 @@ const ANSWERED_CONFLICTS_SQL = `UPDATE learning_items li SET state = 'answered',
 
 /** A page whose body is shorter than this counts as thin. */
 const THIN_BODY_CHARS = 400;
-/** Thin pages ranked per pass, and how many of them the note names. */
+/** Thin pages ranked per pass, and how many of them are stored: the note names the first ones its reader can read. */
 const THIN_CONTACTS_MAX = 5000;
-const THIN_CONTACTS_NAMED = 5;
+const THIN_CONTACTS_STORED = 50;
 
 /** The thin person and company pages the owner has recent contact with, best contact first. Null when the owner does not resolve. SQL only. */
-async function thinContacts(engine: BrainEngine): Promise<{ count: number; pages: Array<{ source_id: string; slug: string }> } | null> {
+async function thinContacts(engine: BrainEngine): Promise<{ count: number; by_source: Record<string, number>; pages: Array<{ source_id: string; slug: string }> } | null> {
   const { owner } = await resolveOwnerContactAnchor(engine);
   if (!owner) return null;
   const ranked = (await engine.listEnrichCandidates({
     order: 'owner-contact', types: ['person', 'company'], thinThreshold: THIN_BODY_CHARS, limit: THIN_CONTACTS_MAX,
     ownerSlug: owner.slug, ownerSourceId: owner.source_id,
   })).filter(c => (c.contact_score ?? 0) > 0);
-  return { count: ranked.length, pages: ranked.slice(0, THIN_CONTACTS_NAMED).map(({ source_id, slug }) => ({ source_id, slug })) };
+  const bySource: Record<string, number> = {};
+  for (const c of ranked) bySource[c.source_id] = (bySource[c.source_id] ?? 0) + 1;
+  return { count: ranked.length, by_source: bySource, pages: ranked.slice(0, THIN_CONTACTS_STORED).map(({ source_id, slug }) => ({ source_id, slug })) };
 }
 
 /** The learning_derive phase. `runId` is the cycle's run id (src/core/cycle.ts mints one per cycle). */

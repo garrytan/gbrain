@@ -274,16 +274,30 @@ export interface LearnedView {
 
 export interface ThinContactsLine { count: number; text: string; pages: Array<{ source_id: string; slug: string }> }
 
-/** The line from the last learning_derive pass; nothing once it is stale. */
-async function thinContactsLine(engine: BrainEngine, now: Date): Promise<ThinContactsLine | null> {
+const THIN_CONTACTS_NAMED = 5;
+
+/**
+ * The line from the last learning_derive pass; nothing once it is stale. It names and counts only live pages in the
+ * caller's sources that the caller can read, like every item of the note.
+ */
+async function thinContactsLine(engine: BrainEngine, f: CallerFilters, sourceIds: string[] | null, now: Date): Promise<ThinContactsLine | null> {
   const raw = await engine.getConfig(THIN_CONTACTS_KEY);
   if (!raw) return null;
-  let stored: { count?: unknown; pages?: unknown; recorded_at?: unknown };
+  let stored: { by_source?: unknown; pages?: unknown; recorded_at?: unknown };
   try { stored = JSON.parse(raw); } catch { return null; }
-  const count = Number(stored.count);
   const age = now.getTime() - Date.parse(String(stored.recorded_at));
-  if (!Number.isInteger(count) || count <= 0 || !Array.isArray(stored.pages) || !(age <= LEARNED_WINDOW_DAYS * 86_400_000)) return null;
-  const pages = (stored.pages as Array<{ source_id: unknown; slug: unknown }>).map(p => ({ source_id: String(p.source_id), slug: String(p.slug) }));
+  if (!Array.isArray(stored.pages) || !(age <= LEARNED_WINDOW_DAYS * 86_400_000)) return null;
+  const ranked = (stored.pages as Array<{ source_id: unknown; slug: unknown }>).map(p => ({ source_id: String(p.source_id), slug: String(p.slug) }));
+  const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
+    `SELECT p.source_id, p.slug FROM pages p WHERE p.slug = ANY($1::text[]) AND p.deleted_at IS NULL
+       AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[])) AND ${f.pages.p}`, [ranked.map(p => p.slug), sourceIds]);
+  const readable = new Set(rows.map(r => JSON.stringify([r.source_id, r.slug])));
+  const live = ranked.filter(p => readable.has(JSON.stringify([p.source_id, p.slug])));
+  if (!live.length) return null;
+  const inScope = (sourceId: string) => !sourceIds || sourceIds.includes(sourceId);
+  const recorded = Object.entries((stored.by_source ?? {}) as Record<string, unknown>).reduce((n, [sourceId, c]) => n + (inScope(sourceId) ? Number(c) || 0 : 0), 0);
+  const count = Math.max(live.length, recorded - (ranked.filter(p => inScope(p.source_id)).length - live.length));
+  const pages = live.slice(0, THIN_CONTACTS_NAMED);
   const named = pages.map(p => p.slug).join(', ') + (count > pages.length ? ` and ${count - pages.length} more` : '');
   return {
     count, pages,
@@ -317,7 +331,7 @@ export async function readLearned(engine: BrainEngine, ctx: OperationContext,
     window: { since: since.toISOString(), default: opts.since === undefined },
     count: items.length, items,
     conflict_backlog: backlog > 0 ? { count: backlog, command: ['gbrain', 'decide', 'proposals', 'list'] } : null,
-    thin_contacts: f.full ? await thinContactsLine(engine, now) : null,
+    thin_contacts: f.full ? await thinContactsLine(engine, f, opts.sourceIds, now) : null,
   };
 }
 
