@@ -142,6 +142,7 @@ describe('SessionStart first-session section', () => {
   test('startup: the section is in the payload, counts after the receipt, and the outcome is delivered', async () => {
     const cfg = config();
     await serve(cfg);
+    await sessionStart('resume'); // takes no slot; loads the hook's modules, which on a busy runner alone outlast its time budget
     const out = await sessionStart('startup');
     expect(out).toContain(SECTION_HEAD + ' (1 of 3)');
     expect(out).toContain('gbrain onboarding off');

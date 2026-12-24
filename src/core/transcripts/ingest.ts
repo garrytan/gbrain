@@ -54,6 +54,9 @@ import { classifyItemFailure, ItemRun } from '../item-failure.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
+import { strictest } from '../connectors/owner-labels.ts';
+import { keepLeftOutLabels } from '../persistence/label-edit.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { fileHasTimes, TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, transcriptFullId, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
@@ -477,6 +480,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // stored slug (storedTranscriptLayout read it).
   let resolvedBaseSlug = rendered.baseSlug;
   await keepAddedText(engine, opts.sourceId ?? 'default', savedSlug ?? rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(session) });
+  await keepPartSettings(engine, opts.sourceId, rendered.parts, await staleParts(engine, opts.sourceId, resolvedBaseSlug, rendered.parts.length));
   for (const part of rendered.parts) {
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
@@ -569,22 +573,12 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // holes that a first-miss or bounded-miss probe walks past) and
   // run on EVERY pass including all-skipped re-runs, because a
   // prior run can have died between the page writes and this step.
-  const partRows = await engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages
-     WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2`,
-    [opts.sourceId, `${resolvedBaseSlug}-p%`],
-  );
-  for (const row of partRows) {
-    const suffix = row.slug.slice(resolvedBaseSlug.length);
-    const m = /^-p(\d+)$/.exec(suffix);
-    const num = m ? Number(m[1]) : NaN;
-    if (Number.isFinite(num) && num > rendered.parts.length) {
-      // #5235: on a managed brain the stale part goes through the coordinator like the parts
-      // themselves, bound to its revision; the direct delete is refused there.
-      if (coordinator) await deleteStaleTranscriptPart(coordinator, engine, opts.sourceId, row.slug);
-      else await engine.deletePages([row.slug], { sourceId: opts.sourceId });
-      result.partsDeleted++;
-    }
+  for (const slug of await staleParts(engine, opts.sourceId, resolvedBaseSlug, rendered.parts.length)) {
+    // #5235: on a managed brain the stale part goes through the coordinator like the parts
+    // themselves, bound to its revision; the direct delete is refused there.
+    if (coordinator) await deleteStaleTranscriptPart(coordinator, engine, opts.sourceId, slug);
+    else await engine.deletePages([slug], { sourceId: opts.sourceId });
+    result.partsDeleted++;
   }
   return !allSkipped;
 }
@@ -694,6 +688,44 @@ async function preserveForeignFrontmatter(engine: BrainEngine, sourceId: string,
     .filter(([key]) => !Object.hasOwn(part.frontmatter, key) && !RE_DERIVED_KEYS.has(key));
   if (foreign.length === 0) return;
   part.content = renderPartContent({ ...part.frontmatter, ...Object.fromEntries(foreign) }, part.body);
+}
+
+/**
+ * The parts take over the settings of the pages they replace that their render leaves out (`keepLeftOutLabels`). While a
+ * chat keeps its pages, each keeps its own, and a chat under a new name with as many parts takes them part by part.
+ * Else text moves between the pages, so a part gets what all of them say together, and one that comes back also what
+ * its deleted page says. `stale`: the pages that go away. `onDisk`: a page's file in a checkout, which somebody may have
+ * edited since the last sync.
+ */
+export async function keepPartSettings(engine: BrainEngine, sourceId: string, parts: readonly RenderedPart[], stale: readonly string[], onDisk?: (slug: string) => string | null): Promise<void> {
+  const read = async (slug: string) => {
+    const file = onDisk?.(slug);
+    let header: Record<string, unknown> | null = null;
+    // A header nobody can read says nothing; the page in the brain still does.
+    try { header = file ? parseMarkdown(file).frontmatter : null; } catch { /* as above */ }
+    const page = await engine.getPage(slug, { sourceId, includeDeleted: true });
+    const labels = { type: 'conversation', frontmatter: {} as Record<string, unknown> };
+    for (const stored of [header, page?.frontmatter]) keepLeftOutLabels(labels, stored);
+    return { live: !!file || !!page && !page.deleted_at, labels: labels.frontmatter };
+  };
+  const own = await Promise.all(parts.map(part => read(part.slug)));
+  const old = await Promise.all(stale.map(read));
+  const live = [...own, ...old].filter(page => page.live);
+  // After a stopped rename `stale` can hold pages of two names, and after a shorter render only the last numbers of one.
+  const renamed = stale.length === parts.length && stale.every((slug, i) => slug === (i ? `${stale[0]}-p${i + 1}` : stale[0]));
+  for (const [i, part] of parts.entries()) {
+    const replaced = own[i]!.live && !old.length ? [own[i]!]
+      : !own[i]!.live && renamed && old[i]!.live ? [old[i]!, own[i]!]
+      : [...live, own[i]!, ...old, ...(live.length ? [] : own)];
+    const labels = strictest(replaced.map(page => ({ labels: page.labels, readers: [] })));
+    if (keepLeftOutLabels({ type: 'conversation', frontmatter: part.frontmatter }, labels).length) part.content = renderPartContent(part.frontmatter, part.body);
+  }
+}
+
+/** The live pages of a chat with a higher part number than its last. */
+async function staleParts(engine: BrainEngine, sourceId: string, baseSlug: string, parts: number): Promise<string[]> {
+  const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2', [sourceId, `${baseSlug}-p%`]);
+  return rows.map(row => row.slug).filter(slug => Number(/^-p(\d+)$/.exec(slug.slice(baseSlug.length))?.[1] ?? 0) > parts);
 }
 
 const RE_DERIVED_KEYS = new Set([...RECONCILE_SAFETY_KEYS, ATOMS_SCAN_HASH_KEY, SPEAKER_OWNER_KEY]);

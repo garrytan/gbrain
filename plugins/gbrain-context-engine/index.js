@@ -5496,6 +5496,13 @@ function closesFence(s, start, end, opener) {
   return true;
 }
 function pushInlineCodeRanges(s, start, end, out) {
+  const lastRun = new Map;
+  for (let at = s.indexOf("`", start);at !== -1 && at < end; at = s.indexOf("`", at)) {
+    const from = at;
+    while (at < end && s[at] === "`")
+      at++;
+    lastRun.set(at - from, from);
+  }
   let k = start;
   while (k < end) {
     k = s.indexOf("`", k);
@@ -5508,7 +5515,7 @@ function pushInlineCodeRanges(s, start, end, out) {
     let escaped = 0;
     for (let b = k - 1;b >= start && s[b] === "\\"; b--)
       escaped++;
-    if (escaped % 2 === 1) {
+    if (escaped % 2 === 1 || lastRun.get(len) < run) {
       k = run;
       continue;
     }
@@ -12608,10 +12615,111 @@ var init_speaker_owner = __esm(() => {
   SPEAKER_OWNER_CONNECTOR_KINDS = CONNECTOR_AUTHOR_KINDS.filter((kind) => kind !== "meetings");
 });
 
+// src/core/text-scan.ts
+function checkLimit() {
+  if (limit && performance.now() > limit.stopAt)
+    throw new TextScanLimitError(limit.ms);
+}
+function step() {
+  if (limit && (++steps & 63) === 0)
+    checkLimit();
+}
+function finder(text, what) {
+  let asked = 0;
+  let at = -1;
+  const re = typeof what === "string" ? null : new RegExp(what.source, "g");
+  return (from) => {
+    step();
+    if (at >= from && asked <= from)
+      return at;
+    asked = from;
+    if (re) {
+      re.lastIndex = from;
+      at = re.exec(text)?.index ?? NONE;
+    } else {
+      const found = text.indexOf(what, from);
+      at = found === -1 ? NONE : found;
+    }
+    return at;
+  };
+}
+function* matchesAt(text, pattern, findStart) {
+  const re = new RegExp(pattern.source, pattern.flags.replace("g", "y"));
+  let from = 0;
+  while (from < text.length) {
+    step();
+    const start = findStart(from);
+    if (start === -1)
+      return;
+    re.lastIndex = start;
+    const match = re.exec(text);
+    if (match)
+      yield match;
+    from = match ? start + match[0].length : start + 1;
+  }
+}
+var TextScanLimitError, limit = null, steps = 0, NONE, TAIL = "(.+?)\\s*$", RestOfLine, restOfLine = (line) => new RestOfLine(line);
+var init_text_scan = __esm(() => {
+  TextScanLimitError = class TextScanLimitError extends Error {
+    name = "TextScanLimitError";
+    code = "unreadable_item";
+    constructor(ms) {
+      super(`Reading this page's text took more than ${ms} ms, so it was stopped. Its links are unfinished and the earlier ones were kept.`);
+    }
+  };
+  NONE = Number.POSITIVE_INFINITY;
+  RestOfLine = class RestOfLine extends RegExp {
+    head;
+    constructor(line) {
+      super(line);
+      if (!line.source.startsWith("^") || !line.source.endsWith(TAIL))
+        throw new Error(`not a rest-of-line pattern: ${line.source}`);
+      this.head = new RegExp(line.source.slice(0, -TAIL.length), line.flags);
+    }
+    exec(text) {
+      const start = this.head.exec(text);
+      if (!start)
+        return null;
+      const rest = text.slice(start[0].length).trimEnd();
+      if (rest === "")
+        return super.exec(text);
+      if (/[\r\n\u2028\u2029]/.test(rest))
+        return null;
+      start.push(rest);
+      start[0] = text;
+      return start;
+    }
+  };
+});
+
+// src/core/prose-patterns.ts
+var MD_IMAGE_RE, MD_LINK_RE, markupMatches = (regex, opener) => (text) => {
+  const nextClose = finder(text, "](");
+  const nextOpen = finder(text, opener);
+  const nextEnd = finder(text, ")");
+  return matchesAt(text, regex, (from) => {
+    for (let close = nextClose(from);close !== NONE && nextEnd(close) !== NONE; close = nextClose(close + 1)) {
+      const open = nextOpen(Math.max(from, text.lastIndexOf("]", close - 1) + 1));
+      if (open < close)
+        return open;
+    }
+    return -1;
+  });
+}, imageMatches, linkMatches;
+var init_prose_patterns = __esm(() => {
+  init_text_scan();
+  MD_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
+  MD_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
+  imageMatches = markupMatches(MD_IMAGE_RE, "![");
+  linkMatches = markupMatches(MD_LINK_RE, "[");
+});
+
 // src/core/content-sanity.ts
 var DEFAULT_BYTES_WARN = 50000, BUILT_IN_JUNK_PATTERNS;
 var init_content_sanity = __esm(() => {
   init_page_size_policy();
+  init_prose_patterns();
+  init_text_scan();
   BUILT_IN_JUNK_PATTERNS = Object.freeze([
     {
       name: "cloudflare_attention_required",
@@ -12729,9 +12837,13 @@ var init_markdown_code = __esm(() => {
 });
 
 // src/core/timeline-citations.ts
+var TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN;
 var init_timeline_citations = __esm(() => {
   init_fence_scan();
   init_markdown_code();
+  init_text_scan();
+  TIMELINE_LINE_RE = restOfLine(/^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/);
+  TIMELINE_LINE_RE_CN = restOfLine(/^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/);
 });
 
 // src/core/conversation-parser/builtins.ts
@@ -24468,9 +24580,23 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     return null;
   if (!await learningTablePresent(engine))
     return null;
-  const [row] = await engine.executeRaw(`SELECT count(*)::int AS n, count(*) FILTER (WHERE kind IN (${list2(QUESTION_KINDS)}))::int AS q,
-            (array_agg(run_id::text ORDER BY created_at DESC, id DESC))[1] AS run_id
-       FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
+  const [row] = await engine.executeRaw(`WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.source_id = $1 AND li.state = 'pending'
+        AND li.shown_at IS NULL AND li.created_at >= $2::timestamptz)
+     SELECT count(*)::int AS n, count(*) FILTER (WHERE li.kind IN (${list2(QUESTION_KINDS)}))::int AS q,
+            (array_agg(li.run_id::text ORDER BY li.created_at DESC, li.id DESC))[1] AS run_id
+       FROM li
+      WHERE CASE li.kind
+        WHEN 'fact_added' THEN EXISTS (SELECT 1 FROM facts f WHERE f.id = li.target_id AND ${liveFact("f")})
+        WHEN 'you_wrote' THEN EXISTS (SELECT 1 FROM facts f WHERE f.id = li.target_id AND ${liveFact("f")})
+        WHEN 'conflict_found' THEN EXISTS (SELECT 1 FROM decide_proposals d
+          JOIN facts n ON n.id = d.new_fact_id AND n.source_id = d.source_id
+          JOIN facts o ON o.id = d.old_fact_id AND o.source_id = d.source_id
+          WHERE d.id = li.target_id AND d.status = 'pending' AND ${liveFact("n")} AND ${liveFact("o")})
+        WHEN 'promise_found' THEN EXISTS (SELECT 1 FROM open_loops l WHERE l.id = li.target_id AND l.status = 'open'
+          AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug AND lp.deleted_at IS NOT NULL)))
+        WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
+        WHEN 'duplicate_to_confirm' THEN TRUE
+        ELSE FALSE END`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id)
     return null;
@@ -24480,12 +24606,14 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     count,
     questions,
     run_id: row.run_id,
-    text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} last night; want them?" and, if they say yes, call the learned tool.`
+    text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} since we last talked; want them?" and, if they say yes, call the learned tool.`
   };
 }
-var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", ");
+var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", "), liveFact = (alias) => `${alias}.expired_at IS NULL AND (${alias}.valid_until IS NULL OR ${alias}.valid_until > now())
+  AND ${projectionEligibleSql("facts", alias, undefined)}`;
 var init_push = __esm(() => {
   init_engine_capabilities();
+  init_sql();
   init_kinds();
 });
 
