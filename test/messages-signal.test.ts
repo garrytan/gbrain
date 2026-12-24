@@ -32,7 +32,7 @@ async function setUp(over: { waits?: Record<string, number>; codeMs?: number } =
   const box = join(root, 'box');
   for (const name of ['inbox', 'delivered']) mkdirSync(join(box, name), { recursive: true });
   const program = join(box, 'signal-cli');
-  writeFileSync(program, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, 'helpers/made-up-signal-cli.ts')}' "$@"\n`);
+  writeFileSync(program, `#!/bin/sh\nMADE_UP_SIGNAL='${box}' exec '${process.execPath}' '${join(import.meta.dir, 'helpers/made-up-signal-cli.ts')}' "$@"\n`);
   chmodSync(program, 0o755);
   const log: string[] = [];
   const waits = { look: 20, report: 50, first: 50, most: 200, end: 5000, unconnected: 200, ...over.waits };
@@ -277,8 +277,6 @@ run('Signal collector', () => {
     turnOn(t.queue, '…9999');
     t.queue.set('account', OWNER.aci);
     let free = 1e9;
-    const before = process.env.MADE_UP_SIGNAL;
-    process.env.MADE_UP_SIGNAL = t.box;
     const collector = collectSignal({ queue: t.queue, program: t.program, freeBytes: () => free, waits: { look: 20, report: 50, first: 50, most: 100 }, abort: error => { throw error; } });
     try {
       await until('the start', () => existsSync(join(t.box, 'receiving')));
@@ -290,10 +288,7 @@ run('Signal collector', () => {
       expect(t.messages()).toEqual([]);
       free = 1e9;
       await until('the message', () => t.messages().length === 1);
-    } finally {
-      await collector.stop();
-      if (before === undefined) delete process.env.MADE_UP_SIGNAL; else process.env.MADE_UP_SIGNAL = before;
-    }
+    } finally { await collector.stop(); }
   }, 30_000);
 });
 
@@ -375,6 +370,9 @@ describe('the signal-cli download', () => {
     await expect(ensureProgram(pin(cut), root, async () => new Response(cut))).rejects.toThrow('cut off');
     await expect(ensureProgram(pin(archive, { name: 'gone' }), root, async () => new Response('', { status: 404 }))).rejects.toThrow('404');
     expect(readdirSync(root)).toHaveLength(1);
+    const newer = tar('signal-cli', content);
+    await ensureProgram(pin(newer, { name: 'signal-cli-newer' }), root, async () => new Response(newer));
+    expect(readdirSync(root)).toEqual([expect.stringContaining('signal-cli-newer')]);
     expect(SIGNAL_CLI.url).toStartWith('https://github.com/AsamK/signal-cli/releases/download/v0.14.11/');
   });
 });

@@ -3,7 +3,7 @@
  * the owner links Signal, checked against the checksum pinned here before anything is unpacked, and only then run.
  */
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statfsSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -39,7 +39,7 @@ async function* onlyFile(archive: AsyncIterable<Buffer>, { name, file, bytes }: 
 }
 
 /** Downloads, checks and unpacks the program below `root` unless it is there already; returns its path. */
-export async function ensureProgram(program: Program, root: string, open: (url: string) => Promise<Response> = url => fetch(url)): Promise<string> {
+export async function ensureProgram(program: Program, root: string, open: (url: string) => Promise<Response> = url => fetch(url, { signal: AbortSignal.timeout(30 * 60_000) })): Promise<string> {
   const folder = join(root, `${program.name}-${program.sha256.slice(0, 12)}`);
   const path = join(folder, program.file);
   if (existsSync(path)) return path;
@@ -59,6 +59,8 @@ export async function ensureProgram(program: Program, root: string, open: (url: 
     await pipeline(createReadStream(archive), createGunzip(), chunks => onlyFile(chunks as AsyncIterable<Buffer>, program), createWriteStream(join(draft, program.file), { mode: 0o700 }));
     rmSync(archive);
     renameSync(draft, folder);
+    // The one from before an update of gbrain; a process that still runs it isn't disturbed.
+    for (const name of readdirSync(root)) if (name.startsWith(`${program.file}-`) && join(root, name) !== folder) rmSync(join(root, name), { recursive: true, force: true });
   } catch (error) {
     rmSync(draft, { recursive: true, force: true });
     if (existsSync(path)) return path;

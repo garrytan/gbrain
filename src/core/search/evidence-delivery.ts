@@ -318,7 +318,7 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
  */
 const CONVERSATION_PAGE_TYPES: ReadonlySet<string> = new Set([
   'conversation', 'transcript', 'chat', 'meeting',
-  'slack', 'slack-dm-day', 'slack-thread', 'imessage', 'imessage-daily',
+  'slack', 'slack-dm-day', 'slack-thread', 'imessage', 'imessage-daily', 'whatsapp', 'signal',
 ]);
 
 /** `chat/` (LongMemEval and chat imports) and `conversations/` (transcripts + connectors ingest). */
