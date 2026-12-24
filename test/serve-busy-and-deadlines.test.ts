@@ -8,7 +8,8 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { persistenceSocketPathForConfig, requestPersistenceCapabilities } from '../src/core/persistence/ipc.ts';
+import { PersistenceIpcTransportError, persistenceSocketPathForConfig, requestPersistenceCapabilities } from '../src/core/persistence/ipc.ts';
+import { atCallerDeadline, OWNER_BUSY_WAIT_MS } from '../src/core/persistence/local-client.ts';
 
 const cliPath = join(import.meta.dir, '..', 'src/cli.ts');
 const home = mkdtempSync(join(tmpdir(), 'gbrain-busy-'));
@@ -75,3 +76,8 @@ test('a deadline that passes while the serve is busy: reads timed out, writes we
   expect(write!.err).not.toContain('acknowledgment');
   expect((await cli(['get', 'notes/never'])).code).not.toBe(0);
 }, 120_000);
+
+test('a wait on a busy serve that ends before the caller\'s own deadline is not that deadline', () => {
+  const marked = (timeoutMs: number | undefined, timedOut = true) => (atCallerDeadline(new PersistenceIpcTransportError(false, undefined, timedOut), 'recall', timeoutMs) as PersistenceIpcTransportError).readDeadlineMs;
+  expect([marked(3_000), marked(OWNER_BUSY_WAIT_MS), marked(OWNER_BUSY_WAIT_MS * 2), marked(undefined), marked(3_000, false)]).toEqual([3_000, OWNER_BUSY_WAIT_MS, undefined, undefined, undefined]);
+});

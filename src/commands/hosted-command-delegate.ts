@@ -14,8 +14,7 @@ import { callerSettings, processTimeZone } from '../core/hosted-command.ts';
 import { promptLineStderr } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
-import { PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
-import { persistenceConfigForBrain } from '../core/persistence/local-client.ts';
+import { atCallerDeadline, persistenceConfigForBrain } from '../core/persistence/local-client.ts';
 import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
 import { slowReadStartedAt } from '../core/read-heartbeat.ts';
 import { followHostedRun, hostedRunSender, hostedStart, ownerHosts } from './hosted-run-client.ts';
@@ -32,7 +31,7 @@ export async function maybeHostCommand(hostConfig: GBrainConfig | null, command:
   try {
     if (!await ownerHosts(owner, 'writer_command', cli.timeoutMs ?? undefined)) return false;
   } catch (error) {
-    if (command === 'recall' && cli.timeoutMs && error instanceof PersistenceIpcTransportError) error.readDeadlineMs = cli.timeoutMs;
+    if (command === 'recall') atCallerDeadline(error, command, cli.timeoutMs ?? undefined);
     if (await reportPersistenceCliError(error, args.includes('--json'))) return true;
     throw error;
   }

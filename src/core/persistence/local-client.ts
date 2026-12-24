@@ -161,6 +161,11 @@ function atReadDeadline(error: unknown, operation: string, timeoutMs = PERSISTEN
   return error;
 }
 
+/** `atReadDeadline` for a wait on a busy serve: a caller's deadline past `OWNER_BUSY_WAIT_MS` has not passed when that wait ends. */
+export function atCallerDeadline(error: unknown, operation: string, timeoutMs: number | undefined): unknown {
+  return timeoutMs !== undefined && timeoutMs <= OWNER_BUSY_WAIT_MS ? atReadDeadline(error, operation, timeoutMs) : error;
+}
+
 /** Administration uses a separate CLI-only envelope and never manufactures a new credential. */
 export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
@@ -282,7 +287,7 @@ async function delegateOperation(operation: PersistenceIpcRequest['operation'], 
     // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
     // the engine path waits for or diagnoses its lock (C-3 legacy_owner_unverified).
     if (error instanceof PersistenceIpcTransportError && !error.timedOut && holder.serve !== true) return { handled: false };
-    throw options.timeoutMs !== undefined && options.timeoutMs <= OWNER_BUSY_WAIT_MS ? atReadDeadline(error, operation, options.timeoutMs) : error;
+    throw atCallerDeadline(error, operation, options.timeoutMs);
   }
   if (!capability.operations.includes(operation) && !capability.read_extensions?.includes(operation)) {
     throw new OperationError('owner_unavailable', `The running persistence owner does not support '${operation}'.`,
