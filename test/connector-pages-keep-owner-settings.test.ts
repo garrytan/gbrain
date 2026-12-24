@@ -802,6 +802,20 @@ function registerSuite(backend: TestBackend) {
         }
       }, 180_000);
 
+      test(`calendar: an event that moves to where a private page made over a connection is stays private, ${on}`, async () => {
+        const probe = await start(providers.calendar!(home), managed);
+        const there = await probe.update(probe.provider.move);
+        const s = await start(providers.calendar!(home), managed);
+        const first = await s.update();
+        expect(first.slug).not.toBe(there.slug);
+        expect(await s.agentReads(first)).toBe(true);
+        const bob = await s.member();
+        expect(await bob.ask('put_page', { slug: there.slug, content_origin: 'tool_output', content: `---\ntype: note\ntitle: Theirs\nvisibility: private\nreadable_by: [${bob.name}]\n---\n\nTheir notes.\n` })).toContain('"slug"');
+        await s.sync(() => { s.provider.say('zebracorn2'); s.provider.move!(); });
+        const page = { ...(await s.pages()).find(row => row.slug === there.slug)!, text: 'zebracorn2' };
+        expect({ text: page.compiled_truth?.includes(page.text), visibility: page.frontmatter?.visibility, read: await s.agentReads(page) }).toEqual({ text: true, visibility: 'private', read: false });
+      }, 180_000);
+
       test(`github: a private issue comes back private while somebody has a page of their own about it, ${on}`, async () => {
         const fake = fakeGitHub();
         const issue = { number: 1, title: 'Example issue', body: 'zebracorn', updated_at: new Date(NOW + HOUR).toISOString() };

@@ -339,8 +339,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const { engine, sourceId, managed, summary } = ctx;
   const { relPath } = page;
   const slug = slugifyPath(relPath);
-  const labelled = managed ? page.markdown : await withStoredLabels(engine, sourceId, page.markdown, slug);
-  let markdown = labelled;
+  let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
   if (managed) {
@@ -350,7 +349,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -435,7 +435,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     }
   } else {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, labelled, `${ctx.tag} connector fence carry`);
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
@@ -628,7 +629,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     const root = await gitCheckoutOf(ctx.dir);
     if (!root) throw connectorBindingMissing(ctx.label, sourceId);
     const disk = isWriteTargetContained(filePath, ctx.dir) ? readWorkingFile(filePath) : null;
-    if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, await engine.getPage(slug, { sourceId }))) {
+    if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, null)) {
       process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is gone at its source and leaves the brain, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
     } else if (disk) {
       rmSync(filePath);
