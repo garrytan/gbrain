@@ -53,7 +53,7 @@ import { sameInstantTies } from '../facts/claim-ties.ts';
 import type { LabelEdit } from './label-edit.ts';
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
-import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
+import { isTrustTier, laterRowKeepsFact, minTrust, type TrustTier } from '../trust/tier.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { factPreimages, recordConsolidationGeneration } from '../generations/adapters/fact-rows.ts';
 
@@ -176,13 +176,13 @@ async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAu
 }
 
 async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown>, requestId: string, file = true, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  intent: Record<string, unknown>, requestId: string, file = true, signal?: AbortSignal, beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
   const prepared = await prepareMaintenanceAdmission(engine, authority, slug, intent, requestId, file);
   if (!('prior' in prepared) && signal?.aborted) {
     throw opError('write_pending', 'The maintenance wait was cancelled before admitting the write.',
       `Submission for ${slug} in '${authority.writer.sourceId}' stopped before admitting a new request because the caller's budget or abort signal fired.`);
   }
-  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission), signal);
+  return awaitMaintenance(engine, authority, 'prior' in prepared ? prepared.prior : await admitWrite(engine, prepared.admission, undefined, undefined, { beforeAdmit }), signal);
 }
 
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -294,7 +294,9 @@ type MaintenancePageOptions = { requestId?: string; expectedRevision: string | n
   /** #8194: with keepTrust, the fence rows `gbrain repair open-facts` opens in place (repair/open-facts.ts openFactsPublication). */
   openFacts?: Array<{ id: number; row_num: number | null; fact_md5: string }>;
   /** GST-3179: a concept rebuild's members at the revisions its narrative read, re-checked under the publication lock. */
-  rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }> };
+  rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }>;
+  /** Checked in every admission attempt's own transaction (admission-retry.ts AdmissionHooks); a single page's publication only. */
+  beforeAdmit?: (tx: BrainEngine) => Promise<void> };
 
 /** A maintenance page publication's intent and request id; `batch` (G6) is the run's batch id, part of both. */
 function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, content: string, options: MaintenancePageOptions, batch?: string) {
@@ -313,7 +315,7 @@ function maintenancePageRequest(authority: MaintenanceAuthority, slug: string, c
 export async function publishMaintenancePage(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
   content: string, options: MaintenancePageOptions): Promise<Record<string, unknown>> {
   const { intent, requestId } = maintenancePageRequest(authority, slug, content, options);
-  return submitMaintenance(engine, authority, slug, intent, requestId, options.file);
+  return submitMaintenance(engine, authority, slug, intent, requestId, options.file, undefined, options.beforeAdmit);
 }
 
 /**
@@ -374,8 +376,9 @@ export async function submitMaintenanceIntent(engine: BrainEngine, authority: Ma
  * after a crash. No worktree is bound, so no file is staged.
  */
 export async function submitDatabaseMaintenanceIntent(engine: BrainEngine, authority: MaintenanceAuthority, slug: string,
-  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal);
+  intent: Record<string, unknown> & { kind: string; expected_revision: string | null }, requestId: string, signal?: AbortSignal,
+  beforeAdmit?: (tx: BrainEngine) => Promise<void>): Promise<Record<string, unknown>> {
+  return submitMaintenance(engine, authority, slug, intent, requestId, false, signal, beforeAdmit);
 }
 
 /** #13086: awaits an already-admitted maintenance request without re-submitting a mutated intent. */
@@ -447,22 +450,28 @@ export interface FactSnapshot { id: number; value: Record<string, unknown>; trus
  * old document carries today's save time, which says nothing about when the dated value stopped holding. Dated members at
  * one instant keep row-id order, as they always have; an undated member is ended only by one strictly after it, since one
  * batch of facts shares a single save time and a close at that instant would expire the fact as it is saved.
+ * `origin` is the row's `write_origin`: a guess, or a `remember` that names no origin, ends nothing the user may have
+ * said (trust/tier.ts laterRowKeepsFact).
  */
 export function consolidationCloses<T>(members: readonly T[],
-  claim: (member: T) => { text: string; value: unknown; at: number; dated: boolean }): Array<{ member: T; next: T }> {
+  claim: (member: T) => { text: string; value: unknown; at: number; dated: boolean; origin?: unknown }): Array<{ member: T; next: T }> {
   const read = (member: T) => { const c = claim(member); return { ...c, key: JSON.stringify([normalizeClaimWhitespace(c.text), c.value == null ? null : Number(c.value)]) }; };
   const chronological = members.map((member, index) => ({ member, index, ...read(member) })).sort((a, b) => a.at - b.at || a.index - b.index);
   return chronological.flatMap((own, i) => {
-    const next = chronological.slice(i + 1).find(later => later.key !== own.key && (later.dated || !own.dated) && ((own.dated && later.dated) || later.at > own.at));
+    const next = chronological.slice(i + 1).find(later => later.key !== own.key && (later.dated || !own.dated) && ((own.dated && later.dated) || later.at > own.at)
+      && !laterRowKeepsFact(later.origin, own.origin));
     return next ? [{ member: own.member, next: next.member }] : [];
   });
 }
 
-/** GST-4049: the save time of each fact, as Postgres prints it (microseconds kept), for undated members of a chain. */
-export async function factSaveTimes(engine: BrainEngine, sourceId: string, ids: number[]): Promise<Map<number, string>> {
-  const rows = await engine.executeRaw<{ id: number; created_at: string }>(
-    `SELECT id, to_json(created_at)#>>'{}' AS created_at FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[])`, [sourceId, ids]);
-  return new Map(rows.map(row => [Number(row.id), row.created_at]));
+/**
+ * GST-4049: when each fact was saved, as Postgres prints it (microseconds kept), for undated members of a chain, and its
+ * `write_origin`. Read apart from the fact snapshots, whose digests pending requests carry.
+ */
+async function factSaves(engine: BrainEngine, sourceId: string, ids: number[]): Promise<Map<number, { created_at: string; write_origin: unknown }>> {
+  const rows = await engine.executeRaw<{ id: number; created_at: string; write_origin: unknown }>(
+    `SELECT id, to_json(created_at)#>>'{}' AS created_at, write_origin FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[])`, [sourceId, ids]);
+  return new Map(rows.map(row => [Number(row.id), row]));
 }
 
 /** A fence cell for a chain close: milliseconds kept when present, since a close to the second can end a fact before it began. */
@@ -912,8 +921,8 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   const pages = p.pages as EvidencePage[];
   // GST-4049: an undated fact takes its place in the chain at its save time, which never changes. Ties stay dated-only: a
   // batch shares one save time, and consolidationCloses never ends an undated fact at its own instant.
-  const savedAt = await factSaveTimes(engine, row.source_id, facts.map(f => f.id));
-  const eventAt = (f: FactSnapshot) => (f.value.valid_from != null ? String(f.value.valid_from) : savedAt.get(f.id));
+  const saves = await factSaves(engine, row.source_id, facts.map(f => f.id));
+  const eventAt = (f: FactSnapshot) => (f.value.valid_from != null ? String(f.value.valid_from) : saves.get(f.id)?.created_at);
   if (sameInstantTies(facts.filter(f => f.value.valid_from != null).map(f => ({ id: f.id, at: Date.parse(String(f.value.valid_from)), metric: (f.value.claim_metric as string | null) ?? null,
     unit: (f.value.claim_unit as string | null) ?? null, period: (f.value.claim_period as string | null) ?? null }))).length) {
     return { observedRevision: p.expected_revision as string, noop: true, apply: async () => ({ status: 'skipped', reason: 'same_instant_typed_claims', noop: true,
@@ -936,7 +945,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   // page, and its row derives from that cell; an unfenced fact has no fence row and is closed in the database. A fenced
   // fact whose fence is on another page stays open: this publication does not write that file.
   const closes = consolidationCloses(facts.filter(f => eventAt(f) !== undefined).sort((a, b) => a.id - b.id), f => ({ text: String(f.value.fact),
-    value: f.value.claim_value, at: Date.parse(eventAt(f)!), dated: f.value.valid_from != null }))
+    value: f.value.claim_value, at: Date.parse(eventAt(f)!), dated: f.value.valid_from != null, origin: saves.get(f.id)?.write_origin }))
     .map(({ member, next }) => {
       const successor = eventAt(next)!;
       const expiry = member.value.valid_until == null ? null : String(member.value.valid_until);

@@ -9,7 +9,7 @@
  * run (NODE_ENV unset) the ledger stays in the gbrain home.
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,3 +52,21 @@ describe('sync failure ledger isolation without the test preloads (#7144)', () =
     }
   });
 });
+
+test('each test file of a run starts with an empty ledger, whatever an earlier file recorded', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-7144-files-'));
+  try {
+    const file = (name: string, body: string) => {
+      writeFileSync(join(dir, name), `import { expect, test } from 'bun:test';\nimport { loadSyncFailures, recordFailures } from ${JSON.stringify(LEDGER)};\ntest('${name}', () => { ${body} });\n`);
+      return join(dir, name);
+    };
+    const record = "recordFailures('srcE', [{ path: 'notes/bad.md', error: 'synthetic' }], 'c1'); expect(loadSyncFailures()).toHaveLength(1);";
+    const files = [file('a.test.ts', record), file('b.test.ts', `expect(loadSyncFailures()).toEqual([]); ${record}`)];
+    const { GBRAIN_SYNC_FAILURES_DIR: _, ...env } = process.env;
+    const run = Bun.spawnSync(['bun', 'test', ...files], { cwd: fileURLToPath(new URL('..', import.meta.url)), env, stdout: 'pipe', stderr: 'pipe' });
+    expect(run.stderr.toString()).toContain(' 2 pass');
+    expect(run.exitCode).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

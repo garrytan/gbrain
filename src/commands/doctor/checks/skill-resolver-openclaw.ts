@@ -250,7 +250,9 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   }
   else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = {
     code: 'skill_resolver_plugin_outdated',
-    what: v.loader_version !== null && v.loader_version >= OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION
+    what: v.loader_version === 20
+      ? `the installed plugin code (version 20) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it follows a change to an agent's skill list in OpenClaw only after the next refresh`
+    : v.loader_version !== null && v.loader_version >= OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION
       ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so its policyGuard misses updated bare-main, unprefixed-agent, and 9-slot lineage scope handling for draft_only send narrowing`
       : v.loader_version !== null && v.loader_version >= OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION
         ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so its policyGuard does not forward OpenClaw host-scope signals for draft_only send narrowing and it may miss skill-activated.json activation tracking`

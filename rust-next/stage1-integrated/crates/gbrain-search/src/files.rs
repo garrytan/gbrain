@@ -64,6 +64,10 @@ impl Dir {
         Ok(dir)
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Bytes handed to the disk since `open`.
     pub fn written(&self) -> u64 {
         self.written.load(Relaxed)
@@ -97,6 +101,14 @@ impl Dir {
         Ok(Handle { dir: self.clone(), name: name.to_owned(), file })
     }
 
+    /// How long a file is, without creating it: 0 if there is none.
+    pub fn size(&self, name: &str) -> io::Result<u64> {
+        match self.path.join(name).symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+            found => Ok(found?.len()),
+        }
+    }
+
     pub fn names(&self) -> io::Result<Vec<String>> {
         std::fs::read_dir(&self.path)?.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect()
     }
@@ -107,21 +119,6 @@ impl Dir {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
-    }
-
-    /// Whether `name` is a directory itself, not a link to one.
-    pub fn is_dir(&self, name: &str) -> io::Result<bool> {
-        Ok(self.path.join(name).symlink_metadata()?.is_dir())
-    }
-
-    /// Removes a directory that holds only files, `last` after all others.
-    pub fn remove_dir(&self, name: &str, last: &str) -> io::Result<()> {
-        let inner = Self::open(&self.path.join(name), self.watch.clone())?;
-        inner.names()?.iter().filter(|n| *n != last).try_for_each(|n| inner.remove(n))?;
-        inner.sync()?;
-        inner.remove(last)?;
-        inner.sync()?;
-        std::fs::remove_dir(self.path.join(name))
     }
 
     pub fn sync(&self) -> io::Result<()> {

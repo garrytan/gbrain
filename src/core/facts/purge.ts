@@ -64,6 +64,7 @@ import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
 import { clearReasonScanCache } from '../reason-trailers.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
+import { discardAnswersOfClaim } from '../ai/batch/ledger.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
@@ -726,6 +727,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         unsealed AS (UPDATE pages SET text_projection_revision=NULL WHERE id IN (SELECT page_id FROM gone) AND text_projection_revision IS NOT NULL)
         SELECT 1 FROM gone`, [inline])).length : 0;
       const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);
+      const answers = await discardAnswersOfClaim(tx, p.sourceId, current.fact, pageIds);
       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
       prose = versions.prose;
       const keptRows = await redactKeptClaims(tx, p.sourceId, [current.fact]) + await dropKeptLinkedEntries(tx, p.sourceId, ids);
@@ -744,7 +746,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) })]);
       counts = { facts, takes, mirrored_timeline_entries: mirroredTimeline.timelineIds.length, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
         reason_purge_tombstones: reasonTombstones,
-        query_cache: cache, decide_review: review + mirroredTimeline.trustProposals.length, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, kept_page_rows: keptRows, ...ledger,
+        query_cache: cache, decide_review: review + mirroredTimeline.trustProposals.length, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, model_batch_items: answers, kept_page_rows: keptRows, ...ledger,
         write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts + mirroredTimeline.gateReceipts.length, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
         page_body_stagings: segments.stagings, page_body_staging_parts: segments.parts, persistence_requests_cancelled: segments.cancelled,
         derived_hidden: Object.values(derived.hidden).reduce((a, b) => a + b, 0) };
