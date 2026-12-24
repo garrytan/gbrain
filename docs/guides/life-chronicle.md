@@ -105,6 +105,12 @@ the brain timezone (`chronicle.tz`, default UTC), and `<hash>` is derived from
 who, what and the source page, so re-extracting the same content updates the
 same page.
 
+To correct an event, save its page with a new `event.what` or `event.when`. The
+day view shows the new text, and moves the event to the day `event.when` names
+(a time counts on its day in `chronicle.tz`). Extraction leaves an edited event
+alone. A page corrected before this release still has its old line in the day
+view; save it once more, unchanged, to refresh it.
+
 When sync recognizes a rename, the page keeps its events and timeline entries.
 The event pages keep the source slug they were written with. The next complete
 extraction writes new event pages under the new slug and retires the old ones. A

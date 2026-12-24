@@ -1,4 +1,5 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
+import { refreshEventProjection } from '../engine-sql/event-projection.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { writeContentAuthor } from './content-author-schema.ts';
@@ -1370,6 +1371,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
     let removedTimeline: TimelineRowsRemoved | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;
     let contested: string[] = [], projectionPending = false, segmentedWrite = false;
+    // #11758: saving an event page again brings a day-view row an earlier release left behind up to date.
+    if (noop && ready.parsedPage.type === 'event') await refreshEventProjection(tx, row.source_id, row.slug);
     if (!noop) {
       const prior = snapshot ? await storedPageTier(tx, row.source_id, row.slug) : null;
       const bodyUnchanged = snapshot !== null && !bodyUnread(snapshot.page)
