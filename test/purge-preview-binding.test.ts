@@ -87,7 +87,9 @@ function beforeSql(engine: BrainEngine, sql: string, act: (tx: BrainEngine) => P
   } });
   return wrap(engine);
 }
-const each = (name: string, body: (engine: BrainEngine) => Promise<void>) => test(name, async () => { for (const engine of engines) await body(engine); }, 60_000);
+/** Both brains share this home and are emptied between cases, so a purge record left behind would look like one from before a restore. */
+const forgetPurgeRecord = () => { for (const file of ['purge-events.jsonl', 'purge-events.last.json']) rmSync(join(home, '.gbrain', file), { force: true }); };
+const each = (name: string, body: (engine: BrainEngine) => Promise<void>) => test(name, async () => { for (const engine of engines) { forgetPurgeRecord(); await body(engine); } }, 60_000);
 
 describe('a fact purge deletes only what the user saw', () => {
   each('--yes refuses when a fact was saved after the dry run, and purges only once the new list is confirmed', async engine => {
