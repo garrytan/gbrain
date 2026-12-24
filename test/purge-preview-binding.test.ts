@@ -445,4 +445,25 @@ for (const kind of testBackends()) for (const managed of [true, false]) {
     await at.call('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
     expect(JSON.stringify((await at.copies(SLUG))[0]!.rows.pages)).not.toContain('5ms');
   }), 240_000);
+
+  test(`${on}: a row that an earlier purge left in a kept copy is listed when a later purge takes it`, () => keptBrain(kind, managed, async at => {
+    const other = 'Bob repaired the clock in the hall';
+    await at.put(SLUG, page([LATE, other]));
+    await at.remove(SLUG);
+    await at.raw(() => at.engine.executeRaw('DELETE FROM facts'));
+    await at.night();
+    await at.raw(() => at.engine.executeRaw(`DELETE FROM kept_page_rows WHERE tbl = 'facts'`));
+    const fact = async (text: string) => Number((await at.raw(() => at.engine.insertFact({ fact: text, kind: 'fact', source: 'test', entity_slug: SLUG, visibility: 'world' } as never, { source_id: 'default' }))).id);
+    const first = await fact(EARLY), second = await fact(other), body = async () => JSON.stringify((await at.copies(SLUG))[0]!.rows.pages);
+    const old = await at.call('purge_fact', { id: second, dry_run: true });
+    const one = await at.call('purge_fact', { id: first, dry_run: true });
+    await at.call('purge_fact', { id: first, confirm: one.confirm_token, expected_revision: one.expected_revision });
+    expect(await body()).toContain('was 5ms');
+    await expect(at.call('purge_fact', { id: second, confirm: old.confirm_token, expected_revision: old.expected_revision })).rejects.toMatchObject({ code: 'revision_conflict' });
+    expect(await body()).toContain('was 5ms');
+    const dry = await at.call('purge_fact', { id: second, dry_run: true }), [copy] = await at.copies(SLUG);
+    expect(dry.would_delete).toContainEqual({ store: 'kept_facts_table', id: copy!.id, about: null, page: SLUG, row: 1, same_text: false, text: LATE });
+    await at.call('purge_fact', { id: second, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    expect(await body()).not.toContain('was 5ms');
+  }), 240_000);
 }
