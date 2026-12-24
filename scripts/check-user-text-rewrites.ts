@@ -93,7 +93,7 @@ export function countBypasses(source: string, fileName = 'x.ts'): Record<Metric,
 export function scanTree(root: string): Map<string, number> {
   const counts = new Map<string, number>();
   for (const file of tsFiles(join(root, 'src'))) {
-    const rel = relative(root, file);
+    const rel = relative(root, file).replace(/\\/g, '/');
     for (const [metric, n] of Object.entries(countBypasses(readFileSync(file, 'utf8'), rel))) if (n) counts.set(`${rel}\t${metric}`, n);
   }
   return counts;
