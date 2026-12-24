@@ -1,5 +1,5 @@
 import type { BrainEngine } from '../../engine.ts';
-import { escapeFenceCell } from '../../fence-shared.ts';
+import { escapeClaimCell } from '../../fence-shared.ts';
 import { storeCall, type StoreMember } from './common.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
 
@@ -11,7 +11,7 @@ export const listPurgePagesById: Member<'listPurgePagesById'> = (brain, sourceId
 
 export const listStagingsHoldingClaim: Member<'listStagingsHoldingClaim'> = (brain, sourceId, claim) =>
   storeCall({ member: 'listStagingsHoldingClaim' }, () => brain.listStagingsHoldingClaim({
-    sourceId, claimLower: claim.toLowerCase(), claim, cellLower: escapeFenceCell(claim).toLowerCase() }));
+    sourceId, claimLower: claim.toLowerCase(), claim, cellLower: escapeClaimCell(claim).toLowerCase() }));
 
 export const listPurgeMatchCandidates: Member<'listPurgeMatchCandidates'> = (brain, sourceId, text) =>
   storeCall({ member: 'listPurgeMatchCandidates' }, () => brain.matchPurgeCandidates({ sourceId, text }));

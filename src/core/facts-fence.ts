@@ -46,6 +46,7 @@ import {
   stripStrikethrough,
   parseStringCell,
   parsePlainNumberCell,
+  escapeClaimCell,
   escapeFenceCell,
   assertFenceRewritable,
   fenceRewriteWarnings,
@@ -657,8 +658,7 @@ export function renderFactsTable(facts: ParsedFact[]): string {
     ? `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|${anyAttributed ? '---------------|' : ''}${anyEntity ? '--------|' : ''}`
     : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map(f => {
-    const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? '')} | ${escapeFenceCell(f.validUntil ?? '')} | ${escapeFenceCell(f.source ?? '')} | ${escapeFenceCell(f.context ?? '')} |`;
+    const base = `| ${f.rowNum} | ${escapeClaimCell(f.claim, f.active)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? '')} | ${escapeFenceCell(f.validUntil ?? '')} | ${escapeFenceCell(f.source ?? '')} | ${escapeFenceCell(f.context ?? '')} |`;
     if (!wide) return base;
     const valueCell = f.claimValue === undefined ? '' : String(f.claimValue);
     const typed = `${base} ${escapeFenceCell(f.claimMetric ?? '')} | ${escapeFenceCell(valueCell)} | ${escapeFenceCell(f.claimUnit ?? '')} | ${escapeFenceCell(f.claimPeriod ?? '')} |`;

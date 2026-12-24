@@ -140,26 +140,26 @@ for (const backend of testBackends()) {
 
   test(`${backend}: a legacy row the fence codec cannot render is reported with the stable token while the page's other rows adopt (#6278 2.1)`, async () => {
     let seed!: LegacySeed;
-    let struckId!: number;
+    let spacedId!: number;
     await managedBrain(async ({ engine, root }) => {
-      const [struckBefore] = await factRows(engine, [struckId]);
+      const [spacedBefore] = await factRows(engine, [spacedId]);
       const phase = await __testing.phaseBFenceFacts(engine, OPTS);
       expect(phase.status).toBe('failed');
       expect(phase.detail).toContain('scanned=4 fenced=3 pages=2 ');
-      expect(phase.detail).toContain(`FACTS_FENCE_FAILED: ${LEGACY_FILE_SLUG} (fence_unrenderable: 1 row(s), struck)`);
+      expect(phase.detail).toContain(`FACTS_FENCE_FAILED: ${LEGACY_FILE_SLUG} (fence_unrenderable: 1 row(s), source)`);
       expect(phase.detail).not.toContain('left Acme');
-      const after = await factRows(engine, [...seed.legacyFactIds, struckId]);
+      const after = await factRows(engine, [...seed.legacyFactIds, spacedId]);
       expect(after.map(r => [Number(r.id), r.row_num, r.source_markdown_slug])).toEqual([
-        [seed.legacyFactIds[0], 2, LEGACY_FILE_SLUG], [seed.legacyFactIds[1], 3, LEGACY_FILE_SLUG], [struckId, null, null]]);
-      expect(after[2]).toEqual(struckBefore);
+        [seed.legacyFactIds[0], 2, LEGACY_FILE_SLUG], [seed.legacyFactIds[1], 3, LEGACY_FILE_SLUG], [spacedId, null, null]]);
+      expect(after[2]).toEqual(spacedBefore);
       expect(parseFactsFence(readFileSync(join(root, `${LEGACY_FILE_SLUG}.md`), 'utf8')).facts.map(f => f.claim)).toEqual([
         'Alice example founded Acme example', 'Alice example moved to Lisbon']);
     }, { databaseUrl, setup: async ({ engine, root }) => {
       seed = await seedLegacyManagedContent(engine, root);
       const [row] = await engine.executeRaw<{ id: number }>(
         `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
-         VALUES ('default', $1, '~~Alice example left Acme example~~', 'fact', 'world', 'medium', '2026-03-01', 'mcp:remember', 0.8) RETURNING id`, [LEGACY_FILE_SLUG]);
-      struckId = Number(row.id);
+         VALUES ('default', $1, 'Alice example left Acme example', 'fact', 'world', 'medium', '2026-03-01', ' mcp:remember', 0.8) RETURNING id`, [LEGACY_FILE_SLUG]);
+      spacedId = Number(row.id);
     } });
   }, 120_000);
 

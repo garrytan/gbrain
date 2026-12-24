@@ -23,8 +23,7 @@
  * oracle. Protects: a legacy claim with surrounding whitespace or CRLF is
  * adopted with the fence's parsed text written back into `facts.fact` under
  * the SAME id (vectors and provenance kept, no second row inserted); a row
- * the codec would change further (whitespace-only, `~~x~~`, a literal
- * `<br>`) or whose normalized claim and source the page already carries is
+ * the codec would change further (whitespace-only) or whose normalized claim and source the page already carries is
  * left exactly as it was (row_num NULL, active, text byte-identical),
  * recorded by location in the stable `FACTS_FENCE_FAILED: <slug>
  * (fence_unrenderable: N row(s), <class>; duplicate_claim: N row(s))` token,
@@ -150,7 +149,7 @@ async function seedCodecShapes(engine: BrainEngine, slug: string, source = 'mcp:
   return ids;
 }
 
-const UNADOPTABLE_TOKEN = (slug: string) => `FACTS_FENCE_FAILED: ${slug} (fence_unrenderable: 3 row(s), empty, line_break_markup, struck; duplicate_claim: 1 row(s))`;
+const UNADOPTABLE_TOKEN = (slug: string) => `FACTS_FENCE_FAILED: ${slug} (fence_unrenderable: 1 row(s), empty; duplicate_claim: 1 row(s))`;
 
 async function rowsById(engine: BrainEngine, ids: number[]) {
   return engine.executeRaw<{ id: number; fact: string; row_num: number | null; source_markdown_slug: string | null; expired: boolean; embedding: string | null; source_session: string | null }>(
@@ -179,8 +178,8 @@ for (const backend of testBackends()) {
 
       const first = await extractFactsPhase(engine, root);
       expect(first.status).toBe('warn');
-      expect(first.details).toMatchObject({ legacyRowsPending: 4, unfencedRowsFenced: 5 });
-      expect(first.summary).toMatch(new RegExp(`^[1-9]\\d* fact\\(s\\) reconciled across [1-9]\\d* page\\(s\\); skipped 1 page\\(s\\) holding 4 unfenced fact row\\(s\\) that could not be fenced: ${SLUG} `));
+      expect(first.details).toMatchObject({ legacyRowsPending: 2, unfencedRowsFenced: 7 });
+      expect(first.summary).toMatch(new RegExp(`^[1-9]\\d* fact\\(s\\) reconciled across [1-9]\\d* page\\(s\\); skipped 1 page\\(s\\) holding 2 unfenced fact row\\(s\\) that could not be fenced: ${SLUG} `));
       const warnings = (first.details as { warnings: string[] }).warnings;
       expect(warnings).toContain(UNADOPTABLE_TOKEN(SLUG));
       // Location only: no rejected claim text reaches the warnings.
@@ -191,6 +190,7 @@ for (const backend of testBackends()) {
       expect(parseFactsFence(file).facts.map(f => [f.rowNum, f.claim])).toEqual([
         [1, 'Alice example joined Acme example'], [2, 'Alice example moved to Lisbon'], [3, 'Alice example prefers async updates'],
         [4, 'Alice example likes tea'], [5, 'Alice example works\nremotely'], [6, 'Alice example runs marathons'],
+        [7, '~~Alice example left Acme example~~'], [8, 'Alice example<br>uses tabs'],
       ]);
       const after = await rowsById(engine, Object.values(ids));
       const byId = new Map(after.map(r => [Number(r.id), r]));
@@ -198,8 +198,11 @@ for (const backend of testBackends()) {
       expect(byId.get(ids.trailing)).toMatchObject({ fact: 'Alice example likes tea', row_num: 4, source_markdown_slug: SLUG, expired: false });
       expect(byId.get(ids.crlf)).toMatchObject({ fact: 'Alice example works\nremotely', row_num: 5, source_markdown_slug: SLUG, expired: false });
       expect(byId.get(ids.nbsp)).toMatchObject({ fact: 'Alice example runs marathons', row_num: 6, source_markdown_slug: SLUG, expired: false });
+      // #13047: a claim's own `~~` or `<br>` reads back as written, so those rows adopt with their text unchanged.
+      expect(byId.get(ids.struck)).toMatchObject({ fact: '~~Alice example left Acme example~~', row_num: 7, expired: false });
+      expect(byId.get(ids.br)).toMatchObject({ fact: 'Alice example<br>uses tabs', row_num: 8, expired: false });
       // Rejected rows are exactly as they were.
-      for (const shape of ['whitespace_only', 'struck', 'br', 'duplicate']) {
+      for (const shape of ['whitespace_only', 'duplicate']) {
         expect(byId.get(ids[shape])).toEqual(before.find(r => Number(r.id) === ids[shape])!);
         expect(byId.get(ids[shape])!.row_num).toBeNull();
         expect(byId.get(ids[shape])!.expired).toBe(false);
@@ -214,7 +217,7 @@ for (const backend of testBackends()) {
 
       const second = await extractFactsPhase(engine, root);
       expect(second.status).toBe('warn');
-      expect(second.details).toMatchObject({ legacyRowsPending: 4, unfencedRowsFenced: 0 });
+      expect(second.details).toMatchObject({ legacyRowsPending: 2, unfencedRowsFenced: 0 });
       expect((second.details as { warnings: string[] }).warnings).toContain(UNADOPTABLE_TOKEN(SLUG));
       expect(readFileSync(join(root, `${SLUG}.md`), 'utf8')).toBe(file);
       expect(await rowsById(engine, Object.values(ids))).toEqual(after);
@@ -231,7 +234,7 @@ for (const backend of testBackends()) {
       const before = await rowsById(managed, [...Object.values(ids), withdrawnId]);
       const first = await extractFactsPhase(managed, managedRoot);
       expect(first.status).toBe('warn');
-      expect(first.details).toMatchObject({ legacyRowsPending: 4, unfencedRowsFenced: 7 });
+      expect(first.details).toMatchObject({ legacyRowsPending: 2, unfencedRowsFenced: 9 });
       expect((first.details as { warnings: string[] }).warnings).toContain(UNADOPTABLE_TOKEN(LEGACY_FILE_SLUG));
 
       const after = await rowsById(managed, [...Object.values(ids), withdrawnId]);
@@ -239,8 +242,10 @@ for (const backend of testBackends()) {
       expect(byId.get(ids.trailing)).toMatchObject({ fact: 'Alice example likes tea', source_markdown_slug: LEGACY_FILE_SLUG, expired: false });
       expect(byId.get(ids.crlf)).toMatchObject({ fact: 'Alice example works\nremotely', source_markdown_slug: LEGACY_FILE_SLUG, expired: false });
       expect(byId.get(ids.nbsp)).toMatchObject({ fact: 'Alice example runs marathons', source_markdown_slug: LEGACY_FILE_SLUG, expired: false });
-      for (const shape of ['trailing', 'crlf', 'nbsp']) expect(byId.get(ids[shape])!.row_num).not.toBeNull();
-      for (const shape of ['whitespace_only', 'struck', 'br', 'duplicate']) {
+      expect(byId.get(ids.struck)).toMatchObject({ fact: '~~Alice example left Acme example~~', expired: false });
+      expect(byId.get(ids.br)).toMatchObject({ fact: 'Alice example<br>uses tabs', expired: false });
+      for (const shape of ['trailing', 'crlf', 'nbsp', 'struck', 'br']) expect(byId.get(ids[shape])!.row_num).not.toBeNull();
+      for (const shape of ['whitespace_only', 'duplicate']) {
         expect(byId.get(ids[shape])).toEqual(before.find(r => Number(r.id) === ids[shape])!);
       }
       // The seeded legacy rows (with vectors) adopted in place too.
@@ -252,9 +257,9 @@ for (const backend of testBackends()) {
       // The file carries the normalized claims and none of the rejected ones.
       const file = readFileSync(join(managedRoot, `${LEGACY_FILE_SLUG}.md`), 'utf8');
       const claims = parseFactsFence(file).facts.map(f => f.claim);
-      expect(claims).toEqual(expect.arrayContaining(['Alice example likes tea', 'Alice example works\nremotely', 'Alice example runs marathons', 'Alice example drinks tea']));
+      expect(claims).toEqual(expect.arrayContaining(['Alice example likes tea', 'Alice example works\nremotely', 'Alice example runs marathons', '~~Alice example left Acme example~~', 'Alice example<br>uses tabs', 'Alice example drinks tea']));
       expect(claims.filter(c => c === 'Alice example likes tea')).toHaveLength(1);
-      expect(claims.some(c => c.includes('left Acme') || c.includes('uses tabs') || c === '')).toBe(false);
+      expect(claims.some(c => c === '')).toBe(false);
       // No second fence-owned row for any adopted claim (the legacy duplicate keeps its text, unfenced).
       expect(await managed.executeRaw(`SELECT id FROM facts WHERE fact = 'Alice example likes tea' AND row_num IS NOT NULL`)).toHaveLength(1);
       expect((await managed.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE fact = 'Alice example likes tea' AND row_num IS NULL`)).map(r => Number(r.id))).toEqual([ids.duplicate]);
@@ -263,7 +268,7 @@ for (const backend of testBackends()) {
       expect(staleRow.expired).toBe(true);
 
       const second = await extractFactsPhase(managed, managedRoot);
-      expect(second.details).toMatchObject({ legacyRowsPending: 4, unfencedRowsFenced: 0 });
+      expect(second.details).toMatchObject({ legacyRowsPending: 2, unfencedRowsFenced: 0 });
       expect(await rowsById(managed, [...Object.values(ids), withdrawnId])).toEqual(after);
       expect(readFileSync(join(managedRoot, `${LEGACY_FILE_SLUG}.md`), 'utf8')).toBe(file);
     }, { databaseUrl, setup: async ({ engine: managed, root: managedRoot }) => {

@@ -49,7 +49,7 @@ import { withPageTierKept } from '../trust/fence-append.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { liveStagingSql, stagingNeedsTextSql } from '../page-body/schema.ts';
-import { escapeFenceCell } from '../fence-shared.ts';
+import { escapeClaimCell } from '../fence-shared.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
 import { noteBelief, withBeliefBatch } from '../belief/ledger.ts';
@@ -164,7 +164,7 @@ export async function stagingsHoldingClaim(engine: BrainEngine, sourceId: string
       OR EXISTS (SELECT 1 FROM page_body_staging_parts pt WHERE pt.staging_id=s.id AND position(convert_to($3::text,'UTF8') in pt.body)>0)))
       OR (${liveStagingSql('s')} AND EXISTS (SELECT 1 FROM page_body_staging_texts r JOIN page_segment_texts t ON t.source_id=r.source_id AND t.sha256=r.sha256
         WHERE r.staging_id=s.id AND (strpos(lower(convert_from(t.body,'UTF8')),$2)>0 OR strpos(lower(convert_from(t.body,'UTF8')),$4)>0))))
-    ORDER BY s.id`, [sourceId, claim.toLowerCase(), claim, escapeFenceCell(claim).toLowerCase()])).map(row => row.id),
+    ORDER BY s.id`, [sourceId, claim.toLowerCase(), claim, escapeClaimCell(claim).toLowerCase()])).map(row => row.id),
   ...await stagingsWithClaimAcrossParts(engine, sourceId, claim)])].sort();
   return { stagings, held: await findRequestsHoldingStagings(engine, sourceId, stagings) };
 }
@@ -419,7 +419,7 @@ export async function redactPageVersions(
  * Wave B (spec 11), after the body and version rewrites: stagings holding the claim are aborted (their upload parts
  * deleted, requests that reference them cancelled with purged_content), closed manifest rows outside every GC root
  * go, and every segment text the rewrites replaced, or that still holds the claim (plain, or as a fence cell stores it:
- * escapeFenceCell, the forms stagingsHoldingClaim matches), is deleted once nothing references it, in this transaction
+ * escapeClaimCell, the forms stagingsHoldingClaim matches), is deleted once nothing references it, in this transaction
  * (purge never waits for GC). A live staging that recorded such a text was aborted
  * by the plan (`stagingsHoldingClaim`), so no write in flight still needs it. The restore-time purge replay runs it too.
  */
@@ -452,7 +452,7 @@ export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, cla
           AND NOT ${stagingNeedsTextSql('t')} OFFSET 0)
       AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
         OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,
-      scopedOnly ? [sourceId, replacedHex] : [sourceId, replacedHex, claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()],
+      scopedOnly ? [sourceId, replacedHex] : [sourceId, replacedHex, claim.toLowerCase(), escapeClaimCell(claim).toLowerCase()],
     )).length;
   return { texts, stagings: plan.stagings.length, parts, cancelled };
 }
@@ -644,7 +644,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const pageIds = plan.pages.map(page => page.page_id);
       // The rows a rewrite could not place are swept after the commit, in batches of their own (continueDerivationPurges).
       await derivationSweep(() => faultPoint('purge:derivation_sweep', { sourceId: p.sourceId, operation: PURGE_OPERATION })
-        .then(() => recordDerivationPurge(tx, admitted.id, p.sourceId, pageIds, [current.fact, escapeFenceCell(current.fact)])), current.id, p.sourceId);
+        .then(() => recordDerivationPurge(tx, admitted.id, p.sourceId, pageIds, [current.fact, escapeClaimCell(current.fact)])), current.id, p.sourceId);
       // A segmented page's flip already retired only the chunks of the occurrences it rewrote.
       const inline = pageIds.filter(id => !bodies.segmented.includes(id));
       // Deleting a page's chunks voids the seal that certified them (#8502), also on a page whose body held no purged row.
@@ -710,7 +710,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     vacuum: params.vacuum === true, ledger, sweepVerified,
     reasonCommits: trailers.sourceRoot ? { tombstoned: counts.reason_purge_tombstones ?? 0, commits: trailers.commits, limited: trailers.limited } : undefined });
   if (sweepVerified && receipt.stores.some(s => s.store === 'page_segment_derivations' && s.status === 'incomplete')) {
-    await recordDerivationPurge(ctx.engine, row.id, p.sourceId, committedPlan.pages.map(page => page.page_id), [target.fact, escapeFenceCell(target.fact)]);
+    await recordDerivationPurge(ctx.engine, row.id, p.sourceId, committedPlan.pages.map(page => page.page_id), [target.fact, escapeClaimCell(target.fact)]);
   }
   const result: Record<string, unknown> = { ...receipt, purge: (row.outcome as { purge?: unknown } | null)?.purge, request_id: row.request_id, state: row.state, similar_active: similar,
     ...await purgeCompletion(ctx.engine, row as WriteRequest, receipt) };

@@ -17,7 +17,7 @@ import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { derivationAfterSql, type DerivationKey } from '../page-body/segment-derive.ts';
 import { derivationClaimCandidateSql, derivationHoldsClaimSql, derivationSweepScopeSql, liveStagingSql } from '../page-body/schema.ts';
-import { escapeFenceCell } from '../fence-shared.ts';
+import { escapeClaimCell } from '../fence-shared.ts';
 import type { IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { carriesClaimSql } from '../facts/claim-match-sql.ts';
@@ -730,7 +730,7 @@ export async function listStagingsHoldingClaim(raw: EngineRawRead, sourceId: str
       OR (${trustedSql(liveStagingSql('s'))} AND EXISTS (SELECT 1 FROM page_body_staging_texts r JOIN page_segment_texts t ON t.source_id=r.source_id AND t.sha256=r.sha256
         WHERE r.staging_id=s.id AND (strpos(lower(convert_from(t.body,'UTF8')),${trustedSql(P.p2)})>0 OR strpos(lower(convert_from(t.body,'UTF8')),${trustedSql(P.p4)})>0))))
     ORDER BY s.id`);
-  return (await raw<{ id: string }>(text, [sourceId, claim.toLowerCase(), claim, escapeFenceCell(claim).toLowerCase()])).map(row => row.id);
+  return (await raw<{ id: string }>(text, [sourceId, claim.toLowerCase(), claim, escapeClaimCell(claim).toLowerCase()])).map(row => row.id);
 }
 
 /** planFactPurge: Whether a live page of the source holds the slug (the one-row read that tells a purge the subject is an unbacked name key). Reads pages. */
@@ -831,7 +831,7 @@ export async function deleteUnreferencedPurgedTexts(raw: EngineRawRead, sourceId
   return (await raw(`DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
       WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) OFFSET 0)
     AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
-      OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`, [sourceId, replaced.map(sha => Buffer.from(sha).toString('hex')), claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()])).length;
+      OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`, [sourceId, replaced.map(sha => Buffer.from(sha).toString('hex')), claim.toLowerCase(), escapeClaimCell(claim).toLowerCase()])).length;
 }
 
 /** matchCandidates: The first 25 facts of the source whose text contains `text` (case folded), in id order, each cut to 160 characters. Reads facts. */

@@ -125,8 +125,8 @@ describe('fact adoption oracle over the fence codec (#6278)', () => {
       ['a\r\nb', { claim: 'a\nb' }], ['a\rb', { claim: 'a\nb' }], ['a\nb', { claim: 'a\nb' }],
       ['a|b', { claim: 'a|b' }], ['a\\b', { claim: 'a\\b' }], ['`code`', { claim: '`code`' }], ['🙂 café', { claim: '🙂 café' }],
       ['   ', { rejected: 'empty' }], ['', { rejected: 'empty' }],
-      ['~~x~~', { rejected: 'struck' }], [' ~~x~~ ', { rejected: 'struck' }],
-      ['a<br>b', { rejected: 'line_break_markup' }], ['a<BR />b', { rejected: 'line_break_markup' }],
+      ['~~x~~', { claim: '~~x~~' }], [' ~~x~~ ', { claim: '~~x~~' }],
+      ['a<br>b', { claim: 'a<br>b' }], ['a<BR />b', { claim: 'a<BR />b' }],
     ];
     for (const [claim, expected] of cases) expect([claim, adoptableClaim({ ...base, fact: claim })]).toEqual([claim, expected]);
     // The one accepted difference between stored and parsed text is whitespace; a 1,200-character claim is fine.

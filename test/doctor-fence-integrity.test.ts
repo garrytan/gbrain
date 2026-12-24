@@ -202,20 +202,20 @@ describe('fence_integrity doctor check', () => {
     const s = await source({ 'people/alice-example.md': md('Alice Example', CLEAN) });
     const page = await stored(s.id, 'people/alice-example', CLEAN);
     await engine.executeRaw('UPDATE pages SET source_path = $1 WHERE id = $2', ['people/alice-example.md', page.id]);
-    const STRUCK = '~~Sentinelstruckzq6 left the board~~', TRAILING = 'Sentineltrailingzq6 keeps bees ';
-    const insert = (fact: string) => engine.executeRaw<{ id: number }>(
+    const SPACED = 'Sentinelspacedzq6 left the board', TRAILING = 'Sentineltrailingzq6 keeps bees ';
+    const insert = (fact: string, from = 'mcp:remember') => engine.executeRaw<{ id: number }>(
       `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence)
-       VALUES ($1, 'people/alice-example', $2, 'fact', 'world', 'medium', '2026-03-01', 'mcp:remember', 0.8) RETURNING id`, [s.id, fact]);
-    const [[struck], [blank], [trailing]] = [await insert(STRUCK), await insert('   '), await insert(TRAILING)];
+       VALUES ($1, 'people/alice-example', $2, 'fact', 'world', 'medium', '2026-03-01', $3, 0.8) RETURNING id`, [s.id, fact, from]);
+    const [[spaced], [blank], [trailing]] = [await insert(SPACED, ' mcp:remember'), await insert('   '), await insert(TRAILING)];
     const check = await result();
     expect(check.status).toBe('warn');
     const found = (check.details as any).unrenderable_legacy_facts;
-    // The trailing-whitespace row is adoptable (not counted); the struck and blank rows are not.
+    // The trailing-whitespace row is adoptable (not counted); the blank row and the one whose source starts with a space are not.
     expect(found).toEqual({ total: 2, complete: true, pages: [{ source_id: s.id, slug: 'people/alice-example', rows: [
-      { fact_id: Number(struck.id), reason: 'fence_unrenderable', class: 'struck' },
+      { fact_id: Number(spaced.id), reason: 'fence_unrenderable', class: 'source' },
       { fact_id: Number(blank.id), reason: 'fence_unrenderable', class: 'empty' }] }] });
     expect(check.message).toContain('2 legacy fact row(s) on 1 page(s) cannot be adopted into their facts fence: people/alice-example');
-    expect(check.message).toContain('empty, struck');
+    expect(check.message).toContain('empty, source');
     expect(check.message).toContain('stay active and searchable and nothing is lost');
     expect(check.message).not.toContain('forget_fact');
     const rendered = renderAction(check.fix!, cliRenderContext());
@@ -224,11 +224,11 @@ describe('fence_integrity doctor check', () => {
     expect(rendered.verify).toEqual({ argv: ['gbrain', 'doctor', '--only', 'fence_integrity', '--json'] });
     expect(rendered.docs).toContain('write-refusals.md#fence_unrenderable');
     const text = JSON.stringify(check);
-    for (const leak of ['Sentinelstruckzq6', 'Sentineltrailingzq6', 'left the board', 'keeps bees', ...SECRETS]) expect(text).not.toContain(leak);
+    for (const leak of ['Sentinelspacedzq6', 'Sentineltrailingzq6', 'left the board', 'keeps bees', ...SECRETS]) expect(text).not.toContain(leak);
     // Nothing was written: the rows are exactly as inserted.
     const rows = await engine.executeRaw<{ id: number; fact: string; row_num: number | null; expired: boolean }>(
-      'SELECT id, fact, row_num, expired_at IS NOT NULL AS expired FROM facts WHERE id = ANY($1::integer[]) ORDER BY id', [[struck.id, blank.id, trailing.id]]);
-    expect(rows.map(r => [r.fact, r.row_num, r.expired])).toEqual([[STRUCK, null, false], ['   ', null, false], [TRAILING, null, false]]);
+      'SELECT id, fact, row_num, expired_at IS NOT NULL AS expired FROM facts WHERE id = ANY($1::integer[]) ORDER BY id', [[spaced.id, blank.id, trailing.id]]);
+    expect(rows.map(r => [r.fact, r.row_num, r.expired])).toEqual([[SPACED, null, false], ['   ', null, false], [TRAILING, null, false]]);
     await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [s.id]);
     expect((await result()).status).toBe('ok');
   });

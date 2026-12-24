@@ -22,9 +22,7 @@ important: regression
 
 ### Known limit
 - `gbrain remember` still replaces an older fact of the same kind that is very close to the new one, such as "Pay Acme the invoice for March" when you save the one for April. The older fact stays in the history. Facts gbrain reads by itself never do this.
-- These four also happen in earlier versions, and a later release fixes them:
-  - A forgotten fact with `<br>` in its text is active again after the next edit of its page, as a copy with a line break. `gbrain recall` shows the copy; forgetting that one too ends it for good. (#13047)
-  - A fact that starts and ends with `~~` is lost when the brain is rebuilt from its files, because the file shows it as struck out. (#13047)
+- These two also happen in earlier versions, and a later release fixes them:
   - `remember` with `replaces` overwrites the old fact's note in the page's Facts table.
   - The reason you give to `gbrain forget` is gone after the next edit of the page.
 

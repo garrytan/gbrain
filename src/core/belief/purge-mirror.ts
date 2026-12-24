@@ -41,7 +41,7 @@ import { reasonNeedle } from '../facts/purge-verify.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from '../facts/withdrawal-discovery.ts';
 import { claimKey, ClaimSet, FACT_LEDGER_MARKS_SQL, readClaimKey } from '../facts/claim-marks.ts';
 import { ledgerMarksSql, ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { escapeFenceCell } from '../fence-shared.ts';
+import { escapeClaimCell } from '../fence-shared.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { buildSegmentedProjection, hasStaleChunks, liveOccurrenceIds, STALE_CHUNKS_SQL } from '../page-body/projection.ts';
@@ -567,7 +567,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       for (const [i, claim] of claims.entries()) await purgeSegmentStorage(tx, src, claim, staged[i]!, [...segmented], replaced, intent.request);
       if (run.present.has('page_segment_derivation_purges') && claims.length) {
         const sweepPageIds = [...new Set([...pageIds, ...segmented])];
-        await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
+        await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeClaimCell(c)]));
         const entry = sourceRebuildEntry(run.rebuiltBySource, src);
         (entry.derivationPurges ??= new Set<string>()).add(intent.request);
       }

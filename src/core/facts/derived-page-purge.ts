@@ -20,7 +20,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
-import { escapeFenceCell } from '../fence-shared.ts';
+import { escapeClaimCell } from '../fence-shared.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { resolvePageWriteTarget, writePageThrough } from '../write-through.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
@@ -511,7 +511,7 @@ async function redactDerivedTargetVersions(
     claimsWithPages.push(claim);
     for (const pid of claimPageIds) allClaimPageIds.add(pid);
     allDerivationClaims.add(claim);
-    allDerivationClaims.add(escapeFenceCell(claim));
+    allDerivationClaims.add(escapeClaimCell(claim));
     const versions = await redactPageVersions(
       tx, opts.sourceId, claim, claimPageIds, { scopedOnly: !fullClaimSet.has(claim) },
     );

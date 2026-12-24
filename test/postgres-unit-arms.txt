@@ -519,6 +519,7 @@ test/facts-survive-serve-exit-13122.test.ts
 test/facts-table-note.test.ts
 test/facts-takes-own-text-13031.test.ts
 test/facts-unknown-event-date-10288.test.ts
+test/facts/fence-own-markup-13047.test.ts
 test/facts/forget-signs.test.ts
 test/facts/idf-veto-integration.test.ts
 test/facts/number-marks-13216.test.ts
