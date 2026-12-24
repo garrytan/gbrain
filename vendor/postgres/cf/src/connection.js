@@ -133,6 +133,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     , ended = null
     , query = null
     , queryStart = 0
+    , sentAlone = false
+    , startupAt = 0
     , received = 0
     , localBudget = undefined
     , sessionBudget = undefined
@@ -145,6 +147,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     idleTimer,
     inflightSince: 0,
     inflightCap: 0,
+    // GBrain (#12134): how many statements wait behind the current one, read by the pool to pick where the next one goes.
+    get waiting() { return sent.length },
     connect(query) {
       initial = query
       retries = 0
@@ -208,7 +212,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       q.state = backend
       query
         ? sent.push(q)
-        : (query = q, query.active = true, armInflight())
+        : (query = q, query.active = true, armInflight(), sentAlone = true)
 
       build(q)
       mayPipeline = mayPipeline || q.options.onexecute(connection)
@@ -302,11 +306,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   // `inflight_grace`, and none at all for a declared timeout of 0 (an index build, a bulk copy).
   function armInflight() {
     queryStart = connection.inflightSince = performance.now()
+    sentAlone = false
     received = 0
     query.inflightCaps || (query.inflightCaps = inflightCaps())
     connection.inflightCap = query.inflightCaps.age
     inflightTimer.start()
     ageTimer.start()
+  }
+
+  // GBrain (#12134): the quickest answer this pool ever got, to a connection's startup or to a statement sent on an idle
+  // one. That is never less than the network round trip, and a statement that has run no longer is only far away.
+  function noteRoundTrip(ms) {
+    options.shared.roundTrip = Math.min(options.shared.roundTrip || Infinity, ms)
   }
 
   function budgetTimer(kind) {
@@ -610,6 +621,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       lifeTimer.start()
       socket.on('data', data)
       keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
+      startupAt = performance.now()
       const s = StartupMessage()
       write(s)
     } catch (err) {
@@ -875,6 +887,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     x[5] === 73 && !sent.length && (localBudget = undefined)
     if (query) {
       options.shared.completed++
+      sentAlone && noteRoundTrip(performance.now() - queryStart)
       if (errorResponse) {
         // GBrain: a failed statement describes again next time instead of trusting shared parameter types.
         query.sharedTypes && options.shared_types.delete(query.typesKey)
@@ -907,6 +920,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     ageTimer.cancel()
 
     if (initial) {
+      noteRoundTrip(performance.now() - startupAt)
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState()

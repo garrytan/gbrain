@@ -18,7 +18,7 @@ import { authTransport } from '../core/ops/contract.ts';
 import type { AuthInfo, Operation } from '../core/operations.ts';
 import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME } from '../mcp/publish-gates.ts';
 import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
-import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from '../mcp/instructions.ts';
+import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions, WORK_ONLY_INSTRUCTIONS } from '../mcp/instructions.ts';
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { createSkillResources } from '../mcp/skill-resources.ts';
@@ -27,13 +27,13 @@ import { ambientOptsFrom, writebackCaller, type WritebackConfig } from '../core/
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
-import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import { hasScope, isWorkOnly, operationScopesAllowed } from '../core/scope.ts';
 import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
 import { toAgentError } from '../core/agent-output.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
 import { continuityWorkerRefusal } from '../mcp/continuity-guard.ts';
 import { publishGatesFromDisabled } from '../core/ops/callable.ts';
-import { scopeDeniedError } from '../core/ops/op-fix.ts';
+import { scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildVisibleToolDefs } from '../mcp/tool-defs.ts';
@@ -310,22 +310,25 @@ function createMcpRequestServer(
       () => extra.sendNotification({ method: 'notifications/tools/list_changed' })));
     return scopedServer;
   }
+  const workOnly = isWorkOnly(authInfo);
   const server = new Server(
     { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
     {
       // listChanged: request_tools sends tools/list_changed on its own response stream after a persisted surface change.
       capabilities: { tools: { listChanged: true }, resources: {} },
       // #4748: contract (+ opt-in writeback section) + deployment identity.
-      instructions: resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
+      instructions: workOnly ? WORK_ONLY_INSTRUCTIONS : resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
     },
   );
   // F1: the contract for THIS token's callable set + readiness tail, resolved at initialize.
-  installInstructionsResolver(server, async () => resolveMcpInstructions(config, process.env, {
+  if (!workOnly) installInstructionsResolver(server, async () => resolveMcpInstructions(config, process.env, {
     writeback: writebackOpts,
     tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, surfaceCeiling, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
     ...await readInstructionContent(engine),
   }));
-  installCapabilitiesResource(server, async () => {
+  if (workOnly) {
+    for (const schema of [ListResourcesRequestSchema, ReadResourceRequestSchema] as const) server.setRequestHandler(schema, async () => { throw new McpError(ErrorCode.InvalidRequest, WORK_ONLY_INSTRUCTIONS); });
+  } else installCapabilitiesResource(server, async () => {
     const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
     return { transport: authTransport(authInfo), client_id: authInfo.clientId,
       ...await resolveAuthCapabilities(authInfo, engine, config, { surfaceCeiling, allowedOps: surfaceAllowedOps, attest }), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
@@ -481,6 +484,8 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       scopedGrant: state.scopedGrant,
     });
   }
+  const workRefusal = workScopeRefusal(name, authInfo);
+  if (workRefusal) return qmMemoryToolResult(name, errorResult(workRefusal, { remote: true, transport: 'http', auth: authInfo }, { op: name }), state.actorHeader != null);
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
   if (statusMode && hasScope(authInfo.scopes, 'read')) return statusToolResult(statusMode, 'http');

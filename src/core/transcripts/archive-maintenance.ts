@@ -26,6 +26,7 @@
  * and a managed brain's write coordinator embed new pages as they arrive), and backfilled days stay held.
  */
 
+import { hostname } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -35,6 +36,7 @@ import { resolveCliWriteWaitMs } from '../persistence/write-wait.ts';
 import { insideCoordinatedWrite } from '../persistence/context.ts';
 import { resolveArchiveEnabled } from './archive-default.ts';
 import { addDays } from './archive-day.ts';
+import { isReadInPieces } from './byte-cap.ts';
 import type { ArchiveReader, ArchiveRunResult, runTranscriptArchive } from './archive.ts';
 
 export const ARCHIVE_MAINTENANCE_KEY = 'transcripts.archive.last_maintenance';
@@ -52,15 +54,15 @@ export const ARCHIVE_MAINTENANCE_BUDGET_MS = 120_000;
 /** Run refusals that end this pass's archive step as a recorded skip the next pass retries (the floor ignores a skip). */
 export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', 'archive_audience_unproven', 'archive_audience_changed'];
 
-/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. */
-interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true }
+/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. `long_files`: the machines whose sessions over 50 MiB were all read. */
+interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true; long_files?: string[] }
 
 const validDay = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day));
 
 function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
   try {
     const parsed = raw ? JSON.parse(raw) as Partial<ArchiveBackfillState> | null : null;
-    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}), ...(parsed.owed ? { owed: true } : {}) } : null;
+    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}), ...(parsed.owed ? { owed: true } : {}), ...(Array.isArray(parsed.long_files) ? { long_files: parsed.long_files } : {}) } : null;
   } catch {
     return null;
   }
@@ -187,22 +189,39 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
         const from = forward.from && backfillFrom(state, forward.to, at);
         const behind = !state?.through || state.owed || from < forward.from || forward.deferred_days.length > 0;
-        if (state && forward.from && behind && !state.owed) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ ...state, owed: true } satisfies ArchiveBackfillState));
+        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is followed by one over those
+        // only, on every machine (each has its own session files), until each of them could be read.
+        const machine = hostname();
+        const longDone = state?.long_files ?? [];
+        const longDue = !!state && !longDone.includes(machine);
+        let next: ArchiveBackfillState | null = state;
+        const saveState = (value: ArchiveBackfillState) => engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify(next = value));
+        if (state && forward.from && behind && !state.owed) await saveState({ ...state, owed: true });
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
-        if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
-          const backfill = await run(engine, { mode: 'backfill', catchUp: true, from: from < forward.from ? from : forward.from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
+        // After two passes in a row without time left, old days get their turn anyway: a backfill saves at least one conversation.
+        const hasTurn = () => prior?.stopped_at_deadline || (!record.stopped_at_deadline && Date.now() < deadlineAtMs);
+        const backfillOnce = async (scope: { from: string; catchUp?: true; longFilesOnly?: true }) => {
+          const backfill = await run(engine, { mode: 'backfill', ...scope, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;
           if (backfill.accepted) record.accepted = (record.accepted ?? 0) + backfill.accepted;
           record.held += backfill.held;
           record.errors.push(...errors);
-          record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.enabled && backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-        }
-        if (forward.from && (!behind || record.backfill?.done)) {
+          const done = backfill.enabled && backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted;
+          record.backfill = { written: (record.backfill?.written ?? 0) + backfill.written, deferred: (record.backfill?.deferred ?? 0) + backfill.deferred_days.length, done: done && record.backfill?.done !== false };
+          return { done, unread: Object.entries(backfill.unread ?? {}).some(([harness, u]) => isReadInPieces(harness) && u.skipped + u.cut > 0) };
+        };
+        const caughtUp = behind && forward.from && hasTurn() ? await backfillOnce({ catchUp: true, from: from < forward.from ? from : forward.from }) : null;
+        if (forward.from && (!behind || caughtUp?.done)) {
           // Nothing older than this window is missing, so even a forward run cut short reached the window's first day.
           const through = forwardReach(forward) ?? (behind ? forward.from : from);
-          if (behind || through !== state?.through) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: state?.at || at, through } satisfies ArchiveBackfillState));
+          const long_files = state ? state.long_files : caughtUp?.unread ? [] : [machine];
+          if (behind || through !== state?.through) await saveState({ done: true, at: state?.at || at, through, ...(long_files ? { long_files } : {}) });
+        }
+        if (longDue && forward.from && hasTurn()) {
+          const long = await backfillOnce({ longFilesOnly: true, from: ARCHIVE_BACKFILL_EARLIEST });
+          if (long.done && !long.unread) await saveState({ ...next!, long_files: [...longDone, machine] });
         }
         if (record.errors.length) {
           record.status = 'partial';

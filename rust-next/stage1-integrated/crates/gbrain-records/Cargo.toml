@@ -1,0 +1,16 @@
+[package]
+name = "gbrain-records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+redb = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+roaring = { workspace = true }

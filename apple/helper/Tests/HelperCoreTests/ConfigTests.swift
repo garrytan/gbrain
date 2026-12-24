@@ -77,5 +77,7 @@ import Testing
     @Test func defaultPathsUseTheHelperNames() {
         #expect(Config.defaultPath.hasSuffix("/Library/Application Support/GBrain Helper/config.json"))
         #expect(Log.defaultPath.hasSuffix("/Library/Logs/gbrain-apple-helper.log"))
+        #expect(SendAudit.defaultDirectory.hasSuffix("/Library/Application Support/GBrain Helper/send-audit"))
+        #expect(SendKeychainPolicy.service == "io.gbrain.apple-helper")
     }
 }

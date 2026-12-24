@@ -269,8 +269,10 @@ Behavior above the floor:
 Output format splits on the explicit `--json` flag: `--json` emits a structured
 envelope; otherwise human text. Every gate message carries paste-ready knobs.
 
-`--full` re-embeds the stale backlog inline (full sync sweeps it), so a `--full`
-estimate is `delta + stale backlog`, labeled as such.
+`--full` re-embeds the source's stale backlog inline (full sync sweeps it), so a `--full`
+estimate is `delta + stale backlog`, labeled as such. A sync never embeds what other
+sources wait for; `gbrain embed --stale` does. `--no-embed` embeds nothing and queues no
+backfill job, with `--all` too: the result names the command that embeds each source later.
 
 ### Estimate labels
 

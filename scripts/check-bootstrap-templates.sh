@@ -52,6 +52,8 @@ set -uo pipefail
 ROOT="${GBRAIN_BOOTSTRAP_GUARD_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 TDIR="$ROOT/templates/bootstrap"
 fail=0
+# Runbook wording that leaks and breaks nothing: verify shows it, unless something above also failed.
+wording=0
 
 if [ ! -d "$TDIR" ]; then
   echo "SKIP: templates/bootstrap/ absent — nothing to check yet"
@@ -60,7 +62,20 @@ if [ ! -d "$TDIR" ]; then
   exit 0
 fi
 
-sorted_nonempty() { grep -v '^$' | LC_ALL=C sort -u; }
+sorted_nonempty() { sed '/^$/d' | LC_ALL=C sort -u; }
+# grep, where 1 only means no match: anything above it is a scan that did not happen.
+matches() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }
+unread() {
+  fail=1
+  echo "FAIL: could not read $1, so $2 could be missed" >&2
+}
+
+for input in "$TDIR/questions.json" scripts/check-privacy.sh src/core/bootstrap/assets.ts src/core/bootstrap/status.ts BOOTSTRAP_FOR_AGENTS.md; do
+  case "$input" in /*) ;; *) input="$ROOT/$input" ;; esac
+  if [ -e "$input" ] && [ ! -r "$input" ]; then
+    unread "$input" "a problem it guards against"
+  fi
+done
 
 # ── (a) token ↔ question-bank bijection ─────────────────────────────────────
 QUESTIONS="$TDIR/questions.json"
@@ -98,13 +113,13 @@ if [ "$have_templates" -eq 1 ] && [ -f "$QUESTIONS" ]; then
     derived=$'GITHUB_REPO_URL\nCORPUS_RETENTION_DAYS'
   fi
 
-  tokens=$(grep -ohE '\{\{[A-Z][A-Z0-9_]*\}\}' "$TDIR"/*.template 2>/dev/null \
-    | sed -E 's/[{}]//g' | sorted_nonempty || true)
+  tokens=$(matches -ohE '\{\{[A-Z][A-Z0-9_]*\}\}' "$TDIR"/*.template | sed -E 's/[{}]//g' | sorted_nonempty) \
+    || unread "every template" "an unknown token"
   legal=$(printf '%s\n%s\n' "$bank_all" "$derived" | sorted_nonempty)
 
   if [ -n "$bank_all" ]; then
     unknown=$(comm -23 <(printf '%s\n' "$tokens" | sorted_nonempty) \
-                       <(printf '%s\n' "$legal"))
+                       <(printf '%s\n' "$legal")) || unread "the token lists" "an unknown token"
     if [ -n "$unknown" ]; then
       fail=1
       echo "FAIL: template token(s) with no question-bank or DERIVED_TOKENS entry:" >&2
@@ -133,16 +148,17 @@ fi
 PRIVACY_SH="$ROOT/scripts/check-privacy.sh"
 banned_terms=""
 if [ -f "$PRIVACY_SH" ]; then
-  name=$(grep -E "^BANNED_NAME=" "$PRIVACY_SH" | head -1 | cut -d"'" -f2 || true)
-  paths=$(sed -n '/^BANNED_PATHS=(/,/^)/p' "$PRIVACY_SH" | grep -oE "'[^']+'" | tr -d "'" || true)
-  banned_terms=$(printf '%s\n%s\n' "$name" "$paths" | sorted_nonempty)
+  name=$(matches -m1 -E "^BANNED_NAME=" "$PRIVACY_SH" | cut -d"'" -f2) || unread "$PRIVACY_SH" "the banned name"
+  paths=$(sed -n '/^BANNED_PATHS=(/,/^)/p' "$PRIVACY_SH" | matches -oE "'[^']+'" | tr -d "'") || unread "$PRIVACY_SH" "a banned path"
+  banned_terms=$(printf '%s\n%s\n' "$name" "$paths" | sorted_nonempty) || unread "$PRIVACY_SH" "a banned term"
+  if [ -z "$name" ] || [ -z "$paths" ]; then unread "BANNED_NAME and BANNED_PATHS in $PRIVACY_SH" "a banned term"; fi
 fi
 if [ -z "$banned_terms" ]; then
   banned_terms=$(printf 'winter%s' 'mute')
 fi
 while IFS= read -r term; do
   [ -n "$term" ] || continue
-  hits=$(grep -rilF "$term" "$TDIR" 2>/dev/null || true)
+  hits=$(matches -rilF "$term" "$TDIR") || unread "every file in the bootstrap template tree" "a banned term"
   if [ -n "$hits" ]; then
     fail=1
     echo "FAIL: banned term found in the bootstrap template tree (privacy IRON RULE):" >&2
@@ -185,11 +201,11 @@ fi
 RUNBOOK="$ROOT/BOOTSTRAP_FOR_AGENTS.md"
 STATUS_TS="$ROOT/src/core/bootstrap/status.ts"
 if [ -f "$RUNBOOK" ] && [ -f "$STATUS_TS" ]; then
-  phases=$(grep -ohE 'Phase: [a-z0-9][a-z0-9_-]*' "$RUNBOOK" | sed 's/^Phase: //' | sorted_nonempty || true)
+  phases=$(matches -ohE 'Phase: [a-z0-9][a-z0-9_-]*' "$RUNBOOK" | sed 's/^Phase: //' | sorted_nonempty) || unread "$RUNBOOK" "a phase name"
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     if ! grep -qE "['\"]$p['\"]" "$STATUS_TS"; then
-      fail=1
+      wording=1
       echo "FAIL: runbook phase '$p' not found in src/core/bootstrap/status.ts (PHASES)." >&2
       echo "      The TS phase list is the single source [D5]; the runbook defers to it." >&2
     fi
@@ -201,7 +217,7 @@ fi
 # ── (e) harness-scoping counter-signal pins (scope = Claude Code + opencode) ─
 if [ -f "$RUNBOOK" ]; then
   if ! grep -qF 'Do NOT offer an MCP scope choice' "$RUNBOOK"; then
-    fail=1
+    wording=1
     echo "FAIL: BOOTSTRAP_FOR_AGENTS.md lost the Codex counter-signal" >&2
     echo "      ('Do NOT offer an MCP scope choice'). Codex has no scope flag —" >&2
     echo "      without this line, Codex-door agents re-ask a dead question." >&2
@@ -243,6 +259,10 @@ else
 fi
 
 if [ "$fail" -ne 0 ]; then
+  exit 1
+fi
+if [ "$wording" -ne 0 ]; then
+  echo "GBRAIN_CHECK_SHOWN: fix the phase name or restore the line named above, then bun run check:bootstrap-templates" >&2
   exit 1
 fi
 echo "check-bootstrap-templates: ok"
