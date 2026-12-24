@@ -11,6 +11,7 @@ export { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES };
 import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
+import { TextScanLimitError } from './text-scan.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { DerivedLinkSettingsChangedError } from './derived-links.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
@@ -334,8 +335,12 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
     { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;
-    } });
-  if (!extracted.attendanceComplete) return null;
+    } }).catch((error: unknown) => {
+    if (!(error instanceof TextScanLimitError)) throw error;
+    process.stderr.write(`[extract] ${sourceId}:${slug}: ${error.message}\n`);
+    return null;
+  });
+  if (!extracted?.attendanceComplete) return null;
   const attendance = extracted.candidates.filter(candidate => candidate.canonicalAttendance
     || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug));
   const retiredMentionRows: LinkBatchInput[] = [];
