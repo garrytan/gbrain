@@ -113,6 +113,6 @@ export const CLAIMABLE_EFFECT_SQL = `SELECT e.* FROM persistence_effects e
  * an unsettled withdrawal mirror of its request. Oldest due first. A host id that is not a uuid refuses, as `::uuid` does.
  */
 export async function selectClaimableEffect<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
-  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
+  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]], { jitOff: true });
   return row ?? null;
 }
