@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366410,
-    "stdoutSha256": "ecabac7cf81b86783fe4b21515ae4150388a091b6ec6e7f2ff16c661708c6348",
+    "stdoutBytes": 366372,
+    "stdoutSha256": "9ea08ffd677efa24fde50c7f76e15b6b5e8a7ec73dabffec68ec5434a3a9fe36",
     "toolNames": [
       "remember",
       "entity",
@@ -10573,7 +10573,7 @@
         "scope": "read"
       },
       {
-        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
+        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
