@@ -73,7 +73,7 @@ async function tables(root: string): Promise<Tables> {
 }
 
 /** The only tables a restore changes, on purpose: it detaches the sources, gives the brain a new id and stops old writers and unfinished work. */
-const CHANGED_BY_RESTORE = ['config', 'persistence_brain', 'persistence_effects', 'persistence_host_bindings', 'persistence_local_writers', 'persistence_requests', 'persistence_source_bindings',
+const CHANGED_BY_RESTORE = ['config', 'persistence_brain', 'persistence_counters', 'persistence_effects', 'persistence_host_bindings', 'persistence_local_writers', 'persistence_requests', 'persistence_source_bindings',
   'persistence_worktrees', 'persistence_writer_protocols', 'shared_skill_policies', 'shared_skill_state', 'sources'];
 /** What must hold rows before the backup, or the comparison proves nothing. */
 const FILLED = ['pages', 'content_chunks', 'facts', 'links', 'timeline_entries', 'files', 'page_versions', 'sources'];
@@ -141,6 +141,11 @@ describe.each(['new', 'previous release'] as const)('a %s brain', made => {
     const after = await tables(into);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(Object.keys(before).filter(name => !Bun.deepEquals(after[name], before[name], true)).filter(name => !CHANGED_BY_RESTORE.includes(name))).toEqual([]);
+    // A write whose Git commit was still queued is closed by the restore and gives back the space it had reserved, and nothing else changes.
+    const reserved = (rows: Tables[string]) => rows.reduce((sum, row) => sum + Number(row.terminal_reservation), 0);
+    const given = reserved(before.persistence_requests!) - reserved(after.persistence_requests!);
+    expect(after.persistence_counters).toEqual(before.persistence_counters!.map(row =>
+      String(row.key).startsWith('worktree:') ? row : { ...row, terminal_bytes: Number(row.terminal_bytes) - given }));
     expect(after.sources!.map(s => [s.id, s.local_path])).toEqual(before.sources!.map(s => [s.id, null]));
 
     const back = join(into, 'restored-sources', 'vault');
@@ -335,6 +340,12 @@ describe('which files are collected', () => {
     const below = collect(root, [{ id: 'exclude', local_path: join(root, 'store/people') }], { config, skip: ['exclude'] });
     expect(below.paths).toEqual(['restored-attachments/people/photo.jpg', 'restored-attachments/s.bin']);
     expect(below.omitted.join()).toContain('--skip-source exclude changed nothing');
+    if (process.platform !== 'win32') {
+      put(root, { 'store/a\\b/photo.jpg': 'p' });
+      const odd = collect(root, [{ id: 'exclude', local_path: join(root, 'store/a\\b') }], { config, skip: ['exclude'] });
+      expect(odd.paths).toHaveLength(3);
+      expect(odd.omitted.join()).toContain('--skip-source exclude changed nothing');
+    }
     put(root, { 'restored-sources/kept.md': 'k' });
     expect(collect(root, [{ id: 'big', local_path: join(root, 'restored-sources') }], { skip: ['big'] }).paths).toEqual([]);
     expect(() => collect(root, sources, { skip: ['w', 'typo'] })).toThrow('No source with a folder of its own is called typo');
@@ -409,6 +420,18 @@ test('a file or folder can be copied out of a backup under the name the restore 
   expect(readFileSync(join(at, 'env'), 'utf8')).toBe('second');
   expect(() => extractFromBackup(archive, 's/.gi', join(at, 'none'))).toThrow('is not in this backup');
   expect(() => extractFromBackup(archive, 's/.git', join(at, 'git'))).toThrow('already exists');
+  // What appears at the output while the files are copied stays, and so does nothing of ours beside it.
+  const own = (to: string, name: string) => () => put(to, { [name]: 'my own' });
+  expect(() => extractFromBackup(archive, 's/.git', join(at, 'late-folder'), own(at, 'late-folder/mine'))).toThrow('already exists');
+  expect(tree(join(at, 'late-folder'))).toEqual({ mine: Buffer.from('my own').toString('base64') });
+  expect(() => extractFromBackup(archive, 's/What now?/.env', join(at, 'late-file'), own(at, 'late-file'))).toThrow('already exists');
+  expect(readFileSync(join(at, 'late-file'), 'utf8')).toBe('my own');
+  expect(readdirSync(at).filter(name => name.startsWith('.gbrain-extract-'))).toEqual([]);
+  if (process.platform !== 'win32') {
+    await write({ 'restored-names/1-_env': 's/.git/a\\b' }, join(at, 'backslash'));
+    expect(extractFromBackup(join(at, 'backslash'), 's/.git', join(at, 'with-backslash')).files).toBe(3);
+    expect(readFileSync(join(at, 'with-backslash', 'a\\b'), 'utf8')).toBe('second');
+  }
   // A name in a crafted backup cannot lead out of the new folder.
   await write({ 'restored-names/1-_env': 's/../../escaped' }, join(at, 'crafted'));
   expect(() => extractFromBackup(join(at, 'crafted'), 's', join(at, 'crafted-out'))).toThrow('Invalid file name inventory');

@@ -1,6 +1,6 @@
 /** Private, bounded, streaming backup container. Paths are data, never shell arguments. */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AgentInstallError, assertNoSymlinks, checkedRelativePath, confinedPath, syncDirectory } from '../agent-install/state.ts';
 import { opError } from '../ops/contract.ts';
@@ -184,14 +184,21 @@ function writeEntry(fd: number, entry: ArchiveEntry, start: number, target: stri
   if (hash.digest('hex') !== entry.sha256) fail(`Backup checksum mismatch: ${entry.path}`);
 }
 
-/** Copies one archived file, or every file of an archived folder, to a new path. `path` is the one a restore prints. */
-export function extractFromBackup(archive: string, path: string, into: string): { output: string; files: number } {
+/**
+ * Copies one archived file, or every file of an archived folder, to a new path. `path` is the one a restore prints.
+ * The files are written beside the output and moved there at the end, so what appears at the output meanwhile stays as it is.
+ * `beforePublish` runs right before that move (tests).
+ */
+export function extractFromBackup(archive: string, path: string, into: string, beforePublish?: () => void): { output: string; files: number } {
   if (!isAbsolute(into)) throw new AgentInstallError('absolute_output_required', 'The output must be an absolute path.');
   const output = resolve(into);
   assertNoSymlinks(output);
-  if (existsSync(output)) throw new AgentInstallError('output_exists', `${output} already exists; choose a new path. Nothing was written.`);
+  const taken = (): AgentInstallError => new AgentInstallError('output_exists', `${output} already exists; choose a new path. Nothing was written.`);
+  if (existsSync(output)) throw taken();
   if (!existsSync(dirname(output))) throw new AgentInstallError('output_parent_missing', `The folder ${dirname(output)} does not exist. Nothing was written.`);
   const manifest = readBackupManifest(archive), names = (manifest.source_names ?? {}) as Record<string, unknown>;
+  const staged = join(dirname(output), `.gbrain-extract-${randomUUID()}`);
+  const unsafe = process.platform === 'win32' ? /[\0\\:]/ : /\0/;
   const wanted: Array<{ entry: ArchiveEntry; at: number; to: string }> = [];
   const fd = openSync(archive, 'r');
   try {
@@ -202,15 +209,24 @@ export function extractFromBackup(archive: string, path: string, into: string): 
       for (const name of stored === null ? [] : [stored, Object.hasOwn(names, stored) ? names[stored] : undefined]) {
         if (typeof name !== 'string' || (name !== path && !name.startsWith(`${path}/`))) continue;
         const parts = name === path ? [] : name.slice(path.length + 1).split('/');
-        if (parts.some(part => !part || part === '.' || part === '..' || /[\0\\]/.test(part))) fail('Invalid file name inventory.');
-        wanted.push({ entry, at, to: join(output, ...parts) });
+        if (parts.some(part => !part || part === '.' || part === '..' || unsafe.test(part))) fail('Invalid file name inventory.');
+        wanted.push({ entry, at, to: join(staged, ...parts) });
         break;
       }
       at += entry.size;
     }
     if (!wanted.length) throw opError('invalid_params', `${path} is not in this backup. Nothing was written.`, 'Use the path as gbrain backup restore printed it.');
-    try { for (const { entry, at: start, to } of wanted) writeEntry(fd, entry, start, to); }
-    catch (error) { rmSync(output, { recursive: true, force: true }); throw error; }
+    try {
+      for (const { entry, at: start, to } of wanted) writeEntry(fd, entry, start, to);
+      beforePublish?.();
+      // Neither replaces a file, nor a folder with anything in it.
+      try { if (wanted[0]!.to === staged) linkSync(staged, output); else renameSync(staged, output); }
+      catch (error) {
+        if (existsSync(output)) throw taken();
+        if (wanted[0]!.to !== staged) throw error;
+        copyFileSync(staged, output, constants.COPYFILE_EXCL); // a disk without hard links, such as a USB stick
+      }
+    } finally { rmSync(staged, { recursive: true, force: true }); }
     return { output, files: wanted.length };
   } finally { closeSync(fd); }
 }
