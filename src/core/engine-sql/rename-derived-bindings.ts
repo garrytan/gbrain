@@ -54,6 +54,8 @@ export async function liveEventsHeldElsewhere(tx: Savepoint, page: { sourceId: s
  * Moves the event generations of `oldSlug` to `newSlug`, after the page (or, for a fallback rename, its new row) holds
  * `newSlug`. While a page row still holds `oldSlug`, both pages exist, and a destination with live events of its own
  * keeps them (the old row's retire with it); `preferMoved` keeps the moved page's live events instead.
+ * What had `newSlug` before leaves for a key no page can hold: `~outdated-` when the moved events replace it, else
+ * `~displaced-`, where `chronicle-rename-takeover.ts` still finds events whose page an older release renamed.
  */
 export async function moveChronicleGenerations(tx: Savepoint, sourceId: string, oldSlug: string, newSlug: string, opts: { preferMoved?: boolean } = {}): Promise<void> {
   const from = `depth:${oldSlug}`, to = `depth:${newSlug}`;
@@ -69,6 +71,6 @@ export async function moveChronicleGenerations(tx: Savepoint, sourceId: string, 
     [sourceId, bothExist ? [from] : [from, to]]);
   const move = (key: string, onto: string) => tx.executeRaw(
     `UPDATE derived_generations SET owner_key = $3 WHERE source_id = $1 AND kind = 'chronicle_event' AND owner_key = $2 AND state <> 'held'`, [sourceId, key, onto]);
-  if (there) await move(to, `${to}~displaced-${there.id}`);
+  if (there) await move(to, `${to}~${bothExist ? 'outdated' : 'displaced'}-${there.id}`);
   if (moving) await move(from, to);
 }

@@ -183,6 +183,14 @@ for (const kind of backends) {
       }, 120_000);
     }
 
+    test("a purged page's hold whose section could not be read asks nothing about the page renamed onto its name", async () => {
+      await renameOntoPurged('fact_fence', 'no_proof', FACTS);
+      await engine.executeRaw(`UPDATE derived_generations SET held_context = held_context || '{"read":"unread"}'::jsonb WHERE state = 'held'`);
+      expect(await fenceHoldEntries(engine, ['default'], { slug: 'people/alice-new' })).toEqual([]);
+      expect(await generationHeldCheck(engine, ['default'])).toMatchObject({ status: 'ok', details: { count: 0, answered_fence_holds: 1 } });
+      expect(await rows('fact_fence')).toMatchObject([{ active: true }]);
+    }, 120_000);
+
     for (const [genKind, body, lost] of [['fact_fence', FACTS, PLAIN], ['take_fence', TAKES, `# Alice Example\n\n\`\`\`\n${TAKES}\`\`\`\n`]] as const) {
       test(`a renamed page that really lost its ${genKind} section still asks, and its hold can't be cleaned up, also once the section is back`, async () => {
         await put('people/alice-old', body);

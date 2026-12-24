@@ -16,6 +16,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
+import { generationsRepair } from '../src/core/generations/repair.ts';
 import type { ChronicleJudge } from '../src/core/chronicle/extract-events.ts';
 import { runChronicleJob } from '../src/core/chronicle/job.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
@@ -245,6 +246,126 @@ for (const backend of testBackends()) {
       await remove(engine, 'meetings/moved');
       expect(await night(engine)).toEqual({ judged: 0, retired: 1 });
       expect(await liveEvents(engine)).toEqual([titled('Third')]);
+    }), 120_000);
+
+    /** Runs `extract` the way the older release did after a rename: without knowing what the page produced under its earlier slug. */
+    const unaware = async (engine: BrainEngine, extract: () => Promise<unknown>) => {
+      const generations = await engine.executeRaw<{ id: number; owner_key: string }>("SELECT id, owner_key FROM derived_generations WHERE kind = 'chronicle_event' AND state = 'live'");
+      const ledger = await engine.executeRaw<{ page_id: number; content_hash: string; event_slugs: string[]; event_hashes: string[] }>('SELECT page_id, content_hash, event_slugs, event_hashes FROM chronicle_page_state');
+      await engine.executeRaw("UPDATE derived_generations SET owner_key = owner_key || '~hidden', state = 'superseded' WHERE state = 'live'");
+      await engine.executeRaw("UPDATE chronicle_page_state SET event_slugs = '{}', event_hashes = '{}'");
+      await extract();
+      for (const row of generations) await engine.executeRaw("UPDATE derived_generations SET owner_key = $2, state = 'live' WHERE id = $1", [row.id, row.owner_key]);
+      for (const row of ledger) {
+        await engine.executeRaw('UPDATE chronicle_page_state SET event_slugs = $3, event_hashes = $4 WHERE page_id = $1 AND content_hash = $2', [row.page_id, row.content_hash, row.event_slugs, row.event_hashes]);
+      }
+    };
+
+    for (const complete of [true, false]) {
+      test(`a page renamed back to its first slug keeps its newest ${complete ? 'result, which replaces the older one' : 'result next to the older one when it is partial'}`, brain(async engine => {
+        await meeting(engine, 'meetings/a', 'Stale');
+        await night(engine);
+        await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+        await unaware(engine, async () => {
+          await meeting(engine, 'meetings/b', 'Newest', `${BODY} One more line.`);
+          expect(await night(engine)).toEqual({ judged: 1, retired: 0 });
+        });
+        await engine.executeRaw("UPDATE derived_generations SET completeness = jsonb_build_object('complete', $1::boolean) WHERE owner_key = 'depth:meetings/b'", [complete]);
+        await beforeUpgrade(engine, () => rename(engine, 'meetings/b', 'meetings/a'));
+        await meeting(engine, 'meetings/b', 'Unrelated', BODY, LONG_AGO);
+        expect(await filed(engine)).toEqual({ 'depth:meetings/a': [titled('Stale')], 'depth:meetings/b': [titled('Newest')] });
+        const kept = complete ? [titled('Newest')] : [titled('Newest'), titled('Stale')];
+        for (let run = 0; run < 2; run++) expect(await night(engine)).toEqual({ judged: 0, retired: complete && run === 0 ? 1 : 0 });
+        expect(await liveEvents(engine)).toEqual(kept);
+        expect(await timeline(engine, 'meetings/a')).toEqual(kept);
+        expect(await filed(engine)).toEqual({ 'depth:meetings/a': kept });
+      }), 120_000);
+    }
+
+    test('another page renamed onto the vacated slug after the upgrade, before the first nightly run', brain(async engine => {
+      await meeting(engine, 'meetings/a', 'Launch');
+      await meeting(engine, 'meetings/c', 'Second');
+      await night(engine);
+      await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+      await rename(engine, 'meetings/c', 'meetings/a');
+      expect(await night(engine)).toEqual({ judged: 0, retired: 0 });
+      expect(await filed(engine)).toEqual({ 'depth:meetings/a': [titled('Second')], 'depth:meetings/b': [titled('Launch')] });
+      expect(await timeline(engine, 'meetings/b')).toEqual([titled('Launch')]);
+    }), 120_000);
+
+    for (const row of [true, false]) {
+      test(`a rename undone after the upgrade, before the first nightly run${row ? '' : ', of an event without a timeline row'}`, brain(async engine => {
+        await meeting(engine, 'meetings/a', 'Launch');
+        await night(engine);
+        if (!row) await engine.executeRaw('DELETE FROM timeline_entries');
+        await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+        await rename(engine, 'meetings/b', 'meetings/a');
+        for (let run = 0; run < 2; run++) expect(await night(engine)).toEqual({ judged: 0, retired: 0 });
+        expect(await filed(engine)).toEqual({ 'depth:meetings/a': [titled('Launch')] });
+        expect(await timeline(engine, 'meetings/a')).toEqual(row ? [titled('Launch')] : []);
+      }), 120_000);
+    }
+
+    test('a page without events renamed onto the vacated slug after the upgrade', brain(async engine => {
+      await meeting(engine, 'meetings/a', 'Launch');
+      await maintenanceTransaction(engine, tx => tx.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'A plain note.', frontmatter: {} }, { sourceId: 'default' }));
+      await night(engine);
+      await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+      await rename(engine, 'notes/plain', 'meetings/a');
+      expect(await night(engine)).toEqual({ judged: 0, retired: 0 });
+      expect(await filed(engine)).toEqual({ 'depth:meetings/b': [titled('Launch')] });
+    }), 120_000);
+
+    test('an event without a timeline row stays its page\'s when a new page at the old slug is renamed too', brain(async engine => {
+      await meeting(engine, 'meetings/a', 'Launch');
+      await night(engine);
+      await engine.executeRaw('DELETE FROM timeline_entries');
+      await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+      await meeting(engine, 'meetings/a', 'Second');
+      await rename(engine, 'meetings/a', 'meetings/x');
+      expect(await night(engine)).toEqual({ judged: 1, retired: 0 });
+      expect(await filed(engine)).toEqual({ 'depth:meetings/b': [titled('Launch')], 'depth:meetings/x': [titled('Second')] });
+    }), 120_000);
+
+    test('events of a fallback rename stay next to a partial result, and restore offers nothing to undo', brain(async engine => {
+      await meeting(engine, 'meetings/old', 'Launch');
+      await meeting(engine, 'meetings/new', 'Fresh');
+      await night(engine);
+      await engine.executeRaw(`UPDATE derived_generations SET completeness = '{"complete": false}'::jsonb WHERE owner_key = 'depth:meetings/new'`);
+      await beforeUpgrade(engine, () => carryRenameIdentity(engine, 'default', 'meetings/old', 'meetings/new'));
+      await remove(engine, 'meetings/old');
+      expect(await night(engine)).toEqual({ judged: 0, retired: 0 });
+      expect(await filed(engine)).toEqual({ 'depth:meetings/new': [titled('Fresh'), titled('Launch')] });
+      const plan = await generationsRepair.plan(engine, { brain_id: 'test', source_ids: ['default'] }, null, { apply: false, generations: { kind: 'chronicle_event', mode: 'restore', key: 'depth:meetings/new' } });
+      expect(plan.items).toEqual([]);
+    }), 120_000);
+
+    test('an event without a timeline row follows a second rename made after the upgrade', brain(async engine => {
+      await meeting(engine, 'meetings/a', 'Launch');
+      await night(engine);
+      await engine.executeRaw('DELETE FROM timeline_entries');
+      await beforeUpgrade(engine, () => rename(engine, 'meetings/a', 'meetings/b'));
+      await rename(engine, 'meetings/b', 'meetings/c');
+      expect(await night(engine)).toEqual({ judged: 0, retired: 0 });
+      expect(await filed(engine)).toEqual({ 'depth:meetings/c': [titled('Launch')] });
+    }), 120_000);
+
+    test('a page put back at the old slug of a fallback rename does not retire the moved page\'s events', brain(async engine => {
+      await meeting(engine, 'meetings/old', 'Launch');
+      await night(engine);
+      await meeting(engine, 'meetings/new', 'Launch', BODY, LONG_AGO);
+      await beforeUpgrade(engine, () => carryRenameIdentity(engine, 'default', 'meetings/old', 'meetings/new'));
+      await remove(engine, 'meetings/old');
+      await meeting(engine, 'meetings/old', 'Second', `${BODY} One more line.`);
+      expect(await night(engine)).toEqual({ judged: 1, retired: 0 });
+      expect(await filed(engine)).toEqual({ 'depth:meetings/new': [titled('Launch')], 'depth:meetings/old': [titled('Second')] });
+      expect(await timeline(engine, 'meetings/new')).toEqual([titled('Launch')]);
+    }), 120_000);
+
+    test('a source named like an object member is still processed', brain(async engine => {
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('constructor', 'constructor')");
+      await maintenanceTransaction(engine, tx => tx.putPage('meetings/one', { type: 'meeting', title: 'Launch', compiled_truth: BODY, frontmatter: { date: TODAY } }, { sourceId: 'constructor' }));
+      expect(await night(engine)).toEqual({ judged: 1, retired: 0 });
     }), 120_000);
 
     test('managed brain: renamed in Git before the upgrade, read remotely after the first nightly run', () => managedBrain(async ({ engine, ctx, root }) => {

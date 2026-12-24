@@ -222,14 +222,14 @@ export async function listOrphanedFenceHolds(db: BrainEngine, sources: readonly 
 const holdId = (hold: { source_id: string; kind: string; slug: string }) => `${hold.source_id}\u0000${hold.kind}\u0000${hold.slug}`;
 
 /**
- * Holds for an absent section on a page that has the section: it is back, or the hold is a purged page's and another page
- * was renamed onto the slug. There is nothing to ask the user; the next write or extraction of the page clears the hold,
+ * Holds for an absent section, or for a deleted page, on a page that has the section: it is back, or the hold is a purged
+ * page's and another page was renamed onto the slug. There is nothing to ask the user; the next write or extraction of the page clears the hold,
  * and until then it stays, because it still protects rows a restored section leaves out.
  */
 export async function answeredFenceHolds(db: BrainEngine, holds: readonly FenceHold[]): Promise<FenceHold[]> {
   const answered: FenceHold[] = [];
   for (const hold of holds) {
-    if (hold.read !== 'absent') continue;
+    if (hold.read !== 'absent' && hold.writer !== 'deleted_page') continue;
     const page = await db.getPage(hold.slug, { sourceId: hold.source_id });
     if (page && readFenceBlocks(page, fenceName(hold.kind)).state === 'parsed') answered.push(hold);
   }

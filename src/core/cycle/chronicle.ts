@@ -179,7 +179,7 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
         console.warn(`[chronicle] ${sourceId}: moving the events of renamed pages failed (${sourceErrors[sourceId]}); this source is skipped and the next run retries.`);
       }
     }
-    sources = sources.filter(sourceId => !(sourceId in sourceErrors));
+    sources = sources.filter(sourceId => !Object.hasOwn(sourceErrors, sourceId));
     // C-6: a deleted depth page's events retire through `originGone` (no model call, so no chat provider needed).
     for (const sourceId of sources) {
       try { details.events_retired += await retireOrphanedChronicleEvents(engine, sourceId); }
