@@ -53,7 +53,8 @@ old name is gone. That row's front matter is `kind: breaking` and
 check refuses a pull request that drops a command, flag, MCP tool or
 parameter, config key or exit code this record names. A `cli-command` record
 also covers that command's subcommands and flags, and an `mcp-tool` record its parameters,
-so retiring a whole command or tool takes one record. A page-format rule, a
+so retiring a whole command or tool takes one record. A `config-key` record
+whose name ends in `*` covers every key that starts with what stands before it. A page-format rule, a
 `--json` field the list does not name, or a bundled skill is not on the
 check's list, so its removal is checked in review.
 

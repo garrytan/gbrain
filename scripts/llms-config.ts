@@ -387,6 +387,13 @@ export const SECTIONS: DocSection[] = [
         includeInFull: false,
       },
       {
+        title: "docs/guides/facts-from-your-agent.md",
+        description:
+          "Working out facts moves from gbrain to your agent: what gbrain removes on or after 2027-01-12 (background fact and promise finding, snippet and concept pages, suggested opinions, the built-in agent), what stays, the text to give your agent, and how to stop the background reading now.",
+        path: "docs/guides/facts-from-your-agent.md",
+        includeInFull: false,
+      },
+      {
         title: "docs/guides/facts-drain.md",
         description:
           "Automatic facts drain on PGLite (on by default): queued facts-absorb jobs run inside gbrain serve, serve --http and the facts_drain cycle phase with no command; per-run, daily and job-count caps, deferrals that never drop work, doctor facts_drain, opt-out `gbrain config set facts.extraction_enabled false`.",
