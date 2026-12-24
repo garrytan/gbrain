@@ -156,6 +156,11 @@ describe('gbrain auth acts on the named brain', () => {
     await refuses(env, 'sets GBRAIN_BRAIN_ID to a value gbrain did not use', commands.slice(0, 4));
     expect((await auth(['auth', 'list'], { GBRAIN_BRAIN_ID: 'example-team' }, env)).stderr).toContain('Brain: example-team');
     expect((await auth(['--brain', 'host', 'auth', 'list'], {}, env)).stderr).toContain('Brain: host');
+    const blank = await auth(['auth', 'create', 'stray', '--scopes', 'read'], { GBRAIN_BRAIN_ID: '' }, env);
+    expect(blank.exitCode).not.toBe(0);
+    expect(blank.stdout + blank.stderr).toContain('No brain was chosen, and nothing was changed');
+    writeFileSync(join(env, '.env'), 'GBRAIN_BRAIN_ID=\n');
+    expect((await auth(['auth', 'list'], {}, env)).stderr).toContain('Brain: host');
     writeFileSync(join(env, '.env'), 'GBRAIN_BRAIN_ID=example-team\n');
     expect((await auth(['auth', 'list'], {}, env)).stderr).toContain('Brain: example-team');
     const atHome = join(b.home, '.gbrain-mount');
