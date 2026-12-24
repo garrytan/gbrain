@@ -5350,7 +5350,7 @@
         "kind": "variable",
         "name": "CANONICAL_PRICING_VERSION",
         "signature": [
-          "\"2026-12-11.v1\""
+          "\"2026-12-23.v1\""
         ]
       },
       {
@@ -8445,7 +8445,7 @@
         "kind": "function",
         "name": "extractLinksFromFile",
         "signature": [
-          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; }) => Promise<ExtractedLink[]>"
+          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; slug?: string; }) => Promise<ExtractedLink[]>"
         ]
       },
       {
@@ -12177,6 +12177,7 @@
           "argv?: string[] | undefined",
           "boot_id?: string | null | undefined",
           "command?: string | undefined",
+          "kernel_lock?: string | null | undefined",
           "owner_token?: string | undefined",
           "pid?: number | undefined",
           "pid_ns?: string | null | undefined",
@@ -12322,6 +12323,13 @@
         "name": "processStartTime",
         "signature": [
           "(pid: number) => string | null"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "publishHeldOwner",
+        "signature": [
+          "(dataDir: string, lock: LockHandle) => void"
         ]
       },
       {
