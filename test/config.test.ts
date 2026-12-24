@@ -72,6 +72,12 @@ describe('isSensitiveConfigKey (v0.36.x #892 regression)', () => {
     expect(isSensitiveConfigKey('sync.repo_path')).toBe(false);
     expect(isSensitiveConfigKey('embedding_model')).toBe(false);
   });
+
+  test('secrets.on_write and secrets.on_push are modes, so the owner can read them back; any other secrets key is hidden', () => {
+    expect(['secrets', 'secrets.on_write', 'secrets.on_push'].map(isSensitiveConfigKey)).toEqual([false, false, false]);
+    expect(redactConfigValue('secrets.on_write', 'redact')).toBe('redact');
+    expect(['secrets.api', 'client.secrets', 'secret'].map(isSensitiveConfigKey)).toEqual([true, true, true]);
+  });
 });
 
 describe('isSensitiveConfigKey plurals, acronyms and missing words (#8920)', () => {

@@ -25,7 +25,7 @@ The skill behind these is `skills/storage-manifest/SKILL.md`.
 | Change a card, or record a restore | `gbrain storage-update <id> --expected-revision <rev> [--patch '<json>'] [--restored-to <path> --restored-verified]` | local CLI only |
 
 A restore runs through the agent's own restore skill: the card's `restore.skill` with `restore.args`. Cards never
-carry commands or credentials, and gbrain never contacts a store. After the restore, `storage-update` with
+carry commands (keep credentials out of them too: gbrain saves what you give it), and gbrain never contacts a store. After the restore, `storage-update` with
 `--restored-to` records where it landed (newest first); pass `--restored-verified` only when the checksums matched.
 An update keeps the card page's access labels (`visibility`, `readable_by`), so a restricted card stays restricted.
 
@@ -57,8 +57,8 @@ Agents that archived before the shelf existed often kept interim pages: `type: s
    after the user agrees to leave those fields out. It registers each card with `origin: adopt` through the same
    path `storage-register` uses, then tags the original `storage-manifest-adopted`. It deletes nothing. On a hosted
    shelf it then runs the shelf's managed `--no-pull` sync, so the shelf's sync checkpoint reaches the cards it
-   committed; `index` reports it, with the sync to run when it stayed behind. A
-   credential-shaped value (a secret, an environment assignment, a credential variable, a URL password, a signed URL,
+   committed; `index` reports it, with the sync to run when it stayed behind. With
+   [`secrets.on_write`](write-refusals.md#secret_in_write) on, a credential-shaped value (a secret, an environment assignment, a credential variable, a URL password, a signed URL,
    a value under a credential-named key such as `restore.args.password`, `restic_password` or `token_count`, unless the
    key ends in `_id`, `_ref`, `_name`, `_path`, `_file`, `_env`, `_var` or `_variable`) always refuses, whatever is
    dropped: fix the source page first, renaming a key that holds no credential to end in one of those suffixes. A

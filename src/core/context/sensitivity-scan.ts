@@ -21,6 +21,11 @@
  *   (d) the operator pattern file via `loadImportRedactionPatterns`
  *       (transcripts/render.ts — user file + shipped defaults).
  *
+ * WHAT RUNS WHEN: people's own text is shown as it was saved unless
+ * `secrets.on_write` is on (shown-text.ts), so (a), (b), the path shapes and
+ * the shipped patterns run only then. The operator's own blocklist and
+ * pattern file always run.
+ *
  * UNIFORM ESCAPE HATCH: every family's findings carry a
  * `sha256:<hex16>` fingerprint of the matched value, honored by the same
  * `<workspaceRoot>/.gbrain-scan-allow` file secret-scan uses (one
@@ -47,7 +52,8 @@ import {
   valueAllowlisted,
 } from '../secret-scan.ts';
 import type { ImportRedactionPattern } from '../transcripts/render.ts';
-import { loadImportRedactionPatterns } from '../transcripts/render.ts';
+import { loadImportRedactionPatterns, loadUserRedactionPatterns } from '../transcripts/render.ts';
+import { hidesSavedCredentials } from '../shown-text.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -93,6 +99,8 @@ export interface SensitivityScanConfig {
   allowlist: string[];
   blocklistRe: RegExp | null;
   patterns: ImportRedactionPattern[];
+  /** Whether GBrain's own detectors run beside the operator's blocklist and patterns. */
+  builtIn: boolean;
 }
 
 // ── Path-shape family (ported from check-no-pii-in-agent-voice.sh) ──────────
@@ -157,19 +165,20 @@ export function loadSensitivityConfig(
 ): SensitivityScanConfig {
   const allowlist = loadAllowlistStrict(opts.workspaceRoot);
   const blocklistRe = compileBlocklist(opts.blocklist ?? process.env.AGENT_VOICE_PII_BLOCKLIST);
+  const builtIn = hidesSavedCredentials();
   let patterns: ImportRedactionPattern[];
   try {
     // Malformed regex in the operator pattern file throws at load time
     // (harvest-lint.ts PrivacyLintConfigError) — rewrapped into this
     // module's single typed error.
-    patterns = loadImportRedactionPatterns(opts.userPatternsPath);
+    patterns = (builtIn ? loadImportRedactionPatterns : loadUserRedactionPatterns)(opts.userPatternsPath);
   } catch (err) {
     throw new SensitivityScanConfigError(
       `Operator pattern file failed to load: ${(err as Error).message}`,
       { cause: err },
     );
   }
-  return { allowlist, blocklistRe, patterns };
+  return { allowlist, blocklistRe, patterns, builtIn };
 }
 
 // ── Scanning (pure; content hits only) ──────────────────────────────────────
@@ -225,7 +234,7 @@ export function scanSensitive(
 
   // (a) Secrets — scanText applies the fingerprint allowlist itself.
   const secretFingerprints = new Set<string>();
-  for (const f of scanText(text, { allowlist: config.allowlist })) {
+  for (const f of config.builtIn ? scanText(text, { allowlist: config.allowlist }) : []) {
     out.push({ family: `secret:${f.pattern}`, fingerprint: f.fingerprint });
     secretFingerprints.add(f.fingerprint);
   }
@@ -238,7 +247,7 @@ export function scanSensitive(
   // `Bearer <vendor key>` collapses onto the vendor finding. The PII bearer
   // match includes the `Bearer ` keyword; the token-only fingerprint is the
   // one secret-scan emits, so both spellings are checked.
-  for (const f of findPii(text)) {
+  for (const f of config.builtIn ? findPii(text) : []) {
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, '');
     if (
@@ -249,7 +258,7 @@ export function scanSensitive(
   }
 
   // (c1) Private path shapes.
-  for (const re of PATH_SHAPE_RES) {
+  for (const re of config.builtIn ? PATH_SHAPE_RES : []) {
     scanRegexFamily(out, text, re, 'path', config.allowlist);
   }
 

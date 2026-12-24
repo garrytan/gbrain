@@ -210,6 +210,25 @@ export async function resolvePendingDay(
   return { pendingState, pendingSnap, confirmedBefore, effectiveBefore };
 }
 
+/**
+ * The pages a day's text may stand on now, the last written first: a write that landed only in part, or a delete that
+ * failed after it, leaves the day on more than one. `added`: whether a message (by id, of `ids` read now) is new to all of
+ * them; 'maybe' when only an unfinished write had it, or when a message they hold isn't there under its id any more.
+ */
+export function storedDay(
+  { effectiveBefore, pendingState, pendingSnap }: ResolvedPendingDay,
+  ids: readonly string[],
+): { slugs: string[]; added?: (id: string) => boolean | 'maybe' } {
+  const landed = pendingState === 'partial_commit' ? pendingSnap?.slug : undefined;
+  const stale = pendingState === 'partial_commit' || pendingState === 'failed' ? (pendingSnap?.stale_slugs ?? []).map(slug => slug.replace(/-p\d+$/, '')) : [];
+  const slugs = [...new Set([landed, effectiveBefore?.slug, ...stale].filter(slug => slug !== undefined))];
+  const sure = effectiveBefore ? effectiveBefore.ids : [];
+  const maybe = slugs.some(slug => slug !== effectiveBefore?.slug) || landed ? pendingSnap?.ids : [];
+  if (!sure || !maybe) return { slugs };
+  const whole = [...sure, ...maybe].every(id => ids.includes(id));
+  return { slugs, added: id => !sure.includes(id) && ((whole && !maybe.includes(id)) || 'maybe') };
+}
+
 export function isShrunkAgainstLedger(
   resolved: ResolvedPendingDay,
   ids: readonly string[],

@@ -1,4 +1,5 @@
 import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type RedactionPlan } from '../secret-scan.ts';
+import { hidesSavedCredentials } from '../shown-text.ts';
 import { copyDeliveredLineMeta } from '../line-anchors.ts';
 import { DEGRADED_REASONS, DEGRADED_STAGES } from '../types.ts';
 import type { Operation } from '../ops/contract.ts';
@@ -13,6 +14,11 @@ const IDENTITY_FIELDS = new Set([
   'graph_session_prefix', 'relational_seed', 'relational_path', 'superseded_by',
   'fact_id', 'entity_slug', 'from_slug', 'to_slug', 'origin_slug', 'from_source_id', 'to_source_id', 'origin_source_id',
 ]);
+/**
+ * Keys whose text GBrain writes about its own work (a provider's error, a failed step), not text someone saved. It can
+ * hold a key GBrain uses itself, so it's scanned whatever secrets.on_write says. Frontmatter is the page's own text.
+ */
+const DIAGNOSTIC_KEY_RE = /^(?:(?:\w+_)?(?:errors?|warnings?|failures?)|(?:error|failure|failed|fallback|disabled)_\w+)$/i;
 const MAX_DEPTH = 24;
 const MAX_TEXT_FIELDS = 8192;
 const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
@@ -44,15 +50,20 @@ export interface RetrievalRedactionOpts {
   verbatim?: readonly string[];
 }
 
+/**
+ * Copies a response. With `secrets.on_write` on it hides credentials in every text field; by default people's text
+ * comes back as it was saved, whole, and only GBrain's own error and warning text is scanned.
+ */
 export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: RetrievalRedactionOpts = {}): { results: T[]; meta: M } {
   const echoValues = new Map<string, string>();
   const plans = new Map<string, RedactionPlan>();
   const writes: Array<() => void> = [];
   const verbatim = new Set(opts.verbatim ?? []);
+  const hide = hidesSavedCredentials();
   let remaining = OUTPUT_REDACTION_MAX_TOTAL_CHARS;
   let fields = 0;
 
-  function copy(value: unknown, depth: number, path: Array<string | number>): unknown {
+  function copy(value: unknown, depth: number, path: Array<string | number>, diagnostic = false): unknown {
     if (typeof value !== 'object' || value === null) return value;
     if (value instanceof Date) return new Date(value.getTime());
     if (depth > MAX_DEPTH) return OUTPUT_REDACTION_LIMIT;
@@ -60,6 +71,7 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
     const out: Record<string, unknown> | unknown[] = Array.isArray(value) ? [] : {};
     for (const [key, item] of entries) {
       let next: unknown;
+      const own = !hide && (diagnostic || (DIAGNOSTIC_KEY_RE.test(String(key)) && !path.includes('frontmatter')));
       if (path.length === 2 && path[0] === 'results' && verbatim.has(String(key))) {
         next = item;
       } else if (key === 'writer' && typeof item === 'string' && (value as Record<symbol, unknown>)[GUEST_STAMP] === true) {
@@ -73,6 +85,8 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
         path.length === 2 && path[1] === 'projection_readiness' && key === 'status' &&
           ['ready', 'projection_pending', 'unknown'].includes(item)
       )) {
+        next = item;
+      } else if (typeof item === 'string' && !hide && !own) {
         next = item;
       } else if (typeof item === 'string') {
         let plan = plans.get(item);
@@ -90,7 +104,7 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
           });
         }
       } else {
-        next = copy(item, depth + 1, [...path, key]);
+        next = copy(item, depth + 1, [...path, key], own);
       }
       Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
     }
@@ -141,13 +155,15 @@ export function hasRedactionMarker(value: unknown, depth = 0): boolean {
 /**
  * Validate a caller's query independently of row redaction (zero shared echo
  * state with result rows). Fails closed (returns empty string, suppressing
- * `term_evidence`) whenever the query exceeds the scan cap or contains any
- * recognized credential, API key, secret URL, or labeled password/passphrase.
+ * `term_evidence`) whenever the query exceeds the scan cap or, with
+ * `secrets.on_write` on, contains any recognized credential, API key, secret
+ * URL, or labeled password/passphrase.
  */
 export function redactQueryForDiagnostics(query: string): string {
   if (!query || query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
   const nfc = query.normalize('NFC');
   if (nfc.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
+  if (!hidesSavedCredentials()) return nfc;
   const plan = planRedaction(nfc, TRANSCRIPT_LANE_SCAN_OPTS);
   return plan.claimed.length > 0 ? '' : nfc;
 }
@@ -155,7 +171,7 @@ export function redactQueryForDiagnostics(query: string): string {
 /**
  * The registration-time wrapper behind `Operation.outputRedaction`: a
  * retrieval op's whole response (early returns included) passes through the
- * uncapped redactor; `localVerbatim` keys stay raw for the trusted local CLI.
+ * uncapped `redactRetrievalOutput`; `localVerbatim` keys stay raw for the trusted local CLI.
  * Every other policy returns the handler unchanged.
  */
 export function withOutputRedaction(op: Pick<Operation, 'handler' | 'outputRedaction'>): Operation['handler'] {

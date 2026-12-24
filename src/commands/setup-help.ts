@@ -162,8 +162,8 @@ Flags:
                        the company source the same way, read only.
   --transcripts DIR    With --shape company or both (not --team): import exported call
                        transcripts (.txt, .md) once each as company/calls/<date>-<title>
-                       pages in the company source: words kept, credentials redacted,
-                       keyword-only, readable by whoever reads that source. Setup says
+                       pages in the company source: words kept, passwords
+                       included, keyword-only, readable by whoever reads that source. Setup says
                        who that is. Not the conversation archive (conversations/).
   --team | --solo      With a company shape: --team prints where a team's shared company
                        brain lives and creates nothing for it; --solo (the default) makes

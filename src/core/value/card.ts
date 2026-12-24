@@ -109,7 +109,7 @@ async function conversationsRow(r: Reader): Promise<Measure> {
   const configured = await archive.configuredSource(r.ctx.engine);
   const units = (await Promise.all([configured, configured + '-owner'].map(id => archive.readArchiveLedger(r.ctx.engine, id)))).flat().filter(e => e.hash && !e.held);
   if (!units.length && !await archive.archiveEnabled(r.ctx.engine)) {
-    return off(['gbrain', 'transcripts', 'archive', 'on'], 'Archives one redacted page per conversation per day from your agent sessions.');
+    return off(['gbrain', 'transcripts', 'archive', 'on'], 'Archives one page per conversation per day from your agent sessions.');
   }
   return measured({
     conversations: new Set(units.map(u => u.source_id + '\u0000' + u.harness + '\u0000' + u.conversation_key_hash)).size,

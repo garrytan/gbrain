@@ -153,15 +153,25 @@ describe('labeled_credential on the transcript page lane', () => {
     expect(scanText(`password: ${PW}`, { labeledCredentials: true }).map((f) => f.pattern)).toEqual(['labeled_credential']);
   });
 
-  test('a value of 8+ characters joins the session-wide echo list: a bare repeat in another message and the title is scrubbed', () => {
+  test('a value is hidden beside its label only: a repeat in another message and the title stays (#13618)', () => {
     const red = redactSession(
       session([`creds for staging: login alice-example / ${LONG_PW}`, `retrying with ${LONG_PW} now`], { title: `staging ${LONG_PW}` }),
       { userPatternsPath: '/nonexistent' },
     );
+    expect(red.session.messages.map(m => m.text)).toEqual(['creds for staging: login alice-example / <REDACTED:labeled_credential>', `retrying with ${LONG_PW} now`]);
+    expect(red.session.meta.title).toBe(`staging ${LONG_PW}`);
+    const compose = redactSession(session(['POSTGRES_USER: postgres\nPOSTGRES_PASSWORD: postgres', 'connect with postgresql://localhost:5432/app']), { userPatternsPath: '/nonexistent' });
+    expect(compose.session.messages.map(m => m.text)).toEqual(['POSTGRES_USER: postgres\nPOSTGRES_PASSWORD: <REDACTED:labeled_credential>', 'connect with postgresql://localhost:5432/app']);
+  });
+
+  test('a page saved before that keeps the repeats it hid: labeledEcho reads the session as then', () => {
+    const red = redactSession(
+      session([`creds for staging: login alice-example / ${LONG_PW}`, `retrying with ${LONG_PW} now`], { title: `staging ${LONG_PW}` }),
+      { userPatternsPath: '/nonexistent', labeledEcho: true },
+    );
     expect(JSON.stringify(red.session)).not.toContain(LONG_PW);
     expect(red.session.messages[1].text).toBe('retrying with <REDACTED:labeled_credential> now');
-    const content = renderSessionParts(red).parts[0].content;
-    expect(content).not.toContain(LONG_PW);
+    expect(renderSessionParts(red).parts[0].content).not.toContain(LONG_PW);
   });
 
   test('echo floor: a short or common value is redacted at its label but never scrubbed elsewhere', () => {

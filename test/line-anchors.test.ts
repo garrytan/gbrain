@@ -43,6 +43,7 @@ import { mulberry32 } from './helpers/seeded-random.ts';
 import { buildSegmentedProjection } from '../src/core/page-body/projection.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const getPageOp = operations.find(o => o.name === 'get_page')!;
 const assembleOp = operations.find(o => o.name === 'assemble_evidence')!;
@@ -622,7 +623,7 @@ describe('delivery-time line_start / line_end', () => {
     expect(jumpedMulti.window.text).not.toContain('zzsegsecondhit');
   });
 
-  test('omits line_start/line_end on fallback, unverified, and redacted blocks', async () => {
+  test('omits line_start/line_end on fallback, unverified, and redacted blocks', () => withOnWrite('redact', async () => {
     // Fallback block (missing page_id)
     const missingHit: SearchResult = {
       slug: 'docs/missing',
@@ -655,7 +656,7 @@ describe('delivery-time line_start / line_end', () => {
     expect(red.delivery.fallbacks).toContain('redaction_unmapped');
     expect(red.results[0]?.line_start).toBeUndefined();
     expect(red.results[0]?.line_end).toBeUndefined();
-  });
+  }));
 
   test('leanRow whitelists line_start/line_end and CLI formatSearchRow renders #line=N[-M]', () => {
     const kept = leanRow({

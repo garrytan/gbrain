@@ -192,6 +192,11 @@ test('the Memorable receipt carries no tool arguments written after a library ex
 }, 30_000);
 
 describe('the secret scan reads withheld text', () => {
+  // The setting is on; the Memorable cases write their own config, where the scan runs by itself.
+  beforeEach(() => {
+    mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+    writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: 'redact' } }));
+  });
   const SECRET = 'q7Rk2ZpX9vLm4TnB8sWc';
   const TOKEN = 'Zt4Wm9QxK2vR7pLc8NbY3sHd';
   const WORDS: Array<['user' | 'assistant', string]> = [

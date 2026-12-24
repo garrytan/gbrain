@@ -30,7 +30,8 @@ copy anywhere, except opt-in `serve --log-full-params` logging:
 - longer than 500 characters: `change_reason_rejected` with reason
   `reason_too_long` (the wire `error` is `invalid_params`), naming the length
   and the limit;
-- it looks like it holds a credential: `change_reason_rejected` with reason
+- it looks like it holds a credential, and the brain host set
+  [`secrets.on_write`](write-refusals.md#secret_in_write): `change_reason_rejected` with reason
   `reason_contains_secret`, naming the detector and the character position,
   never the value.
 
@@ -151,7 +152,8 @@ When one sync imports more than one commit for a file, the versions in between
 were never stored. The sync marks the page as having a gap in its history, so
 readers of old versions know some are missing.
 
-A trailer already in Git that looks like a credential is not stored. The sync
+With [`secrets.on_write`](write-refusals.md#secret_in_write) on, a trailer already
+in Git that looks like a credential is not stored. The sync
 prints the `reason_trailer_secret` notice, which names the commit and the file,
 never the value. Rotate that credential: Git history keeps the commit message.
 

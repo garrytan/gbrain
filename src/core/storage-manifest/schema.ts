@@ -13,6 +13,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { scanTextSpans } from '../secret-scan.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { LABEL_KEYS } from '../persistence/label-edit.ts';
+import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 
 export const STORED_OBJECT_TYPE = 'stored-object';
 export const CARD_ID_RE = /^[a-z0-9][a-z0-9-]{1,79}$/;
@@ -101,17 +102,17 @@ function invalid(path: string, message: string, reason: string): OperationError 
     'Fix that field and send the card again; gbrain storage-register --help shows the card fields.', { reason });
 }
 
-/** Every string in `value` and every object key, each with its path (command keys are refused wherever they appear). */
-function walk(value: unknown, path: string, visit: (path: string, text: string) => void): void {
+/** Every string in `value` and every object key, each with its path (command keys are refused wherever they appear, keys that hold a credential when `credentials`). */
+function walk(value: unknown, path: string, credentials: boolean, visit: (path: string, text: string) => void): void {
   if (typeof value === 'string') { visit(path, value); return; }
-  if (Array.isArray(value)) { value.forEach((item, i) => walk(item, `${path}[${i}]`, visit)); return; }
+  if (Array.isArray(value)) { value.forEach((item, i) => walk(item, `${path}[${i}]`, credentials, visit)); return; }
   if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value)) {
       const at = path ? `${path}.${key}` : key;
       if (isCommandKey(key)) throw invalid(at, 'a card carries no commands; restore runs through restore.skill and restore.args', 'command_field');
-      if (holdsCredential(key, item)) throw credentialKeyRefusal(at);
+      if (credentials && holdsCredential(key, item)) throw credentialKeyRefusal(at);
       visit(`${path || '(card)'} (a key)`, key);
-      walk(item, at, visit);
+      walk(item, at, credentials, visit);
     }
   }
 }
@@ -160,7 +161,7 @@ function assertNoCredential(path: string, value: string): void {
   }
 }
 
-/** Validate a caller's card. Returns the parsed card; throws storage_record_invalid or storage_record_secret. */
+/** Validate a caller's card. Returns the parsed card; throws storage_record_invalid, or storage_record_secret when secrets.on_write is on. */
 export function parseCardInput(raw: unknown): CardInput {
   let value = raw;
   if (typeof value === 'string') {
@@ -170,7 +171,8 @@ export function parseCardInput(raw: unknown): CardInput {
   for (const key of STAMPED_KEYS) {
     if (Object.hasOwn(value, key)) throw invalid(key, 'gbrain sets this field itself', 'stamped_field');
   }
-  walk(value, '', assertNoCredential);
+  const credentials = redactsWhileSaving();
+  walk(value, '', credentials, credentials ? assertNoCredential : () => {});
   const details = (value as { details?: unknown }).details;
   if (details !== undefined && details !== null && Buffer.byteLength(JSON.stringify(details), 'utf8') > DETAILS_MAX_BYTES) {
     throw invalid('details', `details is over ${DETAILS_MAX_BYTES} bytes`, 'too_large');

@@ -31,6 +31,7 @@ import type { Page } from '../src/core/types.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 function rand(n: number): string {
@@ -300,7 +301,7 @@ for (const kind of testBackends()) {
       await close?.();
     }, 60_000);
 
-    test('content redaction: get_page timeline_entries matches get_timeline for remote=false and remote=true, preserving allowed content', async () => {
+    test('content redaction: get_page timeline_entries matches get_timeline for remote=false and remote=true, preserving allowed content', () => withOnWrite('redact', async () => {
       for (const remote of [false, true]) {
         const who = remote ? 'bob' : null;
         const pageRes = await callMcp(who, 'get_page', { slug: 'notes/secret-timeline', include_timeline_entries: true }, { remote });
@@ -359,7 +360,7 @@ for (const kind of testBackends()) {
         expect(allowedRows[0]!.detail).toBe(LARGE_ALLOWED_DETAIL);
         expect(String(allowedRows[0]!.detail)).not.toContain('<REDACTED:');
       }
-    }, 120_000);
+    }), 120_000);
 
     test('quarantine omission: remote body_omitted omits timeline_entries across all shapes without calling getTimeline; local/admin controls keep existing behavior', async () => {
       let getTimelineCalls = 0;
@@ -417,7 +418,7 @@ for (const kind of testBackends()) {
       }
     }, 120_000);
 
-    test('room marking: marks get_page timeline_entries like get_timeline across full, content_only, partial, restricted parent, bodyStrips, CLI, and response_cap fallback', async () => {
+    test('room marking: marks get_page timeline_entries like get_timeline across full, content_only, partial, restricted parent, bodyStrips, CLI, and response_cap fallback', () => withOnWrite('redact', async () => {
       // 1. Readable parent + 1 clean row + 1 restricted event_page_id row
       const marked = await callMcp('owner', 'get_page', { slug: 'notes/open-plan', include_timeline_entries: true }, { room: { header: 'group:team-a' } });
       const standalone = await callMcp('owner', 'get_timeline', { slug: 'notes/open-plan' }, { room: { header: 'group:team-a' } });
@@ -547,6 +548,6 @@ for (const kind of testBackends()) {
       } finally {
         await engine.unsetConfig('mcp.max_result_bytes_http');
       }
-    }, 180_000);
+    }), 180_000);
   });
 }

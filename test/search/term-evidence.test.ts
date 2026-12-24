@@ -44,6 +44,7 @@ import {
 import type { SearchResult } from '../../src/core/types.ts';
 import { asOwner } from '../helpers/owner-tier.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { withOnWrite } from '../helpers/on-write.ts';
 
 const KEYLESS_ENV = {
   GBRAIN_BACKUP_CHECK: '0',
@@ -735,7 +736,7 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     }
   });
 
-  test('secret redaction: fail closed on redacted responses, isolate query redaction, and prevent hidden-evidence oracles', async () => {
+  test('secret redaction: fail closed on redacted responses, isolate query redaction, and prevent hidden-evidence oracles', () => withOnWrite('redact', async () => {
     // 1. Query redaction stays isolated from result-row redaction: an assignment-style query
     //    never contaminates row redaction AND its query-local secret never leaks into term_evidence.
     const refToken = ['Zx9QwErTy', '7UiOp3AsDfGh'].join('');
@@ -908,7 +909,7 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     } finally {
       await engine.executeRaw(`DELETE FROM pages WHERE slug IN ('notes/heron-secret', 'notes/heron-bearer', 'conversations/heron-chat', 'notes/heron-ref')`);
     }
-  });
+  }));
 
   test('preserves _meta.retrieval.coverage alongside term_evidence without overwriting it', async () => {
     // Insert a page without chunks so projection_pending coverage is active alongside a missing query term.

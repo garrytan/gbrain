@@ -2,25 +2,17 @@
  * secrets.on_write: what a remote (MCP) page write does with text secret-scan.ts says holds a secret. `off` (the default)
  * changes nothing; `redact` replaces each claimed value with its `<REDACTED:pattern>` token before the write is
  * journaled; `block` refuses the write (`secret_in_write`). Local callers (remote === false: the CLI, sync, imports) are
- * never screened. File plane like secrets.on_push, so only the brain host's operator sets it; a value other than off,
- * redact or block screens as block. Refusals and receipts name pattern names and a count, never a value or a preview.
+ * never screened here; the paths that save chats, calls and captured sessions read the same setting themselves
+ * (on-write-mode.ts). Refusals and receipts name pattern names and a count, never a value or a preview.
  */
-import { loadConfigFileOnly } from '../config.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { applyRedaction, planRedaction, scanText, type RedactionPlan, type SecretFinding } from '../secret-scan.ts';
 import { scanTextStream } from '../secret-scan-stream.ts';
 import { stripNul } from '../batch-rows.ts';
+import { onWriteMode, type OnWrite } from './on-write-mode.ts';
 
-export const ON_WRITE_KEY = 'secrets.on_write';
-export const ON_WRITE_MODES = ['off', 'redact', 'block'] as const;
-export type OnWrite = typeof ON_WRITE_MODES[number];
+export { ON_WRITE_KEY, ON_WRITE_MODES, onWriteMode, type OnWrite } from './on-write-mode.ts';
 export interface SecretsRedacted { count: number; patterns: string[] }
-
-export function onWriteMode(): OnWrite {
-  const mode = loadConfigFileOnly()?.secrets?.on_write;
-  if (mode == null) return 'off';
-  return ON_WRITE_MODES.includes(mode as OnWrite) ? mode as OnWrite : 'block';
-}
 
 /** Stand-ins documentation uses (the AWS documentation's example key id, a database URL's user:password), allowed by fingerprint. */
 let docPlaceholders: string[] | null = null;

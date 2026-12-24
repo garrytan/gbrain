@@ -37,6 +37,9 @@ import { makeContext } from '../src/cli/main.ts';
 import { RemoteMcpError } from '../src/core/remote-mcp-error.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { runCli } from './helpers/cli-spawn.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
+
+redactWhileSaving();
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type R = Record<string, any>;
@@ -177,7 +180,8 @@ describe('parsers', () => {
 });
 
 describe('preview binding', () => {
-  const plan = planImport(MUSE, 'auto');
+  let plan: ReturnType<typeof planImport>;
+  beforeAll(() => { plan = planImport(MUSE, 'auto'); });
   const owner = { principal: 'local:/home/a/.gbrain', profile: 'memory/owner' };
   test('the hash is stable and changes with the file, the parse, the profile or the principal', () => {
     expect(previewHash(plan, owner)).toBe(previewHash(planImport(MUSE, 'muse-memory'), { ...owner }));

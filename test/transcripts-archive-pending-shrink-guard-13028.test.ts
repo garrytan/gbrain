@@ -15,7 +15,7 @@
  * Synthetic sessions only. Runs on PGLite in unit suite and real Postgres via test/e2e wrapper.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -30,6 +30,8 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { makeContext } from '../src/cli/main.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { randomUUID } from 'node:crypto';
 import { planPageEmbedding } from '../src/core/page-embedding-budget.ts';
 import { allPagesExist, classifyPendingReceipt, computeStaleArchiveSlugs } from '../src/core/transcripts/archive-pending.ts';
@@ -44,6 +46,8 @@ import {
 } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { redactPageForPublish } from '../src/core/repair/secret-spans.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { isolatedPersistencePostgres, persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -63,6 +67,8 @@ const M4: Turn = ['assistant', '2026-11-10T08:15:00.000Z', 'canary-delta-fourth-
 const makeReader = (turns: Turn[], key = KEY, channel?: ArchiveChannel): ArchiveReader[] => [
   staticReader('codex', [conversation('codex', key, turns, channel)]),
 ];
+
+const withFiltered = (conv: ReturnType<typeof conversation>, filteredMessageIds: string[]) => ({ ...conv, session: { ...conv.session, filteredMessageIds } });
 
 for (const kind of testBackends()) {
   describe('conversation archive pending-receipt reset guard (#13028, ' + kind + ')', () => {
@@ -100,11 +106,11 @@ for (const kind of testBackends()) {
       if (res.state !== 'committed') throw new Error('expected committed put_page for ' + slug + ', got ' + res.state);
     });
 
-    const runArchive = (turns: Turn[], opts: { now?: Date; deadlineAtMs?: number; dryRun?: boolean; key?: string; channel?: ArchiveChannel } = {}) =>
+    const runArchive = (turns: Turn[], opts: { now?: Date; deadlineAtMs?: number; dryRun?: boolean; key?: string; channel?: ArchiveChannel; filtered?: string[] } = {}) =>
       withEnv(envFor(), () => runTranscriptArchive(engine, {
         mode: 'run',
         now: opts.now ?? OPEN_NOW,
-        readers: makeReader(turns, opts.key, opts.channel),
+        readers: opts.filtered ? [staticReader('codex', [withFiltered(conversation('codex', opts.key ?? KEY, turns, opts.channel), opts.filtered)])] : makeReader(turns, opts.key, opts.channel),
         dryRun: opts.dryRun,
         makeContext: source => makeContext(engine, { source, dry_run: false }),
         ...(opts.deadlineAtMs !== undefined ? { deadlineAtMs: opts.deadlineAtMs } : {}),
@@ -1148,5 +1154,168 @@ for (const kind of testBackends()) {
       const pagesFinal = (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/codex/' + DAY + '/'));
       expect(pagesFinal.map(p => p.slug)).toEqual([slugB!]);
     }, 180_000);
+
+    test('(q) what an accepted or half-finished write hid stays hidden when the day grows, and the messages added since are saved as given', async () => {
+      const key = (tail: string) => ['AKIA', tail].join('');
+      const [hidden, given] = [key('ABCDEFGHIJKLMNOP'), key('QRSTUVWXYZABCDEF')];
+      const first: Turn[] = [['user', M1[1], `deploy with ${hidden}`], M2];
+      const added = (minute: number): Turn => ['user', `2026-11-10T08:${minute}:00.000Z`, `minute ${minute} uses ${given}`];
+      const pages = async () => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/codex/' + DAY + '/'));
+      const grow = async (turns: Turn[], channel?: ArchiveChannel) => {
+        const result = await runArchive(turns, { channel });
+        expect(result.errors).toEqual([]);
+        expect(result.days.map(d => d.status)).toEqual(['written']);
+        const [page, ...more] = await pages();
+        expect(more).toEqual([]);
+        expect(page!.body).toContain('deploy with <REDACTED:aws_access_key>');
+        expect(page!.body).not.toContain(hidden);
+        for (const [, , text] of turns.slice(2)) expect(page!.body).toContain(text);
+        return { slug: page!.slug, entry: (await ledgerEntry())! };
+      };
+      const setLedger = (hash: string, value: object) => engine.setConfig('transcripts.archive.ledger.conversations.codex.' + hash + '.' + DAY, JSON.stringify(value));
+      const partial = ({ hash, complete, slug, parts, messages, ids, source, redaction }: Awaited<ReturnType<typeof grow>>['entry']) =>
+        ({ pending: { requests: [], partial_commit: true, hash, complete, slug, parts, messages, ids, source, redaction } });
+
+      const config = join(dir, '.gbrain', 'config.json');
+      const before = existsSync(config) ? readFileSync(config, 'utf8') : null;
+      mkdirSync(join(dir, '.gbrain'), { recursive: true });
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(before ?? '{}'), secrets: { on_write: 'redact' } }));
+      const restore = stallCoordinator();
+      try {
+        expect((await runArchive(first, { deadlineAtMs: Date.now() + 1_500 })).accepted).toBeGreaterThanOrEqual(1);
+      } finally {
+        restore();
+        if (before === null) rmSync(config);
+        else writeFileSync(config, before);
+      }
+      await waitAllPublished();
+      expect((await ledgerEntry())!.hash).toBeUndefined();
+      const turns = [...first, added(20)];
+      const settled = await grow(turns);
+
+      await setLedger(settled.entry.conversation_key_hash, partial(settled.entry));
+      turns.push(added(25));
+      const finished = await grow(turns);
+
+      const group: ArchiveChannel = { chatType: 'group', verified: true };
+      turns.push(added(30));
+      const renamed = await grow(turns, group);
+      expect(renamed.slug).not.toBe(finished.slug);
+      const { source_id: _s, harness: _h, conversation_key_hash, day: _d, ...confirmed } = finished.entry;
+      await setLedger(conversation_key_hash, { ...confirmed, ...partial(renamed.entry) });
+      turns.push(added(35));
+      expect((await grow(turns, group)).slug).toBe(renamed.slug);
+    }, 180_000);
+
+    describe('what a stored page hides keeps its secret-store id', () => {
+      const key = (tail: string) => ['AKIA', tail].join('');
+      const [first, second, given] = [key('ABCDEFGHIJKLMNOP'), key('QRSTUVWXYZABCDEF'), key('GHIJKLMNOPQRSTUV')];
+      const group: ArchiveChannel = { chatType: 'group', verified: true };
+      const at = (time: string, text: string): Turn => ['user', `2026-11-10T08:${time}.000Z`, text];
+      const pages = async () => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/codex/' + DAY + '/'));
+      const setLedger = (hash: string, value: object) => engine.setConfig('transcripts.archive.ledger.conversations.codex.' + hash + '.' + DAY, JSON.stringify(value));
+      const confirmed = async () => {
+        const { source_id: _s, harness: _h, conversation_key_hash, day: _d, ...entry } = (await ledgerEntry())!;
+        return { hash: conversation_key_hash, entry };
+      };
+      const hide = async (slug: string) => {
+        expect(await withEnv(envFor(), () => redactPageForPublish(engine, 'conversations', slug))).toBe('redacted');
+        return [...(await pages()).find(p => p.slug === slug)!.body.matchAll(/<REDACTED:aws_access_key:ss_[0-9a-f]{12}>/g)].map(m => m[0]);
+      };
+      const change = (sql: string, params: string[]) => engine.transaction(async tx => withCoordinatedWrite(tx, ['conversations'], () => tx.executeRaw(sql, params), await maintenanceAttribution(tx)));
+      const only = async () => {
+        const [page, ...more] = await pages();
+        expect(more).toEqual([]);
+        return page!;
+      };
+
+      test('(r) while a failed delete leaves the renamed day on two pages', async () => {
+        const turns = [at('00:00', `deploy with ${first}`), M2];
+        expect((await runArchive(turns)).errors).toEqual([]);
+        const old = (await only()).slug;
+        const [one] = await hide(old);
+
+        const read = engine.readPageSnapshot;
+        engine.readPageSnapshot = (async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+          if (slug === old && (new Error().stack ?? '').includes('deleteStaleTranscriptPart')) throw new Error('simulated revision_conflict');
+          return read.call(this, slug, opts);
+        }) as typeof engine.readPageSnapshot;
+        turns.push(at('20:00', `then use ${second}`));
+        try {
+          expect((await runArchive(turns, { channel: group })).days.map(d => d.status)).toEqual(['error']);
+        } finally {
+          engine.readPageSnapshot = read;
+        }
+        const renamed = (await pages()).find(p => p.slug !== old)!.slug;
+        expect((await pages()).map(p => p.slug).sort()).toEqual([old, renamed].sort());
+        const [two] = (await hide(renamed)).filter(marker => marker !== one);
+        expect(two).toBeDefined();
+
+        turns.push(at('20:30', `then use ${given}`));
+        expect((await runArchive(turns, { channel: group })).errors).toEqual([]);
+        const page = await only();
+        expect(page.slug).toBe(renamed);
+        for (const text of [`deploy with ${one}`, `then use ${two}`, `then use ${given}`]) expect(page.body.split(text)).toHaveLength(2);
+      }, 180_000);
+
+      for (const known of [true, false]) test(`(s) while only the second page of the old name is left${known ? '' : ' and only the unfinished write names it'}`, async () => {
+        const turns = [at('00:00', `deploy with ${first}`), M2];
+        expect((await runArchive(turns)).errors).toEqual([]);
+        const old = (await only()).slug;
+        const [one] = await hide(old);
+        await change('UPDATE pages SET slug = $1 WHERE slug = $2', [old + '-p2', old]);
+        const { hash, entry } = await confirmed();
+        await setLedger(hash, { ...(known ? { ...entry, parts: 2 } : {}), pending: { ...entry, slug: old + '-renamed', requests: [], partial_commit: true, incomplete: true, stale_slugs: [old + '-p2'] } });
+
+        expect((await runArchive([...turns, at('20:00', `then use ${given}`)], { channel: group })).errors).toEqual([]);
+        const page = await only();
+        for (const text of [`deploy with ${one}`, `then use ${given}`]) expect(page.body).toContain(text);
+      }, 180_000);
+
+      for (const renamed of ['', '-renamed']) test(`(t) when a new message of an unfinished write reads like the hidden one${renamed && ', on a page that never came'}`, async () => {
+        const old = at('00:30', `deploy with ${first}`);
+        expect((await runArchive([old, M2])).errors).toEqual([]);
+        const { slug } = await only();
+        const [one] = await hide(slug);
+        // As versions that hid while saving left it: a marker without an id.
+        await change('UPDATE pages SET compiled_truth = replace(compiled_truth, $1, $2) WHERE slug = $3', [one, '<REDACTED:aws_access_key>', slug]);
+        const added = at('00:10', `deploy with ${given}`);
+        const { hash, entry } = await confirmed();
+        const ids = [added, old, M2].map(([role, timestamp, text]) => archiveMessageId({ role, timestamp, text }));
+        expect(ids).toEqual([ids[0]!, ...entry.ids!]);
+        await setLedger(hash, { ...entry, pending: { ...entry, slug: slug + renamed, ids, messages: 3, requests: [], partial_commit: true, incomplete: true } });
+        expect((await runArchive([added, old, M2])).errors).toEqual([]);
+        const { body } = await only();
+        expect(body).toContain('deploy with <REDACTED:aws_access_key>');
+        expect(body).toContain(added[2]);
+        expect(body).not.toContain(first);
+      }, 180_000);
+
+      test('(u) when the reader now reads the message without its wrapper and names its old id as filtered', async () => {
+        const wrapped = at('00:00', `[note] deploy with ${first}`);
+        expect((await runArchive([wrapped, M2])).errors).toEqual([]);
+        const [one] = await hide((await only()).slug);
+        const [role, timestamp, text] = wrapped;
+        const filtered = [archiveMessageId({ role, timestamp, text })];
+        expect((await runArchive([at('00:00', `deploy with ${first}`), M2, M3], { filtered })).errors).toEqual([]);
+        const { body } = await only();
+        for (const kept of [`deploy with ${one}`, M3[2]]) expect(body).toContain(kept);
+        expect(body).not.toContain('[note]');
+      }, 180_000);
+
+      test('(v) when a message found later reads like the hidden one and another stored message is gone as a copy', async () => {
+        const [hidden, copy] = [at('00:30', `deploy with ${first}`), at('00:50', 'restart it')];
+        expect((await runArchive([hidden, copy, M2])).errors).toEqual([]);
+        const { slug } = await only();
+        const [one] = await hide(slug);
+        await change('UPDATE pages SET compiled_truth = replace(compiled_truth, $1, $2) WHERE slug = $3', [one!, '<REDACTED:aws_access_key>', slug]);
+        const [role, timestamp, text] = copy;
+        const found = at('00:10', `deploy with ${given}`);
+        expect((await runArchive([found, hidden, at('00:40', copy[2]), M2], { filtered: [archiveMessageId({ role, timestamp, text })] })).errors).toEqual([]);
+        const { body } = await only();
+        for (const kept of ['deploy with <REDACTED:aws_access_key>', found[2]]) expect(body).toContain(kept);
+        expect(body).not.toContain(first);
+      }, 180_000);
+    });
   });
 }

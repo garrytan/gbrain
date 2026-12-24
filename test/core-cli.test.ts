@@ -21,6 +21,7 @@ import { runCore } from '../src/commands/core.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { coreMemoryCheck } from '../src/commands/doctor/checks/core-memory.ts';
 import { writeHeartbeat } from '../src/core/context/hook-heartbeat.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 let engine: PGLiteEngine;
 let fixture: string;
@@ -129,15 +130,18 @@ describe('gbrain core CLI', () => {
 });
 
 describe('delivery sensitivity policy', () => {
-  test('contact details are redacted in place; a credential withholds the page with a visible line', async () => {
+  test('contact details are redacted in place; a credential withholds the page with a visible line', () => withOnWrite('redact', async () => {
     await put('notes/contact', page('Contact', 'Reach the user at alice@example.com.', { always_load: true }), false);
     await put('notes/key', page('Key', `Deploy key ghp_${'a1B2c3D4e5F6g7H8i9J0'.repeat(2)}`, { always_load: true }), false);
+    const asSaved = await withOnWrite(undefined, () => loadCoreBlock(engine, { sessionSourceId: 'default' }));
+    expect(asSaved.text).toContain('alice@example.com');
+    expect(asSaved.text).toContain('Deploy key ghp_');
     const block = await loadCoreBlock(engine, { sessionSourceId: 'default' });
     expect(block.text).toContain('[redacted email]');
     expect(block.text).not.toContain('alice@example.com');
     expect(block.text).toContain('[core page default:notes/key withheld: secret:');
     expect(block.text).not.toContain('ghp_');
-  });
+  }));
 });
 
 describe('core_memory doctor check', () => {

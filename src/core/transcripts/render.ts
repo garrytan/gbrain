@@ -52,6 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
+import { STORE_MARKER } from '../secret-store/marker-sql.ts';
 import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -171,6 +172,11 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
   );
 }
 
+/** The user's own patterns alone: what still applies when nothing is scanned while saving (secrets.on_write off). */
+export function loadUserRedactionPatterns(userPatternsPath?: string): ImportRedactionPattern[] {
+  return loadPatterns(userPatternsPath ?? defaultUserPatternsPath(), { defaults: false });
+}
+
 /**
  * Secret-scan + user-pattern redaction over every text surface that will be
  * persisted (message text, SPEAKER labels, title, raw-meta string fields).
@@ -190,8 +196,9 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * Also opted in for this lane only: the `labeled_credential` detector
  * (`secret-scan-labeled.ts`), which claims a low-entropy value typed after a
  * password / login / credentials label (`password: hunter2`, `login alice /
- * hunter2`); a claimed value of 8+ characters that is not a stoplisted word
- * joins the echo dictionary below.
+ * hunter2`), beside that label only: the value is often an ordinary word, so
+ * it never joins the echo dictionary below (#13618). `labeledEcho` puts it
+ * there, as versions before that did (saved-redaction.ts).
  * Also transcript-lane only (`TRANSCRIPT_LANE_SCAN_OPTS.transcriptRules`,
  * GST-2768): `cookie_header` claims cookie values after a `Cookie:` /
  * `Set-Cookie:` header or a curl `-b` argument (names kept), a `.netrc`
@@ -212,11 +219,15 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
  * independently left those cross-field echoes in the page. The per-field
  * `redactions` that feed `redactionCount` (the receipt) are unchanged by the
  * echo pass: an echo is not a claim and adds no finding.
+ *
+ * `credentials: false` (secrets.on_write off, saved-redaction.ts) scans for
+ * nothing: only `patterns` are applied, and the text is otherwise as given.
  */
 export function redactSession(
   session: ParsedSession,
-  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[] } = {},
+  opts: { userPatternsPath?: string; patterns?: ImportRedactionPattern[]; credentials?: boolean; labeledEcho?: boolean } = {},
 ): RedactedSession {
+  const credentials = opts.credentials !== false;
   const patterns = opts.patterns ?? loadImportRedactionPatterns(opts.userPatternsPath);
   let redactionCount = 0;
   let imperativesFlagged = 0;
@@ -229,7 +240,8 @@ export function redactSession(
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    credentials ? planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, labeledEcho: opts.labeledEcho === true })
+      : { redactions: [], echoValues, text: sanitizeForJsonb(text), claimed: [] };
 
   const apply = (p: RedactionPlan): string => {
     redactionCount += p.redactions.length;
@@ -249,7 +261,7 @@ export function redactSession(
   let leading: DanglingForm | null = null;
   const planMessage = (text: string) => {
     const planned = plan(text, leading);
-    leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
+    leading = credentials ? trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS) : null;
     return planned;
   };
   const planned = session.messages.map(m => {
@@ -335,16 +347,19 @@ export interface RenderSessionResult {
   dateIso: string;
 }
 
+/** What would break an anchor in a label, or a whole secret-store marker, which stays as it is so that `secrets restore` finds it. */
+const LABEL_BREAKERS = new RegExp(`${STORE_MARKER.source}|[()\\n:]`, 'g');
+
 /**
  * Speaker label for the anchor line. Anchor-forming characters are stripped
  * (never escaped — the label sits INSIDE the anchor, so a speaker containing
  * `**` or `(date):` shapes could otherwise forge message boundaries on
  * round-trip; hostile BODY lines are handled by neutralizeOutsideText).
  */
-function speakerLabel(m: TranscriptMessage): string {
+export function speakerLabel(m: TranscriptMessage): string {
   const raw = m.speaker?.trim();
   if (!raw) return m.role === 'user' ? 'User' : 'Assistant';
-  const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(/[()\n:]/g, ' ').trim();
+  const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(LABEL_BREAKERS, found => (found.length > 1 ? found : ' ')).trim();
   return cleaned || (m.role === 'user' ? 'User' : 'Assistant');
 }
 
@@ -359,7 +374,8 @@ const utf8Bytes = (cp: number): number => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp <
  * One escaped message → 1..N blocks of at most `maxBytes` UTF-8 bytes, each
  * starting with `anchor` (#6388: no message text is dropped). Fragments break
  * at line breaks when a line fits, and inside an over-long line only at a
- * code-point boundary. A cut piece of a line is always a fragment's FIRST
+ * code-point boundary, never inside a secret-store marker (`secrets restore`
+ * finds only a whole one). A cut piece of a line is always a fragment's FIRST
  * line, which sits on the generated anchor line, so every body line is a
  * whole line that neutralizeOutsideText already saw.
  */
@@ -381,12 +397,14 @@ function messageBlocks(anchor: string, text: string, maxBytes: number): string[]
       continue;
     }
     if (current !== null) fragments.push(current);
+    const markers = lineBytes > room ? [...line.matchAll(STORE_MARKER)].map(m => [m.index, m.index + m[0].length] as const) : [];
     let start = 0;
     let bytes = 0;
     for (let i = 0; i < line.length;) {
       const cp = line.codePointAt(i)!;
       const b = utf8Bytes(cp);
       if (bytes + b > room) {
+        i = markers.find(([from, to]) => from > start && from < i && i < to)?.[0] ?? i;
         fragments.push(line.slice(start, i));
         start = i;
         bytes = 0;
@@ -411,6 +429,12 @@ export function transcriptPartId(meta: Pick<ParsedSession['meta'], 'harness' | '
   return `${provider ?? meta.harness}-${transcriptFullId(meta.sessionId, provider)}-p${part}`;
 }
 
+/** Each message's own time, or the one carried from the message before it; before any, the session's start or its first time. */
+export function messageTimes(startedAt: string | undefined, messages: readonly TranscriptMessage[]): string[] {
+  let last = startedAt || messages.find(m => m.timestamp)?.timestamp || '';
+  return messages.map(m => (last = m.timestamp || last));
+}
+
 /**
  * Render one redacted session into 1..N part pages. `layout` comes from what
  * is stored (default `single`); `partTargetBytes` is the page ceiling for a
@@ -432,7 +456,8 @@ export function renderSessionParts(
   const { meta, messages } = session;
   if (!messages.length) throw new Error('renderSessionParts: session has no messages');
 
-  const firstTs = meta.startedAt || messages.find((m) => m.timestamp)?.timestamp;
+  const times = messageTimes(meta.startedAt, messages);
+  const firstTs = meta.startedAt || times[0];
   if (!firstTs) {
     throw new Error(
       `session ${meta.sessionId} carries no timestamps — refusing to fabricate provenance`,
@@ -445,12 +470,9 @@ export function renderSessionParts(
   }, opts.provider);
   // One or more rendered blocks per message: the whole message is escaped,
   // then split into continuation blocks (same anchor) when it cannot fit a part.
-  let lastTs = firstTs;
   const blocks: Array<{ text: string; bytes: number; continued: boolean; message: number }> = messages.flatMap((m, message) => {
-    const ts = m.timestamp || lastTs;
-    lastTs = ts;
     const text = neutralizeOutsideText(m.text);
-    const fragments = messageBlocks(`**${speakerLabel(m)}** (${anchorTimestamp(ts)}): `, text, partTargetBytes - 2);
+    const fragments = messageBlocks(`**${speakerLabel(m)}** (${anchorTimestamp(times[message]!)}): `, text, partTargetBytes - 2);
     return fragments.map((f) => ({ text: f, bytes: Buffer.byteLength(f, 'utf8') + 2, continued: fragments.length > 1, message }));
   });
 
@@ -481,7 +503,7 @@ export function renderSessionParts(
     const suffix = single ? '' : ` (part ${part})`;
     const cps = [...title];
     const room = TRANSCRIPT_TITLE_MAX_CHARS - suffix.length;
-    return (cps.length > room && !opts.existing ? cps.slice(0, room - 1).join('').trimEnd() + '…' : title) + suffix;
+    return (cps.length > room && !opts.existing && title.search(STORE_MARKER) < 0 ? cps.slice(0, room - 1).join('').trimEnd() + '…' : title) + suffix;
   };
 
   const parts: RenderedPart[] = groups.map((group, idx) => {

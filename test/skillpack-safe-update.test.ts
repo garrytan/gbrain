@@ -24,6 +24,7 @@ import {
   mergeSkillsLockHistory, parseSkillsLockHistory, renderSkillsLockHistory, renderSkillsManifest,
 } from '../src/core/skills-integrity.ts';
 import { runSkillpackUpdateChecks } from '../src/commands/doctor/checks/skillpack-update.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const REPO = join(import.meta.dir, '..');
 const created: string[] = [];
@@ -265,7 +266,7 @@ describe('base recording and whole-skill update', () => {
     expect(readFileSync(outside, 'utf-8')).toBe('outside\n');
   });
 
-  test('diffs for skipped skills are bounded to 200 lines per file and redact secret-looking values', async () => {
+  test('diffs for skipped skills are bounded to 200 lines per file and redact secret-looking values', () => withOnWrite('redact', async () => {
     const env = setup();
     await scaffold(env);
     const secret = `ghp_${'Zq7Lm2Np9Rt4Vx8Bc3Df6Gh1Jk5'.slice(0, 36).padEnd(36, 'x')}`;
@@ -278,7 +279,7 @@ describe('base recording and whole-skill update', () => {
     expect(diff.diff).not.toContain(secret);
     expect(diff.diff).toContain('REDACTED');
     expect((await update(env, { noDiff: true })).skills.every(s => s.diffs === undefined)).toBe(true);
-  });
+  }));
 });
 
 describe('commit protocol', () => {

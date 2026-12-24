@@ -9,6 +9,7 @@
  *    is private or was pruned.
  * 3. No new seam: the real put_page / edit_page / revert_version / put_pages / get_versions handlers over PGLite, and over Postgres when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
+import { withOnWrite } from './helpers/on-write.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, OperationError, type OperationContext } from '../src/core/operations.ts';
@@ -72,7 +73,7 @@ for (const backend of testBackends()) describe(`[${backend}] page change reasons
     expect((await versions()).map(row => row.replaced_because)).toEqual(['Review was withdrawn.', 'Policy update after review.']);
   });
 
-  test('refused reasons write nothing and are kept in no journal row', async () => {
+  test('refused reasons write nothing and are kept in no journal row (a secret is refused while secrets.on_write is on)', () => withOnWrite('redact', async () => {
     const tooLong = 'é'.repeat(CHANGE_REASON_MAX + 1);
     const long = await call('put_page', { slug: SLUG, content: page('x'), reason: tooLong }).then(() => null, e => e);
     expect(long).toBeInstanceOf(OperationError);
@@ -92,7 +93,7 @@ for (const backend of testBackends()) describe(`[${backend}] page change reasons
     expect((batch as OperationError).message).toContain(`pages[1] (notes/b-example-${run})`);
     expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug LIKE $1', [`notes/%-example-${run}`])).length).toBe(0);
     expect(await journalHolds(secret)).toBe(false);
-  });
+  }));
 
   test('a reason passed to a page operation that takes none is dropped before the journal', async () => {
     await call('put_page', { slug: SLUG, content: page('Edition one.'), wait_ms: 30_000 });

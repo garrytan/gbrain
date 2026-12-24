@@ -35,6 +35,7 @@ import { hasReaders, normalizeReaders } from '../access/principals.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { readShelfCards } from './find.ts';
 import { accessLabels, CARD_KEYS, cardContent, cardDigest, credentialShape, holdsCredential, isCommandKey, parseCardInput, STAMPED_KEYS, STORED_OBJECT_TYPE, type AccessLabels, type CardInput } from './schema.ts';
+import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 import { shelfWritable, storageSourceState, STORAGE_SOURCE_ID } from './source.ts';
 
 export const ADOPT_DEFAULT_PREFIX = 'storage-manifest/';
@@ -209,7 +210,7 @@ export function mapInterimPage(row: Pick<InterimRow, 'slug' | 'title' | 'frontma
   if (!record || typeof record !== 'object' || Array.isArray(record)) return { card: null, labels: null, refused: [], problem: invalidRecord('not_object', 'the ## Record block is not a JSON object') };
   const refused: RefusedField[] = [];
   const stripped = strip(record, '', refused) as Record<string, unknown>;
-  const secret = credentialAt(record, '');
+  const secret = redactsWhileSaving() ? credentialAt(record, '') : null;
   if (secret) return { card: null, labels: null, refused: [], problem: { code: 'storage_record_secret', reason: secret.shape, message: `field ${secret.field} has a credential shape (${secret.shape}); the value is not shown` } };
   const frontmatter = (typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) : row.frontmatter ?? {}) as Record<string, unknown>;
   const aliases = Array.isArray(frontmatter.aliases) ? frontmatter.aliases.filter((a): a is string => typeof a === 'string') : [];

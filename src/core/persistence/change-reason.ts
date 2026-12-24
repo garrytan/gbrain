@@ -10,6 +10,7 @@
 import { relative, sep } from 'node:path';
 import { opError } from '../ops/contract.ts';
 import { scanTextSpans } from '../secret-scan.ts';
+import { redactsWhileSaving } from './on-write-mode.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import type { GitCommitNote } from './effect-model.ts';
 import { sourceCanonicalGit } from './git-door.ts';
@@ -31,7 +32,7 @@ export function canonicalChangeReason(raw: unknown): string | null {
 
 /**
  * Admission: the canonical reason, or a refusal before anything is journaled. The value is never echoed: an over-long
- * reason is refused by its length, and a secret by the detector that matched.
+ * reason is refused by its length, and a secret, when secrets.on_write is on, by the detector that matched.
  */
 export function admitChangeReason(raw: unknown): string | null {
   if (raw === undefined || raw === null) return null;
@@ -43,7 +44,7 @@ export function admitChangeReason(raw: unknown): string | null {
     throw opError('change_reason_rejected', `reason is ${length} characters after normalisation; the limit is ${CHANGE_REASON_MAX}. Nothing was written.`,
       `Shorten reason to ${CHANGE_REASON_MAX} characters or fewer and retry the same request.`, { reason: 'reason_too_long', docs: DOCS, legacy_error: 'invalid_params' });
   }
-  const hit = scanTextSpans(reason).find(span => span.finding !== null);
+  const hit = redactsWhileSaving() ? scanTextSpans(reason).find(span => span.finding !== null) : undefined;
   if (hit) {
     const offset = [...reason.slice(0, hit.start)].length;
     throw opError('change_reason_rejected', `reason contains what looks like a secret (${hit.finding!.pattern} at character ${offset}). Nothing was written.`,

@@ -11,6 +11,9 @@
  * the user, and what they no longer hold back from the user's own models, sits
  * in the prefix on purpose (test/skills-ask-first.test.ts), after the
  * routing-eval intents of every skill ranked no worse than before.
+ * conversation-archive's prefix also stopped saying that the native importer
+ * redacts secrets, which it no longer does by default; the same intents picked
+ * the same first skill.
  *
  * Pins:
  * 1. All 20 locked GBrain-origin skills touched by #11257 keep their exact
@@ -101,7 +104,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'conversation-archive': {
     bm25FmSha256: '34bd4c978a03f0c7993e92e0766b29096fdc5d437e0489ac535c3d029137a273',
-    boundBodySha256: '289ca256b45d8d46c51ee33393f8dcc2bc72cb27fbd6fea75dfd6e7e20540a10',
+    boundBodySha256: '58737d2b6a087d8d55fb55dd2dd369e26ee4f88dd0710ff659b3b278d1958bf6',
   },
   'daily-task-manager': {
     bm25FmSha256: '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0',

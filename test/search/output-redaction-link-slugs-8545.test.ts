@@ -10,6 +10,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { redactRetrievalOutput } from '../../src/core/search/output-redaction.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { redactWhileSaving } from '../helpers/on-write.ts';
 
 const FROM = 'notes/alice-example';
 const TO = 'districts/pa-synthetic-example-district-1234';
@@ -31,6 +32,9 @@ afterAll(async () => { await engine?.disconnect(); });
 const call = (tool: string, args: Record<string, unknown>) =>
   withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, tool, args, REMOTE));
 const body = (res: { content: Array<{ text: string }> }) => res.content.map(c => c.text).join('\n');
+
+// The credential checks here describe secrets.on_write redact; what shows by default: test/shown-as-saved.test.ts.
+redactWhileSaving();
 
 describe('#8545 link and graph slugs survive output redaction', () => {
   test('redactRetrievalOutput keeps from_slug, to_slug and origin_slug exact and still scans context', () => {

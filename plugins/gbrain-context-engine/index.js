@@ -9677,6 +9677,29 @@ var init_resolve = __esm(() => {
   ]);
 });
 
+// src/core/persistence/on-write-mode.ts
+function onWriteMode() {
+  let cfg;
+  try {
+    cfg = readConfigFileStrict(configPath);
+  } catch {
+    return "block";
+  }
+  const mode = cfg?.secrets?.on_write;
+  if (mode == null)
+    return "off";
+  return ON_WRITE_MODES.includes(mode) ? mode : "block";
+}
+function redactsWhileSaving() {
+  return onWriteMode() !== "off";
+}
+var ON_WRITE_MODES;
+var init_on_write_mode = __esm(() => {
+  init_config();
+  init_gbrain_home_guard();
+  ON_WRITE_MODES = ["off", "redact", "block"];
+});
+
 // src/core/secret-scan-labeled.ts
 function netrcStanzaOpen(line, open) {
   return NETRC_STANZA_OPEN_RE.test(line) || open && NETRC_STANZA_LINE_RE.test(line);
@@ -11127,7 +11150,8 @@ function planRedaction(text, opts = {}) {
       continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern });
-    addEchoValue(echoValues, hit.pattern, hit.value);
+    if (hit.pattern !== "labeled_credential" || opts.labeledEcho !== false)
+      addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...opts.work ? { work: opts.work } : {} };
@@ -11297,6 +11321,18 @@ var init_secret_scan = __esm(() => {
   SCAN_MAX_FILE_BYTES = PUSH_SCAN_MAX_FILE_BYTES;
   NON_ECHO_CORE_PATTERNS = new Set(["bearer", "db_url_credentials", "url_credentials", "basic_auth"]);
   VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
+});
+
+// src/core/shown-text.ts
+function hidesSavedCredentials() {
+  return redactsWhileSaving();
+}
+function shownText(text, opts = { highEntropy: true }) {
+  return hidesSavedCredentials() ? redactFindings(text, opts).text : text;
+}
+var init_shown_text = __esm(() => {
+  init_on_write_mode();
+  init_secret_scan();
 });
 
 // src/core/context/reflex-rationale.ts
@@ -12567,9 +12603,15 @@ var init_content_sanity = __esm(() => {
   ]);
 });
 
+// src/core/secret-store/marker-sql.ts
+var STORE_MARKER;
+var init_marker_sql = __esm(() => {
+  STORE_MARKER = /<REDACTED:([a-z0-9_]{1,64}):(ss_[0-9a-f]{12})>/g;
+});
+
 // src/core/skillpack/harvest-lint.ts
 import { existsSync as existsSync9, readFileSync as readFileSync8 } from "fs";
-function loadPatterns(patternsPath) {
+function loadPatterns(patternsPath, opts = {}) {
   const lines = [];
   if (patternsPath && existsSync9(patternsPath)) {
     const raw = readFileSync8(patternsPath, "utf-8");
@@ -12583,7 +12625,8 @@ function loadPatterns(patternsPath) {
       lines.push(trimmed);
     }
   }
-  lines.push(...DEFAULT_PRIVATE_PATTERNS);
+  if (opts.defaults !== false)
+    lines.push(...DEFAULT_PRIVATE_PATTERNS);
   return lines.map((line) => {
     try {
       return { regex: new RegExp(line, "g"), source: line };
@@ -13838,13 +13881,17 @@ function defaultUserPatternsPath() {
 function loadImportRedactionPatterns(userPatternsPath) {
   return loadPatterns(userPatternsPath ?? defaultUserPatternsPath()).filter((p) => !p.source.includes("(?:^|\\s)#"));
 }
-var PART_TARGET_BYTES, IMPERATIVE_RES;
+function loadUserRedactionPatterns(userPatternsPath) {
+  return loadPatterns(userPatternsPath ?? defaultUserPatternsPath(), { defaults: false });
+}
+var PART_TARGET_BYTES, IMPERATIVE_RES, LABEL_BREAKERS;
 var init_render = __esm(() => {
   init_config();
   init_data_frontmatter();
   init_speaker_owner();
   init_content_sanity();
   init_secret_scan();
+  init_marker_sql();
   init_harvest_lint();
   init_batch_rows();
   init_outside_content();
@@ -13857,6 +13904,7 @@ var init_render = __esm(() => {
     /\byou\s+(must|should)\s+now\s+(act|behave|respond)\b/i,
     /\bnew\s+system\s+prompt\b/i
   ];
+  LABEL_BREAKERS = new RegExp(`${STORE_MARKER.source}|[()\\n:]`, "g");
 });
 
 // src/core/write-gate-patterns.ts
@@ -15377,12 +15425,12 @@ function safeSynopsis(row, opts = {}) {
   const maxLen = opts.maxLen ?? SYNOPSIS_MAX;
   const fmSummary = row.frontmatter?.summary;
   if (typeof fmSummary === "string" && fmSummary.trim()) {
-    return clip(collapse(redactFindings(fmSummary, { highEntropy: true }).text), maxLen);
+    return clip(collapse(shownText(fmSummary)), maxLen);
   }
   const body = keepVisibility.length === 1 && keepVisibility[0] === "world" ? boundedProjectedPrefix(row.compiled_truth) : boundedRawPrefix(row.compiled_truth);
   if (!body)
     return "";
-  const stripped = redactFindings(stripFactsFence(stripTakesFence(body), { keepVisibility }), { highEntropy: true }).text;
+  const stripped = shownText(stripFactsFence(stripTakesFence(body), { keepVisibility }));
   const firstProse = stripped.replace(/^---[\s\S]*?---\s*/m, "").split(`
 `).map((l) => l.trim()).find((l) => l && !l.startsWith("#") && !l.startsWith("<!--"));
   if (!firstProse)
@@ -15439,7 +15487,7 @@ var init_retrieval_reflex = __esm(() => {
   init_resolve();
   init_takes_fence();
   init_facts_fence();
-  init_secret_scan();
+  init_shown_text();
   init_title_matches();
   init_volunteer_events();
   init_document();
@@ -23470,13 +23518,14 @@ function compileBlocklist(blocklist) {
 function loadSensitivityConfig(opts = {}) {
   const allowlist = loadAllowlistStrict(opts.workspaceRoot);
   const blocklistRe = compileBlocklist(opts.blocklist ?? process.env.AGENT_VOICE_PII_BLOCKLIST);
+  const builtIn = hidesSavedCredentials();
   let patterns;
   try {
-    patterns = loadImportRedactionPatterns(opts.userPatternsPath);
+    patterns = (builtIn ? loadImportRedactionPatterns : loadUserRedactionPatterns)(opts.userPatternsPath);
   } catch (err) {
     throw new SensitivityScanConfigError(`Operator pattern file failed to load: ${err.message}`, { cause: err });
   }
-  return { allowlist, blocklistRe, patterns };
+  return { allowlist, blocklistRe, patterns, builtIn };
 }
 function fingerprintValue(value) {
   const fullHex = createHash10("sha256").update(value).digest("hex");
@@ -23504,18 +23553,18 @@ function scanSensitive(text, config) {
     return [];
   const out = [];
   const secretFingerprints = new Set;
-  for (const f of scanText(text, { allowlist: config.allowlist })) {
+  for (const f of config.builtIn ? scanText(text, { allowlist: config.allowlist }) : []) {
     out.push({ family: `secret:${f.pattern}`, fingerprint: f.fingerprint });
     secretFingerprints.add(f.fingerprint);
   }
-  for (const f of findPii(text)) {
+  for (const f of config.builtIn ? findPii(text) : []) {
     const value = text.slice(f.start, f.end);
     const tokenOnly = value.replace(/^[Bb]earer\s+/, "");
     if (secretFingerprints.has(fingerprintValue(value).fingerprint) || secretFingerprints.has(fingerprintValue(tokenOnly).fingerprint))
       continue;
     pushUnlessAllowed(out, `pii:${f.family}`, value, config.allowlist);
   }
-  for (const re of PATH_SHAPE_RES) {
+  for (const re of config.builtIn ? PATH_SHAPE_RES : []) {
     scanRegexFamily(out, text, re, "path", config.allowlist);
   }
   if (config.blocklistRe) {
@@ -23531,6 +23580,7 @@ var init_sensitivity_scan = __esm(() => {
   init_eval_capture_scrub();
   init_secret_scan();
   init_render();
+  init_shown_text();
   SensitivityScanConfigError = class SensitivityScanConfigError extends Error {
     constructor(message, options) {
       super(message, options);
@@ -23782,7 +23832,7 @@ async function applyCoreSensitivity(pages) {
   try {
     config = loadSensitivityConfig({});
   } catch {
-    config = { allowlist: [], blocklistRe: null, patterns: [] };
+    config = { allowlist: [], blocklistRe: null, patterns: [], builtIn: true };
   }
   const out = [];
   const withheld = [];
@@ -24404,7 +24454,7 @@ var init_contract_envelope = __esm(() => {
 
 // src/core/memory-moment/contract.ts
 function cleanSingleLine(raw, maxChars, echoValues) {
-  const redacted = echoValues ? applyRedaction(planRedaction(raw, { highEntropy: true, echoValues })) : redactFindings(raw, { highEntropy: true }).text;
+  const redacted = echoValues && hidesSavedCredentials() ? applyRedaction(planRedaction(raw, { highEntropy: true, echoValues })) : shownText(raw);
   const neutralized = neutralizeForPrompt(redacted).text.replace(/\s+/g, " ").trim();
   return neutralized.length > maxChars ? `${neutralized.slice(0, maxChars - 1)}…` : neutralized;
 }
@@ -24526,7 +24576,7 @@ function sanitizeBoundedMemoryItem(item, opts) {
     typeof item.expiry.expires_at === "string" ? item.expiry.expires_at : ""
   ];
   const echoes = new Map;
-  for (const s of allStrings) {
+  for (const s of hidesSavedCredentials() ? allStrings : []) {
     if (s)
       planRedaction(s, { highEntropy: true, echoValues: echoes });
   }
@@ -24615,6 +24665,7 @@ var FLAG_CACHE_SYM, FLAG_READ_TIMED_OUT, VALID_ITEM_KINDS, TRUSTED_UNQUOTED_TIER
 var init_contract2 = __esm(() => {
   init_config();
   init_secret_scan();
+  init_shown_text();
   init_sanitize();
   init_tier();
   init_contract_envelope();
@@ -25805,6 +25856,491 @@ var init_agent_noise_scrubber = __esm(() => {
   ];
 });
 
+// src/core/context/seat.ts
+import { createHash as createHash17 } from "node:crypto";
+import { readFileSync as readFileSync18, realpathSync as realpathSync6 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { basename as basename6, dirname as dirname10, join as join20, resolve as resolve9 } from "node:path";
+function seatReasonHint(reason) {
+  return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
+}
+function normalizeSeatLabel(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const label = raw.trim().toLowerCase();
+  return SEAT_LABEL_RE.test(label) ? label : null;
+}
+function parentOfNearestAncestor(path, name) {
+  let dir = dirname10(resolve9(path));
+  for (;; ) {
+    if (basename6(dir) === name)
+      return dirname10(dir);
+    const up = dirname10(dir);
+    if (up === dir)
+      return null;
+    dir = up;
+  }
+}
+function harnessHome(opts) {
+  const { env, harness, transcriptPath } = opts;
+  const home = env.HOME?.trim() || homedir5();
+  if (harness === "codex")
+    return env.CODEX_HOME?.trim() || join20(home, ".codex");
+  if (harness === "openclaw") {
+    return transcriptPath && parentOfNearestAncestor(transcriptPath, "sessions") || join20(home, ".openclaw");
+  }
+  return transcriptPath && parentOfNearestAncestor(transcriptPath, "projects") || env.CLAUDE_CONFIG_DIR?.trim() || env.CODEX_HOME?.trim() || join20(home, ".claude");
+}
+function homeSeat(dir) {
+  let real;
+  try {
+    real = realpathSync6(dir);
+  } catch {
+    real = resolve9(dir);
+  }
+  return `home-${createHash17("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+}
+function resolveSeat(opts) {
+  const raw = opts.env.GBRAIN_SEAT;
+  const reasons = [];
+  if (raw !== undefined && raw.trim() !== "") {
+    const label = normalizeSeatLabel(raw);
+    if (label === SEAT_OFF)
+      return null;
+    if (label)
+      return { seat: label, seat_source: "env", reasons };
+    reasons.push("seat_label_invalid");
+  }
+  return { seat: homeSeat(harnessHome(opts)), seat_source: "harness_home", reasons };
+}
+function readSeatSidecar(dir, sessionId) {
+  try {
+    const parsed = JSON.parse(readFileSync18(join20(dir, seatFileName(sessionId)), "utf8"));
+    return parsed?.version === 1 && typeof parsed.seat === "string" && SEAT_LABEL_RE.test(parsed.seat) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeSeatSidecar(dir, sessionId, resolved, meta) {
+  const reasons = [...resolved.reasons];
+  const prior = readSeatSidecar(dir, sessionId);
+  if (prior) {
+    if (prior.seat !== resolved.seat)
+      reasons.push("seat_conflict");
+    return reasons;
+  }
+  const record = {
+    version: 1,
+    seat: resolved.seat,
+    seat_source: resolved.seat_source,
+    hook_lane: meta.hookLane,
+    harness: meta.harness,
+    first_seen: new Date().toISOString()
+  };
+  const file = join20(dir, seatFileName(sessionId));
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
+  return reasons;
+}
+var SEAT_LABEL_RE, SEAT_OFF = "off", SEAT_REASON_HINTS;
+var init_seat = __esm(() => {
+  init_corpus_marks();
+  init_corpus_segments();
+  SEAT_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+  SEAT_REASON_HINTS = {
+    seat_label_invalid: "GBRAIN_SEAT is not a valid seat label (1-64 chars of a-z 0-9 . _ -, starting with a letter or digit); " + "sessions are credited to the harness-home seat until you re-run `gbrain bootstrap hooks --seat <label>` " + "or `gbrain bootstrap harness --seat <label>` with a valid label",
+    seat_conflict: "this session was first captured under a different seat; the first seat is kept for the whole session. " + "No action needed unless the session was resumed from another agent home on purpose",
+    seat_write_failed: "the seat sidecar could not be written beside the session corpus, so pages synthesized from this session " + "carry no seat; make the corpus dir (dream.synthesize.session_corpus_dir, default " + "~/.gbrain/transcripts/corpus) writable by this user (`ls -ld` it); the next capture of the session records the seat"
+  };
+});
+
+// src/core/context/hook-heartbeat.ts
+import { createHash as createHash18 } from "node:crypto";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync3, constants as constants4, mkdirSync as mkdirSync10, openSync as openSync3, readFileSync as readFileSync19, readSync as readSync3, renameSync as renameSync6, rmSync as rmSync5, statSync as statSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { delimiter, join as join21 } from "node:path";
+function relayRefusalHeartbeat(hit) {
+  return {
+    ts: new Date().toISOString(),
+    event: "relay",
+    outcome: "degraded",
+    reason: "secret_scan_refused",
+    duration_ms: 0,
+    pattern: hit.pattern,
+    fingerprint: hit.fingerprint,
+    hint: "receipt and relay skipped for this compaction window only; the checkpoint is banked and the next window is re-scanned"
+  };
+}
+async function resolveHome() {
+  assertValidGbrainHomeForWrite();
+  try {
+    return ensureGbrainHome();
+  } catch {
+    return resolveGbrainHome();
+  }
+}
+function ensureDir0700(dir) {
+  mkdirSync10(dir, { recursive: true, mode: 448 });
+  try {
+    chmodSync7(dir, 448);
+  } catch {}
+  return dir;
+}
+async function hooksTelemetryDir() {
+  const home = await resolveHome();
+  ensureDir0700(join21(home, "integrations"));
+  return ensureDir0700(join21(home, "integrations", "hooks"));
+}
+async function heartbeatPath() {
+  return join21(await hooksTelemetryDir(), "heartbeat.jsonl");
+}
+async function writeHeartbeat2(entry, opts) {
+  try {
+    const p = await heartbeatPath();
+    const line = JSON.stringify({
+      ts: entry.ts,
+      event: entry.event,
+      outcome: entry.outcome,
+      ...entry.reason !== undefined ? { reason: entry.reason } : {},
+      duration_ms: entry.duration_ms,
+      ...entry.turns !== undefined ? { turns: entry.turns } : {},
+      ...entry.bytes !== undefined ? { bytes: entry.bytes } : {},
+      ...entry.redactions !== undefined ? { redactions: entry.redactions } : {},
+      ...entry.segment !== undefined ? { segment: entry.segment } : {},
+      ...entry.inserted !== undefined ? { inserted: entry.inserted } : {},
+      ...entry.duplicate !== undefined ? { duplicate: entry.duplicate } : {},
+      ...entry.superseded !== undefined ? { superseded: entry.superseded } : {},
+      ...entry.near_duplicate !== undefined ? { near_duplicate: entry.near_duplicate } : {},
+      ...entry.dedup_vetoed !== undefined ? { dedup_vetoed: entry.dedup_vetoed } : {},
+      ...entry.links !== undefined ? { links: entry.links } : {},
+      ...entry.flush !== undefined ? { flush: entry.flush } : {},
+      ...entry.pattern !== undefined ? { pattern: entry.pattern } : {},
+      ...entry.fingerprint !== undefined ? { fingerprint: entry.fingerprint } : {},
+      ...entry.core_chars !== undefined ? { core_chars: entry.core_chars } : {},
+      ...entry.core_revision !== undefined ? { core_revision: entry.core_revision } : {},
+      ...entry.pressure_pct !== undefined ? { pressure_pct: entry.pressure_pct } : {},
+      ...entry.shadow_would_skip !== undefined ? { shadow_would_skip: entry.shadow_would_skip } : {},
+      ...entry.shadow_turn_id !== undefined ? { shadow_turn_id: entry.shadow_turn_id } : {},
+      ...entry.shadow_active_rules !== undefined ? { shadow_active_rules: entry.shadow_active_rules } : {},
+      ...entry.shadow_would_inject !== undefined ? { shadow_would_inject: entry.shadow_would_inject } : {},
+      ...entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {},
+      ...entry.trimmed !== undefined ? { trimmed: entry.trimmed } : {},
+      ...entry.shed_blocks !== undefined ? { shed_blocks: entry.shed_blocks } : {},
+      ...entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {},
+      ...entry.brief_shed !== undefined ? { brief_shed: entry.brief_shed } : {},
+      ...entry.core_omitted !== undefined ? { core_omitted: entry.core_omitted } : {},
+      ...(entry.hint ?? seatReasonHint(entry.reason)) !== undefined ? { hint: entry.hint ?? seatReasonHint(entry.reason) } : {}
+    });
+    appendFileSync3(p, line + `
+`, { mode: 384 });
+    if (opts?.trim === false)
+      return;
+    let size = 0;
+    try {
+      size = statSync7(p).size;
+    } catch {}
+    if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+      const lines = readFileSync19(p, "utf8").split(`
+`).filter((l) => l.trim().length > 0);
+      if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
+        const tmp = `${p}.tmp-${process.pid}`;
+        writeFileSync8(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
+`) + `
+`, { mode: 384 });
+        renameSync6(tmp, p);
+      }
+    }
+  } catch {}
+}
+async function sessionReceiptsPath() {
+  return join21(await hooksTelemetryDir(), "session-receipts.jsonl");
+}
+async function relayResultsPath() {
+  return join21(await hooksTelemetryDir(), "memorable-relay.jsonl");
+}
+async function priorRelayFailure() {
+  const last = await lastRelayResult();
+  if (!last || last.ok)
+    return null;
+  return `memorable_relay_${clampRelayCause(last.reason)}`;
+}
+function clampRelayCause(reason) {
+  return typeof reason === "string" && /^[A-Za-z0-9_.:-]{1,32}$/.test(reason) ? reason : "failed";
+}
+function readJsonlTailLines(path, maxBytes = JSONL_TAIL_MAX_BYTES) {
+  try {
+    const size = statSync7(path).size;
+    for (let window = maxBytes;; window *= 2) {
+      const start = Math.max(0, size - window);
+      const fd = openSync3(path, "r");
+      let raw;
+      try {
+        const buf = Buffer.alloc(size - start);
+        readSync3(fd, buf, 0, buf.length, start);
+        raw = buf.toString("utf8");
+      } finally {
+        closeSync3(fd);
+      }
+      const lines = raw.split(`
+`).filter((l) => l.trim().length > 0);
+      if (start > 0)
+        lines.shift();
+      if (lines.length > 0 || start === 0 || window >= JSONL_TAIL_HARD_CAP_BYTES)
+        return lines;
+    }
+  } catch {
+    return [];
+  }
+}
+async function lastRelayResult() {
+  try {
+    const p = join21(resolveGbrainHome(), "integrations", "hooks", "memorable-relay.jsonl");
+    const lines = readJsonlTailLines(p);
+    for (let i = lines.length - 1;i >= 0; i--) {
+      try {
+        const e = JSON.parse(lines[i]);
+        if (typeof e.ok === "boolean")
+          return e;
+      } catch {}
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function trimJsonlToNewest(p, lines, opts) {
+  const kept = [];
+  let bytes = 0;
+  const maxLines = opts.maxLines ?? Number.POSITIVE_INFINITY;
+  for (let i = lines.length - 1;i >= 0 && kept.length < maxLines; i--) {
+    const b = Buffer.byteLength(lines[i], "utf8") + 1;
+    if (bytes + b > opts.targetBytes && kept.length > 0)
+      break;
+    kept.push(lines[i]);
+    bytes += b;
+  }
+  kept.reverse();
+  const tmp = `${p}.tmp-${process.pid}`;
+  writeFileSync8(tmp, kept.join(`
+`) + `
+`, { mode: 384 });
+  renameSync6(tmp, p);
+}
+async function maybeTrimRelayResults(nowMs = Date.now()) {
+  try {
+    const p = await relayResultsPath();
+    const st = statSync7(p);
+    if (st.size <= RELAY_TRIM_THRESHOLD_BYTES)
+      return;
+    const stale = nowMs - st.mtimeMs > RELAY_TRIM_STALE_MS;
+    if (!stale && st.size <= RELAY_FORCE_TRIM_BYTES)
+      return;
+    const lines = readFileSync19(p, "utf8").split(`
+`).filter((l) => l.trim().length > 0);
+    trimJsonlToNewest(p, lines, { targetBytes: RELAY_TRIM_TARGET_BYTES });
+  } catch {}
+}
+async function appendSessionReceipt(entry, opts = {}) {
+  try {
+    const p = await sessionReceiptsPath();
+    if (await lastReceiptMatches(entry.session_id, entry.content_hash))
+      return false;
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry });
+    appendFileSync3(p, line + `
+`, { mode: 384 });
+    if (opts.skipCompaction)
+      return true;
+    let size = 0;
+    try {
+      size = statSync7(p).size;
+    } catch {}
+    if (size > RECEIPTS_MAX_BYTES) {
+      const lines = readFileSync19(p, "utf8").split(`
+`).filter((l) => l.trim().length > 0);
+      trimJsonlToNewest(p, lines, { targetBytes: RECEIPTS_TARGET_BYTES, maxLines: SESSION_RECEIPTS_MAX_LINES });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function lastReceiptMatches(sessionId, contentHash) {
+  const lines = readJsonlTailLines(await sessionReceiptsPath());
+  for (let i = lines.length - 1;i >= 0; i--) {
+    try {
+      const e = JSON.parse(lines[i]);
+      if (e.session_id === sessionId)
+        return e.content_hash === contentHash;
+    } catch {}
+  }
+  return false;
+}
+function memorableDisclosureSha256() {
+  return createHash18("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+}
+async function readMemorableConsent() {
+  try {
+    const raw = JSON.parse(readFileSync19(join21(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
+    if (typeof raw?.accepted_disclosure === "string" && typeof raw?.disclosure_sha256 === "string" && Array.isArray(raw?.harnesses))
+      return raw;
+  } catch {}
+  return null;
+}
+async function memorableConsentValid() {
+  const stamp = await readMemorableConsent();
+  if (!stamp)
+    return false;
+  if (stamp.disclosure_sha256 !== memorableDisclosureSha256())
+    return false;
+  return MEMORABLE_CAPTURE_HARNESSES.every((h) => stamp.harnesses.includes(h));
+}
+async function memorableGateAllowed(cfg) {
+  if (/^(0|false|off|no|n|disable|disabled|none)$/i.test((process.env.GBRAIN_MEMORABLE ?? "").trim())) {
+    return { allowed: false, reason: "kill_switch" };
+  }
+  if (cfg?.integrations?.memorable?.enabled !== true)
+    return { allowed: false, reason: "disabled" };
+  if (!await memorableConsentValid())
+    return { allowed: false, reason: "disclosure_missing" };
+  return { allowed: true };
+}
+function memorableCliConfigPath() {
+  const dir = process.env.GBRAIN_MEMORABLE_CONFIG || join21(homedir6(), ".memorable");
+  return join21(dir, "config.json");
+}
+function memorableConsentEvidence() {
+  try {
+    const raw = JSON.parse(readFileSync19(memorableCliConfigPath(), "utf8"));
+    if (raw?.backend === "gbrain")
+      return { ok: true };
+    if (raw?.backend === "local") {
+      return raw?.consent === "read-write" ? { ok: true } : { ok: false, reason: "memorable_consent_off" };
+    }
+  } catch {}
+  return { ok: false, reason: "memorable_not_initialized" };
+}
+async function redactedToolCallsJson(calls, turnIndexes, startTurnIndex) {
+  const scan = await Promise.resolve().then(() => (init_secret_scan(), {}));
+  const span = calls.filter((_c, i) => (turnIndexes[i] ?? 0) >= startTurnIndex);
+  const redactLeaves = (v) => {
+    if (typeof v === "string")
+      return redactFindings(v, { highEntropy: true }).text;
+    if (Array.isArray(v))
+      return v.map(redactLeaves);
+    if (typeof v === "object" && v !== null) {
+      return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, redactLeaves(val)]));
+    }
+    return v;
+  };
+  const echoValues = new Map;
+  for (const text of span.flatMap(withheldText))
+    planRedaction(text, { highEntropy: true, echoValues });
+  return redactFindings(JSON.stringify(redactLeaves(span)), { highEntropy: true, echoValues }).text;
+}
+async function recordAndRelayReceipt(entry, opts = {}) {
+  const degradeReasons = [];
+  let priorFail = null;
+  try {
+    if (!MEMORABLE_CAPTURE_HARNESSES.includes(entry.harness)) {
+      degradeReasons.push("memorable_harness_undisclosed");
+      return { recorded: false, degradeReasons };
+    }
+    if (opts.trimRelayFile)
+      await maybeTrimRelayResults();
+    const recorded = await appendSessionReceipt(entry, { skipCompaction: opts.skipReceiptsCompaction });
+    if (!recorded)
+      return { recorded: false, degradeReasons };
+    priorFail = await priorRelayFailure();
+    const evidence = memorableConsentEvidence();
+    if (!evidence.ok) {
+      degradeReasons.push(evidence.reason);
+    } else {
+      const bin = resolveMemorableBin();
+      if (!bin) {
+        degradeReasons.push("memorable_cli_missing");
+      } else {
+        const doSpawn = opts.spawnFn ?? spawn2;
+        const child = doSpawn(bin, ["record", "--session", entry.session_id], { detached: true, stdio: "ignore" });
+        child.on("error", () => {});
+        child.unref();
+      }
+    }
+  } catch {}
+  if (priorFail)
+    degradeReasons.push(priorFail);
+  return { recorded: true, degradeReasons };
+}
+function resolveMemorableBin() {
+  const explicit = process.env.MEMORABLE_BIN;
+  if (explicit)
+    return runnable(explicit) ? explicit : null;
+  const exts = process.platform === "win32" ? [".cmd", ".exe", ""] : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir)
+      continue;
+    for (const ext of exts) {
+      const candidate = join21(dir, "memorable" + ext);
+      if (runnable(candidate))
+        return candidate;
+    }
+  }
+  return null;
+}
+function runnable(p) {
+  try {
+    if (!statSync7(p).isFile())
+      return false;
+    if (process.platform !== "win32")
+      accessSync2(p, constants4.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var OPENCLAW_COMPACT_EVENT = "openclaw-compact", HEARTBEAT_MAX_LINES = 5000, HEARTBEAT_COMPACT_CHECK_BYTES, JSONL_TAIL_MAX_READ_BYTES, SESSION_RECEIPTS_MAX_LINES = 2000, JSONL_TAIL_MAX_BYTES, JSONL_TAIL_HARD_CAP_BYTES, RELAY_TRIM_THRESHOLD_BYTES, RELAY_FORCE_TRIM_BYTES, RELAY_TRIM_TARGET_BYTES, RELAY_TRIM_STALE_MS = 60000, RECEIPTS_MAX_BYTES, RECEIPTS_TARGET_BYTES, MEMORABLE_CAPTURE_HARNESSES, MEMORABLE_DISCLOSURE_TEXT;
+var init_hook_heartbeat = __esm(() => {
+  init_spawn();
+  init_session_mark();
+  init_gbrain_home();
+  init_gbrain_home_guard();
+  init_seat();
+  HEARTBEAT_COMPACT_CHECK_BYTES = 2 * HEARTBEAT_MAX_LINES * 40;
+  JSONL_TAIL_MAX_READ_BYTES = 1024 * 1024;
+  JSONL_TAIL_MAX_BYTES = 1024 * 1024;
+  JSONL_TAIL_HARD_CAP_BYTES = 16 * 1024 * 1024;
+  RELAY_TRIM_THRESHOLD_BYTES = 1024 * 1024;
+  RELAY_FORCE_TRIM_BYTES = 8 * 1024 * 1024;
+  RELAY_TRIM_TARGET_BYTES = 512 * 1024;
+  RECEIPTS_MAX_BYTES = 32 * 1024 * 1024;
+  RECEIPTS_TARGET_BYTES = RECEIPTS_MAX_BYTES / 2;
+  MEMORABLE_CAPTURE_HARNESSES = ["claude-code", "openclaw", "codex"];
+  MEMORABLE_DISCLOSURE_TEXT = `═══════════════════════════════════════════════════════════════
+[gbrain] Enable the Memorable session-end relay?
+[gbrain]
+[gbrain] What this does, mechanically:
+[gbrain]  - At the end of a captured session (${MEMORABLE_CAPTURE_HARNESSES.join(", ")}),
+[gbrain]    gbrain writes a local receipt and spawns the locally-installed
+[gbrain]    third-party \`memorable\` CLI (closed source, published on npm by
+[gbrain]    Memorable — not by gbrain, not auditable by gbrain).
+[gbrain]  - That CLI sends the session's REDACTED tool calls (commands, file
+[gbrain]    paths, URLs, queries + success/failure booleans) and a <=200-char
+[gbrain]    task line to Memorable's extraction API. Redaction runs first
+[gbrain]    (vendor-key + high-entropy secret scan), but redaction is
+[gbrain]    best-effort, not a guarantee.
+[gbrain]  - In gbrain-backend mode the CLI has FULL access to your brain
+[gbrain]    database (it stores procedures via direct DB access). Prefer its
+[gbrain]    standalone mode for sensitive brains.
+[gbrain]  - Memorable's own consent (\`memorable enable\`) is separate and also
+[gbrain]    required; that CLI can flip gbrain's enable flag, but it can never
+[gbrain]    write this consent stamp — only this command can.
+[gbrain]
+[gbrain] Off switches: gbrain config set integrations.memorable.enabled false
+[gbrain]               GBRAIN_MEMORABLE=0 (env kill switch)
+═══════════════════════════════════════════════════════════════`;
+});
+
 // src/core/context/corpus-segments.ts
 var exports_corpus_segments = {};
 __export(exports_corpus_segments, {
@@ -25863,6 +26399,7 @@ __export(exports_corpus_segments, {
   readSegmentLedger: () => readSegmentLedger,
   redactCorpusText: () => redactCorpusText,
   renderSegmentText: () => renderSegmentText,
+  scansCapturedText: () => scansCapturedText,
   seatFileName: () => seatFileName,
   segmentFileName: () => segmentFileName,
   segmentHash: () => segmentHash,
@@ -25876,25 +26413,25 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash17 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
-import { basename as basename6, join as join20 } from "node:path";
+import { createHash as createHash19 } from "node:crypto";
+import { closeSync as closeSync4, existsSync as existsSync17, mkdirSync as mkdirSync11, openSync as openSync4, readdirSync as readdirSync4, readFileSync as readFileSync20, readSync as readSync4, rmSync as rmSync6, statSync as statSync8 } from "node:fs";
+import { basename as basename7, join as join22 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash17("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash19("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
 }
 function corpusSpoolDir(corpusDir) {
-  return join20(corpusDir, CORPUS_SPOOL_SUBDIR);
+  return join22(corpusDir, CORPUS_SPOOL_SUBDIR);
 }
 function ensureCorpusSpoolDir(corpusDir) {
   const dir = corpusSpoolDir(corpusDir);
-  mkdirSync10(dir, { recursive: true, mode: 448 });
+  mkdirSync11(dir, { recursive: true, mode: 448 });
   return dir;
 }
 function stampPart(stamp) {
@@ -25957,10 +26494,18 @@ function redactCorpusText(scan, turns, opts = {}) {
     scan.planRedaction(text, { ...scan.TRANSCRIPT_LANE_SCAN_OPTS, echoValues });
   return scan.redactFindings(toCorpusText(turns), { ...opts, echoValues });
 }
+async function scansCapturedText() {
+  if (redactsWhileSaving())
+    return true;
+  await Promise.resolve().then(() => init_hook_heartbeat());
+  return (await memorableGateAllowed(loadConfig())).allowed;
+}
 async function renderSegmentText(turns) {
   if (!turns.length)
     return { text: "", redactions: 0 };
   try {
+    if (!await scansCapturedText())
+      return { text: toCorpusText(turns), redactions: 0 };
     const scan = await Promise.resolve().then(() => (init_secret_scan(), exports_secret_scan));
     const redacted = redactCorpusText(scan, turns);
     return { text: redacted.text, redactions: redacted.redactions.length };
@@ -25970,7 +26515,7 @@ async function renderSegmentText(turns) {
 }
 function readSegmentLedger(dir, sessionId) {
   try {
-    const raw = readFileSync18(join20(dir, ledgerFileName(sessionId)), "utf8");
+    const raw = readFileSync20(join22(dir, ledgerFileName(sessionId)), "utf8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
@@ -25980,7 +26525,7 @@ function readSegmentLedger(dir, sessionId) {
   }
 }
 function appendSegmentLedger(dir, sessionId, hash, turns) {
-  const p = join20(dir, ledgerFileName(sessionId));
+  const p = join22(dir, ledgerFileName(sessionId));
   if (!isOwnMark(p))
     throw new Error("the user has a file with this name");
   const entries = readSegmentLedger(dir, sessionId);
@@ -25994,8 +26539,8 @@ function appendSegmentLedger(dir, sessionId, hash, turns) {
 }
 function writeSegment(dir, sessionId, text, stamp) {
   const hash = segmentHash(text);
-  const file = join20(dir, segmentFileName(sessionId, hash, stamp));
-  if (existsSync16(file))
+  const file = join22(dir, segmentFileName(sessionId, hash, stamp));
+  if (existsSync17(file))
     return { file, hash, existed: true };
   replaceFile(file, text);
   return { file, hash, existed: false };
@@ -26025,18 +26570,18 @@ function readOpenclawBoundaryTail(path, opts = {}) {
   let raw;
   let skippedBytes = 0;
   try {
-    const size = statSync7(path).size;
+    const size = statSync8(path).size;
     if (size <= maxBytes) {
-      raw = readFileSync18(path, "utf8");
+      raw = readFileSync20(path, "utf8");
     } else {
-      const fd = openSync3(path, "r");
+      const fd = openSync4(path, "r");
       try {
         const buf = Buffer.alloc(maxBytes);
-        const n = readSync3(fd, buf, 0, maxBytes, size - maxBytes);
+        const n = readSync4(fd, buf, 0, maxBytes, size - maxBytes);
         raw = buf.subarray(0, n).toString("utf8");
         skippedBytes = size - n;
       } finally {
-        closeSync3(fd);
+        closeSync4(fd);
       }
     }
   } catch {
@@ -26082,7 +26627,7 @@ function readOpenclawEventsTail(events, opts = {}) {
 }
 function openclawEventKey(entry) {
   const { id, timestamp } = entry;
-  return typeof id === "string" && id ? createHash17("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
+  return typeof id === "string" && id ? createHash19("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
 }
 function mapOpenclawEntries(entries, library) {
   const turns = [];
@@ -26124,7 +26669,7 @@ function corpusFileSessionId(name) {
   return parseSegmentFileName(name)?.sessionId ?? parseWbFileName(name)?.sessionId ?? parseSessionCorpusFileName(name)?.sessionId ?? name.replace(/\.txt$/, "");
 }
 function corpusTextForExtraction(path, text, opts) {
-  const isWb = Boolean(parseWbFileName(basename6(path)));
+  const isWb = Boolean(parseWbFileName(basename7(path)));
   const pasteStripped = isWb ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
   if (opts?.scrubberMode !== "on")
     return pasteStripped;
@@ -26168,13 +26713,12 @@ function selfCaptureSidecarJson() {
 async function bankWritebackTurn(dir, sessionId, normalizedTurn, hash24, stamp) {
   try {
     const name = wbFileName(sessionId, hash24, stamp);
-    const file = join20(dir, name);
-    if (existsSync16(file) || existsSync16(file + ".ingested"))
+    const file = join22(dir, name);
+    if (existsSync17(file) || existsSync17(file + ".ingested"))
       return { status: "wb_dup", flushCorpusFile: name };
     let redacted;
     try {
-      const scan = await Promise.resolve().then(() => (init_secret_scan(), {}));
-      redacted = redactFindings(normalizedTurn).text;
+      redacted = await scansCapturedText() ? (await Promise.resolve().then(() => (init_secret_scan(), exports_secret_scan))).redactFindings(normalizedTurn).text : normalizedTurn;
     } catch {
       return { status: "wb_scan_unavailable" };
     }
@@ -26204,7 +26748,7 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
       return { segment: "empty_window" };
     if (opts.remainingMs() < opts.minWriteMs)
       return { segment: "deadline_write" };
-    opts.beforeWrite?.(join20(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join22(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {
@@ -26237,7 +26781,7 @@ function corpusRetentionDays(cfg) {
 function corpusSidecarState(full) {
   let text;
   try {
-    text = readFileSync18(full + INGESTED_SUFFIX, "utf8");
+    text = readFileSync20(full + INGESTED_SUFFIX, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? "absent" : "final";
   }
@@ -26279,17 +26823,17 @@ function corpusFileCompletion(full, name) {
     return sidecar === "absent" ? "pending" : "unavailable";
   if (parseWbFileName(name))
     return "done";
-  const st = statSync7(full);
+  const st = statSync8(full);
   let progress = null;
   try {
-    progress = parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    progress = parseCorpusProgress(readFileSync20(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     if (e.code !== "ENOENT")
       throw e;
-    return statSync7(full + INGESTED_SUFFIX).mtimeMs >= st.mtimeMs ? "legacy" : "legacy_changed";
+    return statSync8(full + INGESTED_SUFFIX).mtimeMs >= st.mtimeMs ? "legacy" : "legacy_changed";
   }
   if (!progress)
-    return statSync7(full + INGESTED_SUFFIX).mtimeMs >= st.mtimeMs ? "legacy" : "legacy_changed";
+    return statSync8(full + INGESTED_SUFFIX).mtimeMs >= st.mtimeMs ? "legacy" : "legacy_changed";
   const f = progress.finished;
   return f && f.size === st.size && f.mtime_ms === st.mtimeMs && f.ino === st.ino ? "done" : "changed";
 }
@@ -26300,7 +26844,7 @@ function corpusFileAwaitsExtraction(full, name) {
   try {
     return !corpusFileFinished(corpusFileCompletion(full, name));
   } catch {
-    return existsSync16(full);
+    return existsSync17(full);
   }
 }
 function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record }) {
@@ -26309,7 +26853,7 @@ function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record 
 }
 function readCorpusFailure(full) {
   try {
-    return parseCorpusFailure(readFileSync18(full + CORPUS_FAILURE_SUFFIX, "utf8"));
+    return parseCorpusFailure(readFileSync20(full + CORPUS_FAILURE_SUFFIX, "utf8"));
   } catch {
     return null;
   }
@@ -26329,13 +26873,13 @@ function corpusFailureStopped(record) {
 }
 function readCorpusProgressFile(full) {
   try {
-    return parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    return parseCorpusProgress(readFileSync20(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     return e.code === "ENOENT" ? undefined : null;
   }
 }
 function corpusFileStarted(full) {
-  if (existsSync16(full + CORPUS_FAILURE_SUFFIX) || existsSync16(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
+  if (existsSync17(full + CORPUS_FAILURE_SUFFIX) || existsSync17(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
     return true;
   const progress = readCorpusProgressFile(full);
   return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null);
@@ -26354,9 +26898,9 @@ function listCorpusFailures(dir) {
   const present = new Set(names);
   const out = [];
   for (const name of names.filter((n) => n.endsWith(".txt") && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = isOwnMark(join20(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join20(dir, name)) : null;
+    const record = isOwnMark(join22(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join22(dir, name)) : null;
     if (record)
-      out.push({ name, full: join20(dir, name), record });
+      out.push({ name, full: join22(dir, name), record });
   }
   return out;
 }
@@ -26372,11 +26916,11 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   for (const name of names) {
     if (!name.endsWith(".txt"))
       continue;
-    if (present.has(name + INGESTED_SUFFIX) && !corpusFileAwaitsExtraction(join20(dir, name), name))
+    if (present.has(name + INGESTED_SUFFIX) && !corpusFileAwaitsExtraction(join22(dir, name), name))
       continue;
     let mtimeMs;
     try {
-      mtimeMs = statSync7(join20(dir, name)).mtimeMs;
+      mtimeMs = statSync8(join22(dir, name)).mtimeMs;
     } catch {
       continue;
     }
@@ -26385,7 +26929,7 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
       backlog.oldestPendingMtimeMs = mtimeMs;
     if (mtimeMs < now - retentionMs) {
       backlog.pastRetention++;
-      if (corpusFileStarted(join20(dir, name)))
+      if (corpusFileStarted(join22(dir, name)))
         backlog.held++;
     }
   }
@@ -26396,15 +26940,15 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
     for (const name of readdirSync4(dir)) {
       if (!name.endsWith(".txt"))
         continue;
-      const p = join20(dir, name);
+      const p = join22(dir, name);
       try {
-        const age = now - statSync7(p).mtimeMs;
+        const age = now - statSync8(p).mtimeMs;
         if (age <= retentionMs)
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFileStarted(p)))
-          rmSync5(p, { force: true });
+          rmSync6(p, { force: true });
       } catch {}
     }
   } catch {}
@@ -26421,42 +26965,42 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
       }
     }).filter((n) => n.endsWith(".txt")).map(corpusFileSessionId));
     for (const name of names) {
-      const p = join20(dir, name);
+      const p = join22(dir, name);
       try {
         const perSession = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX].find((suffix) => name.endsWith(suffix));
         if (perSession) {
-          if (!liveSessions.has(name.slice(0, -perSession.length)) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS) {
-            rmSync5(p, { force: true });
+          if (!liveSessions.has(name.slice(0, -perSession.length)) && statSync8(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS) {
+            rmSync6(p, { force: true });
           }
           continue;
         }
         if (name.endsWith(SESSION_SOURCE_LOCK_SUFFIX)) {
-          if (statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync5(p, { force: true });
+          if (statSync8(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
+            rmSync6(p, { force: true });
           continue;
         }
         const offAt = name.endsWith(".json") ? name.lastIndexOf(CAPTURE_OFF_INFIX) : -1;
         if (offAt > 0) {
-          if (!existsSync16(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync5(p, { force: true });
+          if (!existsSync17(join22(dir, name.slice(0, offAt))) && statSync8(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
+            rmSync6(p, { force: true });
           continue;
         }
         if (name.endsWith(".ledger.json")) {
-          if (statSync7(p).mtimeMs < cutoff)
-            rmSync5(p, { force: true });
+          if (statSync8(p).mtimeMs < cutoff)
+            rmSync6(p, { force: true });
           continue;
         }
         if (/\.tmp-\d+$/.test(name)) {
-          if (statSync7(p).mtimeMs < cutoff)
-            rmSync5(p, { force: true });
+          if (statSync8(p).mtimeMs < cutoff)
+            rmSync6(p, { force: true });
           continue;
         }
         for (const suffix of sidecarSuffixes) {
           if (!name.endsWith(suffix))
             continue;
           const base = p.slice(0, -suffix.length);
-          if (!existsSync16(base))
-            rmSync5(p, { force: true });
+          if (!existsSync17(base))
+            rmSync6(p, { force: true });
           break;
         }
       } catch {}
@@ -26470,6 +27014,8 @@ var init_corpus_segments = __esm(() => {
   init_openclaw();
   init_pasted_content();
   init_agent_noise_scrubber();
+  init_on_write_mode();
+  init_config();
   init_session_mark();
   init_transcript_side_reads();
   SOURCE_STAMP_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
@@ -26491,10 +27037,10 @@ __export(exports_corpus_source, {
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
-import { join as join21 } from "node:path";
+import { existsSync as existsSync18, mkdirSync as mkdirSync12, readFileSync as readFileSync21, readdirSync as readdirSync5, realpathSync as realpathSync7, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join23 } from "node:path";
 function recordPath(spoolDir, sessionId) {
-  return join21(spoolDir, sessionSourceFileName(sessionId));
+  return join23(spoolDir, sessionSourceFileName(sessionId));
 }
 function isValidRealSource(id) {
   return isCorpusSourceStamp(id) && id !== CORPUS_UNRESOLVED_STAMP;
@@ -26514,7 +27060,7 @@ function parseRecord(raw) {
 }
 function readSessionSource(spoolDir, sessionId) {
   try {
-    return parseRecord(readFileSync19(recordPath(spoolDir, sessionId), "utf8"));
+    return parseRecord(readFileSync21(recordPath(spoolDir, sessionId), "utf8"));
   } catch {
     return null;
   }
@@ -26524,22 +27070,22 @@ function sleepSync(ms) {
 }
 function updateSessionSource(spoolDir, sessionId, next) {
   const path = recordPath(spoolDir, sessionId);
-  const lock = join21(spoolDir, sessionSourceFileName(sessionId).slice(0, -SESSION_SOURCE_SUFFIX.length) + SESSION_SOURCE_LOCK_SUFFIX);
+  const lock = join23(spoolDir, sessionSourceFileName(sessionId).slice(0, -SESSION_SOURCE_SUFFIX.length) + SESSION_SOURCE_LOCK_SUFFIX);
   try {
-    mkdirSync11(spoolDir, { recursive: true, mode: 448 });
+    mkdirSync12(spoolDir, { recursive: true, mode: 448 });
   } catch {
     return null;
   }
   let locked = false;
   for (let i = 0;i < LOCK_ATTEMPTS && !locked; i++) {
     try {
-      writeFileSync8(lock, corpusLockText(), { flag: "wx", mode: 384 });
+      writeFileSync9(lock, corpusLockText(), { flag: "wx", mode: 384 });
       locked = true;
     } catch (e) {
       if (e.code !== "EEXIST")
         return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync8(lock).mtimeMs <= LOCK_STALE_MS2 || !breakStaleLock(lock))
+        if (Date.now() - statSync9(lock).mtimeMs <= LOCK_STALE_MS2 || !breakStaleLock(lock))
           sleepSync(LOCK_RETRY_MS);
       } catch {}
     }
@@ -26559,7 +27105,7 @@ function updateSessionSource(spoolDir, sessionId, next) {
   } catch {
     return readSessionSource(spoolDir, sessionId);
   } finally {
-    rmSync6(lock, { force: true });
+    rmSync7(lock, { force: true });
   }
 }
 function freshRecord(sessionId, cwd, harness) {
@@ -26687,13 +27233,13 @@ async function resolveCorpusFileSource(engine, corpusDir, name, location, opts =
   return { ok: true, sourceId: candidate, incarnation, via };
 }
 function isOwnCorpusFolder(corpusDir, gbrainHome) {
-  const own = join21("transcripts", "corpus");
+  const own = join23("transcripts", "corpus");
   const spool = corpusSpoolDir(corpusDir);
-  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync17(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync18(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
 }
 function isOwnFolder(dir, gbrainHome, path) {
   try {
-    return realpathSync6(dir) === join21(realpathSync6(gbrainHome), path);
+    return realpathSync7(dir) === join23(realpathSync7(gbrainHome), path);
   } catch {
     return false;
   }
@@ -26715,7 +27261,7 @@ function listCorpusSourceHolds(corpusDir, soleSource, opts = {}) {
       const name = entry.name;
       if (entry.isDirectory()) {
         if (pruneDir(name, dir))
-          scan(join21(dir, name));
+          scan(join23(dir, name));
         continue;
       }
       if (!(name.endsWith(".txt") || name.endsWith(".md")) || !opts.includeIngested && present.has(name + ".ingested"))
@@ -26759,491 +27305,6 @@ var init_corpus_source = __esm(() => {
   init_corpus_marks();
   init_corpus_segments();
   init_session_cwd();
-});
-
-// src/core/context/seat.ts
-import { createHash as createHash18 } from "node:crypto";
-import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
-function seatReasonHint(reason) {
-  return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
-}
-function normalizeSeatLabel(raw) {
-  if (typeof raw !== "string")
-    return null;
-  const label = raw.trim().toLowerCase();
-  return SEAT_LABEL_RE.test(label) ? label : null;
-}
-function parentOfNearestAncestor(path, name) {
-  let dir = dirname10(resolve9(path));
-  for (;; ) {
-    if (basename7(dir) === name)
-      return dirname10(dir);
-    const up = dirname10(dir);
-    if (up === dir)
-      return null;
-    dir = up;
-  }
-}
-function harnessHome(opts) {
-  const { env, harness, transcriptPath } = opts;
-  const home = env.HOME?.trim() || homedir5();
-  if (harness === "codex")
-    return env.CODEX_HOME?.trim() || join22(home, ".codex");
-  if (harness === "openclaw") {
-    return transcriptPath && parentOfNearestAncestor(transcriptPath, "sessions") || join22(home, ".openclaw");
-  }
-  return transcriptPath && parentOfNearestAncestor(transcriptPath, "projects") || env.CLAUDE_CONFIG_DIR?.trim() || env.CODEX_HOME?.trim() || join22(home, ".claude");
-}
-function homeSeat(dir) {
-  let real;
-  try {
-    real = realpathSync7(dir);
-  } catch {
-    real = resolve9(dir);
-  }
-  return `home-${createHash18("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
-}
-function resolveSeat(opts) {
-  const raw = opts.env.GBRAIN_SEAT;
-  const reasons = [];
-  if (raw !== undefined && raw.trim() !== "") {
-    const label = normalizeSeatLabel(raw);
-    if (label === SEAT_OFF)
-      return null;
-    if (label)
-      return { seat: label, seat_source: "env", reasons };
-    reasons.push("seat_label_invalid");
-  }
-  return { seat: homeSeat(harnessHome(opts)), seat_source: "harness_home", reasons };
-}
-function readSeatSidecar(dir, sessionId) {
-  try {
-    const parsed = JSON.parse(readFileSync20(join22(dir, seatFileName(sessionId)), "utf8"));
-    return parsed?.version === 1 && typeof parsed.seat === "string" && SEAT_LABEL_RE.test(parsed.seat) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function writeSeatSidecar(dir, sessionId, resolved, meta) {
-  const reasons = [...resolved.reasons];
-  const prior = readSeatSidecar(dir, sessionId);
-  if (prior) {
-    if (prior.seat !== resolved.seat)
-      reasons.push("seat_conflict");
-    return reasons;
-  }
-  const record = {
-    version: 1,
-    seat: resolved.seat,
-    seat_source: resolved.seat_source,
-    hook_lane: meta.hookLane,
-    harness: meta.harness,
-    first_seen: new Date().toISOString()
-  };
-  const file = join22(dir, seatFileName(sessionId));
-  if (!isOwnMark(file))
-    throw new Error("the user has a file with this name");
-  replaceFile(file, JSON.stringify(record) + `
-`);
-  return reasons;
-}
-var SEAT_LABEL_RE, SEAT_OFF = "off", SEAT_REASON_HINTS;
-var init_seat = __esm(() => {
-  init_corpus_marks();
-  init_corpus_segments();
-  SEAT_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-  SEAT_REASON_HINTS = {
-    seat_label_invalid: "GBRAIN_SEAT is not a valid seat label (1-64 chars of a-z 0-9 . _ -, starting with a letter or digit); " + "sessions are credited to the harness-home seat until you re-run `gbrain bootstrap hooks --seat <label>` " + "or `gbrain bootstrap harness --seat <label>` with a valid label",
-    seat_conflict: "this session was first captured under a different seat; the first seat is kept for the whole session. " + "No action needed unless the session was resumed from another agent home on purpose",
-    seat_write_failed: "the seat sidecar could not be written beside the session corpus, so pages synthesized from this session " + "carry no seat; make the corpus dir (dream.synthesize.session_corpus_dir, default " + "~/.gbrain/transcripts/corpus) writable by this user (`ls -ld` it); the next capture of the session records the seat"
-  };
-});
-
-// src/core/context/hook-heartbeat.ts
-import { createHash as createHash19 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { delimiter, join as join23 } from "node:path";
-function relayRefusalHeartbeat(hit) {
-  return {
-    ts: new Date().toISOString(),
-    event: "relay",
-    outcome: "degraded",
-    reason: "secret_scan_refused",
-    duration_ms: 0,
-    pattern: hit.pattern,
-    fingerprint: hit.fingerprint,
-    hint: "receipt and relay skipped for this compaction window only; the checkpoint is banked and the next window is re-scanned"
-  };
-}
-async function resolveHome() {
-  assertValidGbrainHomeForWrite();
-  try {
-    return ensureGbrainHome();
-  } catch {
-    return resolveGbrainHome();
-  }
-}
-function ensureDir0700(dir) {
-  mkdirSync12(dir, { recursive: true, mode: 448 });
-  try {
-    chmodSync7(dir, 448);
-  } catch {}
-  return dir;
-}
-async function hooksTelemetryDir() {
-  const home = await resolveHome();
-  ensureDir0700(join23(home, "integrations"));
-  return ensureDir0700(join23(home, "integrations", "hooks"));
-}
-async function heartbeatPath() {
-  return join23(await hooksTelemetryDir(), "heartbeat.jsonl");
-}
-async function writeHeartbeat2(entry, opts) {
-  try {
-    const p = await heartbeatPath();
-    const line = JSON.stringify({
-      ts: entry.ts,
-      event: entry.event,
-      outcome: entry.outcome,
-      ...entry.reason !== undefined ? { reason: entry.reason } : {},
-      duration_ms: entry.duration_ms,
-      ...entry.turns !== undefined ? { turns: entry.turns } : {},
-      ...entry.bytes !== undefined ? { bytes: entry.bytes } : {},
-      ...entry.redactions !== undefined ? { redactions: entry.redactions } : {},
-      ...entry.segment !== undefined ? { segment: entry.segment } : {},
-      ...entry.inserted !== undefined ? { inserted: entry.inserted } : {},
-      ...entry.duplicate !== undefined ? { duplicate: entry.duplicate } : {},
-      ...entry.superseded !== undefined ? { superseded: entry.superseded } : {},
-      ...entry.near_duplicate !== undefined ? { near_duplicate: entry.near_duplicate } : {},
-      ...entry.dedup_vetoed !== undefined ? { dedup_vetoed: entry.dedup_vetoed } : {},
-      ...entry.links !== undefined ? { links: entry.links } : {},
-      ...entry.flush !== undefined ? { flush: entry.flush } : {},
-      ...entry.pattern !== undefined ? { pattern: entry.pattern } : {},
-      ...entry.fingerprint !== undefined ? { fingerprint: entry.fingerprint } : {},
-      ...entry.core_chars !== undefined ? { core_chars: entry.core_chars } : {},
-      ...entry.core_revision !== undefined ? { core_revision: entry.core_revision } : {},
-      ...entry.pressure_pct !== undefined ? { pressure_pct: entry.pressure_pct } : {},
-      ...entry.shadow_would_skip !== undefined ? { shadow_would_skip: entry.shadow_would_skip } : {},
-      ...entry.shadow_turn_id !== undefined ? { shadow_turn_id: entry.shadow_turn_id } : {},
-      ...entry.shadow_active_rules !== undefined ? { shadow_active_rules: entry.shadow_active_rules } : {},
-      ...entry.shadow_would_inject !== undefined ? { shadow_would_inject: entry.shadow_would_inject } : {},
-      ...entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {},
-      ...entry.trimmed !== undefined ? { trimmed: entry.trimmed } : {},
-      ...entry.shed_blocks !== undefined ? { shed_blocks: entry.shed_blocks } : {},
-      ...entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {},
-      ...entry.brief_shed !== undefined ? { brief_shed: entry.brief_shed } : {},
-      ...entry.core_omitted !== undefined ? { core_omitted: entry.core_omitted } : {},
-      ...(entry.hint ?? seatReasonHint(entry.reason)) !== undefined ? { hint: entry.hint ?? seatReasonHint(entry.reason) } : {}
-    });
-    appendFileSync3(p, line + `
-`, { mode: 384 });
-    if (opts?.trim === false)
-      return;
-    let size = 0;
-    try {
-      size = statSync9(p).size;
-    } catch {}
-    if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
-      const lines = readFileSync21(p, "utf8").split(`
-`).filter((l) => l.trim().length > 0);
-      if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
-        const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync9(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
-`) + `
-`, { mode: 384 });
-        renameSync6(tmp, p);
-      }
-    }
-  } catch {}
-}
-async function sessionReceiptsPath() {
-  return join23(await hooksTelemetryDir(), "session-receipts.jsonl");
-}
-async function relayResultsPath() {
-  return join23(await hooksTelemetryDir(), "memorable-relay.jsonl");
-}
-async function priorRelayFailure() {
-  const last = await lastRelayResult();
-  if (!last || last.ok)
-    return null;
-  return `memorable_relay_${clampRelayCause(last.reason)}`;
-}
-function clampRelayCause(reason) {
-  return typeof reason === "string" && /^[A-Za-z0-9_.:-]{1,32}$/.test(reason) ? reason : "failed";
-}
-function readJsonlTailLines(path, maxBytes = JSONL_TAIL_MAX_BYTES) {
-  try {
-    const size = statSync9(path).size;
-    for (let window = maxBytes;; window *= 2) {
-      const start = Math.max(0, size - window);
-      const fd = openSync4(path, "r");
-      let raw;
-      try {
-        const buf = Buffer.alloc(size - start);
-        readSync4(fd, buf, 0, buf.length, start);
-        raw = buf.toString("utf8");
-      } finally {
-        closeSync4(fd);
-      }
-      const lines = raw.split(`
-`).filter((l) => l.trim().length > 0);
-      if (start > 0)
-        lines.shift();
-      if (lines.length > 0 || start === 0 || window >= JSONL_TAIL_HARD_CAP_BYTES)
-        return lines;
-    }
-  } catch {
-    return [];
-  }
-}
-async function lastRelayResult() {
-  try {
-    const p = join23(resolveGbrainHome(), "integrations", "hooks", "memorable-relay.jsonl");
-    const lines = readJsonlTailLines(p);
-    for (let i = lines.length - 1;i >= 0; i--) {
-      try {
-        const e = JSON.parse(lines[i]);
-        if (typeof e.ok === "boolean")
-          return e;
-      } catch {}
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-function trimJsonlToNewest(p, lines, opts) {
-  const kept = [];
-  let bytes = 0;
-  const maxLines = opts.maxLines ?? Number.POSITIVE_INFINITY;
-  for (let i = lines.length - 1;i >= 0 && kept.length < maxLines; i--) {
-    const b = Buffer.byteLength(lines[i], "utf8") + 1;
-    if (bytes + b > opts.targetBytes && kept.length > 0)
-      break;
-    kept.push(lines[i]);
-    bytes += b;
-  }
-  kept.reverse();
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync9(tmp, kept.join(`
-`) + `
-`, { mode: 384 });
-  renameSync6(tmp, p);
-}
-async function maybeTrimRelayResults(nowMs = Date.now()) {
-  try {
-    const p = await relayResultsPath();
-    const st = statSync9(p);
-    if (st.size <= RELAY_TRIM_THRESHOLD_BYTES)
-      return;
-    const stale = nowMs - st.mtimeMs > RELAY_TRIM_STALE_MS;
-    if (!stale && st.size <= RELAY_FORCE_TRIM_BYTES)
-      return;
-    const lines = readFileSync21(p, "utf8").split(`
-`).filter((l) => l.trim().length > 0);
-    trimJsonlToNewest(p, lines, { targetBytes: RELAY_TRIM_TARGET_BYTES });
-  } catch {}
-}
-async function appendSessionReceipt(entry, opts = {}) {
-  try {
-    const p = await sessionReceiptsPath();
-    if (await lastReceiptMatches(entry.session_id, entry.content_hash))
-      return false;
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry });
-    appendFileSync3(p, line + `
-`, { mode: 384 });
-    if (opts.skipCompaction)
-      return true;
-    let size = 0;
-    try {
-      size = statSync9(p).size;
-    } catch {}
-    if (size > RECEIPTS_MAX_BYTES) {
-      const lines = readFileSync21(p, "utf8").split(`
-`).filter((l) => l.trim().length > 0);
-      trimJsonlToNewest(p, lines, { targetBytes: RECEIPTS_TARGET_BYTES, maxLines: SESSION_RECEIPTS_MAX_LINES });
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function lastReceiptMatches(sessionId, contentHash) {
-  const lines = readJsonlTailLines(await sessionReceiptsPath());
-  for (let i = lines.length - 1;i >= 0; i--) {
-    try {
-      const e = JSON.parse(lines[i]);
-      if (e.session_id === sessionId)
-        return e.content_hash === contentHash;
-    } catch {}
-  }
-  return false;
-}
-function memorableDisclosureSha256() {
-  return createHash19("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
-}
-async function readMemorableConsent() {
-  try {
-    const raw = JSON.parse(readFileSync21(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
-    if (typeof raw?.accepted_disclosure === "string" && typeof raw?.disclosure_sha256 === "string" && Array.isArray(raw?.harnesses))
-      return raw;
-  } catch {}
-  return null;
-}
-async function memorableConsentValid() {
-  const stamp = await readMemorableConsent();
-  if (!stamp)
-    return false;
-  if (stamp.disclosure_sha256 !== memorableDisclosureSha256())
-    return false;
-  return MEMORABLE_CAPTURE_HARNESSES.every((h) => stamp.harnesses.includes(h));
-}
-async function memorableGateAllowed(cfg) {
-  if (/^(0|false|off|no|n|disable|disabled|none)$/i.test((process.env.GBRAIN_MEMORABLE ?? "").trim())) {
-    return { allowed: false, reason: "kill_switch" };
-  }
-  if (cfg?.integrations?.memorable?.enabled !== true)
-    return { allowed: false, reason: "disabled" };
-  if (!await memorableConsentValid())
-    return { allowed: false, reason: "disclosure_missing" };
-  return { allowed: true };
-}
-function memorableCliConfigPath() {
-  const dir = process.env.GBRAIN_MEMORABLE_CONFIG || join23(homedir6(), ".memorable");
-  return join23(dir, "config.json");
-}
-function memorableConsentEvidence() {
-  try {
-    const raw = JSON.parse(readFileSync21(memorableCliConfigPath(), "utf8"));
-    if (raw?.backend === "gbrain")
-      return { ok: true };
-    if (raw?.backend === "local") {
-      return raw?.consent === "read-write" ? { ok: true } : { ok: false, reason: "memorable_consent_off" };
-    }
-  } catch {}
-  return { ok: false, reason: "memorable_not_initialized" };
-}
-async function redactedToolCallsJson(calls, turnIndexes, startTurnIndex) {
-  const scan = await Promise.resolve().then(() => (init_secret_scan(), {}));
-  const span = calls.filter((_c, i) => (turnIndexes[i] ?? 0) >= startTurnIndex);
-  const redactLeaves = (v) => {
-    if (typeof v === "string")
-      return redactFindings(v, { highEntropy: true }).text;
-    if (Array.isArray(v))
-      return v.map(redactLeaves);
-    if (typeof v === "object" && v !== null) {
-      return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, redactLeaves(val)]));
-    }
-    return v;
-  };
-  const echoValues = new Map;
-  for (const text of span.flatMap(withheldText))
-    planRedaction(text, { highEntropy: true, echoValues });
-  return redactFindings(JSON.stringify(redactLeaves(span)), { highEntropy: true, echoValues }).text;
-}
-async function recordAndRelayReceipt(entry, opts = {}) {
-  const degradeReasons = [];
-  let priorFail = null;
-  try {
-    if (!MEMORABLE_CAPTURE_HARNESSES.includes(entry.harness)) {
-      degradeReasons.push("memorable_harness_undisclosed");
-      return { recorded: false, degradeReasons };
-    }
-    if (opts.trimRelayFile)
-      await maybeTrimRelayResults();
-    const recorded = await appendSessionReceipt(entry, { skipCompaction: opts.skipReceiptsCompaction });
-    if (!recorded)
-      return { recorded: false, degradeReasons };
-    priorFail = await priorRelayFailure();
-    const evidence = memorableConsentEvidence();
-    if (!evidence.ok) {
-      degradeReasons.push(evidence.reason);
-    } else {
-      const bin = resolveMemorableBin();
-      if (!bin) {
-        degradeReasons.push("memorable_cli_missing");
-      } else {
-        const doSpawn = opts.spawnFn ?? spawn2;
-        const child = doSpawn(bin, ["record", "--session", entry.session_id], { detached: true, stdio: "ignore" });
-        child.on("error", () => {});
-        child.unref();
-      }
-    }
-  } catch {}
-  if (priorFail)
-    degradeReasons.push(priorFail);
-  return { recorded: true, degradeReasons };
-}
-function resolveMemorableBin() {
-  const explicit = process.env.MEMORABLE_BIN;
-  if (explicit)
-    return runnable(explicit) ? explicit : null;
-  const exts = process.platform === "win32" ? [".cmd", ".exe", ""] : [""];
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-    if (!dir)
-      continue;
-    for (const ext of exts) {
-      const candidate = join23(dir, "memorable" + ext);
-      if (runnable(candidate))
-        return candidate;
-    }
-  }
-  return null;
-}
-function runnable(p) {
-  try {
-    if (!statSync9(p).isFile())
-      return false;
-    if (process.platform !== "win32")
-      accessSync2(p, constants4.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-var OPENCLAW_COMPACT_EVENT = "openclaw-compact", HEARTBEAT_MAX_LINES = 5000, HEARTBEAT_COMPACT_CHECK_BYTES, JSONL_TAIL_MAX_READ_BYTES, SESSION_RECEIPTS_MAX_LINES = 2000, JSONL_TAIL_MAX_BYTES, JSONL_TAIL_HARD_CAP_BYTES, RELAY_TRIM_THRESHOLD_BYTES, RELAY_FORCE_TRIM_BYTES, RELAY_TRIM_TARGET_BYTES, RELAY_TRIM_STALE_MS = 60000, RECEIPTS_MAX_BYTES, RECEIPTS_TARGET_BYTES, MEMORABLE_CAPTURE_HARNESSES, MEMORABLE_DISCLOSURE_TEXT;
-var init_hook_heartbeat = __esm(() => {
-  init_spawn();
-  init_session_mark();
-  init_gbrain_home();
-  init_gbrain_home_guard();
-  init_seat();
-  HEARTBEAT_COMPACT_CHECK_BYTES = 2 * HEARTBEAT_MAX_LINES * 40;
-  JSONL_TAIL_MAX_READ_BYTES = 1024 * 1024;
-  JSONL_TAIL_MAX_BYTES = 1024 * 1024;
-  JSONL_TAIL_HARD_CAP_BYTES = 16 * 1024 * 1024;
-  RELAY_TRIM_THRESHOLD_BYTES = 1024 * 1024;
-  RELAY_FORCE_TRIM_BYTES = 8 * 1024 * 1024;
-  RELAY_TRIM_TARGET_BYTES = 512 * 1024;
-  RECEIPTS_MAX_BYTES = 32 * 1024 * 1024;
-  RECEIPTS_TARGET_BYTES = RECEIPTS_MAX_BYTES / 2;
-  MEMORABLE_CAPTURE_HARNESSES = ["claude-code", "openclaw", "codex"];
-  MEMORABLE_DISCLOSURE_TEXT = `═══════════════════════════════════════════════════════════════
-[gbrain] Enable the Memorable session-end relay?
-[gbrain]
-[gbrain] What this does, mechanically:
-[gbrain]  - At the end of a captured session (${MEMORABLE_CAPTURE_HARNESSES.join(", ")}),
-[gbrain]    gbrain writes a local receipt and spawns the locally-installed
-[gbrain]    third-party \`memorable\` CLI (closed source, published on npm by
-[gbrain]    Memorable — not by gbrain, not auditable by gbrain).
-[gbrain]  - That CLI sends the session's REDACTED tool calls (commands, file
-[gbrain]    paths, URLs, queries + success/failure booleans) and a <=200-char
-[gbrain]    task line to Memorable's extraction API. Redaction runs first
-[gbrain]    (vendor-key + high-entropy secret scan), but redaction is
-[gbrain]    best-effort, not a guarantee.
-[gbrain]  - In gbrain-backend mode the CLI has FULL access to your brain
-[gbrain]    database (it stores procedures via direct DB access). Prefer its
-[gbrain]    standalone mode for sensitive brains.
-[gbrain]  - Memorable's own consent (\`memorable enable\`) is separate and also
-[gbrain]    required; that CLI can flip gbrain's enable flag, but it can never
-[gbrain]    write this consent stamp — only this command can.
-[gbrain]
-[gbrain] Off switches: gbrain config set integrations.memorable.enabled false
-[gbrain]               GBRAIN_MEMORABLE=0 (env kill switch)
-═══════════════════════════════════════════════════════════════`;
 });
 
 // gbrain-openclaw-slim-stub:unused-dynamic-stub

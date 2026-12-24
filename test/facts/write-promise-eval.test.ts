@@ -27,6 +27,7 @@ import {
 } from '../../src/core/facts/write-promise-classify.ts';
 import { runSyntheticWritePromiseEval } from '../helpers/write-promise-eval.ts';
 import { WRITE_PROMISE_EVAL_CASES_V1 } from '../fixtures/write-promise-eval-v1/cases.ts';
+import { redactWhileSaving } from '../helpers/on-write.ts';
 import { installTripwire, type Tripwire } from '../helpers/ai-tripwire.ts';
 import { cpuMs } from '../helpers/cpu-time.ts';
 
@@ -44,6 +45,7 @@ afterAll(() => {
 });
 
 describe('Slice 1: 128-case synthetic write-promise evaluation (#12828)', () => {
+  redactWhileSaving();
   test('runs all 128 synthetic cases with $0 AI/network egress, 0 S4/S5 FP, and 100% S6 exact discrimination', () => {
     tripwire.reset();
     expect(WRITE_PROMISE_EVAL_CASES_V1.length).toBe(128);

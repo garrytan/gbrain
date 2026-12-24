@@ -47,10 +47,10 @@ export const DEFAULT_PRIVATE_PATTERNS: string[] = [
 ];
 
 /**
- * Load patterns: user file (if present) + defaults. Each pattern
- * compiled to a global RegExp; malformed regex throws at load time.
+ * Load patterns: user file (if present) + defaults (or the user file alone).
+ * Each pattern compiled to a global RegExp; malformed regex throws at load time.
  */
-export function loadPatterns(patternsPath?: string): Array<{ regex: RegExp; source: string }> {
+export function loadPatterns(patternsPath?: string, opts: { defaults?: boolean } = {}): Array<{ regex: RegExp; source: string }> {
   const lines: string[] = [];
   if (patternsPath && existsSync(patternsPath)) {
     const raw = readFileSync(patternsPath, 'utf-8');
@@ -64,7 +64,7 @@ export function loadPatterns(patternsPath?: string): Array<{ regex: RegExp; sour
   // Append defaults AFTER user patterns so user-defined ones can be
   // tried first (e.g. for performance on patterns the user knows will
   // hit). Order otherwise doesn't matter — we report all hits.
-  lines.push(...DEFAULT_PRIVATE_PATTERNS);
+  if (opts.defaults !== false) lines.push(...DEFAULT_PRIVATE_PATTERNS);
 
   return lines.map(line => {
     try {

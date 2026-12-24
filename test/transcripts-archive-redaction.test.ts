@@ -9,6 +9,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,7 +41,9 @@ const conv = () => conversation('claude-code', 'session-secret', [
 ], undefined, { session_id: 'session-secret', cwd: `/home/alice-example/${SECRET}` });
 const opts = { mode: 'backfill' as const, from: '2026-10-01', to: '2026-10-03', now: new Date('2026-10-10T00:00:00Z') };
 
-describe('archive redaction (pglite)', () => {
+describe('archive redaction, secrets.on_write redact (pglite)', () => {
+  redactWhileSaving();
+
   test('a secret labelled on day 1 and echoed on day 2 is redacted on both pages and in raw data', async () => {
     await runTranscriptArchive(engine, { ...opts, readers: [staticReader('claude-code', [conv()])] });
     const pages = (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/claude-code/'));

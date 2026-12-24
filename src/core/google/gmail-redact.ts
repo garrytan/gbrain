@@ -1,6 +1,6 @@
 /**
  * #9389: opt-in redaction of sign-in secrets in Gmail message bodies. With
- * `google.gmail.redact_credentials` on (default off), the sweep rewrites each
+ * `google.gmail.redact_credentials` on (default: what `secrets.on_write` says, so off), the sweep rewrites each
  * body as it is fetched, before it is rendered into a page, chunked, indexed,
  * versioned or quoted into an open loop, so every re-sync writes the same
  * placeholders again. Four kinds, each only where the mail says what it is:
@@ -17,6 +17,7 @@
  * Matched values are never logged or returned.
  */
 import type { BrainEngine } from '../engine.ts';
+import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 import { scanTextSpans } from '../secret-scan.ts';
 import type { GmailThreadData } from './types.ts';
 
@@ -55,9 +56,13 @@ export function gmailRedactValueRefusal(value: string): string | null {
     : `${GMAIL_REDACT_CREDENTIALS_KEY} must be true or false (default false: Gmail bodies are stored as they are; got "${value}"). Nothing was written.`;
 }
 
-/** Whether this brain redacts Gmail bodies (default off). A failed read throws, so the sweep never writes a body it was told to redact. */
+/**
+ * Whether this brain redacts Gmail bodies: google.gmail.redact_credentials when it's set, else secrets.on_write (off by
+ * default). A failed read throws, so the sweep never writes a body it was told to redact.
+ */
 export async function gmailRedactionOn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  return ON.has(String((await engine.getConfig(GMAIL_REDACT_CREDENTIALS_KEY)) ?? '').trim().toLowerCase());
+  const set = String((await engine.getConfig(GMAIL_REDACT_CREDENTIALS_KEY)) ?? '').trim().toLowerCase();
+  return set ? ON.has(set) : redactsWhileSaving();
 }
 
 /** After an explicit label (a verification code, a passcode) any letter case is a code; an ambiguous one needs capitals only. */

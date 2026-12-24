@@ -47,10 +47,9 @@ gbrain setup claude-code --shape both --notes ~/notes --docs ~/acme-example/docs
   source, one page per file: `company/calls/<date>-<title>`. The date comes from a
   `YYYY-MM-DD` at the start of the file name, else from the first line, else from the
   file's modified day; the title is the rest of a dated file name, else the first line.
-  The words are kept as written, except that every credential (API keys, tokens,
-  passwords) is replaced by a `<REDACTED:…>` marker before anything is stored, with the
-  same redaction the conversation archive uses; the file's path is redacted the same way
-  before it is stored or printed. A line that would read as page structure gets a
+  The words are kept as written. GBrain saves what you give it, so don't put passwords
+  in it; [`secrets.on_write`](write-refusals.md#secret_in_write) hides credentials while
+  saving, in the text, the title and the file's path. A line that would read as page structure gets a
   leading backslash. The pages are keyword-only (no embedding cost): embedding them waits
   for your approval, with the same hold the conversation archive uses. The facts
   backstop skips them; the scheduled atom extraction still reads them when a model key

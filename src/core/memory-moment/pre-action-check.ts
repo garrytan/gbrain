@@ -35,7 +35,7 @@ import {
   type RuleScopeDescriptor,
 } from '../facts/rule-resolution.ts';
 import { estimateTokens } from '../search/token-budget.ts';
-import { redactFindings } from '../secret-scan.ts';
+import { shownText } from '../shown-text.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
@@ -613,7 +613,7 @@ function stripUntrustedDelimiters(raw: string): string {
 function redactAndFlatten(raw: string): { text: string; changed: boolean } {
   const normalized = normalizeForGate(raw);
   const withoutDelimiters = stripUntrustedDelimiters(normalized);
-  const redacted = redactFindings(withoutDelimiters, { highEntropy: true }).text;
+  const redacted = shownText(withoutDelimiters);
   const promptRes = neutralizeForPrompt(redacted);
   const flat = promptRes.text.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return {

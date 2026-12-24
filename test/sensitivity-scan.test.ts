@@ -19,6 +19,10 @@ import {
 } from '../src/core/context/sensitivity-scan.ts';
 import { findPii, scrubPii, PII_PATTERNS } from '../src/core/eval-capture-scrub.ts';
 import { SCAN_ALLOW_FILENAME } from '../src/core/secret-scan.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
+
+// The built-in families run only with `secrets.on_write` on.
+redactWhileSaving();
 
 // Synthetic fixture values (never real keys).
 const ANTHROPIC = 'sk-ant-' + 'api03-Zz9Yy8Xx7Ww6Vv5Uu4Tt3';

@@ -1239,14 +1239,13 @@ export function scanFiles(paths: string[], opts: ScanOpts = {}): SecretFinding[]
 // (ECHO_MIN_CHARS_BEARER = ECHO_MIN_CHARS_VENDOR = 20, ECHO_MIN_CHARS_ENTROPY = 12 — the rules' own
 // floors, restated so a pattern edit alone can never widen the pass to
 // short, collision-prone values; an opted-in `labeled_credential` value
-// needs ECHO_MIN_CHARS_LABELED = 8 and must not be a stoplisted word, so
-// `pwd: 1234` never scrubs every later "1234"), must be at most
-// ECHO_MAX_VALUE_CHARS long,
-// and only the first ECHO_MAX_UNIQUE unique bearer, assignment and labeled
-// values, the first ECHO_MAX_UNIQUE_VENDOR vendor or jwt values and the first
+// needs ECHO_MIN_CHARS_LABELED = 8 and must not be a stoplisted word), must
+// be at most ECHO_MAX_VALUE_CHARS long, and only the first ECHO_MAX_UNIQUE
+// unique bearer, assignment and labeled values, the first ECHO_MAX_UNIQUE_VENDOR vendor or jwt values and the first
 // ECHO_MAX_UNIQUE_COOKIE cookie values, in claim order, join (three caps, so
 // planted vendor strings or a cookie jar never crowd out a bearer's echo). A value past a cap is still redacted at its claimed
-// span; only its echoes are the accepted miss.
+// span; only its echoes are the accepted miss. Saving passes `labeledEcho:
+// false`: a labeled value is often an ordinary word (#13618).
 //
 // The pass is a streaming merge over the ORIGINAL text: per value, the
 // position of its next occurrence at or beyond the emit cursor (found by
@@ -1309,9 +1308,8 @@ export const ECHO_MAX_VALUE_CHARS = 512;
 
 /**
  * Cap on the unique bearer, high_entropy_assignment and labeled_credential
- * values (together, claim order, first N) the echo pass will look for. Keeps
- * the pass a bounded number of linear sweeps; an echo of a value past the cap
- * is the documented, accepted miss.
+ * values (together, claim order, first N) the echo pass will look for: a
+ * bounded number of linear sweeps. An echo past the cap is the accepted miss.
  */
 export const ECHO_MAX_UNIQUE = 64;
 
@@ -1334,6 +1332,8 @@ export interface RedactOpts extends ScanOpts {
    * session-wide echo coverage. Default: a fresh map per `planRedaction`.
    */
   echoValues?: EchoDictionary;
+  /** false: a labeled value is hidden beside its label only (#13618); saving passes it, so a password that is a word keeps the word elsewhere. */
+  labeledEcho?: boolean;
 }
 
 /** The scan half of a redaction: what `applyRedaction` splices. */
@@ -1388,7 +1388,7 @@ export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPla
     if (valueAllowlisted(fullHex, allowlist)) continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern });
-    addEchoValue(echoValues, hit.pattern, hit.value);
+    if (hit.pattern !== 'labeled_credential' || opts.labeledEcho !== false) addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...(opts.work ? { work: opts.work } : {}) };

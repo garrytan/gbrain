@@ -14,8 +14,8 @@ notice). User guide: [core memory](../../guides/core-memory.md).
   unread and counted by doctor `core_memory` as `skipped_segmented`,
   `test/large-pages/segmented-core-list.test.ts`), `renderCoreBlock` (whole-page truncation, notice lines,
   withheld lines), `coreRevision`, the delivery sensitivity policy
-  (`applyCoreSensitivity`: credential-like hits withhold, contact details and
-  private paths redact) and `loadCoreBlock` (runs inside `withEngineScope(engine, ...)` so owner-only checks read the engine's recorded schema version), which every delivery lane uses.
+  (`applyCoreSensitivity`: the operator's own patterns withhold; with `secrets.on_write` on,
+  credential-like hits withhold too, and contact details and private paths redact) and `loadCoreBlock` (runs inside `withEngineScope(engine, ...)` so owner-only checks read the engine's recorded schema version), which every delivery lane uses.
 - `src/core/persistence/core-guard.ts`: the write-path guard run from
   `preparePageMutation`: owner-only marking (`core_mark_owner_only`,
   `core_delete_owner_only`), the budget (`core_budget_exceeded`, re-checked in

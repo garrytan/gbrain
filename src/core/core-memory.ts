@@ -332,14 +332,15 @@ const REDACT_IN_PLACE = new Set(['pii:email', 'pii:phone', 'path']);
  * Delivery sensitivity policy (sensitivity-scan.ts, the compile-context
  * detector): a page with a secret, blocklist, operator-pattern or
  * credential-shaped PII hit is withheld with a visible line naming the
- * family; email, phone and private-path hits are redacted in place.
+ * family; email, phone and private-path hits are redacted in place. Unless
+ * `secrets.on_write` is on, only the operator's own blocklist and patterns count.
  */
 export async function applyCoreSensitivity(pages: readonly CorePage[]): Promise<{ pages: CorePage[]; withheld: Array<{ source_id: string; slug: string; family: string }> }> {
   const { loadSensitivityConfig, scanSensitive, PATH_SHAPE_RES } = await import('./context/sensitivity-scan.ts');
   const { findPii } = await import('./eval-capture-scrub.ts');
   let config: ReturnType<typeof loadSensitivityConfig>;
   // A broken operator pattern file must not switch the secret scan off: fall back to the built-in detectors.
-  try { config = loadSensitivityConfig({}); } catch { config = { allowlist: [], blocklistRe: null, patterns: [] } as unknown as ReturnType<typeof loadSensitivityConfig>; }
+  try { config = loadSensitivityConfig({}); } catch { config = { allowlist: [], blocklistRe: null, patterns: [], builtIn: true } as unknown as ReturnType<typeof loadSensitivityConfig>; }
   const out: CorePage[] = [];
   const withheld: Array<{ source_id: string; slug: string; family: string }> = [];
   for (const page of pages) {

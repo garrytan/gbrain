@@ -47,9 +47,9 @@ describe('a label in one message, its value in the next', () => {
   test('blank lines before the value in the next message are skipped', () => {
     expect(redact(['here is my API key:', `\n\n${KEY}`])[1]).toBe('\n\n<REDACTED:labeled_credential>');
   });
-  test('the joined value is scrubbed where it is echoed later', () => {
+  test('the joined value is hidden there only, not where it is repeated later (#13618)', () => {
     const out = redact(['here is my API key:', KEY, `I set it to ${KEY} in the config`]);
-    expect(out.join('\n')).not.toContain(KEY);
+    expect(out).toEqual(['here is my API key:', '<REDACTED:labeled_credential>', `I set it to ${KEY} in the config`]);
   });
 });
 

@@ -40,6 +40,7 @@ import { __setReasonGitStreamForTests, __setReasonScanCapsForTests, cachedSyncRe
 import { planFactPurge, type PurgeTarget } from '../src/core/facts/purge.ts';
 import { verifyFactPurge } from '../src/core/facts/purge-verify.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-reason-trailers-'));
@@ -162,7 +163,7 @@ afterAll(async () => {
 });
 
 describe('A6: sync mirrors gbrain-reason trailers', () => {
-  test('an outside commit\'s reason lands on the archived snapshot; malformed and secret trailers store nothing', async () => inHome(async () => {
+  test('an outside commit\'s reason lands on the archived snapshot; malformed and secret trailers store nothing with secrets.on_write redact', async () => withOnWrite('redact', async () => {
     for (const engine of engines) {
       const s = await classicSource(engine, { 'notes/a.md': page('Edition one.'), 'notes/b.md': page('B one.'), 'notes/c.md': page('C one.') });
       expect((await sync(engine, s)).status).toBe('first_sync');

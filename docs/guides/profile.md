@@ -125,8 +125,8 @@ With `-` as the file, or with no file and `--from` or `--format`, the import rea
 `gbrain profile import` with neither refuses and names them). With no file it waits about 2 seconds for the first byte, then
 treats stdin as empty, so a script that leaves stdin open gets the copy steps instead of a hang; `-` as the file waits
 for the pipe however long it takes. The preview keeps a copy of that text beside the receipts
-(`profile-imports/inputs/<hash>.txt` in your gbrain config folder, readable only by you), with every credential-shaped
-line blanked (in a JSON export, every string holding one emptied), and the apply command it prints names no file: it reads that copy, so it works after the pipe is gone,
+(`profile-imports/inputs/<hash>.txt` in your gbrain config folder, readable only by you; with
+[`secrets.on_write`](write-refusals.md#secret_in_write) on, every credential-shaped line is blanked, and in a JSON export every string holding one emptied), and the apply command it prints names no file: it reads that copy, so it works after the pipe is gone,
 and so does `--resume`. The copy is deleted once the apply completes; running the same apply again, as the same caller
 onto the same profile, then shows its receipt. If the copy is changed the apply refuses with `preview_changed`; if it is deleted before the apply completes,
 the apply refuses and asks you to pipe the text into a preview again. Neither the apply nor the resume prints the text.
@@ -136,10 +136,11 @@ With nothing piped, `gbrain profile import --from <product>` saves nothing and p
 that product knows about you, then the one prompt to paste into it, alone on stdout so you can pipe it to your
 clipboard (`--json` gives `{from, format, steps, prompt}`).
 
-The preview saves nothing. It lists each fact with its line and facet, and names each dropped line by number: a line
-that looks like a password, key or token is never saved or printed, a line over 2,000 characters is skipped, and so is
+The preview saves nothing. It lists each fact with its line and facet, and names each dropped line by number: a line over 2,000 characters is skipped, and so is
 a line that is not a list item (in `memory-text`, not a dated memory or a list item). A date that is not a real
-calendar date is left off its fact. In `claude-memories`, a plain sentence under a heading is a fact too. The hash covers the file
+calendar date is left off its fact. GBrain saves what you give it, so don't put passwords in it. With
+`gbrain config set secrets.on_write redact`, a line that looks like a password, key or token is dropped and never
+printed. In `claude-memories`, a plain sentence under a heading is a fact too. The hash covers the file
 or piped text, how it was parsed, the `--from` product, your profile, the credential doing the import and, locally, the brain and source it writes to, so the apply refuses with `preview_changed` if any
 of them changed since the preview; preview again and apply the new hash. Scripts and agents pass `--yes --preview
 <hash>`; nothing prompts. The printed apply and resume commands repeat `--brain` and `--source` when you passed them.

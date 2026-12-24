@@ -36,6 +36,11 @@ function sandbox() {
   mkdirSync(join(env.HOME, '.claude', 'skills'), { recursive: true });
   return { root, env, userSkills: join(env.HOME, '.claude', 'skills') };
 }
+/** secrets.on_write redact: a diff hides credentials (by default it shows the skill's text as it is). */
+function hideCredentials(env: { GBRAIN_HOME: string }) {
+  mkdirSync(join(env.GBRAIN_HOME, '.gbrain'), { recursive: true });
+  writeFileSync(join(env.GBRAIN_HOME, '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: 'redact' } }));
+}
 function cli(env: NodeJS.ProcessEnv, args: string[], cwd = ROOT) {
   const r = Bun.spawnSync([process.execPath, join(ROOT, 'src/cli.ts'), ...args], { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
@@ -799,6 +804,7 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
 
   test('diff never prints a secret the draft removes, on either side', () => {
     const { root, env, userSkills } = sandbox();
+    hideCredentials(env);
     const dir = ['--skills-dir', userSkills, '--json'];
     const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
     skill(userSkills, 'vendor-status', 'Check the vendor API status', ['vendor status'], 'Use key ' + planted + ' in the header.');
@@ -810,6 +816,8 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
     expect(r.out + r.err).not.toContain(planted);
     expect(j(r).files[0].diff).toContain('<REDACTED:');
     expect(j(r).files[0].diff).toContain('+Read the key from VENDOR_KEY.');
+    rmSync(join(env.GBRAIN_HOME, '.gbrain', 'config.json'));
+    expect(j(cli(env, ['skills', 'diff', 'vendor-status', ...dir], root)).files[0].diff).toContain('-Use key ' + planted + ' in the header.');
   });
 
   test('diff summarises a file too long to compare line by line instead of building the whole comparison', () => {
@@ -992,6 +1000,7 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
 
   test('diff never prints a secret that also names a file', () => {
     const { root, env, userSkills } = sandbox();
+    hideCredentials(env);
     const dir = ['--skills-dir', userSkills, '--json'];
     const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
     const live = skill(userSkills, 'vendor-status', 'Check the vendor API status', ['vendor status'], 'One.');
@@ -1124,6 +1133,7 @@ describe('skill loop review notes: per-folder history, diff, modes, the lock, fi
 
   test('diff never prints a secret in the draft folder\'s own path', () => {
     const { root, env, userSkills } = sandbox();
+    hideCredentials(env);
     const dir = ['--skills-dir', userSkills, '--json'];
     const planted = ['sk', 'proj', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'].join('-');
     const draft = skill(join(root, 'drafts-' + planted), 'pack-list', 'Make a packing list for a trip', ['packing list'], 'One.', ex);

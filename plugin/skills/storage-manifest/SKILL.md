@@ -39,7 +39,7 @@ Full guide: `docs/guides/storage-manifest.md`.
   `gbrain storage-get <id> --json` for the copies and the restore form. A miss lists the closest cards: show them.
   On `storage_record_invalid` the stored card is broken: tell the user and do not restore from it.
 - **Restore through the agent's own restore skill.** Run the skill the card's `restore.skill` names with
-  `restore.args`. Cards never carry commands or credentials; the restore skill reads credentials from its own
+  `restore.args`. Cards never carry commands, and you never put a credential in one; the restore skill reads credentials from its own
   environment. gbrain never contacts a store.
 - **Record the restore.** After the restore, run `gbrain storage-update <id> --expected-revision <rev>
   --restored-to <path>` with `--restored-verified` only when the checksums matched. `<rev>` is the revision

@@ -40,6 +40,8 @@ import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
 import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
+import { loadConfig } from '../config.ts';
 import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
@@ -242,17 +244,30 @@ export function redactCorpusText(scan: typeof import('../secret-scan.ts'), turns
 }
 
 /**
- * Render a window to redacted corpus text. Returns null when the secret
- * scanner is unavailable — a SEGMENT is never written unscanned (unlike the
- * session-end full-corpus write, which degrades-and-writes because the corpus
- * dir is 0700-local; a segment skip is safe — session-end's coverage check
- * fails for that window and the full fallback carries the text).
+ * Whether captured text is scanned for credentials before it's written: when
+ * secrets.on_write is on, or when the Memorable integration may send it off
+ * this machine. Otherwise it's saved as it was said.
+ */
+export async function scansCapturedText(): Promise<boolean> {
+  if (redactsWhileSaving()) return true;
+  const { memorableGateAllowed } = await import('./hook-heartbeat.ts');
+  return (await memorableGateAllowed(loadConfig())).allowed;
+}
+
+/**
+ * Render a window to corpus text, redacted when captured text is scanned
+ * (scansCapturedText). Returns null when that scan is unavailable — a SEGMENT
+ * is then never written unscanned (unlike the session-end full-corpus write,
+ * which degrades-and-writes because the corpus dir is 0700-local; a segment
+ * skip is safe — session-end's coverage check fails for that window and the
+ * full fallback carries the text).
  */
 export async function renderSegmentText(
   turns: WindowTurn[],
 ): Promise<{ text: string; redactions: number } | null> {
   if (!turns.length) return { text: '', redactions: 0 };
   try {
+    if (!(await scansCapturedText())) return { text: toCorpusText(turns), redactions: 0 };
     const scan = await import('../secret-scan.ts');
     const redacted = redactCorpusText(scan, turns);
     return { text: redacted.text, redactions: redacted.redactions.length };
@@ -547,9 +562,8 @@ export function selfCaptureSidecarJson(): string {
 }
 
 /**
- * Bank one gated user turn as a writeback corpus file: redacted render
- * (NEVER written unscanned — scanner unavailable is a typed skip, matching
- * the segment posture) → idempotent existence check (same turn or its
+ * Bank one gated user turn as a writeback corpus file: rendered as a segment
+ * is (when it has to be scanned, scanner unavailable is a typed skip) → idempotent existence check (same turn or its
  * `.ingested` sidecar ⇒ dup skip, zero LLM) → atomic write. Returns typed
  * status codes for the heartbeat. Never throws.
  */
@@ -566,8 +580,7 @@ export async function bankWritebackTurn(
     if (existsSync(file) || existsSync(file + '.ingested')) return { status: 'wb_dup', flushCorpusFile: name };
     let redacted: string;
     try {
-      const scan = await import('../secret-scan.ts');
-      redacted = scan.redactFindings(normalizedTurn).text;
+      redacted = (await scansCapturedText()) ? (await import('../secret-scan.ts')).redactFindings(normalizedTurn).text : normalizedTurn;
     } catch {
       return { status: 'wb_scan_unavailable' };
     }
@@ -582,8 +595,8 @@ export async function bankWritebackTurn(
 
 /**
  * The whole compact-time segment step (cathedral 5, durability first): slice
- * the since-last-boundary window → per-step deadline degrades → redacted
- * render (never written unscanned) → content-addressed write → ledger append
+ * the since-last-boundary window → per-step deadline degrades → render
+ * (renderSegmentText) → content-addressed write → ledger append
  * (segment FIRST, ledger SECOND — crash between leaves a sweep-harvestable
  * orphan and a session-end full-fallback). Returns a typed status CODE for
  * the heartbeat plus the segment basename to flush over IPC when banked.
