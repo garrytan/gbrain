@@ -12,7 +12,7 @@
  * Serial: real processes on one temp GBRAIN_HOME.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -23,7 +23,7 @@ import { createLocalReader, readerCommand } from '../src/core/context/local-read
 import { IPC_UNAVAILABLE, readIpcSecret, requestContextPack, requestTurnContext, resolveSocketPath, resolveViaIpc, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
 import { acquireKernelLockOnly, acquireLock, inspectLockHolder, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { stopWaiting, wantBrain } from '../src/core/pglite-reader-turn.ts';
+import { askedToLeave, someoneWaits, stopWaiting, wantBrain } from '../src/core/pglite-reader-turn.ts';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -78,7 +78,7 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), 'gbrain-reader-'));
   brain = join(home, '.gbrain', 'brain.pglite');
   sidecar = `${brain}.gbrain-brain-ref.json`;
-  wanted = `${brain}.gbrain-wanted`;
+  wanted = `${brain}.gbrain-wanted.1`;
   env = keylessBrainEnv(process.env, home, { DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SERVE_FAIL_FAST: undefined });
   expect((await cli(['init', '--pglite', '--no-embedding', '--non-interactive'])).code).toBe(0);
   const page = (title: string, extra = '') => `---\ntype: company\ntitle: ${title}\n${extra}---\n\n${title} makes tiles.\n`;
@@ -133,6 +133,20 @@ describe('when the reader opens the brain', () => {
     } finally { writeFileSync(config, before); }
   }, 60_000);
 
+  test('it leaves when the configured path starts to lead to another folder', async () => {
+    const config = join(home, '.gbrain', 'config.json'), before = readFileSync(config, 'utf8'), link = join(home, 'current'), other = join(home, 'other');
+    mkdirSync(join(other, 'brain.pglite'), { recursive: true });
+    symlinkSync(join(home, '.gbrain'), link);
+    writeFileSync(config, JSON.stringify({ ...JSON.parse(before), database_path: join(link, 'brain.pglite') }));
+    try {
+      const reader = await openReader();
+      symlinkSync(other, `${link}.new`);
+      renameSync(`${link}.new`, link);
+      expect(await reader.exited).toBe(0);
+      expect(existsSync(pgliteLockDirFor(brain))).toBe(false);
+    } finally { writeFileSync(config, before); }
+  }, 60_000);
+
   test('it only reads: a compaction and a hook find nobody, as when no server runs', async () => {
     await openReader();
     const socket = resolveSocketPath(brain), secret = readIpcSecret(brain)!;
@@ -161,11 +175,12 @@ describe('when the reader opens the brain', () => {
     await client.callTool({ name: 'search', arguments: { query: 'Amber Kiln' } });
     expect(await firstLine(start(['context-reader']))).toBe('busy');
     await client.close();
-    writeFileSync(wanted, JSON.stringify({ holder: 'someone-else', pid: 1 }));
+    writeFileSync(wanted, 'someone-else');
     expect(await firstLine(start(['context-reader']))).toBe('busy');
     const old = new Date(Date.now() - 60_000);
     utimesSync(wanted, old, old);
     await openReader();
+    expect(existsSync(wanted)).toBe(false);
   }, 60_000);
 
   test('not when migrations are pending, whether the last server saw them or not', async () => {
@@ -233,7 +248,7 @@ describe('while the reader has the brain, everyone else gets it', () => {
     reader = await openReader();
     expect(inspectLockHolder(brain).held).toBe(false);
     expect(await reader.exited).toBe(0);
-    expect(existsSync(wanted)).toBe(false);
+    expect(someoneWaits(brain)).toBe(false);
   }, 60_000);
 
   test('a repair of the brain, which looks at the holder itself', async () => {
@@ -241,17 +256,19 @@ describe('while the reader has the brain, everyone else gets it', () => {
     const look = await cli(['pglite-repair', '--dry-run', '--json']);
     expect(JSON.parse(look.out).diagnosis).toMatchObject({ lockHeld: false, lockHolderPid: null });
     expect(await reader.exited).toBe(0);
+    expect(JSON.parse((await cli(['pglite-repair', '--dry-run', '--json'])).out)).toEqual(JSON.parse(look.out));
   }, 60_000);
 
-  test('a process that gives up takes back only its own request', () => {
-    const other = JSON.stringify({ holder: 'the-holder', pid: 1 });
-    writeFileSync(wanted, other);
-    wantBrain(brain, 'the-holder');
-    stopWaiting(brain);
-    expect(readFileSync(wanted, 'utf8')).toBe(other);
-    wantBrain(brain, 'the-next-holder');
-    stopWaiting(brain);
-    expect(existsSync(wanted)).toBe(false);
+  test('a process that gives up takes back only its own request, whoever asked first', () => {
+    for (const first of ['other', 'mine']) {
+      if (first === 'other') writeFileSync(wanted, 'the-holder');
+      wantBrain(brain, 'the-holder');
+      if (first === 'mine') writeFileSync(wanted, 'the-holder');
+      stopWaiting(brain);
+      expect(askedToLeave(brain, 'the-holder')).toBe(true);
+      rmSync(wanted);
+      expect(someoneWaits(brain)).toBe(false);
+    }
   });
 
   test('several at the same time', async () => {
@@ -357,6 +374,7 @@ describe('the OpenClaw plugin', () => {
     const at = (args: string[], own: Record<string, string> = {}) => readerCommand({ command: 'gbrain', args, env: own }, { GBRAIN_HOME: '/mine' });
     expect(at(['serve'])).not.toBeNull();
     expect(at(['serve'], { GBRAIN_HOME: '/other' })).toBeNull();
+    expect(readerCommand({ command: 'gbrain', args: ['serve'], env: { HOME: '/other' } }, { HOME: '/mine' })).toBeNull();
     expect(at(['serve'], { GBRAIN_BRAIN_ID: 'team-example' })).toBeNull();
     expect(at(['serve'], { DATABASE_URL: 'postgresql://localhost/example' })).toBeNull();
     expect(at(['serve', '--brain', 'team-example'])).toBeNull();

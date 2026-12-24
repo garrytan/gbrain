@@ -34611,7 +34611,7 @@ import { delimiter as delimiter2, join as join26, resolve as resolvePath2 } from
 var START_WAIT_MS = 5000;
 var RETRY_BUSY_MS = 1e4;
 var RETRY_CLOSED_MS = 120000;
-var homeOf = (env) => resolvePath2(typeof env.GBRAIN_HOME === "string" && env.GBRAIN_HOME.trim() || homedir7());
+var homeOf = (env) => resolvePath2(env.GBRAIN_HOME?.trim() || env.HOME || homedir7());
 function readerCommand(entry, base = process.env) {
   const args = Array.isArray(entry?.args) ? entry.args.filter((a) => typeof a === "string") : [];
   const serve = args.indexOf("serve");

@@ -22,7 +22,7 @@ const RETRY_CLOSED_MS = 120_000;
 /** OpenClaw's `mcp.servers.<name>` entry for a stdio server. */
 export interface McpServerEntry { command?: unknown; args?: unknown; env?: unknown }
 
-const homeOf = (env: Record<string, unknown>): string => resolvePath((typeof env.GBRAIN_HOME === 'string' && env.GBRAIN_HOME.trim()) || homedir());
+const homeOf = (env: NodeJS.ProcessEnv): string => resolvePath(env.GBRAIN_HOME?.trim() || env.HOME || homedir());
 
 /**
  * The gbrain that OpenClaw's own server entry runs, with its environment; `gbrain` on the PATH without an entry. Null

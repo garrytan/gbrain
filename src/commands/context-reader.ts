@@ -15,10 +15,10 @@ import type { Server } from 'node:net';
 import { dirname } from 'node:path';
 import { loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { CORE_ONLY_SERVER_BUDGET_MS, type IpcRequest } from '../core/context/resolve-ipc.ts';
+import type { IpcRequest } from '../core/context/resolve-ipc.ts';
 import { heldLockFor, pgliteLockDirFor } from '../core/pglite-lock.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
-import { askedToLeave, READER_LEAVE_CAP_MS, someoneWaits } from '../core/pglite-reader-turn.ts';
+import { askedToLeave, READER_ANSWER_CAP_MS, READER_CLOSE_CAP_MS, someoneWaits } from '../core/pglite-reader-turn.ts';
 
 const IDLE_MS = 10 * 60_000;
 const ASK_POLL_MS = 100;
@@ -65,18 +65,22 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
     const { ONE_SHOT_READ_SHARED_BUFFERS } = await import('../core/engine-connect.ts');
     const { installPgliteCreateGuard } = await import('../core/pglite-create-guard.ts');
     const { servedBrainUnchanged } = await import('./serve-brain-ref.ts');
-    const config = { ...toEngineConfig(cfg!), pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
+    // The configured path can start to lead somewhere else (a switched link), so the folder it names now is the brain.
+    const canonical = canonicalOf(dataDir);
+    const moved = (): boolean => { try { return canonicalOf(dataDir) !== canonical; } catch { return true; } };
+    const config = { ...toEngineConfig(cfg!), database_path: canonical, pglite_wal_repair: false, pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS };
     const engine = await constructEngine(config);
     // Runs under the brain's lock, before anything is written: what the checks above saw must still hold.
-    const removeGuard = installPgliteCreateGuard(canonical => {
+    const removeGuard = installPgliteCreateGuard(() => {
       if (someoneWaits(canonical)) throw new StayClosed('busy', 'another gbrain process waits for the brain');
       if (!servedBrainUnchanged(canonical)) throw new StayClosed('closed', 'the brain was moved or replaced');
     });
     try { await (engine as unknown as QuietOpen).connectForRestore(config, { keepRepairEpisode: true }); } finally { removeGuard(); }
     let server: Server | null = null, close = (): void => {}, lastAsked = Date.now();
-    const canonical = canonicalOf(dataDir), token = heldLockFor(dataDir)?.ownerToken ?? '';
+    const token = heldLockFor(canonical)?.ownerToken ?? '';
     const poll = setInterval(() => {
       if (askedToLeave(canonical, token)) leaving.resolve('another gbrain process asked for the brain');
+      else if (moved()) leaving.resolve('the configured path leads to another folder');
       else if (Date.now() - lastAsked > IDLE_MS) leaving.resolve('nobody asked for ten minutes');
     }, ASK_POLL_MS);
     try {
@@ -88,16 +92,16 @@ export async function runContextReader(reply: (word: ReaderReply) => Promise<voi
       const binding = await bindResolveIpcForServe(engine, (await resolveMcpStdioSourceScope(engine)).sourceId, undefined, { lean: true, config: cfg!, accepts: answers });
       ({ server, close } = { server: binding.server, close: binding.close });
       if (!server) throw new StayClosed('busy', 'the brain\'s socket is taken');
+      if (moved()) throw new StayClosed('busy', 'the configured path leads to another folder');
       server.on('connection', () => { lastAsked = Date.now(); });
       await reply('ready');
       process.stderr.write(`[context-reader] leaving: ${await leaving.promise}\n`);
     } finally {
       clearInterval(poll);
-      // Only for a close that hangs: work in progress ends long before this.
-      setTimeout(() => process.exit(1), READER_LEAVE_CAP_MS);
       const answered = server ? new Promise<void>(resolve => { server!.on('close', () => resolve()); }) : undefined;
       close();
-      await Promise.race([answered, Bun.sleep(CORE_ONLY_SERVER_BUDGET_MS + 500)]);
+      await Promise.race([answered, Bun.sleep(READER_ANSWER_CAP_MS)]);
+      setTimeout(() => process.exit(1), READER_CLOSE_CAP_MS);
       await engine.disconnect();
     }
     return 0;

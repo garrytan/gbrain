@@ -482,6 +482,7 @@ export function validateWalRepairTarget(dataDir: string): WalRepairValidation {
 
 /** Read-only diagnosis for `gbrain doctor` and `pglite-repair --dry-run`. */
 export function inspectPgliteDataDir(dataDir: string): PgliteDirDiagnosis {
+  inspectLockHolder(dataDir); // a context reader has closed the brain when this returns, so what follows is its final state
   const sidecar = readRepairSidecar(dataDir);
   const base: Omit<PgliteDirDiagnosis, 'verdict' | 'detail'> = {
     exists: !!dataDir && existsSync(dataDir),
@@ -506,7 +507,6 @@ export function inspectPgliteDataDir(dataDir: string): PgliteDirDiagnosis {
   try {
     base.walSegments = readdirSync(join(dataDir, 'pg_wal')).filter(isWalSegmentName).sort();
   } catch { /* leave empty */ }
-  inspectLockHolder(dataDir); // a context reader is gone when this returns
   try {
     const lockData = JSON.parse(readFileSync(join(dataDir, '.gbrain-lock', 'lock'), 'utf-8')) as { pid?: number };
     if (typeof lockData.pid === 'number' && isProcessAlive(lockData.pid)) {
