@@ -153,32 +153,32 @@ describe('request_tools {surface} on stdio', () => {
   test('GST-3791: an OpenClaw client revealing a tool on the verbs listing is told it is callable from the next run', async () => {
     const s = await session(['--surface', 'starter', '--advertise', 'verbs'], {}, 'openclaw-bundle-mcp');
     try {
-      expect(await names(s)).not.toContain('get_page');
-      const res = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['get_page'] } })) as { listed: boolean; tools: Array<{ name: string }>; note: string };
+      expect(await names(s)).not.toContain('resolve_slugs');
+      const res = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['resolve_slugs'] } })) as { listed: boolean; tools: Array<{ name: string }>; note: string };
       expect(res.listed).toBe(true);
-      expect(res.tools.map(t => t.name)).toEqual(['get_page']);
+      expect(res.tools.map(t => t.name)).toEqual(['resolve_slugs']);
       expect(res.note).toContain('OpenClaw builds its tool list when a run starts');
       expect(res.note).not.toContain('call them directly');
       await waitFor(() => s.listChanged() > 0, { timeoutMs: 10_000 });
       const sentBefore = s.listChanged();
 
-      const again = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['get_page'] } })) as { note: string };
+      const again = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['resolve_slugs'] } })) as { note: string };
       expect(again.note).toContain('OpenClaw builds its tool list when a run starts');
       expect(again.note).not.toContain('already in your tool list');
       expect(again.note).not.toContain('tools/list_changed was sent');
       expect(s.listChanged()).toBe(sentBefore);
 
       // The next run re-reads the list; from then on the tool is the client's own.
-      expect(await names(s)).toContain('get_page');
-      const relisted = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['get_page'] } })) as { note: string };
-      expect(relisted.note).toBe('`get_page` is already in your tool list; call it directly.');
+      expect(await names(s)).toContain('resolve_slugs');
+      const relisted = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['resolve_slugs'] } })) as { note: string };
+      expect(relisted.note).toBe('`resolve_slugs` is already in your tool list; call it directly.');
 
       const mixed = parsed(await s.client.callTool({ name: 'request_tools', arguments: { tools: ['list_pages', 'get_health'] } })) as { listed: boolean; note: string };
       expect(mixed.listed).toBe(false);
       expect(mixed.note).toContain('OpenClaw builds its tool list when a run starts');
       expect(mixed.note).toContain('`get_health`');
       expect(mixed.note).not.toContain('then call them by name');
-      expect(mixed.note).not.toContain('get_page');
+      expect(mixed.note).not.toContain('resolve_slugs');
       expect(mixed.note).toContain('request_tools {"surface":"full"} adds it to this session');
     } finally {
       await s.close();

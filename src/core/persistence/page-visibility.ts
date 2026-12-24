@@ -388,9 +388,11 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
 }
 
+/** Operations whose page gbrain builds from the whole stored one: it lacks no row the caller could not see, and a person's own line in its table is the stored one. */
 const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
   'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
   'add_timeline_entry', 'add_link', 'remove_link', 'loops_close', 'extract_facts',
+  'remember', 'forget', 'forget_fact',
 ]);
 
 export async function remoteFactsPreservationOptions(

@@ -342,6 +342,8 @@ export interface AuthInfo {
   /** Operator-approved operation snapshot; NULL/undefined keeps legacy grants. */
   allowedOperations?: string[] | null;
   issuedScopes?: string[];
+  /** The client or the stored token holds a work_* scope, so this credential reaches no memory even when `scopes` is empty. */
+  workOnly?: boolean;
   sourceActive?: boolean;
   boundTools?: string[] | null;
   boundSourceId?: string | null;
