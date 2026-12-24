@@ -927,7 +927,7 @@ export async function loadConfigWithEngine(
   }
   async function dbBool(key: string): Promise<boolean | undefined> {
     try {
-      return switchWord(key, await dbRaw(key));
+      return switchWord(key, (await dbRaw(key)) || undefined);
     } catch {
       return undefined;
     }

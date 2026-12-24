@@ -7270,7 +7270,7 @@ async function loadConfigWithEngine(engine, base) {
   }
   async function dbBool(key) {
     try {
-      return switchWord(key, await dbRaw(key));
+      return switchWord(key, await dbRaw(key) || undefined);
     } catch {
       return;
     }
