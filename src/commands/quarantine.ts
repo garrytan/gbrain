@@ -5,9 +5,8 @@
  *   gbrain quarantine clear <slug> [--force] [--no-embed] [--json]
  *   gbrain quarantine scan [--limit N] [--apply] [--no-embed] [--json]
  *
- * `quarantine` (hidden) marks a hit on the operator's literal list or, when the
- * operator chose it, a junk pattern; `content_flag` (warned, still searchable)
- * marks junk-pattern, markup-heavy and oversize pages. See
+ * `quarantine` (hidden) marks high-confidence junk; `content_flag` (warned,
+ * still searchable) marks fuzzy markup-heavy / oversize pages. See
  * src/core/quarantine.ts for the marker contract.
  *
  * `scan` re-checks a page by holding its whole body as one string (and
@@ -334,10 +333,9 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
   // uses the SAME thresholds importFromContent will use on --apply — otherwise
   // a brain with custom bytes_warn / max_markup_ratio / prose_check_enabled
   // sees a dry-run count that doesn't match what --apply actually does.
-  const { assessContentSanity } = await import('../core/content-sanity.ts');
+  const { assessContentSanity, skippedJunkPatterns } = await import('../core/content-sanity.ts');
   const { loadOperatorLiterals } = await import('../core/content-sanity-literals.ts');
   const { loadConfig, loadConfigWithEngine } = await import('../core/config.ts');
-  const { junkDispositionOf } = await import('../core/import-screen.ts');
   let effCs: NonNullable<import('../core/config.ts').GBrainConfig['content_sanity']> = {};
   try {
     effCs = (await loadConfigWithEngine(engine, loadConfig()))?.content_sanity ?? {};
@@ -387,8 +385,7 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
         prose_check_enabled: effCs.prose_check_enabled,
         page_kind: page.type,
         extra_literals: scanLiterals,
-        junk_disposition: junkDispositionOf(effCs.junk_disposition),
-        disabled_patterns: Array.isArray(effCs.disabled_patterns) ? effCs.disabled_patterns : undefined,
+        disabled_patterns: skippedJunkPatterns(effCs),
       });
       if (res.shouldQuarantine) {
         quarantined++;
@@ -442,9 +439,10 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
 export const QUARANTINE_HELP = `Usage: gbrain quarantine <list|clear|scan|release|drop> [options]
 
   list [--json] [--include-flagged]
-      Pages hidden from search as junk (quarantine): a hit on your own literal
-      list, or a junk pattern when content_sanity.junk_disposition is
-      quarantine. --include-flagged adds the searchable flagged pages.
+      Pages hidden from search as junk (quarantine): they match your own list
+      in junk-substrings.txt, or a built-in pattern when you set
+      content_sanity.junk_disposition. --include-flagged adds the searchable
+      pages the gate flagged (content_flag).
       Also lists facts and takes the write gate held for review (h<id>).
   clear <slug> [--source-id <id>] [--force] [--no-embed] [--json]
       Remove the markers and write the page again; the gate re-checks it.

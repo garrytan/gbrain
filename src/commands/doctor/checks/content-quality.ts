@@ -303,9 +303,9 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
 
   progress.heartbeat('scraper_junk_pages');
   try {
-    const { assessContentSanity } = await import('../../../core/content-sanity.ts');
-    const { loadOperatorLiterals } = await import('../../../core/content-sanity-literals.ts');
-    const literals = loadOperatorLiterals();
+    const { assessContentSanity, skippedJunkPatterns } = await import('../../../core/content-sanity.ts');
+    const { loadImportSanityConfig } = await import('../../../core/import-screen.ts');
+    const { cs, extraLiterals: literals } = await loadImportSanityConfig(engine);
     const scanLimit = fullContentAudit ? null : 1000;
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = scanLimit
@@ -345,6 +345,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
         bytes_warn: Number.MAX_SAFE_INTEGER, // we ONLY care about junk-pattern hits here
         bytes_block: Number.MAX_SAFE_INTEGER,
         extra_literals: literals,
+        disabled_patterns: skippedJunkPatterns(cs),
       });
       if (sanity.shouldHardBlock) {
         hits.push({
@@ -365,8 +366,8 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       const top = hits.slice(0, 3).map(h => `${h.slug} [${h.matched.join(',')}]`).join('; ');
       checks.push(withSkippedSegmented({
         name: 'scraper_junk_pages',
-        status: 'ok',
-        message: `${hits.length} page(s) read like a block or error page. Top: ${top}. ${scanLimit ? '(scanned 1000 most-recent; rerun with --content-audit for full scan)' : '(full audit)'} They stay searchable with a flag unless content_sanity.junk_disposition or your own junk list hides them.`,
+        status: 'warn',
+        message: `${hits.length} page(s) match junk patterns. Top: ${top}. ${scanLimit ? '(scanned 1000 most-recent; rerun with --content-audit for full scan)' : '(full audit)'} A page like these is hidden from search when it is saved: gbrain quarantine list.`,
       }, segmentedScanned));
     }
   } catch (err) {
@@ -506,7 +507,7 @@ async function runQuarantine(ctx: DoctorContext): Promise<Check[]> {
       name: 'flagged_pages',
       status: n > 0 ? 'warn' : 'ok',
       message: n > 0
-        ? `${n} page(s) flagged (junk pattern, markup-heavy or oversize) — still searchable, agent warned on retrieval. Review with 'gbrain quarantine list --include-flagged'.`
+        ? `${n} page(s) flagged (markup-heavy or oversize) — still searchable, agent warned on retrieval. Review with 'gbrain quarantine list --include-flagged'.`
         : 'No flagged pages',
     });
   } catch (err) {

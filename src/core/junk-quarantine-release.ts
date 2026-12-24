@@ -2,18 +2,19 @@
  * Pages an older gbrain hid because they matched a built-in junk pattern
  * (`frontmatter.quarantine.reason = junk_pattern`) become searchable again.
  *
- * A built-in pattern now flags a page and no longer hides it, but a hidden page has zero chunks and an unchanged
- * content hash, so nothing would re-chunk it. `gbrain post-upgrade` therefore writes each one again through the normal
- * write path with the marker removed; the import gate then stamps `content_flag: junk_pattern`. No embedding is
- * requested here: the chunks are keyword-searchable at once and the embedding sweep fills vectors later.
+ * The built-in patterns no longer run unless the operator chose them, but a hidden page has zero chunks and an
+ * unchanged content hash, so nothing would re-chunk it. `gbrain post-upgrade` therefore writes each one again through
+ * the normal write path with the marker removed. No embedding is requested here: the chunks are keyword-searchable at
+ * once and the embedding sweep fills vectors later.
  *
  * Left alone: code and image pages (this path writes Markdown), pages hidden for another reason (the operator's own
- * literal list, the write gate), and every page while the operator has set `content_sanity.junk_disposition` to
- * `quarantine` or `reject`. A page that also matches the operator's own list is written once and stays hidden, now for
+ * literal list, the write gate), and every page while the operator chose the patterns
+ * (`runsJunkPatterns`). A page that also matches the operator's own list is written once and stays hidden, now for
  * that reason. The work list is read from the markers on each run, so an interrupted run continues and a finished page is
  * never written twice.
  */
 import type { BrainEngine } from './engine.ts';
+import { runsJunkPatterns } from './content-sanity.ts';
 import { loadImportSanityConfig } from './import-screen.ts';
 import { rewritePage } from './oversized-backfill.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
@@ -32,7 +33,7 @@ export interface JunkQuarantineRelease {
 export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlineMs?: number; now?: () => number } = {}): Promise<JunkQuarantineRelease> {
   const receipt: JunkQuarantineRelease = { released: 0, failed: [], remaining: 0 };
   const sanity = await loadImportSanityConfig(engine);
-  if (sanity.junkDisposition === 'quarantine' || sanity.junkDisposition === 'reject') return receipt;
+  if (runsJunkPatterns(sanity.cs)) return receipt;
   const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(
     `SELECT p.id, p.slug, p.source_id FROM pages p WHERE ${HIDDEN_BY_PATTERN_SQL} ORDER BY p.id`);
   if (pages.length === 0) return receipt;
@@ -64,7 +65,7 @@ export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlin
 export async function printJunkQuarantineReleaseNotice(engine: BrainEngine): Promise<void> {
   try {
     const { released, failed, remaining } = await releaseJunkQuarantine(engine, { deadlineMs: 120_000 });
-    if (released) console.log(`\n[quarantine] ${released} page(s) an older gbrain hid because they read like a block or error page are searchable again, with a flag.`);
+    if (released) console.log(`\n[quarantine] ${released} page(s) an older gbrain hid because they read like a block or error page are searchable again.`);
     if (failed.length) console.log(`[quarantine] ${failed.length} page(s) stay hidden (first: ${failed[0]!.source_id}/${failed[0]!.slug}: ${failed[0]!.error}). Retry: gbrain post-upgrade`);
     if (remaining) console.log(`[quarantine] ${remaining} hidden page(s) remain. Continue: gbrain post-upgrade`);
   } catch (error) {

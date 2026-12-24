@@ -124,11 +124,10 @@ describe('quarantine search exclusion (Q1=A)', () => {
     });
   });
 
-  test('by default a page that reads like a block page is found by search and carries the flag', async () => {
+  test('by default a page that reads like a block page is found by search', async () => {
     await withHome(async () => {
       await importFromContent(engine, 'notes/reads-like-junk', `---\ntitle: '404'\ntype: note\n---\n\nWhat ${KW} means to me.`, { noEmbed: true });
-      const hit = (await hybridSearch(engine, KW, { limit: 20 })).find((r) => r.slug === 'notes/reads-like-junk');
-      expect(hit?.content_flag?.reason).toBe('junk_pattern');
+      expect((await hybridSearch(engine, KW, { limit: 20 })).map((r) => r.slug)).toContain('notes/reads-like-junk');
     });
   });
 

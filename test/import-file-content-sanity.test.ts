@@ -56,39 +56,42 @@ created: 2026-05-24
 describe('#4702 importFromContent — content_sanity.disabled_patterns (DB plane end-to-end)', () => {
   test('gbrain config set content_sanity.disabled_patterns actually reaches the import gate', async () => {
     await withIsolatedHome(async () => {
-      // Line-anchored access_denied body match: flagged by default…
+      // Line-anchored access_denied body match: quarantined where the operator chose to hide junk…
+      await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
       const content = FRONTMATTER + 'Access Denied when I open the staging dashboard.\n\nDiscussion of the error follows.';
       const before = await importFromContent(engine, 'test/ad-default', content, { noEmbed: true });
-      expect(before).toMatchObject({ flagged: true, flag_reason: 'junk_pattern' });
+      expect(before.quarantined).toBe(true);
       // …but a DB-plane opt-out (what `gbrain config set` writes) lets the
       // page land normally. Pre-fix the key was written but never read.
       await engine.setConfig('content_sanity.disabled_patterns', 'access_denied');
       try {
         const after = await importFromContent(engine, 'test/ad-disabled', content, { noEmbed: true });
-        expect(after.flagged ?? false).toBe(false);
+        expect(after.quarantined ?? false).toBe(false);
         const page = await engine.getPage('test/ad-disabled');
         expect(page).not.toBeNull();
-        expect(getContentFlag(page!.frontmatter as Record<string, unknown>)).toBeNull();
+        expect(isQuarantined(page!.frontmatter as Record<string, unknown>)).toBe(false);
       } finally {
         await engine.unsetConfig('content_sanity.disabled_patterns');
+        await engine.unsetConfig('content_sanity.junk_disposition');
       }
     });
   });
 });
 
-describe('importFromContent — junk pattern (default: saved, searchable, flagged)', () => {
+describe('importFromContent — junk pattern (default: saved and searchable)', () => {
   test.each([
     ['Attention Required! | Cloudflare', 'Body.'],
     ['404', 'My notes on the building called 404.'],
     ['Re: staging access', 'Access Denied when I open the staging dashboard.'],
-  ])('title %j keeps its chunks and carries content_flag', async (title, body) => {
+  ])('title %j keeps its chunks and carries no marker', async (title, body) => {
     await withIsolatedHome(async () => {
       const result = await importFromContent(engine, 'test/junk-default', `---\ntitle: '${title}'\ntype: note\n---\n\n${body}`, { noEmbed: true });
-      expect(result).toMatchObject({ status: 'imported', flagged: true, flag_reason: 'junk_pattern' });
+      expect(result.status).toBe('imported');
+      expect(result.flagged).toBeUndefined();
       expect(result.quarantined).toBeUndefined();
       const page = await engine.getPage('test/junk-default');
       expect(isQuarantined(page!.frontmatter as Record<string, unknown>)).toBe(false);
-      expect(getContentFlag(page!.frontmatter as Record<string, unknown>)?.reason).toBe('junk_pattern');
+      expect(getContentFlag(page!.frontmatter as Record<string, unknown>)).toBeNull();
       expect((await engine.getChunks('test/junk-default')).length).toBeGreaterThan(0);
     });
   });
