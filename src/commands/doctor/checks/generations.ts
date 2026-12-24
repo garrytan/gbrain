@@ -23,7 +23,7 @@ import type { HeldReason } from '../../../core/generations/contract.ts';
 import { listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS } from '../../../core/engine-sql/generation-holds.ts';
 import { evaluateHeldRefusals, generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
-import { fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { answeredFenceHolds, fenceHoldEntries, fenceOwnerKey, listFenceHolds, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 
 const DOCS = 'docs/guides/repair.md#generations';
@@ -60,13 +60,17 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
 export async function generationHeldCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
     const sources = await activeSources(engine, sourceIds);
-    const heldRows = await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources);
+    const answered = await answeredFenceHolds(engine, await listFenceHolds(engine, sources));
+    const answeredKeys = new Set(answered.map(hold => `${hold.source_id}\u0000${hold.kind}\u0000${fenceOwnerKey(hold.slug)}`));
+    const heldRows = (await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources))
+      .filter(row => !answeredKeys.has(`${row.source_id}\u0000${row.kind}\u0000${row.owner_key}`));
     if (!heldRows.length) {
       return {
         name: 'generation_held',
         status: 'ok',
-        details: { count: 0, releasable: 0, by_reason: [], repair: 'generations', docs: DOCS },
-        message: 'No derived generation is held.',
+        details: { count: 0, releasable: 0, by_reason: [], ...(answered.length ? { answered_fence_holds: answered.length } : {}), repair: 'generations', docs: DOCS },
+        message: answered.length ? `No derived generation waits on you; ${answered.length} held fence result(s) clear when their page, which has the section, is next written or extracted.`
+          : 'No derived generation is held.',
       };
     }
     const config = await readGenerationsConfig(engine);

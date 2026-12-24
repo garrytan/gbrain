@@ -219,15 +219,32 @@ export async function listOrphanedFenceHolds(db: BrainEngine, sources: readonly 
   }));
 }
 
-/** `listFenceHolds` with each hold's fix; a page without a recorded file gets the put_page/edit_page form. At most `limit`. */
-export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number; excludeOrphaned?: boolean } = {}): Promise<FenceHoldEntry[]> {
+const holdId = (hold: { source_id: string; kind: string; slug: string }) => `${hold.source_id}\u0000${hold.kind}\u0000${hold.slug}`;
+
+/**
+ * Holds for an absent section on a page that has the section: it is back, or the hold is a purged page's and another page
+ * was renamed onto the slug. There is nothing to ask the user; the next write or extraction of the page clears the hold,
+ * and until then it stays, because it still protects rows a restored section leaves out.
+ */
+export async function answeredFenceHolds(db: BrainEngine, holds: readonly FenceHold[]): Promise<FenceHold[]> {
+  const absent = holds.filter(hold => hold.read === 'absent');
+  if (!absent.length) return [];
+  const pages = await db.executeRaw<{ source_id: string; slug: string; compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null }>(
+    `SELECT source_id, slug, compiled_truth, timeline, body_storage FROM pages
+      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [[...new Set(absent.map(hold => hold.source_id))], absent.map(hold => hold.slug)]);
+  const byPage = new Map(pages.map(page => [`${page.source_id}\u0000${page.slug}`, page]));
+  return absent.filter(hold => {
+    const page = byPage.get(`${hold.source_id}\u0000${hold.slug}`);
+    return page !== undefined && readFenceBlocks(page, fenceName(hold.kind)).state === 'parsed';
+  });
+}
+
+/** The holds that wait for the user (`listFenceHolds` without the orphaned and the answered ones), each with its fix; a page without a recorded file gets the put_page/edit_page form. At most `limit`. */
+export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number } = {}): Promise<FenceHoldEntry[]> {
   let allHolds = await listFenceHolds(db, sources, opts.slug);
-  if (opts.excludeOrphaned && allHolds.length) {
-    const orphans = await listOrphanedFenceHolds(db, sources, opts.slug);
-    if (orphans.length) {
-      const orphanKeys = new Set(orphans.map(o => `${o.source_id}\u0000${o.kind}\u0000${o.slug}`));
-      allHolds = allHolds.filter(h => !orphanKeys.has(`${h.source_id}\u0000${h.kind}\u0000${h.slug}`));
-    }
+  if (allHolds.length) {
+    const settled = new Set([...await listOrphanedFenceHolds(db, sources, opts.slug), ...await answeredFenceHolds(db, allHolds)].map(holdId));
+    allHolds = allHolds.filter(hold => !settled.has(holdId(hold)));
   }
   const holds = allHolds.slice(0, opts.limit ?? 20);
   if (!holds.length) return [];

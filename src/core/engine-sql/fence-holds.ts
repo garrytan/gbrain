@@ -42,9 +42,18 @@ export interface OrphanedFenceHoldFilter {
 }
 
 const NO_FILTER = sqlFragment``;
+/**
+ * A hold that protects nothing: its page is purged and has no active fact left, or another page without a row of that kind
+ * was renamed onto the purged page's slug. While a page has rows, its hold keeps the next written section from retiring the
+ * ones it leaves out (`heldTakeRows`, `hasFenceAbsentHold`), so such a hold is never orphaned.
+ */
 const ORPHANED_FENCE_PREDICATE = sqlFragment`g.state = 'held'
       AND starts_with(g.owner_key, 'page:')
-      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = g.source_id AND p.slug = substring(g.owner_key from 6))
+      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = g.source_id AND p.slug = substring(g.owner_key from 6)
+        AND (p.deleted_at IS NOT NULL
+          OR NOT EXISTS (SELECT 1 FROM slug_rename_history h WHERE h.source_id = p.source_id AND h.new_slug = p.slug)
+          OR EXISTS (SELECT 1 FROM facts pf WHERE pf.source_id = p.source_id AND pf.source_markdown_slug = p.slug AND g.kind = 'fact_fence')
+          OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id AND g.kind = 'take_fence')))
       AND (g.kind <> 'fact_fence' OR NOT EXISTS (
         SELECT 1 FROM facts f
          WHERE f.source_id = g.source_id
@@ -53,8 +62,8 @@ const ORPHANED_FENCE_PREDICATE = sqlFragment`g.state = 'held'
       ))`;
 
 /**
- * #10669: held fact_fence/take_fence rows whose page no longer exists (neither live nor soft-deleted)
- * and which have no active facts remaining (typically left by pre-v0.60.620.0 #7774 purges).
+ * #10669: held fact_fence/take_fence rows that protect nothing: their page no longer exists (typically left by
+ * pre-v0.60.620.0 #7774 purges), or a page without such rows was renamed onto its slug since.
  */
 export async function listOrphanedFenceHoldRows(
   raw: EngineRawRead,

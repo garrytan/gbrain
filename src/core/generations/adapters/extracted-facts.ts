@@ -123,6 +123,10 @@ export const extractedFactsAdapter: GenerationAdapter<{ input: InputState }> = {
  * with the whole result of one extraction and the page input it read; `coverage` says whether that was the whole page.
  * `facts` are the rows the write gate already let through (`decideFactWrite`, as conversation-publication.ts and
  * backstop.ts decide today); this publishes them and records no gate receipt.
+ *
+ * Nothing in the product calls this yet. Whoever connects it first makes these generations follow a renamed page (their
+ * owner key and facts name the slug): a rename leaves them behind today, so a held result released afterwards attaches
+ * its facts to the old slug, and the next extraction keeps facts the page dropped.
  */
 export async function publishExtractedFacts(engine: BrainEngine, request: ExtractedFactsRequest): Promise<ExtractedFactsOutcome> {
   const { rows, detached } = placeFacts(request);
