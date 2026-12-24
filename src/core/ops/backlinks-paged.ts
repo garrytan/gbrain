@@ -52,9 +52,20 @@ function parseLimit(p: Record<string, unknown>, fallback: number | undefined): n
 }
 
 async function scopeSources(ctx: OperationContext, policy: PageReadPolicy): Promise<string[]> {
-  if (policy.sourceIds?.length) return policy.sourceIds;
+  if (policy.sourceIds) return policy.sourceIds;
   if (policy.sourceId) return [policy.sourceId];
   return (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')).map(r => r.id);
+}
+
+/** On an empty listing, follow the same live, caller-visible alias as get_page. Keep its owning source with the slug. */
+export async function linkAliasTarget(ctx: OperationContext, slug: string, policy: PageReadPolicy) {
+  const { sourceId, sourceIds, excludePrivate } = policy;
+  if (sourceIds?.length === 0) return null;
+  // Most empty listings have no alias. Avoid reading a potentially large page body just to discover that.
+  const sources = sourceIds ?? sourceId;
+  if (sources && !await ctx.engine.resolveSlugWithAliasDetailed(slug, sources, { excludePrivate })) return null;
+  const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, sourceIds, excludePrivate, resolveAlias: true });
+  return snapshot && snapshot.page.slug !== slug ? snapshot.page : null;
 }
 
 /**
@@ -73,10 +84,12 @@ async function targetSource(ctx: OperationContext, slug: string, sources: string
 async function referrerScope(ctx: OperationContext, slug: string, policy: PageReadPolicy): Promise<{ scope: ReferrerScope; sources: string[] } | null> {
   const sources = await scopeSources(ctx, policy);
   const excludePrivate = policy.excludePrivate === true;
-  const sourceId = await targetSource(ctx, slug, sources, excludePrivate);
-  if (!sourceId) return null;
+  const exact = await targetSource(ctx, slug, sources, excludePrivate);
+  const target = exact ? { slug, source_id: exact } : await linkAliasTarget(ctx, slug, policy);
+  if (!target) return null;
+  const sourceId = target.source_id;
   const pack = await loadSourcePack(ctx.engine, sourceId);
-  return { sources, scope: { slug, sourceId, referrerSources: sources, excludePrivate, pack, keepVisibility: excludePrivate ? ['world'] : ['private', 'world'] } };
+  return { sources, scope: { slug: target.slug, sourceId, referrerSources: sources, excludePrivate, pack, keepVisibility: excludePrivate ? ['world'] : ['private', 'world'] } };
 }
 
 /** How many of the caller's most common page types a refusal names next to the referrer and pack types. */
