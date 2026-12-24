@@ -1,7 +1,7 @@
 /**
- * A page rename takes two more things with it: the page's purge tombstones, so a purged claim is still refused under the
- * new name, and the facts that name the page only as the head of `context` (filed on no page, #8859), so a purge of the
- * next page at the old name leaves them alone.
+ * A page rename takes the page's purge tombstones with it, so a purged claim is still refused under the new name. The facts
+ * that name the page only as the head of `context` (filed on no page, #8859) keep the old name, and a purge of the next page
+ * there leaves them alone.
  *
  * Synthetic data only. Runs on PGLite always, and on Postgres when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
@@ -21,6 +21,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { carryPurgeRecords } from '../src/core/page-state/rename-alias.ts';
 import { deletePurgedPageFacts } from '../src/core/engine-sql/page-purge.ts';
+import { classifyPurgedPageFacts } from '../src/core/repair/purged-page-facts.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -43,6 +44,8 @@ const unfiled = async (engine: BrainEngine, fact: string, context: string, sourc
     VALUES ('default', $1, 'fact', 'private', 'high', $2, $3, now()) RETURNING id`, [fact, source, context]);
   return Number(row!.id);
 };
+const filed = (engine: BrainEngine, fact: string, slug: string) => legacyRow(engine, `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source, valid_from)
+  VALUES ('default', $1, $2, 'fact', 'private', 'high', 'test', now())`, [slug, fact]);
 const contexts = async (engine: BrainEngine) => Object.fromEntries((await engine.executeRaw<{ fact: string; context: string }>(
   "SELECT fact, context FROM facts WHERE source_id = 'default' AND source_markdown_slug IS NULL AND expired_at IS NULL ORDER BY fact")).map(r => [r.fact, r.context]));
 // concurrency 1: parallel full-sync workers would connect to the configured database, not this isolated one.
@@ -53,7 +56,7 @@ const syncSettled = async (engine: BrainEngine, root: string) => {
 const importPage = (engine: BrainEngine, slug: string, body: string) =>
   importFromContent(engine, slug, `---\ntitle: Example\ntype: note\n---\n# Example\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
 
-for (const backend of testBackends()) describe(`a rename carries purges and unfiled facts (${backend})`, () => {
+for (const backend of testBackends()) describe(`a rename carries purges and keeps unfiled facts safe (${backend})`, () => {
   const databaseUrl = () => backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   const managed = (run: Parameters<typeof managedBrain>[0]) => managedBrain(run, { databaseUrl: databaseUrl(),
     setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } });
@@ -135,40 +138,55 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND expired_at IS NULL ORDER BY id', [kept])).map(r => Number(r.id))).toEqual(kept);
   }), 240_000);
 
-  test('only the head of a page-extraction context is rewritten, trust kept, and the renamed page still owns its facts', () => plain(async engine => {
+  test('a rename leaves the facts filed on no page as they are, and only a purge of the page they came from takes them', () => plain(async engine => {
     await importPage(engine, 'notes/plan', 'The plan.');
     await unfiled(engine, 'a bare', 'notes/plan');
     await unfiled(engine, 'b noted', 'notes/plan — see notes/plan — again');
     await unfiled(engine, 'c longer name', 'notes/plan-b');
-    await unfiled(engine, 'd remembered', 'notes/plan', 'mcp:remember');
-    await unfiled(engine, 'e free text', 'talked about notes/plan');
-    const tiers = () => engine.executeRaw('SELECT fact, trust_tier FROM facts ORDER BY fact');
-    const before = await tiers();
+    const all = () => engine.executeRaw('SELECT fact, context, trust_tier FROM facts ORDER BY fact');
+    const before = await all();
     await engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
-    expect(await contexts(engine)).toEqual({ 'a bare': 'notes/plan-2026', 'b noted': 'notes/plan-2026 — see notes/plan — again',
-      'c longer name': 'notes/plan-b', 'd remembered': 'notes/plan', 'e free text': 'talked about notes/plan' });
-    expect(await tiers()).toEqual(before);
+    expect(await all()).toEqual(before);
+    await importPage(engine, 'notes/plan', 'The next plan.');
+    await unfiled(engine, 'd on the next page', 'notes/plan');
+    expect(await deletePurgedPageFacts(engine, 'default', 'notes/plan')).toBe(1);
+    expect(await all()).toEqual(before);
+
+    // The page comes back: the facts are its own again. A second move protects what was written in between, too.
+    await engine.executeRaw("DELETE FROM pages WHERE source_id = 'default' AND slug = 'notes/plan'");
+    await engine.updateSlug('notes/plan-2026', 'notes/plan', { sourceId: 'default' });
+    await unfiled(engine, 'e while back', 'notes/plan');
+    await engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
     expect(await deletePurgedPageFacts(engine, 'default', 'notes/plan')).toBe(0);
-    expect(await deletePurgedPageFacts(engine, 'default', 'notes/plan-2026')).toBe(2);
+    await engine.updateSlug('notes/plan-2026', 'notes/plan', { sourceId: 'default' });
+    expect(await deletePurgedPageFacts(engine, 'default', 'notes/plan')).toBe(3);
+    expect(Object.keys(await contexts(engine))).toEqual(['c longer name']);
   }), 120_000);
 
-  test('a rename onto a deleted page keeps the two pages\' unfiled facts apart, and a carried identity takes them along', () => plain(async engine => {
+  test('a rename onto a deleted page leaves both pages\' unfiled facts, and a carried identity takes the purge along', () => plain(async engine => {
     await importPage(engine, 'notes/old', 'The old page.');
     await importPage(engine, 'notes/target', 'The deleted page.');
     await unfiled(engine, 'from old', 'notes/old');
     await unfiled(engine, 'from deleted', 'notes/target');
     await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = 'notes/target'");
     expect(await renamePageOntoSlug(engine, { sourceId: 'default', oldSlug: 'notes/old', newSlug: 'notes/target', to: 'notes/target.md' })).toBe('renamed');
-    const moved = await contexts(engine);
-    expect(moved['from old']).toBe('notes/target');
-    const [retired] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND deleted_at IS NOT NULL");
-    expect(moved['from deleted']).toBe(retired!.slug);
-
     await importPage(engine, 'notes/new-home', 'The old page, imported again.');
     await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'notes/target', gbrain_fact_fingerprint($1))`, [CLAIM]);
     await carryRenameIdentity(engine, 'default', 'notes/target', 'notes/new-home');
-    expect((await contexts(engine))['from old']).toBe('notes/new-home');
     expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/new-home'")).toEqual([{ n: 1 }]);
+    for (const slug of ['notes/old', 'notes/target']) expect(await deletePurgedPageFacts(engine, 'default', slug)).toBe(0);
+    expect(await contexts(engine)).toEqual({ 'from old': 'notes/old', 'from deleted': 'notes/target' });
+  }), 120_000);
+
+  test('the repair for facts of purged pages counts no fact a renamed page may own as purged', () => plain(async engine => {
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await unfiled(engine, 'from the renamed page', 'notes/plan');
+    await engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
+    await unfiled(engine, 'from the next page', 'notes/plan');
+    await engine.executeRaw("INSERT INTO page_purges (source_id, content_hash, slug, request_id) VALUES ('default', 'a hash', 'notes/plan', $1)", [randomUUID()]);
+    const classes = Object.fromEntries(await Promise.all((await classifyPurgedPageFacts(engine, ['default'])).map(async row =>
+      [(await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = $1', [row.id]))[0]!.fact, row.class])));
+    expect(classes).toEqual({ 'from the renamed page': 'ambiguous', 'from the next page': 'evidenced' });
   }), 120_000);
 
   test('undoing the purge of another page does not lift the purge a rename brought along', () => plain(async engine => {
@@ -191,19 +209,6 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     for (const [table, hash] of [['fact_purges', 'fact_hash'], ['take_purges', 'claim_hash']] as const) expect(await left(table, hash)).toEqual([CLAIM, 'Launch is in May', 'Only on the other page']);
     await unpurgePage({ engine, remote: false, sourceId: 'default' } as unknown as OperationContext, { slug: 'notes/next' });
     for (const [table, hash] of [['fact_purges', 'fact_hash'], ['take_purges', 'claim_hash']] as const) expect(await left(table, hash)).toEqual([CLAIM, 'Launch is in May']);
-  }), 120_000);
-
-  test('an image is not renamed to a name that would file its facts under another page', () => plain(async engine => {
-    await importPage(engine, 'meetings/plan', 'The plan.');
-    await importPage(engine, 'meetings/scan.png', 'A scan.');
-    const id = await unfiled(engine, 'on the scan', 'meetings/scan.png — note', 'sync:import');
-    const rename = () => engine.updateSlug('meetings/scan.png', 'meetings/plan — scan.png', { sourceId: 'default' });
-    await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind', message: expect.stringContaining('meetings/plan — scan.png') });
-    expect(await contexts(engine)).toEqual({ 'on the scan': 'meetings/scan.png — note' });
-    expect(await engine.getPage('meetings/scan.png', { sourceId: 'default' })).not.toBeNull();
-    expect(await deletePurgedPageFacts(engine, 'default', 'meetings/plan')).toBe(0);
-    await engine.executeRaw('DELETE FROM facts WHERE id = $1', [id]);
-    expect(await rename()).toBe(1);
   }), 120_000);
 
   for (const old of ['live', 'gone', 'with no recorded file'] as const) test(`a Git rename that cannot move the old page does not bring purged text back (old page ${old})`, () => plain(async engine => {
@@ -276,7 +281,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
   }), 240_000);
 
   test('a rename whose facts cannot follow is retried until it works: never skipped, never imported as a second page', () => classic(async ({ engine, root, file, move, sync, stays }) => {
-    await unfiled(engine, 'kept back', PAGE);
+    await filed(engine, 'kept back', PAGE);
     move(PAGE, RENAMED);
     git(root, 'commit', '-qam', 'rename');
     writeFileSync(join(root, `${RENAMED}.md`), file(true));
@@ -286,7 +291,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'people/%'")).map(r => r.slug)).toEqual([PAGE]);
     await engine.executeRaw('DROP TRIGGER aaa_keep_row ON facts');
     expect(await sync()).toBe('synced');
-    expect(await contexts(engine)).toEqual({ 'kept back': RENAMED });
+    expect(await engine.executeRaw("SELECT entity_slug FROM facts WHERE fact = 'kept back'")).toEqual([{ entity_slug: RENAMED }]);
     await stays();
   }), 240_000);
 
@@ -348,8 +353,8 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       if (path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
     }), 240_000);
 
-  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone', 'with structured ids, and the old file gone', 'with ids that differ in a space, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
-    const id = (name: string) => ids === 'without ids' ? '' : ids.startsWith('with structured') ? `id: { name: ${name}-example }\n` : ids.includes('space') ? `id: "example${name === 'alice' ? ' ' : ''}"\n` : `id: ${name}-example\n`;
+  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone', 'with structured ids, and the old file gone', 'with ids that differ in a space, and the old file gone', 'with id true, and the old file gone', 'with blank ids, and the old file gone', 'with an id on one, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    const id = (name: string) => ids === 'without ids' || (ids.includes('on one') && name === 'carol') ? '' : ids.includes('true') ? 'id: true\n' : ids.includes('blank') ? 'id: "  "\n' : ids.startsWith('with structured') ? `id: { name: ${name}-example }\n` : ids.includes('space') ? `id: "example${name === 'alice' ? ' ' : ''}"\n` : `id: ${name}-example\n`;
     const alice = (more = '') => `${file().replace('---\n', `---\n${id('alice')}slug: ${PAGE}\n`)}${more}`;
     writeFileSync(join(root, `${PAGE}.md`), alice());
     git(root, 'commit', '-qam', 'an id and a slug line');
@@ -369,8 +374,9 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect(await guarded(engine)).toEqual([PAGE]);
   }), 240_000);
 
-  for (const next of ['new', 'an older draft', 'new, and nothing records the first move'] as const) test(`a page that takes a name another page had never takes that page's facts along (the second page is ${next})`, () => classic(async ({ engine, root, move, sync }) => {
+  for (const next of ['new', 'an older draft', 'new, on the row of the deleted first page', 'an older draft, before the first move is fixed', 'new, and nothing records the first move'] as const) for (const purge of ['the next page', 'the page after it'] as const) test(`a purge of ${purge} at a name leaves the facts of the page that had it first (the next page is ${next})`, () => classic(async ({ engine, root, move, sync }) => {
     const LATEST = 'meetings/latest', JAN = 'meetings/january', DRAFT = 'meetings/upcoming', ARCHIVE = 'meetings/march-archive';
+    const draft = next.startsWith('an older draft'), revived = next.includes('row');
     const note = (month: string, slug = '') => `---\ntype: note\n${slug}title: ${month} meeting\n---\n\n${Array.from({ length: 10 }, (_, i) => `${month}, topic ${i}.`).join('\n')}\n`;
     const commit = async (message: string) => {
       git(root, 'add', '-A');
@@ -379,26 +385,34 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     };
     mkdirSync(join(root, 'meetings'));
     writeFileSync(join(root, `${LATEST}.md`), note('January', `slug: ${LATEST}\n`));
-    if (next === 'an older draft') writeFileSync(join(root, `${DRAFT}.md`), note('March'));
+    if (draft) writeFileSync(join(root, `${DRAFT}.md`), note('March'));
     await commit('a note');
-    const january = await unfiled(engine, 'The January supplier is by the station', LATEST);
-    if (next === 'an older draft') await unfiled(engine, 'The March draft names a florist', DRAFT);
-    move(LATEST, JAN);
-    await commit('move, held for its slug line');
-    writeFileSync(join(root, `${JAN}.md`), note('January').replace('January meeting', 'January check-in'));
-    await commit('fixed');
+    await unfiled(engine, 'The January supplier is by the station', LATEST);
+    if (revived) {
+      rmSync(join(root, `${LATEST}.md`));
+      await commit('the first note is gone');
+    } else {
+      move(LATEST, JAN);
+      await commit('move, held for its slug line');
+    }
+    const fixed = async () => {
+      writeFileSync(join(root, `${JAN}.md`), note('January').replace('January meeting', 'January check-in'));
+      await commit('fixed');
+    };
+    if (!revived && !next.endsWith('fixed')) await fixed();
     if (next.endsWith('first move')) for (const table of ['slug_rename_history', 'slug_aliases']) await engine.executeRaw(`DELETE FROM ${table}`);
-    if (next === 'an older draft') move(DRAFT, LATEST);
+    if (draft) move(DRAFT, LATEST);
     else writeFileSync(join(root, `${LATEST}.md`), note('March'));
     await commit('the next note takes the name');
-    await unfiled(engine, 'The March supplier is by the harbor', LATEST);
+    if (next.endsWith('fixed')) await fixed();
     move(LATEST, ARCHIVE);
     await commit('the next note moves on');
-    expect(await contexts(engine)).toEqual({ 'The January supplier is by the station': LATEST,
-      'The March supplier is by the harbor': next.endsWith('first move') ? ARCHIVE : LATEST, ...(next === 'an older draft' && { 'The March draft names a florist': DRAFT }) });
-    await deletePurgedPageFacts(engine, 'default', ARCHIVE);
-    expect(await engine.executeRaw('SELECT fact FROM facts WHERE id = $1', [january])).toHaveLength(1);
-    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'meetings/%' AND deleted_at IS NULL ORDER BY slug")).map(row => row.slug)).toEqual([JAN, ARCHIVE]);
+    if (purge === 'the page after it') {
+      writeFileSync(join(root, `${LATEST}.md`), note('April'));
+      await commit('a third note takes the name');
+    }
+    await deletePurgedPageFacts(engine, 'default', purge === 'the next page' ? ARCHIVE : LATEST);
+    expect(await contexts(engine)).toEqual({ 'The January supplier is by the station': LATEST });
   }), 240_000);
 
   for (const where of ['back', 'new'] as const) for (const committed of [true, false]) test(`two notes with one title and no ids: a held move leaves the facts filed on no page at the old name (the old file is ${where}, ${committed ? 'committed' : 'staged'})`, () => classic(async ({ engine, root, sync }) => {
@@ -526,7 +540,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
 
   test('a fact the database keeps at the old name stops the rename', () => plain(async engine => {
     await importPage(engine, 'notes/plan', 'The plan.');
-    await unfiled(engine, 'kept back', 'notes/plan');
+    await filed(engine, 'kept back', 'notes/plan');
     await engine.executeRaw("CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
     await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
     await expect(engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' })).rejects.toMatchObject({ code: 'facts_left_behind' });
@@ -572,16 +586,16 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       await engine.executeRaw(`REVOKE INSERT ON fact_purges, take_purges FROM ${role}`);
       await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
       await engine.executeRaw(`GRANT INSERT ON fact_purges, take_purges TO ${role}`);
-      await unfiled(engine, 'private', 'notes/plan');
+      await filed(engine, 'private', 'notes/plan');
       await engine.executeRaw(`CREATE POLICY ren_frozen ON facts AS RESTRICTIVE FOR UPDATE TO ${role} USING (visibility = 'world')`);
       await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
       await engine.executeRaw('DROP POLICY ren_frozen ON facts');
       await engine.executeRaw("ALTER POLICY ren_facts ON facts USING (visibility = 'world')");
       await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
-      expect(await contexts(engine)).toEqual({ private: 'notes/plan' });
+      expect(await engine.executeRaw('SELECT entity_slug FROM facts')).toEqual([{ entity_slug: 'notes/plan' }]);
       await engine.executeRaw('ALTER POLICY ren_facts ON facts USING (true)');
       expect(await rename()).toBe(1);
-      expect(await contexts(engine)).toEqual({ private: 'notes/plan-2026' });
+      expect(await engine.executeRaw('SELECT entity_slug FROM facts')).toEqual([{ entity_slug: 'notes/plan-2026' }]);
       expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/plan-2026'")).toEqual([{ n: 1 }]);
 
       await importPage(engine, 'notes/other', 'Nothing was purged here.');
@@ -598,7 +612,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     const recipe = readFileSync(join(import.meta.dir, '../docs/reference/engines-internals.md'), 'utf8').split('<!-- gbrain:ledger-rls-recipe:begin')[1]!.split('```sql')[1]!.split('```')[0]!;
     const filter = `(current_setting('app.scopes', true) = '*' OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`;
     await importPage(engine, 'notes/plan', 'The plan.');
-    await unfiled(engine, 'on the plan', 'notes/plan');
+    await filed(engine, 'on the plan', 'notes/plan');
     await engine.executeRaw(`CREATE ROLE ${role}`);
     try {
       await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
@@ -615,14 +629,14 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       });
       expect(await rename('notes/plan', 'notes/plan-2026', '*')).toBe(1);
       expect(await rename('notes/plan-2026', 'notes/plan-final', 'other,default')).toBe(1);
-      expect(await contexts(engine)).toEqual({ 'on the plan': 'notes/plan-final' });
+      expect(await engine.executeRaw('SELECT entity_slug FROM facts')).toEqual([{ entity_slug: 'notes/plan-final' }]);
       await expect(rename('notes/plan-final', 'notes/plan', 'other')).rejects.toMatchObject({ code: 'facts_left_behind' });
       await engine.executeRaw(`CREATE POLICY ren_hidden ON fact_purges AS RESTRICTIVE FOR SELECT TO ${role} USING (visibility = 'world')`);
       await expect(rename('notes/plan-final', 'notes/plan', '*')).rejects.toMatchObject({ code: 'facts_left_behind' });
       await engine.executeRaw('DROP POLICY ren_hidden ON fact_purges');
       await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'notes/plan-final', gbrain_fact_fingerprint($1))`, [CLAIM]);
       await expect(rename('notes/plan-final', 'notes/plan', '*')).rejects.toMatchObject({ code: 'facts_left_behind' });
-      expect(await contexts(engine)).toEqual({ 'on the plan': 'notes/plan-final' });
+      expect(await engine.executeRaw('SELECT entity_slug FROM facts')).toEqual([{ entity_slug: 'notes/plan-final' }]);
       for (const cmd of ['INSERT TO ROLE WITH CHECK (true)', 'UPDATE TO ROLE USING (true) WITH CHECK (true)']) {
         await engine.executeRaw(`CREATE POLICY ren_copy_${cmd.slice(0, 6)} ON fact_purges FOR ${cmd.replace('ROLE', role)}`);
       }

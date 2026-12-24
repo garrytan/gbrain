@@ -382,11 +382,10 @@ const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined =>
 
 /**
  * True when the rename a hold owes for this move may meet another page by now: a file is back at the old path, the ids differ,
- * or, without the page's id, title or text changed. The page still moves, as the hold says, but what names it only by its name
- * (facts filed on no page, purge records) stays behind: nothing could bring it back from a wrong page. `purges`: whether the
- * purges may go ahead of the page. The text may then have grown, because a file keeps what was purged from its page.
+ * or, without ids, the title changed or lines of the page are gone. The page still moves, as the hold says, but its purge records
+ * stay at the old name. New lines are no doubt: a file keeps what was purged from its page.
  */
-export async function heldRenameInDoubt(engine: BrainEngine, holds: LegacyHolds | null, root: string, move: { from: string; to: string }, purges = false): Promise<boolean> {
+export async function heldRenameInDoubt(engine: BrainEngine, holds: LegacyHolds | null, root: string, move: { from: string; to: string }): Promise<boolean> {
   const origin = holds && [move.to, ...holds.existing.keys()].map(path => ({ path, owed: owedRename(holds, path) }))
     .find(({ path, owed }) => owed && (path === move.to || path === move.from || owed.sourcePath === move.from))?.owed;
   if (!origin) return false;
@@ -396,15 +395,13 @@ export async function heldRenameInDoubt(engine: BrainEngine, holds: LegacyHolds 
   if (!page || page.id !== origin.pageId) return page !== null;
   const now = pageFacts(root, move.to);
   if (!now) return true;
-  const own = page.frontmatter?.id ?? '', other = now.id ?? '';
-  if (own !== '' && other !== '') return own !== other;
-  if (page.body_storage === 'segmented') return true;
-  if (now.title !== page.title) return true;
-  const text = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  if (!purges) return now.text !== text;
+  const ids = [page.frontmatter?.id ?? '', now.id ?? ''];
+  if (!ids.every(id => typeof id === 'string' || typeof id === 'number')) return true;
+  if (ids.some(id => String(id).trim() !== '')) return ids[0] !== ids[1];
+  if (page.body_storage === 'segmented' || now.title !== page.title) return true;
   const lines = (body: string) => body.split('\n').map(line => line.trim()).filter(Boolean);
   const kept = new Set(lines(now.text));
-  return lines(text).some(line => !kept.has(line));
+  return lines(`${page.compiled_truth}\n${page.timeline ?? ''}`).some(line => !kept.has(line));
 }
 
 /** The renames held files still owe, each with the old page its hold recorded; not one this run holds again. */

@@ -1,11 +1,8 @@
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { opError } from '../ops/contract.ts';
 import { readsCompleteSql } from '../access/reads-complete-sql.ts';
-import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
-import { CONTEXT_NOTE_SEPARATOR } from '../facts/subject-infer.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryGuards } from '../repair/slug-spelling-guards.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
@@ -41,7 +38,7 @@ export async function recordRenameAlias(
         AND EXISTS (SELECT 1 FROM slug_rename_history o WHERE o.source_id = $1 AND o.old_slug = h.old_slug AND o.new_slug = $3)`, [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw('UPDATE slug_rename_history SET new_slug = $3 WHERE source_id = $1 AND new_slug = $2', [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3)
-        ON CONFLICT DO NOTHING`, [sourceId, oldSlug, newSlug]);
+        ON CONFLICT (source_id, old_slug, new_slug) DO UPDATE SET created_at = now()`, [sourceId, oldSlug, newSlug]);
     });
   } catch (error) {
     if (!isMissingSchemaObject(error, 'table', 'slug_rename_history') && !isMissingSchemaObject(error, 'table', 'slug_aliases')) throw error;
@@ -82,8 +79,7 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
 /**
  * Move the slug-keyed rows that belong to a renamed page (#5431): facts about
  * it (`entity_slug`), facts read from its `## Facts` fence
- * (`source_markdown_slug`), facts extracted from it and filed on no page (they
- * name it as the head of `context`), its free-text search aliases (`page_aliases`), and
+ * (`source_markdown_slug`), its free-text search aliases (`page_aliases`), and
  * its fact withdrawals (a forgotten claim stays forgotten), a copy of its purge
  * tombstones (a purged claim stays out; the old slug keeps its own), and the places the
  * secret store redactor recorded on it (GST-2988: the purge cascade and a backup
@@ -100,21 +96,22 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * savepoint.
  * #10003: the move re-keys facts and authors no text, so every fact it moves keeps its stored trust tier (the tier
  * trigger counts entity_slug and source_markdown_slug as content), whoever calls it.
- * `inDoubt`: the page at the new slug may be another one, so the facts filed on no page and the purge tombstones stay at the old slug.
- * `reusedName` (reusesName): only those facts stay.
+ * The facts extracted from the page and filed on no page keep the old slug as the head of `context`; the rename record keeps
+ * them out of reach of a purge of the next page at that slug (extractedFromPageSql).
+ * `inDoubt`: the page at the new slug may be another one, so the purge tombstones stay at the old slug.
  */
 export async function moveSlugBindings(
   tx: Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   sourceId: string,
   oldSlug: string,
   newSlug: string,
-  stays: { inDoubt?: boolean; reusedName?: boolean } = {},
+  inDoubt = false,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, stays));
+  await withTrustKeep(tx, ['facts'], () => moveBindings(tx, sourceId, oldSlug, newSlug, inDoubt));
 }
 
-async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, { inDoubt, reusedName }: { inDoubt?: boolean; reusedName?: boolean }): Promise<void> {
+async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string, inDoubt: boolean): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
@@ -125,13 +122,12 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
-    ...(inDoubt ? [] : [async (savepoint: Savepoint) => { if (!reusedName) await moveUnfiledFacts(savepoint, sourceId, oldSlug, newSlug); },
-    async (savepoint: Savepoint) => {
+    async savepoint => {
       const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'], '$1::text')} AS readable,
-        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR (NOT $4::boolean AND ${UNFILED_FACT}))) AS behind`, [sourceId, oldSlug, newSlug, reusedName === true]);
+        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2)) AS behind`, [sourceId, oldSlug]);
       if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
     },
-    (savepoint: Savepoint) => carryPurgeRecords(savepoint, sourceId, [[oldSlug, newSlug]])]),
+    async savepoint => { if (!inDoubt) await carryPurgeRecords(savepoint, sourceId, [[oldSlug, newSlug]]); },
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),
     sql(`UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2`),
@@ -148,40 +144,6 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
       if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
-}
-
-/**
- * True when another page once had the old or the new name and moved on, or this login can't tell. A fact filed on no page may then
- * be that page's, so it stays with the name. Read before recordRenameAlias, which adds this rename and repoints earlier ones.
- */
-export async function reusesName(tx: Pick<BrainEngine, 'transaction'>, sourceId: string, oldSlug: string, newSlug: string): Promise<boolean> {
-  try {
-    return await tx.transaction(async savepoint => (await savepoint.executeRaw<{ reused: boolean }>(`SELECT NOT ${readsCompleteSql(['slug_rename_history', 'slug_aliases'], '$1::text')}
-      OR EXISTS (SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug IN ($2, $3) AND new_slug <> $2)
-      OR EXISTS (SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug IN ($2, $3) AND canonical_slug <> $2) AS reused`, [sourceId, oldSlug, newSlug]))[0]?.reused !== false);
-  } catch (error) { // silent-read-ok: without the rename record nobody can tell, so the facts stay where they are
-    rethrowCapabilityRefusal(error);
-    if (isMissingSchemaObject(error, 'table', ['slug_rename_history', 'slug_aliases'])) return true;
-    throw error;
-  }
-}
-
-/**
- * A fact extracted from the renamed page ($2, now $3 unless its row stays behind) and filed on no page. One older than the page
- * came from another page that had the name before, and stays there.
- */
-const UNFILED_FACT = `(${extractedFromPageSql('f', '$2::text')} AND f.created_at >= COALESCE((SELECT p.created_at FROM pages p WHERE p.source_id = $1 AND p.slug = $2),
-  (SELECT p.created_at FROM pages p WHERE p.source_id = $1 AND p.slug = $3)))`;
-
-/** The facts extracted from the page and filed on no page name it as the head of `context`, which ends at the first separator. */
-async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
-  const own = `f.source_id = $1 AND ${UNFILED_FACT}`;
-  // Only an image's slug keeps the separator of its file name: the facts would then read as another page's.
-  if (newSlug.includes(CONTEXT_NOTE_SEPARATOR) && (await tx.executeRaw(`SELECT 1 FROM facts f WHERE ${own} LIMIT 1`, [sourceId, oldSlug, newSlug])).length) {
-    throw opError('facts_left_behind', `Facts that came from ${oldSlug} in source ${sourceId} cannot follow it to ${newSlug}, because a name with "${CONTEXT_NOTE_SEPARATOR}" in it would file them under another page. Nothing was renamed.`,
-      `Rename the file to a name without "${CONTEXT_NOTE_SEPARATOR}", then run the same command again.`);
-  }
-  await tx.executeRaw(`UPDATE facts f SET context = $3::text || substr(f.context, length($2::text) + 1) WHERE ${own}`, [sourceId, oldSlug, newSlug]);
 }
 
 const PURGE_LEDGERS = ['fact_purges', 'take_purges', 'page_purges'];

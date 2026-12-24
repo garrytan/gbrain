@@ -36,10 +36,20 @@ export const PAGE_EXTRACTION_SOURCE_LIST = ['mcp:put_page', 'sync:import', 'file
 /**
  * #8859: true when the fact `alias` was extracted from the page whose slug is the SQL expression `slug` and is filed on
  * no page: recordedPageSlug (subject-infer.ts) in SQL. Before #5831 atom pages produced such rows by the thousand.
+ * A fact another page may have left at the slug by a rename is not the page's.
  */
 export function extractedFromPageSql(alias: string, slug: string): string {
   return `(${alias}.source_markdown_slug IS NULL AND ${alias}.source IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
-    AND md5(${contextHeadSql(alias)}) = md5(${slug}) AND ${contextHeadSql(alias)} = ${slug})`;
+    AND md5(${contextHeadSql(alias)}) = md5(${slug}) AND ${contextHeadSql(alias)} = ${slug} AND NOT ${leftByRenameSql(alias, slug)})`;
+}
+
+/**
+ * #13977: true when the fact `alias` was written before a page left the slug `slug` by a rename. It may be that page's, which
+ * lives on under another name, so a purge of the next page at the slug leaves it alone. A rename back to the slug doesn't count.
+ */
+export function leftByRenameSql(alias: string, slug: string): string {
+  return `(EXISTS (SELECT 1 FROM slug_rename_history left_h WHERE left_h.source_id = ${alias}.source_id AND left_h.old_slug = ${slug} AND left_h.new_slug <> ${slug} AND left_h.created_at >= ${alias}.created_at)
+    OR EXISTS (SELECT 1 FROM slug_aliases left_a WHERE left_a.source_id = ${alias}.source_id AND left_a.alias_slug = ${slug} AND left_a.canonical_slug <> ${slug} AND left_a.notes = 'rename' AND left_a.created_at >= ${alias}.created_at))`;
 }
 
 /**

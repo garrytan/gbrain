@@ -18,7 +18,7 @@ import type { Page, PageInput, PageFilters, StalePageRow } from '../types.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
 import { PAGE_SORT_SQL } from '../types.ts';
 import type { PageWriteOptions } from '../page-state/types.ts';
-import { moveSlugBindings, recordRenameAlias, reusesName } from '../page-state/rename-alias.ts';
+import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.ts';
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
@@ -1230,9 +1230,8 @@ export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, 
         [newSlug, oldSlug, sourceId],
       );
       if (moved.length > 0) {
-        const reusedName = await reusesName(tx, sourceId, oldSlug, newSlug);
         await recordRenameAlias(tx, sourceId, oldSlug, newSlug);
-        await moveSlugBindings(tx, sourceId, oldSlug, newSlug, { inDoubt, reusedName });
+        await moveSlugBindings(tx, sourceId, oldSlug, newSlug, inDoubt);
       }
       // #3056: rows moved — a zero-row UPDATE does not throw, so the count is
       // the only way callers can see the no-op.

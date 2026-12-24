@@ -11,7 +11,8 @@
  *   - excluded (listed, never retired): the claim was withdrawn, the row is superseded, another fact's `superseded_by`
  *     or an open loop references it;
  *   - evidenced: the page purge ledger (`page_purges`) records a purge of that slug in the source after the fact was
- *     written (a fact written after the purge belongs to a later page under the slug, say one renamed away since);
+ *     written, and no page left the slug by a rename since (leftByRenameSql: the fact may be that page's; one written after
+ *     the purge belongs to a later page under the slug);
  *   - ambiguous: no purge record (a retention purge of a soft-deleted page leaves none, and neither does a rename that
  *     did not carry the facts); retired only with `--include-ambiguous` and that preview's hash.
  *
@@ -37,7 +38,7 @@ import { waitForWrite, writeResponse } from '../persistence/service.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
+import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, leftByRenameSql } from '../facts/gone-page-facts.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan } from './core.ts';
 
@@ -68,7 +69,7 @@ interface BatchItem extends RepairItem { batch: Approved; request_id: string; ha
 
 const HEAD = contextHeadSql('f');
 const SOURCES = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
-const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at)`;
+const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at) AND NOT ${leftByRenameSql('f', HEAD)}`;
 const CANDIDATE_WHERE = `f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
      AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL})
      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD})`;

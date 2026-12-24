@@ -22,7 +22,7 @@ export interface FileMove { from: string; to: string }
 export async function carryPurgesOfMoves(engine: BrainEngine, input: { sourceId: string; root: string; moves: readonly FileMove[]; holds: LegacyHolds | null; liveness: SlugLiveness; full?: boolean }): Promise<void> {
   const { sourceId, root, holds, liveness } = input;
   const moves: FileMove[] = [];
-  for (const move of input.moves) if (!move.from.startsWith('../') && !await heldRenameInDoubt(engine, holds, root, move, true)) moves.push(move);
+  for (const move of input.moves) if (!move.from.startsWith('../') && !await heldRenameInDoubt(engine, holds, root, move)) moves.push(move);
   if (!moves.length) return;
   const owed = owedMoves(holds);
   const paths = [...new Set([...moves, ...owed].map(move => move.from))];

@@ -13,7 +13,7 @@
  * - any other error propagates: the file fails and the checkpoint stays.
  */
 import type { BrainEngine } from '../../core/engine.ts';
-import { moveSlugBindings, reusesName } from '../../core/page-state/rename-alias.ts';
+import { moveSlugBindings } from '../../core/page-state/rename-alias.ts';
 import { withTrustKeep } from '../../core/persistence/context.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import { randomUUID } from 'node:crypto';
@@ -67,8 +67,7 @@ export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId:
         const rekeyed = await withTrustKeep(tx, ['pages'], () => tx.executeRaw<{ id: number }>(
           'UPDATE pages SET slug = $1 WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL RETURNING id', [purgedSlug(newSlug, tombstoneId), tombstoneId, sourceId]));
         if (!rekeyed.length) return 'live_destination' as const;
-        const aside = purgedSlug(newSlug, tombstoneId);
-        await moveSlugBindings(tx, sourceId, newSlug, aside, { reusedName: await reusesName(tx, sourceId, newSlug, aside) });
+        await moveSlugBindings(tx, sourceId, newSlug, purgedSlug(newSlug, tombstoneId));
         if (await move(tx) === 0) throw nothingToMove;
         return 'renamed' as const;
       }));

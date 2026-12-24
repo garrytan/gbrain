@@ -977,8 +977,8 @@
               "array<>",
               "array<>"
             ],
-            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug)",
-            "textSha256": "3c6424904075e7fa459e5e738b9daeb38b04e334b540fc1b47d4933e9e9f7ba6"
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug AND NOT (EXISTS (SELECT 1 FROM slug_rename_history left_h WHERE left_h.source_id = f.source_id AND left_h.old_slug = g.slug AND left_h.new_slug <> g.slug AND left_h.created_at >= f.created_at) OR EXISTS (SELECT 1 FROM slug_aliases left_a WHERE left_a.source_id = f.source_id AND left_a.alias_slug = g.slug AND left_a.canonical_slug <> g.slug AND left_a.notes = 'rename' AND left_a.created_at >= f.created_at)))",
+            "textSha256": "454c1f5a02f4969a27612faea5a15f0f4c2070e4ea0c6d3a28a80ab002e9a46e"
           },
           {
             "lane": "tx",
@@ -1848,30 +1848,6 @@
             "lane": "tx>sp",
             "params": [
               "string",
-              "string",
-              "string",
-              "string",
-              "string",
-              "string",
-              "string",
-              "string",
-              "string"
-            ],
-            "sql": "SELECT NOT NOT EXISTS ( SELECT 1 FROM pg_catalog.unnest(ARRAY['public.slug_rename_history','public.slug_aliases']::text[]) AS guard(rel) WHERE pg_catalog.to_regclass(guard.rel) IS NULL OR NOT coalesce((pg_catalog.has_table_privilege(pg_catalog.to_regclass(guard.rel), CASE 'r' WHEN 'a' THEN 'INSERT' ELSE 'SELECT' END) AND (NOT pg_catalog.row_security_active(pg_catalog.to_regclass(guard.rel)) OR ( EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND p.polpermissive AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')) AND pg_catalog.pg_get_expr(CASE 'r' WHEN 'a' THEN coalesce(p.polwithcheck, p.polqual) ELSE p.polqual END, p.polrelid) = 'true') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND NOT p.polpermissive AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))))) OR (pg_catalog.has_table_privilege(pg_catalog.to_regclass(guard.rel), 'SELECT') AND ('*' = pg_catalog.current_setting('app.scopes', true) OR $1::text = ANY (pg_catalog.string_to_array(pg_catalog.current_setting('app.scopes', true), ','))) AND (SELECT coalesce(pg_catalog.bool_or(p.polpermissive AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = '((current_setting(''app.scopes''::text, true) = ''*''::text) OR (source_id = ANY (string_to_array(current_setting(''app.scopes''::text, true), '',''::text))))'), false) AND pg_catalog.bool_and(p.polpermissive) FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))), false)) OR EXISTS (SELECT 1 FROM slug_rename_history WHERE source_id = $2 AND old_slug IN ($3, $4) AND new_slug <> $5) OR EXISTS (SELECT 1 FROM slug_aliases WHERE source_id = $6 AND alias_slug IN ($7, $8) AND canonical_slug <> $9) AS reused",
-            "textSha256": "fcebe1f595397ab36cee0c576fcd7592db802d6f3f350fc2213a7302d253aacb"
-          },
-          {
-            "event": "savepoint-release",
-            "lane": "tx>sp"
-          },
-          {
-            "event": "savepoint",
-            "lane": "tx>sp"
-          },
-          {
-            "lane": "tx>sp",
-            "params": [
-              "string",
               "string"
             ],
             "sql": "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) SELECT source_id, alias_slug, canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2 ON CONFLICT DO NOTHING",
@@ -1905,8 +1881,8 @@
               "string",
               "string"
             ],
-            "sql": "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-            "textSha256": "5b86c737c773f60e39372e8e7f63408075629e68d715846f30592a383ac8b81a"
+            "sql": "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3) ON CONFLICT (source_id, old_slug, new_slug) DO UPDATE SET created_at = now()",
+            "textSha256": "8d3364d37ff0a4364963c0932766609314c9c1be4b4d687a03754cc2f4832efd"
           },
           {
             "event": "savepoint-release",
@@ -2077,30 +2053,15 @@
             "lane": "tx>sp"
           },
           {
-            "event": "savepoint-release",
-            "lane": "tx>sp"
-          },
-          {
-            "event": "savepoint",
-            "lane": "tx>sp"
-          },
-          {
             "lane": "tx>sp",
             "params": [
               "string",
               "string",
               "string",
-              "string",
-              "boolean",
-              "string",
-              "string",
-              "string",
-              "string",
-              "string",
               "string"
             ],
-            "sql": "SELECT NOT EXISTS ( SELECT 1 FROM pg_catalog.unnest(ARRAY['public.facts']::text[]) AS guard(rel) WHERE pg_catalog.to_regclass(guard.rel) IS NULL OR NOT coalesce((pg_catalog.has_table_privilege(pg_catalog.to_regclass(guard.rel), CASE 'r' WHEN 'a' THEN 'INSERT' ELSE 'SELECT' END) AND (NOT pg_catalog.row_security_active(pg_catalog.to_regclass(guard.rel)) OR ( EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND p.polpermissive AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')) AND pg_catalog.pg_get_expr(CASE 'r' WHEN 'a' THEN coalesce(p.polwithcheck, p.polqual) ELSE p.polqual END, p.polrelid) = 'true') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND NOT p.polpermissive AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))))) OR (pg_catalog.has_table_privilege(pg_catalog.to_regclass(guard.rel), 'SELECT') AND ('*' = pg_catalog.current_setting('app.scopes', true) OR $1::text = ANY (pg_catalog.string_to_array(pg_catalog.current_setting('app.scopes', true), ','))) AND (SELECT coalesce(pg_catalog.bool_or(p.polpermissive AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = '((current_setting(''app.scopes''::text, true) = ''*''::text) OR (source_id = ANY (string_to_array(current_setting(''app.scopes''::text, true), '',''::text))))'), false) AND pg_catalog.bool_and(p.polpermissive) FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))), false)) AS readable, EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND (f.entity_slug = $3 OR f.source_markdown_slug = $4 OR (NOT $5::boolean AND ((f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($6::text) AND split_part(f.context, ' — ', 1) = $7::text) AND f.created_at >= COALESCE((SELECT p.created_at FROM pages p WHERE p.source_id = $8 AND p.slug = $9), (SELECT p.created_at FROM pages p WHERE p.source_id = $10 AND p.slug = $11)))))) AS behind",
-            "textSha256": "34dc271c2abc328ff74ff25426dd48b1cd8d8847ee9458158cfa9a0b487d4515"
+            "sql": "SELECT NOT EXISTS ( SELECT 1 FROM pg_catalog.unnest(ARRAY['public.facts']::text[]) AS guard(rel) WHERE pg_catalog.to_regclass(guard.rel) IS NULL OR NOT coalesce((pg_catalog.has_table_privilege(pg_catalog.to_regclass(guard.rel), CASE 'r' WHEN 'a' THEN 'INSERT' ELSE 'SELECT' END) AND (NOT pg_catalog.row_security_active(pg_catalog.to_regclass(guard.rel)) OR ( EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND p.polpermissive AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')) AND pg_catalog.pg_get_expr(CASE 'r' WHEN 'a' THEN coalesce(p.polwithcheck, p.polqual) ELSE p.polqual END, p.polrelid) = 'true') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND NOT p.polpermissive AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))))) OR (pg_catalog.has_table_privilege(pg_catalog.to_regclass(guard.rel), 'SELECT') AND ('*' = pg_catalog.current_setting('app.scopes', true) OR $1::text = ANY (pg_catalog.string_to_array(pg_catalog.current_setting('app.scopes', true), ','))) AND (SELECT coalesce(pg_catalog.bool_or(p.polpermissive AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = '((current_setting(''app.scopes''::text, true) = ''*''::text) OR (source_id = ANY (string_to_array(current_setting(''app.scopes''::text, true), '',''::text))))'), false) AND pg_catalog.bool_and(p.polpermissive) FROM pg_catalog.pg_policy p WHERE p.polrelid = pg_catalog.to_regclass(guard.rel) AND p.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id) WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')))), false)) AS readable, EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND (f.entity_slug = $3 OR f.source_markdown_slug = $4)) AS behind",
+            "textSha256": "331dca01de2872bf722702bccf7a57830f3add9e71c94be532e1c386ffda5027"
           },
           {
             "event": "savepoint-release",
