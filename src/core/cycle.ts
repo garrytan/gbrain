@@ -1099,6 +1099,7 @@ function checkAborted(signal?: AbortSignal): void {
 // wrapper's result-mapping (counter → status enum + summary) without
 // going through runCycle's full setup cost.
 export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: BrainEngine | null, signal?: AbortSignal, sourceId?: string, opts: { once?: boolean } = {}): Promise<PhaseResult> {
+  const changed: string[] = [];
   try {
     const [{ runLintCore }, { cycleLintFixEnabled, cycleLintExcludes, cycleLintPhaseEnabled }] = await Promise.all([import('../commands/lint.ts'), import('./cycle/lint-fix-setting.ts')]);
     // #6369: `cycle.lint.enabled=false` skips the phase before any scan; `dream --phase lint --once` bypasses it.
@@ -1111,7 +1112,7 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
     // mid-cycle (which broke every phase after lint with a misleading
     // "connect() has not been called").
     const [lintFix, exclude] = await Promise.all([cycleLintFixEnabled(engine), cycleLintExcludes(engine)]); // `cycle.lint_fix=false`: report-only; #6134 `cycle.lint_exclude`
-    const result = await runLintCore({ target: brainDir, fix: lintFix, dryRun, engine: engine ?? undefined, signal, sourceId, exclude }); // #5180: sourceId scopes the managed-brain coordinator write path
+    const result = await runLintCore({ target: brainDir, fix: lintFix, dryRun, engine: engine ?? undefined, signal, sourceId, exclude, unattended: true, onPageChanged: page => changed.push(page) }); // #5180: sourceId scopes the managed-brain coordinator write path
     const issues = result.total_issues ?? 0;
     const fixed = result.total_fixed ?? 0;
     const remaining = Math.max(0, issues - fixed);
@@ -1126,8 +1127,8 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
       duration_ms: 0, // set by caller
       summary: dryRun
         ? `${issues} issue(s) found (dry-run, no writes)`
-        : lintFix ? result.read_only ? `${issues} issue(s) found (report-only: gbrain never writes this ${result.read_only} checkout; fix them upstream)` : `${fixed} fix(es) applied, ${remaining} remaining` : `${issues} issue(s) found (report-only: cycle.lint_fix=false)`,
-      details: { issues, fixed, pages_scanned: result.pages_scanned, dryRun, lint_fix: lintFix, excluded: exclude, write_path: result.write_path, ...(result.read_only ? { read_only: result.read_only } : {}), fix_pending: result.fix_pending, ...(result.pending_issues?.length ? { pending: result.pending_issues } : {}) },
+        : lintFix ? result.read_only ? `${issues} issue(s) found (report-only: gbrain never writes this ${result.read_only} checkout; fix them upstream)` : `${fixed} fix(es) applied, ${remaining} remaining${result.first_lines_left_total ? `; ${result.first_lines_left_total} note(s) open like an assistant's reply and were left as written, remove that line yourself if it is one` : ''}` : `${issues} issue(s) found (report-only: cycle.lint_fix=false)`,
+      details: { issues, fixed, pages_scanned: result.pages_scanned, dryRun, lint_fix: lintFix, excluded: exclude, write_path: result.write_path, ...(result.read_only ? { read_only: result.read_only } : {}), fix_pending: result.fix_pending, ...(result.pending_issues?.length ? { pending: result.pending_issues } : {}), ...(changed.length ? { changed } : {}), ...(result.first_lines_left_total ? { first_lines_left: result.first_lines_left } : {}) },
     };
   } catch (e) {
     return {
@@ -1135,7 +1136,7 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
       status: 'fail',
       duration_ms: 0,
       summary: 'lint phase failed',
-      details: {},
+      details: changed.length ? { changed } : {},
       error: makeErrorFromException(e),
     };
   }
