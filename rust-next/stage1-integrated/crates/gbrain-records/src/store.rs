@@ -1220,7 +1220,7 @@ fn load(r: &Reader<ReadTables>) -> Result<Newest> {
     Ok(newest)
 }
 
-pub use crate::reads::{Part, Way};
+pub use crate::reads::{Part, Replaced, Way};
 
 #[cfg(test)]
 mod tests {

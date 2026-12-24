@@ -168,7 +168,9 @@ export interface ShadowPath { path: string; slug: string | null; pageId: number 
   /** A page-less path unchanged since the baseline whose page a committed request deleted: the bootstrap writes it a `legacy` marker (`legacy_pageless`). */
   legacyPageless?: true;
   /** #6517 (`selectOriginClaimant`): several live pages, or no live page and several tombstones, record this origin. */
-  ambiguousOrigin?: { kind: 'several_live' | 'several_tombstones'; slugs: string[]; ids: number[] } }
+  ambiguousOrigin?: { kind: 'several_live' | 'several_tombstones'; slugs: string[]; ids: number[] };
+  /** #13015: claims-routed destination tombstone page id whose open write keeps this rename destination in flight. */
+  inFlightPageId?: number }
 
 /**
  * A `matched` path whose state is the converged one (a live page whose record proves the level's blob and revision, nothing
@@ -291,6 +293,7 @@ export interface ShadowLevel {
   rescreenDue: string[];
   /** Held renames (#5988), by the held destination's Git path: the destination still owes its page the move, and the origin's deletion waits for the hold. */
   heldRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string } }>;
+  heldUndoneRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string } }>;
   /** Holds on paths outside the level's domain (no file at L, no page, or no longer eligible): the stamp releases them, as discovery did (#6278 B7). */
   releasableHolds: string[];
   /**
@@ -318,6 +321,8 @@ export interface ShadowLevel {
   treeReuse?: TreeReuse;
   /** GST-3534: the source's open writes and pending Git effects the round's snapshot saw, on any path. */
   openWrites: number;
+  /** #13015: page ids referenced by open writes/effects in this snapshot (zero extra queries; reused by tombstone rename checks). */
+  openPageIds?: ReadonlySet<number>;
 }
 
 /** A page of the source with the import-record fields the classifier reads; `arm1` / `attested_hash` (`A`) are filled for the pages that need a proof. */
@@ -529,7 +534,7 @@ async function readAttestations(exec: Exec, kind: 'postgres' | 'pglite', sourceI
 export async function readRevisionAttestations(exec: Exec, sourceId: string, incarnation: string,
   rows: ReadonlyArray<{ pageId: number; requestId: string | null; revision: string; sourcePath: string | null }>): Promise<Array<{ page_id: number; arm1: boolean; attested_hash: string | null }>> {
   return exec.executeRaw<{ page_id: number; arm1: boolean; attested_hash: string | null }>(`SELECT x.page_id,
-        (r.intent->>'kind' = ANY($3::text[]) AND r.source_incarnation::text=$2 AND (r.page_id IS NULL OR r.page_id=x.page_id)) AS arm1,
+        (r.intent->>'kind' = ANY($3::text[]) AND r.source_incarnation::text=$2 AND (r.page_id IS NULL OR r.page_id=x.page_id OR (r.intent->'renameFrom'->>'pageId')::int=x.page_id)) AS arm1,
         COALESCE((SELECT e.data->>'expected_hash' FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.revision=x.revision
           AND e.data->>'expected_hash' IS NOT NULL AND (e.data->>'relative_path'=x.source_path OR right(e.data->>'relative_path', length(x.source_path)+1)='/'||x.source_path) LIMIT 1),
           CASE WHEN r.intent->>'kind'='managed_file_import' AND r.intent->>'sourcePath'=x.source_path AND r.intent->>'inputHash'=r.intent->>'targetHash' THEN r.intent->>'targetHash' END) AS attested_hash
@@ -539,20 +544,23 @@ export async function readRevisionAttestations(exec: Exec, sourceId: string, inc
 }
 
 /** `U_db`: open requests of the worktree (the `persistence_requests_pending` index) and pending Git effects of the source. */
-export async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
+export async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; renamePageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
   // A write admitted with sync.write_through=false carries no worktree (page-mutations.ts), so the incarnation's
   // worktree-less requests are open work too.
-  const [requests, effects] = await Promise.all([exec.executeRaw<{ page_id: number | null; source_path: string | null; path: string | null }>(`SELECT page_id, intent->>'sourcePath' AS source_path, intent->>'path' AS path
+  const [requests, effects] = await Promise.all([exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; source_path: string | null; path: string | null }>(`SELECT page_id, (intent->'renameFrom'->>'pageId')::int AS rename_page_id, intent->>'sourcePath' AS source_path, intent->>'path' AS path
     FROM persistence_requests WHERE state IN ('queued','running','recovering') AND source_id=$2 AND (worktree_id=$1 OR worktree_id IS NULL AND source_incarnation=$3::uuid)`,
     [worktreeId, sourceId, incarnation]),
-  exec.executeRaw<{ page_id: number | null; path: string | null }>(`SELECT r.page_id, e.data->>'relative_path' AS path
+  exec.executeRaw<{ page_id: number | null; rename_page_id: number | null; path: string | null }>(`SELECT r.page_id, (r.intent->'renameFrom'->>'pageId')::int AS rename_page_id, e.data->>'relative_path' AS path
     FROM persistence_requests r JOIN persistence_effects e ON e.request_id=r.id
     WHERE r.worktree_id=$1 AND r.source_id=$2 AND e.kind='git' AND e.state IN ('queued','running')`, [worktreeId, sourceId])]);
-  const pageIds = new Set<number>(), origins = new Set<string>();
-  for (const row of [...requests, ...effects]) if (row.page_id != null) pageIds.add(Number(row.page_id));
+  const pageIds = new Set<number>(), renamePageIds = new Set<number>(), origins = new Set<string>();
+  for (const row of [...requests, ...effects]) {
+    if (row.page_id != null) pageIds.add(Number(row.page_id));
+    if (row.rename_page_id != null) renamePageIds.add(Number(row.rename_page_id));
+  }
   for (const row of requests) for (const origin of [row.source_path, row.path]) if (origin && !isWindowsColonTarget(origin)) origins.add(syncOriginPath(origin));
   for (const row of effects) if (row.path && !isWindowsColonTarget(row.path)) origins.add(syncOriginPath(row.path));
-  return { pageIds, origins, writes: requests.length + effects.length, statements: 2 };
+  return { pageIds, renamePageIds, origins, writes: requests.length + effects.length, statements: 2 };
 }
 
 /** Deletion markers of the incarnation (a primary-key range read); none exist before PR 4b. */
@@ -1005,13 +1013,23 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   }
   return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers,
     heldRenames: holds.flatMap(hold => hold.meta.rename_from ? [{ path: toGit(hold.path), rename: hold.meta.rename_from }] : []),
+    heldUndoneRenames: heldUndoneRenamesOf(holds, toGit, path => domain.has(path), path => tree.has(path) || (mode === 'working' && (untracked.has(path) || index.has(path))), dbOnlyUnknown, storage),
     releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
-    paths, reconcilable, openWrites: open.writes, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
+    paths, reconcilable, openWrites: open.writes, openPageIds: open.renamePageIds.size ? new Set([...open.pageIds, ...open.renamePageIds]) : open.pageIds, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
     ...(confirm ? { confirm: narrow ? { ...confirm, narrow: narrow === 'taken' && !reuse ? 'classified' : narrow } : confirm } : {}), ...(reuse ? { reused } : {}), ...(treeReuse ? { treeReuse } : {}), pack: pack?.identity ?? null,
     selection: { exclude: [...exclude].sort(), includeHidden: [...includeHidden].sort(), strategy, srcSubpath: scope || null, mode },
     rescreenDue: holds.filter(hold => holdRescreenDue(hold, retry.has(hold.path))).map(hold => toGit(hold.path)), workingCache: hashed?.cache ?? null };
+}
+
+function heldUndoneRenamesOf(holds: readonly GitHoldRecord[], toGit: (path: string) => string, inDomain: (path: string) => boolean,
+  inTree: (path: string) => boolean, dbOnlyUnknown: boolean, storage: Parameters<typeof dbOnlyVerdict>[1]): ShadowLevel['heldUndoneRenames'] {
+  return holds.flatMap(hold => {
+    if (!hold.meta.undone_from || releasableHold(hold, inDomain(toGit(hold.path)), dbOnlyUnknown, storage)) return [];
+    const gitPath = toGit(hold.path);
+    return inTree(gitPath) ? [{ path: gitPath, rename: hold.meta.undone_from }] : [];
+  });
 }
 
 /** A recorded page origin as the level names it: a source-root page's legacy Git-root spelling loses its scope (#5610). */

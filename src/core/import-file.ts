@@ -17,6 +17,8 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
+import { throughConnectionLoss } from './settled-transaction.ts';
+import { paidSaveLost, settledPaidSave } from './import-paid-save.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
@@ -719,7 +721,10 @@ export async function importFromContent(
     // for single-source callers.
     const txOpts = { sourceId: sourceId ?? 'default' };
     let persistedProjection: ProjectionSnapshot | null = null;
-    const [timeZone, mentionPolicy] = await Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
+    // Embeddings this import just paid for exist only here until the commit, so a lost connection repeats the save, never the file.
+    const paidVectors = !opts.prepare && chunks.some((chunk, i) => chunk.embedding && !reused.has(i));
+    const readSettings = () => Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
+    const [timeZone, mentionPolicy] = await (paidVectors ? throughConnectionLoss(engine, readSettings).catch(error => { throw paidSaveLost(slug, error); }) : readSettings());
     let chunkReplacementDeferred = false;
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
       if (!opts.coordinated) await assertImportBase(tx, slug, txOpts.sourceId, existing, reused.size > 0);
@@ -886,7 +891,8 @@ export async function importFromContent(
       apply: applyPrepared, ...(segmented ? { afterCommit: async (target: BrainEngine) => { await segmented.afterCommit(target); }, segmented }
         : opts.boundedChunkWrites ? { afterCommit: async (target: BrainEngine) => { if (chunkReplacementDeferred) await continueDeferredProjection(target, txOpts.sourceId, slug); } } : {}),
     });
-    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate)).catch(async (err: unknown) => {
+    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate),
+      paidVectors ? settledPaidSave(engine, slug) : undefined).catch(async (err: unknown) => {
       await abortSegmentedStaging(engine, segmented?.prepared);
       // #4287: name the dimension-mismatch rollback instead of letting the bare
       // pgvector message ("expected N dimensions, not M") surface with no code,
@@ -1426,7 +1432,7 @@ export async function importCodeFile(
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
-  await maintenanceTransaction(engine, apply);
+  await maintenanceTransaction(engine, apply, undefined, !opts.noEmbed && needsEmbedIndexes.some(i => chunks[i]!.embedding) ? settledPaidSave(engine, slug) : undefined);
 
   // v0.20.0 Cathedral II Layer 5 (A1): extracted call-site edges persist
   // in code_edges_symbol (unresolved — we don't attempt within-file target
@@ -1545,8 +1551,10 @@ export interface ImportTransactionSpec {
 export async function withImportTransaction(
   engine: BrainEngine,
   spec: ImportTransactionSpec,
+  /** The chunks carry provider output this import just paid for. */
+  paid = false,
 ): Promise<void> {
-  await maintenanceTransaction(engine, tx => applyImportTransaction(tx, spec));
+  await maintenanceTransaction(engine, tx => applyImportTransaction(tx, spec), undefined, paid ? settledPaidSave(engine, spec.slug) : undefined);
 }
 
 async function applyImportTransaction(tx: BrainEngine, spec: ImportTransactionSpec): Promise<void> {
@@ -1922,12 +1930,14 @@ export async function importImageFile(
   // EXIF metadata (cherry-2). Pure JS, sub-ms; no concurrency knob needed.
   const exif = await readExifSafe(buf);
 
+  // Read before anything is paid for, so a lost connection here costs nothing.
+  const distrusted = existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id);
   // OCR opt-in (cherry-1). Runs through the per-process limiter so 100
   // images first-import doesn't serialize into 200s of OCR latency.
   const ocr = opts.noEmbed
     ? { text: '', successful: false }
     : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime));
-  if ((hadProtectedOcr || (existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id))) && !ocr.successful) {
+  if ((hadProtectedOcr || distrusted) && !ocr.successful) {
     return { slug: imageSlug, status: 'skipped', chunks: 0,
       error: OCR_REQUIRED_ERROR };
   }
@@ -2028,7 +2038,7 @@ export async function importImageFile(
 
   if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing?.knowledge_revision ?? null, noop: false,
     result: { slug: imageSlug, status: 'imported', chunks: 1 }, validate: async () => {}, apply: tx => applyImportTransaction(tx, spec) });
-  await withImportTransaction(engine, spec);
+  await withImportTransaction(engine, spec, embedding !== null || ocr.successful);
 
   return { slug: imageSlug, status: 'imported', chunks: 1 };
 }

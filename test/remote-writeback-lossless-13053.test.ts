@@ -16,7 +16,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../src/core/facts-fence.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
@@ -72,6 +72,7 @@ const HIDING_PAGES: Record<string, string> = {
 };
 const HIDDEN_EXAMPLE = code(facts(factRow(1, 'Hidden row', 'private')));
 const EXAMPLE = code(facts(factRow(1, 'Example row')));
+const EXAMPLE_TAKE = code(takes('Example take'));
 const STRUCK = '| 2 | ~~Struck row~~ | fact | 1 | world | high | 2026-01-15 | 2026-02-01 | note | forgotten: example |';
 /**
  * Pages that quote markers once or twice. `replace` is the answer to a write that sends the page back, `change` to one
@@ -625,6 +626,153 @@ for (const backend of testBackends()) {
           }
         }
       }, 120_000);
+
+      const timelineOf = (...parts: string[]) => ['---', '## Timeline', '- **2026-01-01** | note — First.', ...parts, '- **2025-01-01** | note — Older.'];
+      const seedSized = async (slug: string, large: boolean, body: string[], timeline: string[]) => {
+        if (!large) { await seed(slug, doc(paragraphs(...body, '## Log', 'Entry.', ...timeline))); return; }
+        await engine.setConfig('pages.segmented_storage', 'true');
+        await engine.setConfig('pages.segment_threshold_bytes', String(512 * 1024));
+        expect((await upload(slug, doc(paragraphs(...body, '## Log', filler, ...timeline)), 'create', false)).ok).toBe(true);
+        expect((await stored(slug)).storage).toBe('segmented');
+      };
+      /** Each remote write that puts `text` on lines of its own into the page: the section it goes to, and the write. */
+      const adding = (slug: string, text: string, large: boolean): Record<string, ['truth' | 'timeline', () => Promise<{ ok: boolean; code?: string; text: string }>]> => {
+        const edit = (after: string) => async () => call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: after, new_text: `${after}\n\n${text}` }] });
+        const put = (after: string) => async () => {
+          if (large) return upload(slug, (await readWindows(slug, 'markdown')).content.replace(after, `${after}\n\n${text}`));
+          const page = await read(slug);
+          return call('put_page', { slug, content: page.content.replace(after, `${after}\n\n${text}`), expected_revision: page.revision, wait_ms: 25_000 });
+        };
+        return {
+          'append_page to the body': ['truth', async () => call('append_page', { slug, region: 'truth', text, wait_ms: 25_000 })],
+          'append_page to the timeline': ['timeline', async () => call('append_page', { slug, region: 'timeline', text, wait_ms: 25_000 })],
+          'an append upload': ['timeline', async () => upload(slug, text, 'append')],
+          add_timeline_entry: ['timeline', async () => call('add_timeline_entry', { slug, date: '2026-10-02', summary: `Added ${randomUUID()}`, detail: text })],
+          'edit_page in the body': ['truth', edit('Intro.')],
+          'edit_page in the timeline': ['timeline', edit('note — First.')],
+          'put_page in the body': ['truth', put('Intro.')],
+          'put_page in the timeline': ['timeline', put('note — First.')],
+        };
+      };
+      /** The claims readers find: facts in each section, takes in each section and in the two joined. */
+      const liveClaims = ({ truth, timeline }: { truth: string; timeline: string }) => [truth, timeline, `${truth}\n${timeline}`]
+        .map((text, i) => [...(i < 2 ? parseFactsFence(text).facts : []), ...parseTakesFence(text).takes].map(row => row.claim));
+
+      test('a write with an unpaired code fence never turns a quoted take or private fact live', async () => {
+        const { extractTakesFromDb } = await import('../src/core/cycle/extract-takes.ts');
+        const answers: unknown[] = [];
+        const listed: unknown[] = [];
+        for (const [kind, table, code] of [['take', EXAMPLE_TAKE, 'permission_denied'], ['private fact', HIDDEN_EXAMPLE, 'invalid_params']] as const) {
+          for (const where of ['truth', 'timeline'] as const) for (const large of [false, true]) {
+            const seeded = async (name: string) => {
+              const slug = `notes/quoted-${kind.replace(' ', '-')}-${where}-${large ? 'large' : 'small'}-${name.replace(/[_ ]/g, '-')}-example`;
+              await seedSized(slug, large, ['Intro.', ...(where === 'truth' ? [table] : [])], timelineOf(...(where === 'timeline' ? [table] : [])));
+              expect(liveClaims(await stored(slug))).toEqual([[], [], []]);
+              return slug;
+            };
+            const slug = await seeded('closed');
+            for (const [name, [section]] of Object.entries(adding('', '```', large))) {
+              // Takes are also read from the two sections joined; a page whose takes are quoted is never put back with a change.
+              const depends = kind === 'take' || section === where;
+              const at = depends ? slug : await seeded(name);
+              const before = await stored(at);
+              const out = await adding(at, '```', large)[name]![1]();
+              const after = await stored(at);
+              const put = name.startsWith('put_page');
+              answers.push({ slug: at, name, answer: out.ok ? 'stores' : put ? 'refused' : out.code, changed: !out.ok && JSON.stringify(after) !== JSON.stringify(before), claims: liveClaims(after), rows: [after.facts, after.takes] });
+              listed.push({ slug: at, name, answer: depends ? (put ? 'refused' : code) : 'stores', changed: false, claims: [[], [], []], rows: [[], []] });
+            }
+            if (where === 'truth') await refused(slug, async () => call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: '```markdown\n', new_text: '' }] }), code);
+            for (const [name, [, write]] of Object.entries(adding(slug, '```ts\nconst a = 1;\n```', large))) {
+              if (name.startsWith('put_page')) continue;
+              const out = await write();
+              expect({ slug, name, ok: out.ok, text: out.ok ? '' : out.text }).toEqual({ slug, name, ok: true, text: '' });
+            }
+            await extractTakesFromDb(engine, { slugs: [slug], sourceId: 'default' });
+            expect(await stored(slug)).toMatchObject({ facts: [], takes: [] });
+          }
+        }
+        expect(answers).toEqual(listed);
+      }, 900_000);
+
+      test('added text that closes an open code block never turns a live take or private fact into an example', async () => {
+        for (const [kind, table] of [['take', takes('Real take')], ['private-fact', facts(factRow(1, 'Real row', 'private'))]] as const) for (const large of [false, true]) {
+          const slug = `notes/live-${kind}-${large ? 'large' : 'small'}-example`;
+          await seedSized(slug, large, ['Intro.', '```text\nsample', table], timelineOf());
+          const claims = liveClaims(await stored(slug));
+          expect(claims[0]).toHaveLength(1);
+          for (const [name, [section, write]] of Object.entries(adding(slug, '```', large))) {
+            if (section === 'timeline' || name.startsWith('put_page') || name.startsWith('edit_page')) continue;
+            await refused(slug, write, kind === 'take' ? 'permission_denied' : 'invalid_params');
+          }
+          await refused(slug, async () => call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: '## Log', new_text: '```\n\n## Log' }] }), kind === 'take' ? 'permission_denied' : 'invalid_params');
+          expect(liveClaims(await stored(slug))).toEqual(claims);
+        }
+      }, 300_000);
+
+      test('text joined to the last line of a page gets the same answer on a small and a large page', async () => {
+        for (const [kind, table, code] of [['take', EXAMPLE_TAKE, 'permission_denied'], ['fact', HIDDEN_EXAMPLE, 'invalid_params']] as const) for (const large of [false, true]) {
+          const slug = `notes/joined-${kind}-${large ? 'large' : 'small'}-example`;
+          if (large) await seedSegmented(slug, paragraphs('Intro.', table), false);
+          else await seed(slug, doc(paragraphs('Intro.', table)));
+          const join = async (text: string) => call('append_page', { slug, separator: 'none', text, wait_ms: 25_000 });
+          expect(await join('\n\n```ts\nconst a = 1;\n```')).toMatchObject({ ok: true });
+          await refused(slug, () => join('x'), code);
+          expect(await join('\nMore.')).toMatchObject({ ok: true });
+          const before = await stored(slug);
+          expect(await join(' And more.')).toMatchObject({ ok: true });
+          expect(await stored(slug)).toEqual({ ...before, truth: `${before.truth} And more.` });
+        }
+      }, 240_000);
+
+      test('text with an open code block is saved by every write when no table depends on it', async () => {
+        // Refused for other reasons: a whole page over a marker with no partner, and an edit of a large page with one.
+        const refusals: Record<string, string> = { 'mention-put-page-in-the-body-small': 'invalid_params', 'mention-put-page-in-the-body-large': 'invalid_params',
+          'mention-edit-page-in-the-body-large': 'invalid_fence', 'mention-edit-page-in-the-timeline-large': 'invalid_fence' };
+        const open = '**User:** Why does this fail?\n\n```ts\nconst a = 1;';
+        for (const [name, extra] of [['plain', []], ['mention', [`Tables open with ${BEGIN}.`]], ['live', [takes('Real take'), '## Facts', facts(factRow(1, 'Prefers tea'))]]] as const) for (const large of [false, true]) {
+          for (const op of Object.keys(adding('', '', large))) {
+            const slug = `notes/open-${name}-${op.replace(/[_ ]/g, '-')}-${large ? 'large' : 'small'}`;
+            await seedSized(slug, large, ['Intro.', ...extra], timelineOf());
+            const before = await stored(slug);
+            const original = large ? '' : (await read(slug)).content;
+            const write = adding(slug, open, large)[op]![1];
+            const refusal = refusals[slug.slice('notes/open-'.length)];
+            if (refusal) { await refused(slug, write, refusal); continue; }
+            const out = await write();
+            expect({ slug, ok: out.ok, text: out.ok ? '' : out.text }).toEqual({ slug, ok: true, text: '' });
+            const after = await stored(slug);
+            expect(`${after.truth}\n${after.timeline}`).toContain('const a = 1;');
+            if (slug.endsWith('open-live-put-page-in-the-body-small')) {
+              // The caller's own text puts the public facts table into the code block: it is an example until a save ends the block above it.
+              expect({ facts: after.facts, takes: after.takes, claims: liveClaims(after).flat() }).toEqual({ facts: [], takes: before.takes, claims: ['Real take', 'Real take'] });
+              await succeed('put_page', { slug, content: original, expected_revision: await revision(slug), wait_ms: 25_000 });
+              expect({ facts: (await stored(slug)).facts, takes: (await stored(slug)).takes }).toEqual({ facts: before.facts, takes: before.takes });
+              continue;
+            }
+            expect({ claims: liveClaims(after), facts: after.facts }).toEqual({ claims: liveClaims(before), facts: before.facts });
+          }
+        }
+      }, 900_000);
+
+      test('a write that turns a quoted table of public facts live is saved, and closing the code block takes the example back', async () => {
+        const answers: unknown[] = [];
+        const listed: unknown[] = [];
+        for (const where of ['truth', 'timeline'] as const) for (const large of [false, true]) {
+          for (const [name, [section]] of Object.entries(adding('', '', large))) {
+            if (section !== where) continue;
+            const slug = `notes/public-${where}-${large ? 'large' : 'small'}-${name.replace(/[_ ]/g, '-')}-example`;
+            await seedSized(slug, large, ['Intro.', ...(where === 'truth' ? [EXAMPLE] : [])], timelineOf(...(where === 'timeline' ? [EXAMPLE] : [])));
+            const saved = await adding(slug, '```', large)[name]![1]();
+            const live = await stored(slug);
+            const closed = await adding(slug, '```', large)[name]![1]();
+            const after = await stored(slug);
+            answers.push({ slug, saved: saved.ok || saved.text, live: liveClaims(live).flat(), closed: closed.ok || closed.text, claims: liveClaims(after).flat(), facts: after.facts });
+            listed.push({ slug, saved: true, live: ['Example row'], closed: true, claims: [], facts: [] });
+          }
+        }
+        expect(answers).toEqual(listed);
+      }, 900_000);
 
       test('an edit of a segmented page that quotes a public facts table is saved without storing its rows, and can be taken back', async () => {
         for (const [i, rows] of [[factRow(1, 'Example row')], [factRow(1, 'Example row'), STRUCK], [factRow(1, 'Example row'), 'Typed line.'], []].entries()) {
