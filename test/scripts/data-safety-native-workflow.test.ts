@@ -125,7 +125,7 @@ describe('data-safety native CI coverage', () => {
   test('the direct dotnet program comparison runs on both Windows cells in its own opt-in step unless the diff cannot change native behavior', () => {
     const job = workflow.jobs.native;
     const step = windowsProbe(DOTNET_PROBE);
-    expect(step.if).toBe(`${WINDOWS_PROBE_IF} && inputs.darwin != 'skip' }}`);
+    expect(step.if).toBe(`${WINDOWS_PROBE_IF} && inputs.windows != 'skip' && github.event_name != 'pull_request' }}`);
     expect(step!['continue-on-error']).toBeUndefined();
     expect(step!.shell).toBe('bash');
     expect(step!.env).toEqual({ GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1', GBRAIN_TEST_BACKUP_DOTNET_PROBE: '1' });
