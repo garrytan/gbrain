@@ -80,7 +80,7 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   // GST-2091: the owner's own page write (storedOwnerWrite) to a live page is held to member access without the privacy
   // part. It is judged only for a page the privacy part hides, so every other write costs no extra lookup; a soft-deleted
   // private page stays refused as before, so a write there never republishes it or opens its version history. A dream
-  // child that writes only private pages (privateJob) updates the private pages it wrote before the same way.
+  // child that writes only private pages (privateJob) updates the private pages of its folder the same way.
   let owner: boolean | undefined;
   const ownerOnLivePage = async () => (authority.privateJob === true && !authority.delegated || await storedOwnerWrite(engine, authority))
     && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [authority.sourceId, slug])).length > 0;

@@ -378,6 +378,27 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     });
   }, 240_000);
 
+  test('checking quotes against private reflections leaves a page its owner opened as it is', async () => {
+    const quote = 'We agreed that zebraquoted should survive every tool because reliable memories matter.';
+    const page = (visibility: string) => `${header({ title: 'Theme', type: 'note', visibility, dream_generated: true })}They said "${quote.replace('survive', 'outlive')}" and "Nobody ever wrote this zebramade sentence anywhere at all."`;
+    await fixture(managed, async f => {
+      await putPage(f, 'wiki/personal/reflections/closed', `${header({ title: 'Closed', type: 'note', visibility: 'private' })}${quote}`);
+      await putPage(f, 'wiki/personal/patterns-private/opened', page('world'));
+      await putPage(f, 'wiki/personal/patterns-private/kept', page('private'));
+    }, async f => {
+      const stored = async (name: string) => JSON.stringify((await f.engine.readPageSnapshot(`wiki/personal/patterns-private/${name}`, { sourceId: f.sourceId }))!.page);
+      const before = [await stored('opened'), await stored('kept')];
+      __setChatTransportForTests(async opts => ({ text: 'Saved.', blocks: [{ type: 'text', text: 'Saved.' }], stopReason: 'end', usage, model: opts.model!, providerId: 'anthropic' }));
+      const { details } = await runPhasePatterns(f.engine, { brainDir: f.root, sourceId: f.sourceId, dryRun: false, once: true, cycleDate: '2026-10-07' });
+      expect(details).toMatchObject({ private_pass: { details: { quote_verify: { pages: 1, repaired: 1, quarantined: 1 } } } });
+      expect(await stored('opened')).toBe(before[0]!);
+      const kept = await stored('kept');
+      expect(kept).not.toBe(before[1]!);
+      expect(kept).toContain('reflections/closed');
+      expect(kept).toContain('"visibility":"private"');
+    });
+  }, 240_000);
+
   test('only a job whose every page is private reads and replaces private pages, inside its own folder', async () => {
     await fixture(managed, async f => {
       const page = (slug: string, extra: Record<string, unknown>) => putPage(f, slug, `${header({ title: 'Theme', type: 'note', ...extra })}A lasting thought about zebrasecret.`);
@@ -583,6 +604,9 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       expect((await pages()).map(p => [p.slug, p.visibility])).toEqual([['wiki/personal/patterns-private/theme', 'private'], ['wiki/personal/patterns/theme', null]]);
       expect(await othersRead(f, 'theme zebrafirstopen')).toBe(true);
       expect(await othersRead(f, 'theme zebrafirstown')).toBe(false);
+      const jobs = JSON.stringify(await dispatchToolCall(f.engine, 'list_jobs', { limit: 5 }, { remote: true, transport: 'stdio', sourceId: f.sourceId, takesHoldersAllowList: ['world'], surface: 'full' }));
+      expect(jobs).toContain('zebraopen');
+      for (const word of ['zebravisibility', 'zebraaccess', 'zebraolder']) expect(jobs).not.toContain(word);
       const file = () => readFileSync(join(f.root, 'wiki/personal/patterns-private/theme.md'), 'utf8');
       expect(file()).toContain('visibility: private');
 

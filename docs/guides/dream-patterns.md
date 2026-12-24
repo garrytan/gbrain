@@ -40,6 +40,8 @@ there is saved with `visibility: private`, so only you read it.
   used in neither run.
 - Opening one of these pages doesn't last: when a later run updates it, it's
   private again.
+- Over a local MCP connection, `list_jobs`, `get_job` and `wait_job` leave out
+  the text of such a run. `gbrain jobs get <id>` shows it to you.
 
 ```bash
 gbrain config set dream.patterns.private false   # no patterns from private reflections

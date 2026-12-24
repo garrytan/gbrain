@@ -1068,6 +1068,8 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
       const staging = staged?.get(slug);
       const snapshot = staging !== undefined ? stagedSnapshot(staging, slug, current) : current;
       if (!snapshot) continue;
+      // Grounding quotes its sources, so private ones never reach a page that others read, such as an older one its owner opened.
+      if (stamp?.private && !(maintenance && derived) && snapshot.page.frontmatter.visibility !== PRIVATE_MARK.visibility) continue;
       contentHash = current?.page.content_hash ?? null;
       const ct = verifyBody(snapshot.page.compiled_truth, sources, { checks: 'quotes' });
       const tl = verifyBody(snapshot.page.timeline ?? '', sources, { checks: 'quotes' });
