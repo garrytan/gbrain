@@ -17,8 +17,9 @@ Much of the DB is a derived index over the markdown content. It exists to make
 search fast, to dedup embedding-similar claims, to materialize the
 cross-page graph. `gbrain sync && gbrain extract all` rebuilds the indexes
 represented by intact Markdown; it does not recover DB-only knowledge,
-credentials, page revision history, durable receipts, or the authoritative
-withdrawal ledger. Preserve those records in a database backup.
+credentials, page revision history or durable receipts, and only the
+withdrawals that have [a file in Git](#withdrawals-in-git). Preserve those
+records in a database backup.
 
 This means:
 
@@ -96,7 +97,7 @@ also contain knowledge absent from canonical files and must be backed up.
 | `gbrain_cycle_locks` / migration ledger | Infrastructure. |
 | `op_checkpoint_paths` | Sync-resume checkpoint. Append-only progress banking; a completed sync makes it irrelevant. |
 | `config` (some keys) | Site-local routing config (e.g. `sync.repo_path`). |
-| Withdrawal ledger and page overlays | Authoritative withdrawal decisions must survive stale imports and owner downtime. Markdown mirrors can lag. |
+| Withdrawal ledger and page overlays | Authoritative withdrawal decisions must survive stale imports and owner downtime. Markdown mirrors can lag. Each withdrawal also gets [a file in Git](#withdrawals-in-git), except the ones listed there. |
 | Mutation journal, receipts, outbox, ownership and local registrations | Durable replay identity, publication recovery and authorization cannot be rebuilt from Markdown. |
 | Belief ledger (`belief_events`, `belief_page_lifetimes`, `belief_commit_marks`, `belief_redactions`, `belief_retier_manifest`) | What the brain had recorded, and when. Markdown holds only the current state, so the history cannot be rebuilt from it; a rebuild from Markdown starts a new, empty history. See [BELIEF_LEDGER.md](../designs/BELIEF_LEDGER.md). |
 
@@ -402,6 +403,61 @@ Both encodings retain history in Markdown. Withdrawal removes a fact from active
 memory; history, source material and private backups may remain. Editing a fence
 does not erase the withdrawal ledger or promise physical erasure.
 
+### Withdrawals in Git
+
+Each withdrawal also has a small file in the source's repository, so a brain
+rebuilt from Git still refuses the claim:
+
+```text
+.gbrain/withdrawals/<first 2 characters of id>/<id>-<day>.md
+
+---
+visibility: world
+subject: "people/alice-example"
+fingerprint: "<64 hex characters>"
+withdrawn_on: "2026-12-23"
+---
+```
+
+It names the page (`"*"` means every page) and holds a fingerprint of the claim,
+never its text. Someone who already knows a short claim can check it against the
+fingerprint. The id comes from the first three fields. If two clones forget the
+same claim on different days, Git holds both files and the earlier day counts.
+Do not delete these files.
+
+- `forget` writes the file right after the withdrawal commits, on a source whose
+  writer runs on this machine. Every other source gets it at the next sync.
+- A sync also writes the files of withdrawals made before this existed, in one
+  commit. `gbrain sources git-gap <source-id>` shows beforehand how many it
+  will write.
+- Each sync reads the committed files before it imports a page. A withdrawal
+  another clone made ends the matching facts here too.
+- A struck `forgotten:` row in a page is no withdrawal by itself, because anyone
+  who may write the page can type one.
+- After a rebuild the withdrawal has its day, without the time.
+- After a rename the claim stays withdrawn under both names.
+- A sync that can't read these files stops before it imports a page, because the
+  forgotten facts could come back. In a sparse partial clone, run
+  `git sparse-checkout add .gbrain/withdrawals` once.
+
+These withdrawals stay in the database only, and `git-gap` counts them by reason:
+
+| Reason | Which |
+|---|---|
+| `private_page` | The page, or a page the fact came from, is private and its file isn't in Git. On a `canonical: git` source that is every private page. |
+| `origin_unknown` | The fact or its page is gone from the database, or the fact is about a name without a page and isn't on a `memory/unattributed` page. GBrain can't tell whether it was private. |
+| `commits_off` | GBrain doesn't commit pages in this checkout. `gbrain sources writer git-durability <source-id> --enable` turns that on for a managed source. |
+| `db_only_prefix` | The page is under a `storage.db_only` folder. |
+| `git_ignored` | The repository's `.gitignore` covers `.gbrain/`. |
+| `mirror_source`, `other_writer` | GBrain doesn't write this checkout. |
+| `write_through_off` | `sync.write_through` is off. |
+| `no_checkout` | The source has no folder. |
+
+A rebuild from Git alone loses these. The database backup has them, so keep one.
+A database created with the locale `C` makes other fingerprints for claims with
+capital letters outside ASCII (`É`); rebuild such a brain on a database with the
+same locale.
+
 ## Disaster recovery
 
 The belief ledger is DB-only (see the exceptions above). The rebuild below
@@ -417,7 +473,8 @@ timeline entries have been verified to exist in canonical files. Before running
 the destructive commands, stop writers and verify a restorable database backup
 plus source-file backups. Do not use this recipe on unresolved DB-only facts or
 assume a repository backup covers gitignored files. Preserve the authoritative
-withdrawal ledger and all accepted request identities. On an activated managed
+withdrawal ledger, whose files in Git do not cover [every withdrawal](#withdrawals-in-git),
+and all accepted request identities. On an activated managed
 brain, use the documented drained recovery procedure; direct SQL or an older
 writer cannot safely replace the coordinator.
 

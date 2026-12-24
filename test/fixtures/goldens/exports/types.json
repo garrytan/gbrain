@@ -4825,6 +4825,13 @@
       },
       {
         "kind": "function",
+        "name": "hasAIInvocationPreflightOnly",
+        "signature": [
+          "() => boolean"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "invokeAI",
         "signature": [
           "<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>, rejected?: (error: unknown) => AIInvocationUsage | null) => Promise<T>"
@@ -4842,6 +4849,13 @@
         "name": "observeAIInvocations",
         "signature": [
           "(observer: AIInvocationObserver) => () => void"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "preflightRetries",
+        "signature": [
+          "<M>(model: M, call: AIInvocation) => M"
         ]
       },
       {
@@ -4883,7 +4897,7 @@
         "kind": "function",
         "name": "withAIInvocationPreflight",
         "signature": [
-          "<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>) => Promise<T>"
+          "<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts?: { keepRetries?: boolean; }) => Promise<T>"
         ]
       }
     ],
