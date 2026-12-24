@@ -209,9 +209,16 @@ row of `test.yml` runs the stale-socket test natively.
 | Included | Excluded or inventoried for reconnection |
 | --- | --- |
 | Full PGLite database: pages, DB-only facts, jobs, settings, authentication state, and other tables | Runtime packages, Bun, caches, Git metadata, previous backups |
-| Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | External source directories and remote object storage contents |
+| Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | Remote object storage contents |
+| Every other source's folder as it is on disk, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
 | Config with recognized credential fields removed, source/path inventory, and install metadata | Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
 | File hashes, package/schema versions, and explicit omitted-item inventory | Native app accounts, installed skills, routines, and platform state |
+
+A source's folder never makes a backup fail. A file that cannot be read, or that
+does not fit in the archive's 8 GiB, its 100,000 files or the free disk space, is
+left out and named in `omitted` or, past the first 20, in `source_files_left_out`.
+Markdown files go in first, then the smallest files.
+The copies take disk space next to the archive until it is written.
 
 **The archive contains sensitive full database state and may contain secrets.**
 Excluded managed paths are listed in the inventory. Ordinary memory documents,
@@ -355,6 +362,40 @@ and an `extract_atoms` opt-out. Chat connector auto-sync is switched
 off, remote storage is detached, and an `autopilot-paused` marker holds the
 daemon until an operator explicitly resumes it. Keep that pause when using
 the recommended finite CLI commands and native harness routines.
+
+### Connect the restored files
+
+The restore puts the files of each detached source in
+`<new root>/restored-sources/<source id>` and prints that path (`restored-sources-2`
+if the backup was made while the source used that folder). Local attachments are in
+`<new root>/restored-attachments` and work at once. The source stays unconnected,
+so nothing reads or changes those files until you connect them. Its pages and facts
+are in the database either way.
+
+For a source called `notes`, with `GBRAIN_HOME` set to the new root:
+
+1. **If pages were purged after the backup was made,** remove their files from the
+   folder first. The restore says so when it replayed a purge.
+2. **If the source was a Git checkout,** make the folder one again: run `git init` in it
+   and commit all its files. To keep the history instead, clone the repository
+   somewhere else, copy the restored files over the clone, use the clone's path below
+   and delete the restored folder once the source is connected.
+3. Look at `enabled` in `gbrain sources writer status notes --json`.
+4. **If it is `true`,** register this machine with `gbrain auth local-writer register cli`,
+   read `admin_state` from the same status command, and connect the folder:
+
+   ```bash
+   gbrain sources writer claim notes --path <new root>/restored-sources/notes \
+     --admin-intent writer_claim --expected-state <admin_state> --json
+   ```
+
+   Then run `gbrain sync --source notes`. Where a page and its file differ, sync keeps
+   the page, holds the file and prints the command that settles it.
+5. **If it is `false`,** run
+   `gbrain sources add notes --path <new root>/restored-sources/notes --force`, then
+   `gbrain sync --source notes --full` once. Where a page and its file differ, the file wins.
+
+Either way a page that is only in the database stays.
 
 A successful `restore-receipt.json` says `state: ready`, `launcher_ready: false`,
 and `setup_required: true`. Reinstall the runtime at the new root:
