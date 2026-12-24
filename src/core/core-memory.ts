@@ -18,7 +18,8 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
-import { privatePagesFilterForCaller, remoteReadFloorSql } from './search/private-visibility.ts';
+import { currentOwnerOnlyForm, privatePagesFilterForCaller, remoteReadFloorSql } from './search/private-visibility.ts';
+import { ownerOnlyPageSql } from './access/owner-only.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
 import { compareTrust, OWNER_TIER_FLOOR, type TrustTier } from './trust/tier.ts';
 import type { ReadEligibility } from './eligibility/policy.ts';
@@ -303,6 +304,18 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
     }));
   }
   return pages;
+}
+
+/**
+ * Which always-loaded pages of these sources are not owner-only, as a digest for the core cache identity, so a cached page
+ * that drops out changes it: a page becomes owner-only without an edit of its own when an input it was made from is
+ * recorded, or its source is marked.
+ */
+export async function coreMembersDigest(engine: BrainEngine, sourceIds: readonly string[]): Promise<string> {
+  const [row] = await withEngineScope(engine, () => engine.executeRaw<{ digest: string | null }>(
+    `SELECT md5(string_agg(p.id::text, ',' ORDER BY p.id)) AS digest FROM pages p
+      WHERE p.deleted_at IS NULL AND p.frontmatter @> $2::text::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql('p', currentOwnerOnlyForm())}`, [[...sourceIds], '{"always_load": true}']));
+  return row?.digest ?? 'none';
 }
 
 /** The sources a session sees: `default` plus the session source. */

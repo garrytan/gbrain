@@ -1402,51 +1402,31 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         },
     })
 }
+/// Pages whose alias is the whole query. An alias inside a longer one doesn't count.
 fn lookup_aliases(inp: &PinnedSearchInput<'_>) -> Res<(Vec<u32>, bool)> {
-    let raw = inp.req.query.as_str();
-    let mut cands: Vec<String> = if inp.req.match_mode == MatchMode::And {
-        std::iter::once(raw)
-            .map(normalize_alias)
-            .filter(|s| !s.is_empty())
-            .collect()
-    } else {
-        std::iter::once(raw)
-            .chain(raw.split([',', ';', '\n', '"']))
-            .map(normalize_alias)
-            .filter(|s| !s.is_empty())
-            .collect()
-    };
-    cands.sort_unstable();
-    cands.dedup();
-    cands.truncate(MAX_QUERY_TERMS);
-    let (tbl, mut matched, mut col) = (inp.rx.open_table(ALIASES)?, Vec::new(), false);
-    for a in cands {
-        let (pfx, end, mut per) = (
-            [a.as_bytes(), &[0]].concat(),
-            [a.as_bytes(), &[1]].concat(),
-            0_usize,
-        );
-        for item in tbl.range(pfx.as_slice()..end.as_slice())? {
-            let (k, _) = item?;
-            let kb = k.value();
-            if kb.len() == pfx.len() + 4 {
-                let slot = u32::from_be_bytes(kb[pfx.len()..].try_into().expect("4B"));
-                if ok_slot(inp, slot)
-                    && inp
-                        .acl_filter
-                        .authorized_meta(slot)
-                        .is_some_and(|m| !m.deleted)
-                {
-                    per += 1;
-                    matched.push(slot);
-                }
+    let a = normalize_alias(&inp.req.query);
+    if a.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let (tbl, mut matched) = (inp.rx.open_table(ALIASES)?, Vec::new());
+    let (pfx, end) = ([a.as_bytes(), &[0]].concat(), [a.as_bytes(), &[1]].concat());
+    for item in tbl.range(pfx.as_slice()..end.as_slice())? {
+        let (k, _) = item?;
+        let kb = k.value();
+        if kb.len() == pfx.len() + 4 {
+            let slot = u32::from_be_bytes(kb[pfx.len()..].try_into().expect("4B"));
+            if ok_slot(inp, slot)
+                && inp
+                    .acl_filter
+                    .authorized_meta(slot)
+                    .is_some_and(|m| !m.deleted)
+            {
+                matched.push(slot);
             }
         }
-        col |= per > 1;
     }
-    matched.sort_unstable();
-    matched.dedup();
-    Ok((matched, col))
+    let collision = matched.len() > 1;
+    Ok((matched, collision))
 }
 
 /// Fail-closed read-side fact tombstone scrubber shared by search, `get_page`, `get_page_slice`, and export.
