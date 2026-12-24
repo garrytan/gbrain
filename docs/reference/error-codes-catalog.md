@@ -5979,7 +5979,7 @@ More: [docs/guides/google-connect.md#troubleshooting](../../docs/guides/google-c
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A Relay v2 payload, stream chunk, artifact, or handoff file matched a secret credential or forbidden host path; nothing was written. | Relay v2 blocks credentials and forbidden host paths before SQLite WAL persistence, SSE emission, or git push. | Remove the secret credential or forbidden path from the input and try again. | user | `repeat the read that failed` | 1 | no |
+| A Relay v2 payload, stream chunk, artifact, or handoff file held a secret of the relay host, a forbidden host path or, in peer mail and git handoffs, text shaped like a key; nothing was written. | Relay v2 keeps the host's own secrets and credential paths out of SQLite, SSE and git, and keys out of what it sends to a peer or a git remote. | Remove the secret or forbidden path from the input and try again. | user | `repeat the read that failed` | 1 | no |
 
 <a id="relay_session_awaiting_approval"></a>
 ### relay_session_awaiting_approval
@@ -7496,7 +7496,7 @@ More: [docs/guides/skill-development.md#skills_subcommand_unavailable](../../doc
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Document admission refused to overwrite an existing unrelated page at the target slug, so nothing was written. | Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes or another document's page. | Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing. | agent | `repeat the read that failed` | 1 | no |
+| Document admission refused to overwrite an unrelated page at the target slug, or the document's own note after someone edited it, so nothing was written. | Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes, edits to a converted note, or another document's page. | Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing. For an edited note, ask the user whether to import beside it or to delete it first. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="slug_page_mismatch"></a>
 ### slug_page_mismatch

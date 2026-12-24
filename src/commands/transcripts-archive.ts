@@ -14,6 +14,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { unreadMessage } from '../core/transcripts/archive-unread.ts';
 
 const HELP = `Usage:
   gbrain transcripts archive run [--dry-run] [--embed] [--include-guardian] [--quiet-minutes N] [--max-bytes N] [--source S] [--json]
@@ -74,6 +75,8 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
       for (const h of status.harnesses) {
         const read = h.read_at ? h.conversations + ' conversation(s) read by the last ' + (h.read_mode ?? 'run') + ' (' + h.read_at + '), newest session day ' + (h.newest_session_day ?? '-') : 'not read by an archive run yet';
         console.log('  ' + h.reader.padEnd(18) + ' ' + (h.info ?? read + ', newest archived day ' + (h.newest_archived_day ?? '-')));
+        const unread = unreadMessage(h.harness, h.unread);
+        if (unread) console.log('    ' + unread);
       }
       console.log('  archived days: ' + status.archived_days + (status.archived_entries !== status.archived_days ? ' (' + status.archived_entries + ' entries)' : '') + (status.legacy_days ? ', covered by a legacy archive: ' + status.legacy_days : ''));
       for (const h of status.held) console.log('  held: ' + h.harness + ' ' + h.day + ' (' + h.code + ')');
@@ -159,6 +162,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     if (redacted.length) console.log('  redacted values on ' + redacted.length + ' page(s): ' + redacted.map(d => d.slug + ' (' + d.redactions + ')').join(', '));
     for (const d of result.days.filter(d => d.status === 'held')) console.log('  held: ' + d.harness + ' ' + d.day + ' (' + d.code + ')');
     for (const line of result.info) console.log('  ' + line);
+    for (const [harness, unread] of Object.entries(result.unread ?? {})) console.log('  ' + unreadMessage(harness, unread));
     for (const e of result.errors) console.log('  error: ' + (e.reader ?? e.harness + (e.day ? ' ' + e.day : '')) + ' ' + e.code + ': ' + e.message);
     if (result.embedded) {
       const suffix = result.embedded.aborted

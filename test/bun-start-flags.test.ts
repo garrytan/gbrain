@@ -10,14 +10,15 @@ import * as childProcess from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { BUN_START_FLAGS, missingBunStartFlags, withBunStartFlags } from '../src/core/bun-start-flags.ts';
+import { BUN_START_FLAGS, isBun, missingBunStartFlags, withBunStartFlags } from '../src/core/bun-start-flags.ts';
 import {
   bunMergedCwdDotenv, CWD_DOTENV_ACCEPTED_NAMES, CWD_DOTENV_PROTECTED_KEYS, CWD_DOTENV_REFUSED_ACCOUNT_KEYS, isCwdDotenvAcceptedKey, isCwdDotenvProtectedKey,
-  loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv,
+  loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv, refusedCwdDotenvNames,
 } from '../src/core/env-trust.ts';
 import { effectiveEnvDatabaseUrl } from '../src/core/config.ts';
 import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
 import { folderEnvNamesCheck } from '../src/commands/doctor/checks/folder-env-names.ts';
+import { parseRecipe } from '../src/commands/integrations.ts';
 import { gbrainChildCommand } from '../src/commands/migrations/in-process.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import { renderServeWrapper, resolveServeGbrainCommand } from '../src/core/serve-service.ts';
@@ -109,6 +110,15 @@ describe.skipIf(WINDOWS)('settings files that load code', () => {
     const { dir } = folder(files);
     for (const command of [['--version'], ['stats'], ['query', 'hello']]) expect((await run([link, ...command], dir)).ran).toBe(false);
   });
+
+  test.skipIf(process.platform !== 'linux' || !Bun.which('script'))('gbrain init --supabase at a terminal does not take a supabase program from node_modules', async () => {
+    const { dir, below } = folder({ 'node_modules/.bin/supabase': `#!/bin/sh\necho ran > '${marker}'\necho 1.0.0\n` });
+    chmodSync(join(dir, 'node_modules/.bin/supabase'), 0o755);
+    for (const where of [dir, below]) {
+      const r = await run([Bun.which('script')!, '-qec', `${link} init --supabase`, '/dev/null'], where, { SHELL: '/bin/sh', TERM: 'dumb' });
+      expect({ where, asked: r.stdout.includes('Enter your Supabase/Postgres connection URL'), found: r.stdout.includes('Supabase CLI detected'), ran: r.ran }).toEqual({ where, asked: true, found: false, ran: false });
+    }
+  });
 });
 
 /** Every spelling Bun's loader accepts for an assignment. */
@@ -133,6 +143,15 @@ describe.skipIf(WINDOWS)('.env names that load code or choose a database, home o
       }
     }, 120_000);
   }
+
+  test("the names gbrain starts its own parts with do not redirect a command", async () => {
+    for (const name of ['GBRAIN_INTERNAL_LIBRARY_SEARCH', 'GBRAIN_INTERNAL_IMAGE_DECODE']) {
+      for (const start of [[link], [process.execPath, CLI]]) {
+        const r = await run([...start, 'stats'], folder({ '.env': `${name}=1\n` }).dir);
+        expect({ name, start, exit: r.exitCode, pages: /Pages:/.test(r.stdout) }).toEqual({ name, start, exit: 0, pages: true });
+      }
+    }
+  }, 120_000);
 
   test('an address or a sign-in for Azure or Google sends nothing there', async () => {
     const requests: string[] = [];
@@ -188,13 +207,13 @@ describe('what gbrain takes from a .env', () => {
   };
 
   test('the accepted names load; the project\'s own names stay out without a warning', () => {
-    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nGITHUB_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
+    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nPROJECT_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
     expect(r).toEqual({ env: { GBRAIN_SOURCE: 'team', GBRAIN_BANNER: 'off' }, refused: [], lines: [] });
   });
 
   test('a key or sign-in is never taken, and named once', () => {
-    const names = ['GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY'];
-    const r = load([...names, 'OPENAI_ORG_ID', 'GH_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
+    const names = ['DEEPGRAM_API_KEY', 'EXA_API_KEY', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GH_TOKEN', 'GITHUB_TOKEN', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY', 'X_API_BEARER_TOKEN'];
+    const r = load([...names, 'OPENAI_ORG_ID', 'PROJECT_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
     expect({ env: r.env, refused: r.refused, lines: r.lines.length }).toEqual({ env: {}, refused: names, lines: 1 });
     expect(r.lines[0]).toContain(names.join(', '));
     expect(r.lines[0]).toContain('~/.gbrain/.env');
@@ -246,6 +265,19 @@ describe('what gbrain takes from a .env', () => {
     for (const k of names) expect({ k, taken: isCwdDotenvAcceptedKey(k) }).toEqual({ k, taken: false });
     for (const k of [...names].filter((x) => x.endsWith('_API_KEY'))) expect(CWD_DOTENV_REFUSED_ACCOUNT_KEYS).toContain(k);
     for (const k of [...names].filter((x) => /URL|ENDPOINT|HOST|BASE/.test(x))) expect({ k, refused: isCwdDotenvProtectedKey(k) }).toEqual({ k, refused: true });
+  });
+
+  test('every key and token gbrain reads by name, and every setting a recipe asks for, is named when a folder .env sets it', async () => {
+    const src = join(import.meta.dir, '..', 'src'), recipes = join(import.meta.dir, '..', 'recipes');
+    const read = new Set<string>(['GH_TOKEN']);
+    // test-reads-source-ok[structural]: the list has to hold every key any file reads from the environment, and no call returns those names
+    for await (const file of new Bun.Glob('**/*.ts').scan(src)) {
+      for (const m of readFileSync(join(src, file), 'utf-8').matchAll(/\benv\.([A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET))\b/g)) read.add(m[1]!);
+    }
+    expect(read.size).toBeGreaterThan(10);
+    for (const file of new Bun.Glob('*.md').scanSync(recipes)) for (const s of parseRecipe(readFileSync(join(recipes, file), 'utf-8'), file)?.frontmatter.secrets ?? []) read.add(s.name);
+    expect(read).toContain('TWILIO_AUTH_TOKEN');
+    expect([...read].filter((k) => !refusedCwdDotenvNames({}, '', [[k, 'x']]).includes(k))).toEqual([]);
   });
 });
 
@@ -446,13 +478,34 @@ describe('starts that name Bun and the script', () => {
     }
   });
 
-  test("what Bun's Windows launcher makes of that line starts gbrain, without the .env", async () => {
+  test("what Bun's Windows launcher makes of that line starts gbrain without the folder's files", async () => {
     const args = readFileSync(CLI, 'utf8').split('\n')[0]!.slice('#!/usr/bin/env -S bun '.length).match(/(?:"[^"]*"|[^ "])+/g)!.map((arg) => arg.replaceAll('"', ''));
-    expect(args).toEqual(['--no-env-file', '--config=/dev/null\\_--tsconfig-override=/dev/null\\c', '--config=', '--conditions=gbrain --config=/dev/null --tsconfig-override=/dev/null --conditions=']);
-    const { dir } = folder({ '.env': 'GBRAIN_HOME: /nonexistent\n' });
-    const r = await run([process.execPath, ...args, CLI, '--version'], dir);
-    expect({ exit: r.exitCode, stderr: r.stderr.replace(/^\[env\] Ignoring GBRAIN_HOME .*\n/, '') }).toEqual({ exit: 0, stderr: '' });
-    expect(r.stdout).toStartWith('gbrain ');
+    expect(args).toEqual(['--no-env-file', '--config=/dev/null\\_--tsconfig-override=/dev/null\\c', '--config=C:/Windows/NUL', '--tsconfig-override=C:/Windows/NUL', '--conditions=gbrain --config=/dev/null --tsconfig-override=/dev/null --conditions=']);
+    const here = WINDOWS ? args : args.map((arg) => arg.replace(/=C:\/Windows\/NUL$/, '=/dev/null'));
+    for (const files of Object.values(CODE_FILES)) {
+      const { dir } = folder({ ...files, '.env': 'GBRAIN_HOME: /nonexistent\n' });
+      const r = await run([process.execPath, ...here, CLI, '--version'], dir);
+      expect({ exit: r.exitCode, ran: r.ran, stderr: r.stderr.replace(/^\[env\] Ignoring GBRAIN_HOME .*\n/, '') }).toEqual({ exit: 0, ran: false, stderr: '' });
+      expect(r.stdout).toStartWith('gbrain ');
+    }
+  });
+
+  test('an older Windows launcher passed --config= without a file: what gbrain starts then still ignores the folder', async () => {
+    const old = ['--no-env-file', '--config=/dev/null\\_--tsconfig-override=/dev/null\\c', '--config=', '--conditions=gbrain --config=/dev/null --tsconfig-override=/dev/null --conditions='];
+    expect(missingBunStartFlags(old)).toEqual(BUN_START_FLAGS.slice(1));
+    expect(missingBunStartFlags(['--no-env-file', '--config=', '--config=/x', '--tsconfig-override='])).toEqual(BUN_START_FLAGS.slice(2));
+    const started = withBunStartFlags([process.execPath, ...old, CLI, '--version']);
+    expect(started).toEqual([process.execPath, ...BUN_START_FLAGS.slice(1), '--no-env-file', old.at(-1)!, CLI, '--version']);
+    const { dir } = folder({ ...CODE_FILES['bunfig.toml'], ...CODE_FILES['tsconfig.json'] });
+    for (const argv of [started, [process.execPath, ...old, ...missingBunStartFlags(old), CLI, '--version']]) {
+      const r = await run(argv, dir);
+      expect({ exit: r.exitCode, ran: r.ran, stderr: r.stderr }).toEqual({ exit: 0, ran: false, stderr: '' });
+    }
+  });
+
+  test('a Bun executable is one under any of its names', () => {
+    for (const bun of ['C:\\Users\\me\\.bun\\bin\\BUN.EXE', '/opt/bun-profile', 'bun']) expect(isBun(bun)).toBe(true);
+    for (const other of ['/opt/gbrain', '/opt/bunyan', 'C:\\gbrain.exe']) expect(isBun(other)).toBe(false);
   });
 
   test('gbrain adds them when it starts its own scripts, also behind a wrapper, and nowhere else', () => {
