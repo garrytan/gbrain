@@ -23,6 +23,8 @@ import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import type { PURGE_UNPROVEN_EXIT_CODE } from '../core/exit-codes.ts';
+import { formatGiB } from '../core/backup/preflight.ts';
+import type { BackupSize } from '../core/backup/source-files.ts';
 import { getBackupStatus } from '../core/backup/coverage.ts';
 import {
   backupCacheAge,
@@ -38,10 +40,12 @@ import {
 } from '../core/backup/status-file.ts';
 
 const BACKUP_USAGE: Record<string, { usage: string; example: string }> = {
-  create: { usage: 'gbrain backup create --output /absolute/private/path/archive.gbrain-backup [--json]',
+  create: { usage: 'gbrain backup create --output /absolute/private/path/archive.gbrain-backup [--skip-source <id>]... [--no-source-files] [--json]',
     example: 'gbrain backup create --output /srv/private/brain-2026-10-03.gbrain-backup' },
   'verify-store': { usage: 'gbrain backup verify-store /absolute/copied/brain.rust [--json]',
     example: 'gbrain backup verify-store /srv/restore-home/.gbrain/brain.rust --json' },
+  extract: { usage: 'gbrain backup extract ARCHIVE --file <path in the backup> --output /absolute/new/path [--json]',
+    example: 'gbrain backup extract /srv/private/brain-2026-10-03.gbrain-backup --file restored-sources/notes/.env --output /srv/private/notes.env' },
   restore: { usage: 'gbrain backup restore ARCHIVE --into /absolute/new-root [--mode new-brain|recovery] [--purge-mirror /absolute/purge-events.jsonl] [--confirm-quiesced] [--confirm-backup-compatible] [--confirm-authority-reviewed] [--json]',
     example: 'gbrain backup restore /srv/private/brain-2026-10-03.gbrain-backup --into /srv/gbrain-restored' },
 };
@@ -81,7 +85,7 @@ export interface BackupCliResult {
 }
 
 const HELP =
-  'gbrain backup <status|check|create|restore> [--json]\n\n' +
+  'gbrain backup <status|check|create|restore|extract> [--json]\n\n' +
   '  status   Configured repos and recently verified remote commits. Git alone\n' +
   '           is not a full database backup. Uses the\n' +
   '           cached verdict, including warnings, while remote evidence is fresh.\n' +
@@ -89,6 +93,9 @@ const HELP =
   '           Remote evidence expires after one hour; offline is not verified.\n' +
   '  create --output ABS   Snapshot a local PGLite or Rust brain and installer-managed files.\n' +
   '                        Pause file writers. Archive contains sensitive full DB state.\n' +
+  '                        It also holds the files of every source folder and local attachments;\n' +
+  '                        the command prints the size before it copies them. Leave a large folder\n' +
+  '                        out with --skip-source ID (repeatable), all of them with --no-source-files.\n' +
   '                        A Rust brain over the 8 GiB archive cap, and a Postgres brain\n' +
   '                        (pg_dump), are backed up as the docs describe.\n' +
   '  verify-store DIR      Read-only check of a copied Rust brain directory (the physical-copy\n' +
@@ -104,12 +111,27 @@ const HELP =
   '                        Quarantine unfinished jobs; never start automation.\n' +
   '                        Replays purges made after the archive from the original\n' +
   '                        brain\'s .gbrain/purge-events.jsonl, or the copy named by\n' +
-  '                        --purge-mirror ABS when that root is gone.\n\n' +
+  '                        --purge-mirror ABS when that root is gone.\n' +
+  '  extract ARCHIVE --file PATH --output ABS\n' +
+  '                        Copy one file or folder out of a backup to a new path, such as a\n' +
+  '                        .env file that restore left out. PATH is the one restore printed.\n\n' +
   '  --json   Structured verdict (includes the recovery field).\n\n' +
   'Exit codes: 0 ok / 1 warn / 2 usage error. Off switches: GBRAIN_BACKUP_CHECK=0 or\n' +
   '`gbrain config set backup.check_enabled false`. Interval:\n' +
   '`gbrain config set backup.check_interval_days <n>` (default 30, min 1;\n' +
   'env GBRAIN_BACKUP_CHECK_DAYS wins over config).';
+
+const megabytes = (bytes: number): string => bytes >= 1024 ** 3 ? formatGiB(bytes) : `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+const SIZE_LINE_FOLDERS = 5;
+/** Said before the source files are copied, so a large folder can be left out. */
+function sizeLine({ database, folders, total, free, fits }: BackupSize, noSourceFiles: boolean): string {
+  if (noSourceFiles) return `Backup size: about ${megabytes(total)}, without source files. Free disk space there: ${megabytes(free)}.`;
+  const more = folders.length - SIZE_LINE_FOLDERS;
+  const list = folders.slice(0, SIZE_LINE_FOLDERS).map(f => `${f.name} ${megabytes(f.bytes)}`).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  return `Backup size: about ${megabytes(total)}: the brain ${megabytes(database)}${folders.length ? `, ${list}` : ''}. Free disk space there: ${megabytes(free)}; the source files need their size twice while the backup is written.`
+    + (fits ? '' : ' Not every source file will fit; the backup names those it leaves out.')
+    + (folders.length ? ' To leave a folder out, use --skip-source <id>; for all of them, --no-source-files.' : '');
+}
 
 function exitFor(s: BackupStatus | null): 0 | 1 {
   return !s || s.overall === 'warn' ? 1 : 0;
@@ -213,29 +235,42 @@ export async function runBackupCli(
   }
   const sub = args[0];
   if (sub === 'verify-store') return runVerifyStore(args);
-  if (sub === 'create' || sub === 'restore') {
+  if (sub === 'create' || sub === 'restore' || sub === 'extract') {
     const json = args.includes('--json');
     try {
       const { resolveBrainId } = await import('../core/brain-resolver.ts');
       if (resolveBrainId(getCliOptions().brain) !== 'host') throw new Error('Full local backup currently supports the selected host installation only; use --brain host with its explicit GBRAIN_HOME.');
       const values: Record<string, string> = {};
       const confirmations = new Set<string>();
-      const positional: string[] = [];
+      const positional: string[] = [], skipped: string[] = [];
+      let noSourceFiles = false;
       for (let i = 1; i < args.length; i++) {
         const arg = args[i];
         if (arg === '--json') continue;
-        if (arg === '--output' || arg === '--into' || arg === '--mode' || arg === '--purge-mirror') {
+        if (arg === '--output' || arg === '--into' || arg === '--mode' || arg === '--purge-mirror' || (sub === 'extract' && arg === '--file')) {
           if (!args[i + 1] || args[i + 1].startsWith('--')) throw backupUsageError(sub, `Missing value for ${arg}.`);
           values[arg] = args[++i];
-        } else if (['--confirm-quiesced', '--confirm-backup-compatible', '--confirm-authority-reviewed'].includes(arg)) confirmations.add(arg);
+        } else if (sub === 'create' && arg === '--skip-source') {
+          if (!args[i + 1] || args[i + 1].startsWith('--')) throw backupUsageError(sub, `Missing value for ${arg}.`);
+          skipped.push(args[++i]);
+        } else if (sub === 'create' && arg === '--no-source-files') noSourceFiles = true;
+        else if (['--confirm-quiesced', '--confirm-backup-compatible', '--confirm-authority-reviewed'].includes(arg)) confirmations.add(arg);
         else if (arg.startsWith('-')) throw backupUsageError(sub, `Unknown backup option: ${arg}.`);
         else positional.push(arg);
+      }
+      if (sub === 'extract') {
+        if (!values['--file'] || !values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup extract takes one ARCHIVE, --file <path in the backup> and --output <absolute new path>.');
+        const { extractFromBackup } = await import('../core/backup/archive.ts');
+        const result = extractFromBackup(resolve(positional[0]), values['--file'], values['--output']);
+        console.log(json ? JSON.stringify({ ok: true, ...result }) : `Copied ${result.files} file${result.files === 1 ? '' : 's'} from the backup to ${result.output}`);
+        return { exitCode: 0 };
       }
       const { createBackup, restoreBackup } = await import('../core/backup/rust-snapshot.ts');
       const { purgeReplayExitCode } = await import('../core/belief/purge-mirror.ts');
       if (sub === 'create') {
-        if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes exactly --output <absolute archive path>.');
-        const result = await createBackup({ output: values['--output'] });
+        if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes --output <absolute archive path>, and only --skip-source and --no-source-files beside it.');
+        const result = await createBackup({ output: values['--output'], skipSources: noSourceFiles ? 'all' : skipped,
+          onSize: size => { if (getCliOptions().quiet !== true) console.error(sizeLine(size, noSourceFiles)); } });
         const restoreBlockers = 'restore_blockers' in result ? result.restore_blockers : [];
         const kept = 'kept_pages' in result && result.kept_pages ? `Includes the copies of ${result.kept_pages} deleted page(s): gbrain pages kept.\n` : '';
         const withFiles = (result.manifest.sources as Array<{ id: string; archived_files?: string }>).filter(s => s.archived_files).map(s => s.id);

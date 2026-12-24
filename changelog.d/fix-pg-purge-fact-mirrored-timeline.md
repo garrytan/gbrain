@@ -28,6 +28,7 @@ important: data-loss
 - A purge gives two answers. `fact_deleted` or `page_deleted` says what happened. `text_elsewhere` is always `incomplete`, because this version can't prove that no other copy of the text is left. This doesn't mean the purge failed.
 - Exit 19 is new, and is how a purge normally ends. It did all it can, and retrying won't change the rest. Exit 75 now means only that trying again can help. A purge no longer exits 0.
 - If the page's file, a staged change or the last commit still has the text, the answer names it and prints a Git command that clears only that. It says so when Git can't be read.
+- A backup can also hold the folders of your sources. If the file of a purged page comes back with one, the restore names it. Delete that file before you connect the folder.
 - A restore exits 19 when it can't confirm a purge made after the backup. Otherwise it says as of when it is complete.
 - A purge needs the `--expected-revision` its dry run shows, and `--force` doesn't replace it. `gbrain delete <slug> --purge --dry-run` now names the page and prints the full command. Only a fact purge confirmed at a terminal needs no revision.
 - Repeating a finished purge with the same request ID returns its current status and deletes nothing more.

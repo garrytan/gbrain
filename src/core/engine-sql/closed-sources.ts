@@ -70,6 +70,13 @@ export async function listPagesById(raw: EngineRawRead, sourceId: string, ids: r
   return ids.length ? (await raw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id = $1 AND id = ANY($2::int[]) ORDER BY id', [sourceId, [...ids]])).map(r => ({ id: Number(r.id), slug: r.slug })) : [];
 }
 
+/** Those of these facts that are still there, with the page or name they are under now. */
+export async function listFactPages(raw: EngineRawRead, sourceId: string, facts: ReadonlyArray<{ id: number; slug: string }>): Promise<Array<{ id: number; slug: string }>> {
+  if (!facts.length) return [];
+  const rows = await raw<{ id: number; slug: string | null }>('SELECT id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) ORDER BY id', [sourceId, facts.map(f => f.id)]);
+  return rows.map(r => ({ id: Number(r.id), slug: r.slug ?? facts.find(f => f.id === Number(r.id))!.slug }));
+}
+
 /** Facts of `factIds` that are on no page. */
 export async function listFactsWithoutPage(raw: EngineRawRead, sourceId: string, factIds: readonly number[]): Promise<number[]> {
   return factIds.length ? (await raw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) AND source_markdown_slug IS NULL', [sourceId, [...factIds]])).map(r => Number(r.id)) : [];

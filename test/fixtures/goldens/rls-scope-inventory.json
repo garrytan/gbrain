@@ -4747,6 +4747,7 @@
         "oauthClientHoldsAuthorization": "none",
         "oauthClientLive": "none",
         "onCheckout": "none",
+        "open": "none",
         "openBodyStaging": "none",
         "openPageEmbeddingHold": "none",
         "openWakeWatch": "none",

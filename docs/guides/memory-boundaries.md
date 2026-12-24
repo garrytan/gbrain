@@ -528,7 +528,8 @@ and verify a restore into a separate location:
 
 - **PGLite:** `gbrain backup create --output <absolute path>`, restored with
   `gbrain backup restore` ([isolated local backup guide](in-agent-setup.md#6-back-up-the-complete-local-database)).
-  The archive also holds each source's folder as it is on disk and a local attachment store.
+  The archive also holds each source's folder as it is on disk and a local attachment store;
+  `--skip-source <id>` and `--no-source-files` leave them out.
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
@@ -775,7 +776,9 @@ dropped, keeps no copy of that content in its stored write request.
 **When a page purge is done.** The answer first says what happened
 (`page_deleted: true`, `status: "purged"`), then what is left. Like a fact
 purge, it never says that the text is gone everywhere: `text_elsewhere` is
-always `incomplete`, and the exit code is 10, 19 or 75, never 0.
+always `incomplete`, and the exit code is 10, 19 or 75, never 0. A backup can also
+hold the folder of a source: if the file of a purged page comes back with it, the
+restore names that file. Delete it before you connect the folder.
 
 | Exit | `incomplete_reason` | What to do |
 |---|---|---|

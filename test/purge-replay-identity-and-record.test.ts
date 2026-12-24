@@ -48,7 +48,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 type Outcome = Record<string, any>;
 const root = mkdtempSync(join(tmpdir(), 'gbrain-purge-identity-'));
-const env = { GBRAIN_HOME: join(root, 'home'), OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, ANTHROPIC_API_KEY: undefined };
+const baseEnv = { GBRAIN_HOME: join(root, 'home'), OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, ANTHROPIC_API_KEY: undefined };
 
 const call = (engine: BrainEngine, name: string, params: Record<string, unknown>, sourceId = 'default') => operations.find(o => o.name === name)!.handler({
   engine, config: {}, sourceId, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} },
@@ -101,6 +101,8 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 for (const kind of testBackends()) {
   describe(`fact purge by identity (${kind})`, () => {
+    // A brain of its own keeps a record of its own.
+    const brainHome = join(root, `home-${kind}`), env = { ...baseEnv, GBRAIN_HOME: brainHome };
     let brain: CopyableBrain;
     beforeAll(() => withEnv(env, async () => {
       brain = await openCopyableBrain(kind, root);
@@ -198,7 +200,7 @@ for (const kind of testBackends()) {
     }), 180_000);
 
     test('a page purge stays true after a restore: with the whole record the page is gone and stays out, and with a missing or damaged one the restore says it cannot confirm it', () => withEnv(env, async () => {
-      const slug = 'notes/ledger-room', text = 'The LEDGERROOM is on the third floor.', { engine } = brain, home = join(root, 'home', '.gbrain');
+      const slug = 'notes/ledger-room', text = 'The LEDGERROOM is on the third floor.', { engine } = brain, home = join(brainHome, '.gbrain');
       await inline(engine, slug, text);
       const fact = 'Acme Example locked the LEDGERROOM.';
       await remember(engine, fact, slug);
