@@ -5902,6 +5902,24 @@ function atomMovedOriginPrivateSql(a) {
     AND moved_to.slug=moved.new_slug WHERE moved.source_id=${a}.source_id AND moved.old_slug=(${a}.frontmatter->>'source_slug')
     AND moved_to.frontmatter->>'visibility'='private')`;
 }
+function chronicleOriginSlugsSql(e) {
+  const slug = `(${e}.frontmatter->'event'->>'depth')`;
+  return `ARRAY[${slug}, ${renamedSlugSql(`${e}.source_id`, slug)}]`;
+}
+function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) {
+  const depth = `(${p}.frontmatter->'event'->>'depth')`;
+  return `(NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
+      AND chronicle_origin.slug = ANY(${chronicleOriginSlugsSql(p)}))
+    OR EXISTS (SELECT 1 FROM (
+      SELECT co.source_id, co.type, co.frontmatter FROM pages co
+      WHERE co.source_id = ${p}.source_id AND co.slug = ANY(${chronicleOriginSlugsSql(p)})
+      UNION ALL
+      SELECT mo.source_id, mo.type, mo.frontmatter FROM slug_rename_history moved
+      JOIN pages mo ON mo.source_id = moved.source_id AND mo.slug = moved.new_slug
+      WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${depth}
+    ) chronicle_origin
+    WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
+}
 
 // src/core/derived-state-maintainers.ts
 function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
@@ -6604,14 +6622,8 @@ function derivedOriginPrivateSql(p, shadowedPages) {
           OR ${privateOrigin("derived_input", "derived_input_origin")} OR ${atomMovedOriginPrivateSql("derived_input")}))`;
   return `(CASE WHEN ${p}.type = 'atom' THEN (${privateOrigin(p, "derived_origin")} OR ${atomMovedOriginPrivateSql(p)})
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivate}
-    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p)}
+    WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, declaredLineagePrivateSql)}
     ELSE false END)`;
-}
-function chronicleOriginNotVisibleSql(p) {
-  return `NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${p}.source_id
-      AND chronicle_origin.slug = ${p}.frontmatter->'event'->>'depth'
-      AND ${privateSnapshotFilterFragment("chronicle_origin")}
-      AND NOT ${declaredLineagePrivateSql("chronicle_origin")})`;
 }
 function hasPrivacyAlias(frontmatter) {
   return Object.entries(PRIVACY_ALIASES).some(([key, values]) => {
@@ -16623,7 +16635,7 @@ function assertHardenedGitArgs(args) {
 }
 function hardenedGitSync(root, args, limits) {
   assertHardenedGitArgs(args);
-  const run = spawnSync2("git", [...HARDENED_GIT_ARGS, "-C", root, ...args], { env: hardenedGitEnvironment(), stdio: ["ignore", "pipe", limits.stderr ? "pipe" : "ignore"], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: "SIGKILL" });
+  const run = spawnSync2("git", [...HARDENED_GIT_ARGS, ...limits.matchCase ? ["-c", "core.ignoreCase=false"] : [], "-C", root, ...args], { env: hardenedGitEnvironment(), stdio: ["ignore", "pipe", limits.stderr ? "pipe" : "ignore"], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: "SIGKILL" });
   const code = run.error?.code;
   if (code === "ETIMEDOUT")
     return { ok: false, reason: "timeout" };
@@ -16703,9 +16715,10 @@ var init_hardened_git = __esm(() => {
     ["hash-object", new Set(["--no-filters", "--stdin-paths"])],
     ["check-attr", new Set(["-z", "--stdin"])],
     ["check-ignore", new Set(["-z", "--stdin"])],
-    ["diff-index", new Set(["--cached", "--quiet"])],
+    ["diff-index", new Set(["--cached", "--quiet", "-z"])],
     ["diff-tree", new Set(["-r", "-z", "--no-renames"])],
-    ["rev-list", new Set(["-1", "--stdin"])],
+    ["rev-list", new Set(["-1", "--stdin", "--not"])],
+    ["for-each-ref", new Set(["--format"])],
     ["config", new Set(["--no-includes", "--bool", "--get"])],
     ["log", new Set(LOG_SHAPES.flat())]
   ]);
@@ -24355,6 +24368,11 @@ var init_pasted_content = __esm(() => {
   CORPUS_BLOCK_RE = /(?:^|\n\n)(?=\[(?:user|assistant)\]\n)/;
 });
 
+// src/core/transcripts/claude-code-user-inputs.ts
+var init_claude_code_user_inputs = __esm(() => {
+  init_pasted_content();
+});
+
 // src/core/bootstrap/host-specs.ts
 import { basename as basename5, dirname as dirname9, join as join19 } from "node:path";
 var CLAUDE_CODE_SPEC_ID = "claude-code-2026-08", CODEX_SPEC_ID = "codex-2026-08", OPENCODE_SPEC_ID = "opencode-2026-08", TARGETS, CLAUDE_SETTINGS_FILE_RELPATH, CLAUDE_COMMITTED_SETTINGS_FILE_RELPATH, GBRAIN_HARNESS_MARKER_VALUE = "bootstrap-harness-v1", CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END;
@@ -24624,7 +24642,7 @@ var SPEC_TARGET, TRANSCRIPT_MAX_BYTES_DEFAULT, TRANSCRIPT_HARD_CAP_BYTES, WRITE_
 var init_claude_code_jsonl = __esm(() => {
   init_path_confine();
   init_wsl_paths();
-  init_pasted_content();
+  init_claude_code_user_inputs();
   init_host_specs();
   init_write_promise_ops();
   init_session_mark();
@@ -24637,7 +24655,7 @@ var init_claude_code_jsonl = __esm(() => {
       "https://code.claude.com/docs/en/hooks (transcript_path)",
       "test/fixtures/conversation-formats/claude-code.jsonl"
     ],
-    note: "One JSON object per line under ~/.claude/projects/<slug>/<session>.jsonl. " + 'Turn lines: {type: "user"|"assistant", message: {role, content}, ' + "isSidechain?, uuid, sessionId, timestamp, …}. content is a string or a " + 'block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' + 'Non-turn lines: {type: "summary"} and {type: "system", subtype: ' + '"compact_boundary"} among others — anything that is not a non-sidechain ' + "user/assistant message is skipped, as are root isMeta/isCompactSummary: true. " + 'User text with a non-empty string origin.kind other than "human" is excluded; ' + "missing/unstructured origins stay compatible. Unknown fields tolerated elsewhere."
+    note: "One JSON object per line under ~/.claude/projects/<slug>/<session>.jsonl. " + 'Turn lines: {type: "user"|"assistant", message: {role, content}, ' + "isSidechain?, uuid, sessionId, timestamp, …}, plus mid-turn human " + '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", prompt}} ' + 'records. content is a string or a block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' + "Host-provenanced user tool-rejection reasons (is_error:true + host denial metadata + anchored prefix) " + "and tool_use_id-joined AskUserQuestion answers (structured toolUseResult.answers/annotations.notes " + "or tool_use.input.questions-anchored prose fallback, emitted as assistant question + user answer pairs " + "and numbered when multi-pair, omitting option previews) are extracted alongside [tool result]. " + "Root isSidechain/isMeta/isCompactSummary: true and non-human origin.kind are excluded; missing/unstructured " + "origins stay compatible. Unknown fields tolerated elsewhere."
   };
   TRANSCRIPT_MAX_BYTES_DEFAULT = 10 * 1024 * 1024;
   TRANSCRIPT_HARD_CAP_BYTES = 50 * 1024 * 1024;
