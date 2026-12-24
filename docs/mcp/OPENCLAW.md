@@ -135,7 +135,10 @@ sessions strictly). The plugin registers the `unfold` tool so the agent can
 reopen any retained output on demand (`unfold({ id: "f1" })`, capped at
 12,000 characters by default). If folding cannot fit the available token room,
 or when manual `/compact` includes custom instructions, compaction falls back
-automatically to OpenClaw's built-in summary compactor.
+automatically to OpenClaw's built-in summary compactor. It also does when the
+stored chat passed `agents.defaults.compaction.maxActiveTranscriptBytes`
+(OpenClaw 2026.6.1 to 2026.12.8): folding shortens the prompt, not the stored
+chat, so only a summary gets it back under that limit.
 
 **Say to your agent:** *"Reopen folded tool output f1 with unfold and inspect the exact stack trace."*
 
@@ -255,7 +258,8 @@ keyword), or explicit `ownerSessionPatterns`. Configure under
   `workspaceDir` triggers the same gateway-wide opt-out, returning a zero-IPC,
   zero-disk-write pass-through `ContextEngine` (`ownsCompaction: false`) and
   skipping `unfold` tool registration so excluded agents never load
-  `openclaw-core.ts` or touch the shared fold store
+  `openclaw-core.ts` or touch the shared fold store. Its `compact()` calls
+  OpenClaw's own compactor, so excluded agents still get summaries
 - `ownerAgentIds`: array of agent ids permitted to access the owner brain
   (default `["main"]`)
 - `ownerSessionPatterns`: explicit allowlist of glob patterns for owner

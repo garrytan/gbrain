@@ -30477,7 +30477,7 @@ function assembleMessagesWithFolding(params) {
   }
 }
 function planCompactWithFolding(params) {
-  const { store, config, sessionId, sessionKey, currentTokenCount, tokenBudget, customInstructions, reason, compactionTarget } = params;
+  const { store, config, sessionId, sessionKey, currentTokenCount, tokenBudget, customInstructions, reason, compactionTarget, hostTrigger } = params;
   if (!config.enabled || !store)
     return { action: "delegate", reason: "disabled" };
   const hasId = typeof sessionId === "string" && sessionId.trim().length > 0 || typeof sessionKey === "string" && sessionKey.trim().length > 0;
@@ -30487,6 +30487,10 @@ function planCompactWithFolding(params) {
     if (typeof customInstructions === "string" && customInstructions.trim().length > 0) {
       store.clearFellShort(sessionId, sessionKey);
       return { action: "delegate", reason: "custom_instructions" };
+    }
+    if (hostTrigger === "transcript_bytes") {
+      store.clearFellShort(sessionId, sessionKey);
+      return { action: "delegate", reason: "transcript_bytes" };
     }
     if (reason === "manual" && compactionTarget === "threshold") {
       store.clearFellShort(sessionId, sessionKey);
@@ -33435,6 +33439,11 @@ async function ensureSdkLoaded() {
     };
   }
 }
+async function delegateCompactionToHost(params, standAside) {
+  await ensureSdkLoaded();
+  const delegated = await _delegateCompactionToRuntime?.(params);
+  return !delegated || delegated.reason === "no-runtime" ? standAside : delegated;
+}
 var _transcriptRuntimeLoader;
 async function loadTranscriptRuntime() {
   try {
@@ -34343,7 +34352,7 @@ ${c}` : base;
         policy: ctx.sessionScopePolicy
       });
       if (compactScope.reason === "agent_excluded")
-        return { ok: true, compacted: false, reason: "gbrain_context_disabled" };
+        return delegateCompactionToHost(params, { ok: true, compacted: false, reason: "gbrain_context_disabled" });
       let gbrainCheckpoint;
       const checkpointStart = Date.now();
       if (!compactScope.ownerBrainAllowed) {
@@ -34376,7 +34385,7 @@ ${c}` : base;
         }
       }
       await recordOpenclawCompact(gbrainCheckpoint, Date.now() - checkpointStart);
-      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === "string" ? params.reason : undefined, compactionTarget: typeof params?.compactionTarget === "string" ? params.compactionTarget : undefined });
+      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === "string" ? params.reason : undefined, compactionTarget: typeof params?.compactionTarget === "string" ? params.compactionTarget : undefined, hostTrigger: params?.runtimeContext?.preflightCompactionTrigger });
       if (plan.action === "fold") {
         return { ok: true, compacted: true, result: { tokensBefore: plan.tokensBefore, gbrain_checkpoint: gbrainCheckpoint, gbrain_fold: { path: "fold", tokensBefore: plan.tokensBefore, tokenBudget: plan.tokenBudget } } };
       }
@@ -34477,8 +34486,8 @@ function createPassThroughContextEngine() {
         estimatedTokens: estimatePassThroughTokens(safeMessages)
       };
     },
-    async compact() {
-      return { ok: true, compacted: false, reason: "gbrain_context_disabled" };
+    async compact(params) {
+      return delegateCompactionToHost(params, { ok: true, compacted: false, reason: "gbrain_context_disabled" });
     },
     async unfold(params) {
       const id = typeof params?.id === "string" ? params.id : "";
