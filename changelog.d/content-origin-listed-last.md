@@ -1,4 +1,7 @@
-**Small models save facts again without inventing field names.**
+**`remember` lists `content_origin` after its other fields.**
 
-### Fixed
-- `remember` now lists `content_origin` after its other fields. With the field listed before `fact` and `provenance`, a small model made up names such as `provenance_note`, and gbrain refused those saves. The field, its values and its text are the same.
+### Changed
+- `remember` now lists `content_origin` last, after `fact` and `provenance`. The field, its values and its text are the same.
+
+### Known issues
+- With `particle-1`, a pasted text that claims the user confirmed it can still be saved as the user's own words (2 of 59 test texts).
