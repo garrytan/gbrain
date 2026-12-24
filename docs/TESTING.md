@@ -357,7 +357,8 @@ imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
 `persistence-validation.yml`'s `unit-postgres-arms` job, the
-[race hunt](#race-hunt) and the lane guard. That job repeats a file's PGLite
+[race hunt](#race-hunt) and the lane guard. In that job each file gets its own
+copy of a migrated database, so no file sees what another left. The job repeats a file's PGLite
 side only if a test could compare engines (`scripts/postgres-side-files.ts`).
 `bun run check:postgres-lanes` (in `verify`) fails on an arm with no lane or a
 bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
