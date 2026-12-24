@@ -510,7 +510,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "content": {
         "type": "string",
         "required": true,
-        "description": "Complete markdown."
+        "description": "Complete markdown (get_page include_content:true)."
       },
       "allow_empty": {
         "type": "boolean",
@@ -2618,7 +2618,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "link_type": {
         "type": "string",
-        "description": "Only this link type."
+        "description": "Link type."
       },
       "direction": {
         "type": "string",
@@ -2879,11 +2879,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "after": {
         "type": "string",
-        "description": "Events on or after YYYY-MM-DD."
+        "description": "From YYYY-MM-DD."
       },
       "before": {
         "type": "string",
-        "description": "Events on or before YYYY-MM-DD."
+        "description": "To YYYY-MM-DD."
       },
       "source_id": {
         "type": "string",

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366170,
-    "stdoutSha256": "01e4342b38e3b13f34db4afee6911357ce25e03691f5759462c72bdcf1c927e0",
+    "stdoutBytes": 366161,
+    "stdoutSha256": "99b984a1b4beb43d1ae0ebb1bdf521f2b90f2510a863a17dbe417fa76b193672",
     "toolNames": [
       "remember",
       "entity",
@@ -736,7 +736,7 @@
               "type": "boolean"
             },
             "content": {
-              "description": "Complete markdown.",
+              "description": "Complete markdown (get_page include_content:true).",
               "type": "string"
             },
             "content_origin": {
@@ -3029,7 +3029,7 @@
               "type": "array"
             },
             "link_type": {
-              "description": "Only this link type.",
+              "description": "Link type.",
               "type": "string"
             },
             "slug": {
@@ -3272,11 +3272,11 @@
         "schema": {
           "properties": {
             "after": {
-              "description": "Events on or after YYYY-MM-DD.",
+              "description": "From YYYY-MM-DD.",
               "type": "string"
             },
             "before": {
-              "description": "Events on or before YYYY-MM-DD.",
+              "description": "To YYYY-MM-DD.",
               "type": "string"
             },
             "limit": {

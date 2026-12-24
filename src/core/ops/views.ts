@@ -99,8 +99,8 @@ const entity_timeline: Operation = {
   description: 'Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. One page only: get_timeline.',
   params: {
     slug: { type: 'string', required: true, description: 'Slug, e.g. people/alice-example.' },
-    after: { type: 'string', description: 'Events on or after YYYY-MM-DD.' },
-    before: { type: 'string', description: 'Events on or before YYYY-MM-DD.' },
+    after: { type: 'string', description: 'From YYYY-MM-DD.' },
+    before: { type: 'string', description: 'To YYYY-MM-DD.' },
     source_id: { type: 'string', description: 'Read only this source.', fullSurfaceOnly: true },
     limit: { type: 'number', description: 'Max events, newest kept (default 50, max 200).', fullSurfaceOnly: true },
   },

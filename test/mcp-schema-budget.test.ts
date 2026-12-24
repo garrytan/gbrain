@@ -128,7 +128,7 @@ const PARAM_DESCRIPTION_CAPS: Readonly<Record<string, number>> = { 'remember.con
  * that a pasted page is tool_output, so its claim was saved like the agent's own note. +96 cl100k tokens on each list; measured at 1,494.
  * remember 1495 -> 1660: `replaces` and `valid_from` are on starter, because gbrain ends no fact on its own guess: the reply names
  * similar_facts and the agent ends one with replaces. Measured at 1,650; the core and starter ceilings hold, paid for by words that
- * list_pages, traverse_graph, put_page, edit_page, synthesize, capture and the source_ids param said twice or could spare.
+ * list_pages, traverse_graph, edit_page, synthesize, entity_timeline, capture and source_ids said twice or could spare.
  */
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
