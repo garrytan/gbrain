@@ -60,10 +60,11 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(read(`run-${run}.log`)).toMatch(/\[autopilot\] frozen at import\.files \d+\/\d+ .*Ending this process/);
         if (!db) continue;
         // The ended process still holds its cycle lock on Postgres, so the next start skips its first cycles. They must not clear the count.
-        const waiting = start('waiting.log', 0);
-        await until('waiting.log', '[cycle-inline skipped]', waiting);
-        waiting.kill('SIGTERM');
-        await ended(waiting, 'SIGKILL');
+        // After the third freeze the next start stays off instead; that is checked below.
+        if (run < 3) {
+          const waiting = start(`waiting-${run}.log`, 0);
+          try { await until(`waiting-${run}.log`, '[cycle-inline skipped]', waiting); } finally { waiting.kill('SIGTERM'); await ended(waiting, 'SIGKILL'); }
+        }
         await db.engine.executeRaw('DELETE FROM gbrain_cycle_locks');
       }
       const daemon = start('off.log', 0);
