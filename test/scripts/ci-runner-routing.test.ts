@@ -185,8 +185,6 @@ describe('CI runner routing', () => {
 
   test('read-only Linux jobs use Ubicloud on this repository, never for forks, and stay on GitHub where a later job has write access', () => {
     const moved: Array<[file: string, job: string, runner: string]> = [
-      ['upgrade-matrix.yml', 'plan', small],
-      ['upgrade-matrix.yml', 'cell', single],
       ['tla-spec.yml', 'tla', single],
       ['tla-spec.yml', 'tla-nightly', single],
       ['convergence-nightly.yml', 'convergence', single],
@@ -206,7 +204,7 @@ describe('CI runner routing', () => {
       expect(on('pull_request', own, own), label).toBe(expected);
       expect(on('push'), label).toBe(expected);
       expect(on('workflow_dispatch'), label).toBe(expected);
-      expect(on('schedule'), label).toBe(label === 'upgrade-matrix.yml:plan' ? 'ubuntu-latest' : expected);
+      expect(on('schedule'), label).toBe(expected);
       expect(on('pull_request', own, outside), label).toBe('ubuntu-latest');
       expect(on('pull_request', own, null), label).toBe('ubuntu-latest');
       expect(on('push', outside), label).toBe('ubuntu-latest');
