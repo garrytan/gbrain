@@ -828,9 +828,15 @@ When the cycle runs in autopilot's own process (a PGLite brain, or `--inline`),
 that log gets a line about once a minute: the step, how many files or pages are
 done, and how long the run has taken. If a step finishes nothing for five
 minutes, the line says so. If it says that the process has not answered, and
-the line repeats, the process is frozen and ignores a normal stop. End it with
-the `kill -9` the line names; the next start continues from the files already
-finished. Each single progress event still goes to stderr (`autopilot.err`).
+the line repeats, the process is frozen and ignores a normal stop. You can end
+it with the `kill -9` the line names; the next start continues from the files
+already finished. After an hour autopilot ends the frozen process itself, and
+launchd or systemd starts it again. It doesn't do that while the files of a
+PGLite brain still change or while the brain builds or cleans up a table or an
+index. After three freezes in a row at the same step, autopilot stays off and
+`gbrain doctor` and `gbrain autopilot --status` say so.
+`gbrain autopilot resume` starts it again, and so does a newer gbrain version.
+Each single progress event still goes to stderr (`autopilot.err`).
 
 `gbrain autopilot --status [--json]` prints the brain's job name, suffix,
 install-id path, wrapper path and log path (`job` in `--json`). `--status`

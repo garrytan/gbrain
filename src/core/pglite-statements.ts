@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { protocol, types, type PGlite, type Results, type Transaction } from '@electric-sql/pglite';
 import type { ReservedConnection } from './engine.ts';
+import { duringSilentWork } from './forward-progress.ts';
 import { eventLoopTurns, sharesEventLoop } from './pglite-event-loop.ts';
 
 type Field = { name: string; dataTypeID: number };
@@ -34,6 +35,8 @@ const defaultParsers = types.parsers as unknown as Record<number, Parser>;
  * before a table had statistics (PGLite has no autovacuum) would otherwise outlive the refresh.
  */
 const SHAPE_CHANGING = /^\s*(?:ALTER|CREATE|DROP|DO|DISCARD|DEALLOCATE|ANALYZE|VACUUM)\b/i;
+/** Of these, the ones that can run for a long time without a write (duringSilentWork). */
+const MAY_WORK_SILENTLY = /^\s*(?:VACUUM|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX)\b/i;
 const TRANSACTION_CONTROL = /^\s*(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
 /** Plan-cache errors that a fresh Parse resolves: changed result type, missing statement. */
 const STALE_STATEMENT = new Set(['0A000', '26000']);
@@ -369,12 +372,16 @@ export class PgliteStatementCache {
   }
 
   private observe<R>(sql: string, run: () => Promise<R>): Promise<R> {
-    if (SHAPE_CHANGING.test(sql)) this.clear();
-    return run();
+    return SHAPE_CHANGING.test(sql) ? this.changeShape(sql, run) : run();
+  }
+
+  private changeShape<R>(sql: string, run: () => Promise<R>): Promise<R> {
+    this.clear();
+    return MAY_WORK_SILENTLY.test(sql) ? duringSilentWork(run) : run();
   }
 
   private async query(sql: string, params: unknown[], inTransaction: boolean, unnamed: () => Promise<Results>): Promise<Results> {
-    if (SHAPE_CHANGING.test(sql)) { this.clear(); return unnamed(); }
+    if (SHAPE_CHANGING.test(sql)) return this.changeShape(sql, unnamed);
     if (!this.statements.has(sql) && !this.seen.has(sql)) {
       if (this.seen.size >= this.capacity * 4) this.seen.clear();
       this.seen.add(sql);
@@ -471,7 +478,7 @@ export class PgliteStatementCache {
 
   /** One statement on the reserved lane: the cached path for SQL seen before, else an unnamed statement (what PGlite's query() sends). */
   private async reservedStatement(sql: string, params: unknown[]): Promise<Results> {
-    if (SHAPE_CHANGING.test(sql)) { this.clear(); return this.executeUnnamed(sql, params); }
+    if (SHAPE_CHANGING.test(sql)) return this.changeShape(sql, () => this.executeUnnamed(sql, params));
     if (!this.statements.has(sql) && !this.seen.has(sql)) {
       if (this.seen.size >= this.capacity * 4) this.seen.clear();
       this.seen.add(sql);

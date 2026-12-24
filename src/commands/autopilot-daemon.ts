@@ -17,7 +17,8 @@ import { readTickHealth } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { databaseUrlFingerprint, writeAutopilotHeartbeat, type AutopilotHeartbeatEngine } from '../core/autopilot-heartbeat.ts';
 import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
-import { startAutopilotWatch, type AutopilotWatch } from './autopilot-watch.ts';
+import { startAutopilotWatch, STOP_AFTER_MS, type AutopilotWatch } from './autopilot-watch.ts';
+import { autopilotSelfStop, settleAutopilotStops } from '../core/autopilot-stops.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -174,6 +175,12 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   const useMinionsDispatch = mode !== 'off' && engineType === 'postgres' && !forceInline;
   const spawnManagedWorker = useMinionsDispatch && !noWorker;
 
+  const off = settleAutopilotStops(line => console.log(line));
+  if (off) {
+    const target = await resolveHeartbeatTarget(engine, cfg);
+    await stayOff(engine, off, () => beatCycle(lockPath, repoPath, baseInterval, target), Math.min(baseInterval, 30) * 1000);
+  }
+
   // Engine identity at boot, re-checked every tick. A cross-engine migration
   // flips config.json at the END of its copy; this long-lived process would
   // otherwise keep syncing into the ABANDONED source engine indefinitely —
@@ -293,7 +300,10 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   let heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
 
   const beat = () => beatCycle(lockPath, repoPath, baseInterval, heartbeatTarget);
-  const watch = startAutopilotWatch({ onMoved: beat });
+  // Only for steps that run in this process: ending it while a worker child runs jobs would leave that child behind.
+  const dataDir = engineType === 'pglite' ? cfg?.database_path ?? null : null;
+  const stop = !useMinionsDispatch && (dataDir || engineType === 'postgres') ? { afterMs: STOP_AFTER_MS, dataDir } : undefined;
+  const watch = startAutopilotWatch({ onMoved: beat, stop });
 
   while (!state.stopping) {
     const cycleStart = Date.now();
@@ -417,6 +427,23 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     else await new Promise(r => setTimeout(r, interval * 1000));
   }
   watch.dispose();
+}
+
+/**
+ * #14386: autopilot turned itself off after freezing at the same step. The process stays, so the supervisor does not start
+ * it again and again, but it gives up a PGLite database, so `gbrain doctor` and search can open it. Returns after `gbrain autopilot resume`.
+ */
+async function stayOff(engine: BrainEngine, why: string, beat: () => void, pollMs: number): Promise<void> {
+  console.log(`[autopilot] off: ${why} \`gbrain autopilot resume\` starts it again; a newer gbrain version tries again by itself.`);
+  if (engine.kind === 'pglite') await engine.disconnect();
+  for (;;) {
+    beat();
+    await new Promise(r => setTimeout(r, pollMs));
+    if (autopilotSelfStop() !== null) continue;
+    if (engine.kind !== 'pglite') break;
+    try { await engine.reconnect(); break; } catch (e) { logError('autopilot-resume', e); }
+  }
+  console.log('[autopilot] resumed.');
 }
 
 /** Take the single-instance lock file (#14): exit when a live holder owns it, take over a stale one. Best-effort. */
@@ -677,6 +704,7 @@ async function runInlineCycle(
   watch: AutopilotWatch,
 ): Promise<boolean> {
   let cycleOk = true;
+  let ran = false;
   watch.cycleStarted();
     // Inline fallback — delegate to runCycle so lint + backlinks +
     // orphan sweep run too (previously this path only did sync +
@@ -699,6 +727,7 @@ async function runInlineCycle(
       });
       state.inflightInlineCycle = cyclePromise;
       const report = await cyclePromise.finally(() => { state.inflightInlineCycle = null; });
+      ran = report.status !== 'skipped';
       // Only 'failed' (every attempted phase failed) trips the autopilot
       // circuit breaker. 'partial' means at least one phase warned or
       // failed while others ran — that's a soft signal, not a fatal
@@ -714,7 +743,7 @@ async function runInlineCycle(
         const t = report.totals;
         console.log(`[cycle-inline ${report.status}] lint=${t.lint_fixes} backlinks=${t.backlinks_added} synced=${t.pages_synced} extracted=${t.pages_extracted} embedded=${t.pages_embedded} orphans=${t.orphans_found}`);
       }
-    } catch (e) { logError('cycle-inline', e); cycleOk = false; } finally { watch.cycleDone(); }
+    } catch (e) { logError('cycle-inline', e); cycleOk = false; } finally { watch.cycleDone(ran); }
   return cycleOk;
 }
 
