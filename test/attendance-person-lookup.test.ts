@@ -23,12 +23,6 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 type Opened = { engine: BrainEngine; close: () => Promise<void> };
-async function open(kind: string): Promise<Opened> {
-  if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
-  const engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
-  return { engine, close: () => engine.disconnect() };
-}
-
 interface Statement { sql: string; args: unknown[] }
 /** The person the resolver finds for `name`, and the page lookup it sent. */
 async function resolve(engine: BrainEngine, sourceId: string, name: string): Promise<{ slug: string | null; statement: Statement }> {
@@ -63,11 +57,18 @@ async function cost(engine: BrainEngine, { sql, args }: Statement): Promise<{ re
 for (const kind of testBackends()) {
   describe(`${kind}: finding a meeting's people`, () => {
     let brain: Opened;
+    let upgrading: Opened;
     beforeAll(async () => {
-      brain = await open(kind);
+      const open = async (): Promise<Opened> => {
+        if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        const engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+        return { engine, close: () => engine.disconnect() };
+      };
+      brain = await open();
+      upgrading = await open();
       await brain.engine.executeRaw(`INSERT INTO sources(id, name) VALUES ('team-a', 'team-a'), ('team-b', 'team-b') ON CONFLICT DO NOTHING`);
     }, 180_000);
-    afterAll(async () => { await brain?.close(); }, 60_000);
+    afterAll(async () => { await brain?.close(); await upgrading?.close(); }, 60_000);
 
     test('reads only the pages that match, not every person page', async () => {
       const { engine } = brain;
@@ -166,20 +167,18 @@ for (const kind of testBackends()) {
     }, 60_000);
 
     test('a brain whose index is missing or unfinished finds the same people by the full scan', async () => {
-      const { engine, close } = await open(kind);
-      try {
-        await engine.executeRaw(`INSERT INTO pages(slug, type, title) VALUES ('people/jose', 'person', 'José Example')`);
-        if (kind === 'postgres') {
-          await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass($1)`, [PERSON_KEYS_INDEX]);
-          expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_SCAN_SQL } });
-        }
-        await engine.executeRaw(`DROP INDEX ${PERSON_KEYS_INDEX}`);
-        await engine.executeRaw('DROP FUNCTION gbrain_person_keys');
+      const { engine } = upgrading;
+      await engine.executeRaw(`INSERT INTO pages(slug, type, title) VALUES ('people/jose', 'person', 'José Example')`);
+      if (kind === 'postgres') {
+        await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass($1)`, [PERSON_KEYS_INDEX]);
         expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_SCAN_SQL } });
-        // The upgrade builds it, and the running process uses it from then on.
-        await v361.handler!(engine);
-        expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_INDEXED_SQL } });
-      } finally { await close(); }
+      }
+      await engine.executeRaw(`DROP INDEX ${PERSON_KEYS_INDEX}`);
+      await engine.executeRaw('DROP FUNCTION gbrain_person_keys');
+      expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_SCAN_SQL } });
+      // The upgrade builds it, and the running process uses it from then on.
+      await v361.handler!(engine);
+      expect(await resolve(engine, 'default', 'Jose Example')).toMatchObject({ slug: 'people/jose', statement: { sql: PERSON_LOOKUP_INDEXED_SQL } });
     }, 180_000);
   });
 }
