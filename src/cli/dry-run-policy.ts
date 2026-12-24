@@ -222,10 +222,10 @@ export function dryRunRefusal(command: string, typedArgs: readonly string[]): Op
   // The unknown-flag check refuses it, but a line with a help word can reach the command's own handler first.
   if (!dashboard && !legal!.includes('--dry-run') && !typedArgs.some(a => a === '--help' || a === '-h' || a === 'help')) return null;
   if (previewsDryRun(command, args)) {
-    const valued = args.find(a => a.startsWith('--dry-run='));
+    const valued = args.find(a => a !== '--dry-run' && a.split('=')[0] === '--dry-run');
     if (valued === undefined) return null;
-    const shown = /^--dry-run=(?:true|false)$/.test(valued) ? valued : '--dry-run=…';
-    return opError('invalid_params', `${asked} reads --dry-run as a switch, which takes no value (${shown}), so nothing was run or changed.`, 'Write --dry-run on its own.');
+    const value = valued.slice(valued.indexOf('=') + 1);
+    return opError('invalid_params', `${asked} reads --dry-run as a switch, which takes no value (--dry-run=${value === 'true' || value === 'false' ? value : '…'}), so nothing was run or changed.`, 'Write --dry-run on its own.');
   }
   if (previewsDryRun(command, args.filter(a => a !== '--dry-run'))) {
     return opError('invalid_params', `gbrain ${command} reads its subcommand first, so nothing was run or changed.`, 'Move --dry-run after the subcommand.');
