@@ -41,6 +41,13 @@ if [ ! -f "$TSV" ]; then
 fi
 
 fail=0
+cannot_check=0
+
+count_lines() {
+  local n
+  n=$(wc -l < "$1") || { echo "ERROR: cannot read $1" >&2; return 1; }
+  echo $((n))
+}
 
 listed_paths=""
 
@@ -56,11 +63,12 @@ while IFS=$'\t' read -r path max policy note; do
 
   case "$policy" in
     ratchet)
-      measured=$(wc -l < "$path" | tr -d ' ')
+      measured=$(count_lines "$path") || exit 2
       label="lines"
       ;;
     *)
       echo "FAIL: $TSV row for $path has unknown policy '$policy' (ratchet)." >&2
+      cannot_check=1
       fail=1
       continue
       ;;
@@ -84,7 +92,7 @@ done < "$TSV"
 # Rule 4: every unlisted src .ts file (non-test, non-generated) obeys the cap.
 while IFS= read -r f; do
   case " $listed_paths " in *" $f "*) continue ;; esac
-  lines=$(wc -l < "$f" | tr -d ' ')
+  lines=$(count_lines "$f") || exit 2
   if [ "$lines" -gt "$NEWFILE_CAP" ]; then
     echo "FAIL: $f is $lines lines, over the $NEWFILE_CAP cap for files not listed in $TSV." >&2
     echo "      Split it into sibling modules, or add a TSV row consciously." >&2
@@ -93,6 +101,9 @@ while IFS= read -r f; do
 done < <(find src -name '*.ts' -not -name '*.generated.ts' -not -name '*.test.ts' 2>/dev/null | sort)
 
 if [ "$fail" -ne 0 ]; then
+  if [ "$cannot_check" -eq 0 ]; then
+    echo "GBRAIN_CHECK_SHOWN: move the new code to a sibling module or set the row in $TSV to the measured size, then bun run check:module-size"
+  fi
   exit 1
 fi
 
