@@ -18,7 +18,7 @@ const databaseUrl = requirePostgresTestDatabase();
 const LOOKUP_LIMIT_MS = 1500;
 const CORE_TEXT = 'Core memory for the lookup deadline test.';
 const PERSON = 'people/alice-lookupdeadline';
-const PROMPT = 'What did Lookupdeadline say yesterday';
+const PROMPT = 'What did Alice Lookupdeadline say yesterday';
 
 let admin: PostgresEngine;
 let proxy: Server;
