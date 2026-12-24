@@ -9,10 +9,12 @@
 # The first run makes a signing keychain holding one self-signed code-signing
 # certificate, with its random password in a 0600 file beside the helper's
 # config. Every later run signs with that same certificate, so the app's
-# designated requirement stays the same and macOS keeps its Full Disk Access,
-# Automation and keychain grants. The script never makes a second identity:
+# designated requirement stays the same and macOS keeps its Full Disk Access
+# and Automation grants. The script never makes a second identity:
 # when the app is installed but its signing keychain is gone, it stops and
-# changes nothing. It shows no dialog. Any program already running as you can
+# changes nothing. After an update macOS asks for the login password when send
+# keys are saved, because it ties them to one build; everything but sending
+# works without an answer. Any program already running as you can
 # read that password (and see it in the security command's arguments while
 # this runs) and sign itself as the helper; that is the cost of signing on the
 # Mac with no Apple developer account.
@@ -225,6 +227,18 @@ else
   done
   [ "$answered" = 1 ] || die "GBrain Helper is installed but isn't answering on 127.0.0.1:$port. Read ~/Library/Logs/$program.log and run: launchctl print $label" 1
   say "GBrain Helper is answering on 127.0.0.1:$port."
+fi
+# macOS may now ask for the login password. The question stays open after this script ends, and only sending waits for the answer.
+nohup "$app/Contents/MacOS/$program" send-key allow </dev/null >/dev/null 2>&1 &
+asking=$!
+for _ in 1 2 3 4 5; do
+  sleep 1
+  kill -0 "$asking" 2>/dev/null || break
+done
+if kill -0 "$asking" 2>/dev/null; then
+  say "macOS is asking for your login password on the Mac's screen, so this version can read its send keys. Type it and click Always Allow. Until then GBrain Helper can't send. If you missed it, run: \"$app/Contents/MacOS/$program\" send-key allow"
+elif ! wait "$asking"; then
+  say "GBrain Helper can't send yet. To see why and fix it, run this at the Mac: \"$app/Contents/MacOS/$program\" send-key allow"
 fi
 
 cat <<EOF

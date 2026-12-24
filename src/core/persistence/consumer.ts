@@ -18,6 +18,7 @@ import { ownerExceptionLogText } from './publication-failure.ts';
 import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { PROJECTION_RETRY_READY_SQL, rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { advanceProjectionCursor, residentProjectionCursor, residentWindowCtes } from '../page-state/projection-window.ts';
+import { queueLostRebuilds } from '../page-state/lost-rebuilds.ts';
 import { rebuildPendingSegmentedProjections } from '../page-body/projection.ts';
 import { publicationConcurrency } from './pool-capacity.ts';
 import { claimedHeadOrder } from './sync-window.ts';
@@ -111,6 +112,8 @@ function previousToken(stamp: unknown): string | null {
 export const RESIDENT_PROJECTION_PAGES = 100;
 export const RESIDENT_PROJECTION_BUDGET_MS = 250;
 export const WRITE_WAITING_PROJECTION_PAGES = 2;
+/** #13556: how long one maintenance pass scans for pages that lost a queued rebuild; the next pass continues there. */
+const LOST_REBUILD_BUDGET_MS = 2000;
 /** #7106: projection builds a consumer runs after replying (new pages over SEGMENTED_CREATE_SEAL_MAX_BYTES) at once; more wait in order. */
 export const DETACHED_PROJECTION_BUILDS = 1;
 
@@ -688,6 +691,9 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     return this.tickPromise;
   }
+  private async queueLostRebuilds(): Promise<void> {
+    await queueLostRebuilds(this.engine, { budgetMs: LOST_REBUILD_BUDGET_MS, stop: () => this.stopping }).catch(error => this.report(error));
+  }
   private async doTick(afterProgress: boolean): Promise<void> {
     if (this.stopping) return;
     if (!this.housekeepingOnly) this.housekeepingTurn = false;
@@ -719,6 +725,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
           if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
         return;
@@ -758,6 +765,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))
         .finally(() => { this.maintenanceWorker = undefined; });
