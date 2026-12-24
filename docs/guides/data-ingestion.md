@@ -12,7 +12,7 @@ SLUG=$(gbrain capture "..." --quiet)
 
 Page writes return durable receipts. Replacements require the revision you read or explicit `force`; keep the request UUID when retrying. Accepted work can remain queued while its owner is unavailable, and uncertain publication has an explicit recovery state. Embedding completion is separate from canonical commitment. A source without a configured repository can hold DB-only pages, which need a database backup alongside withdrawal and receipt records. See [concurrent writes](concurrent-writes.md) and the [persistence boundary](../architecture/system-of-record.md#page-write-persistence-boundary). Default slug `inbox/YYYY-MM-DD-<hash8>` so captures cluster in a predictable triage location. On thin-client installs the verb routes through MCP to the server.
 
-`gbrain capture --file` and single-file `gbrain import <file>` convert `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline into bounded Markdown while keeping original files untouched (`gbrain import` defaults to `<stem>-<ext>`, accepts `--slug <slug>`, and refuses `slug_conflict` rather than overwriting an unrelated page; directory imports opt in with `gbrain import <dir> --convert-documents`). Conversion and image-decoding limits (`ingestion.zip_max_ratio`, `ingestion.max_image_pixels`) are in [limits per entry point](memory-boundaries.md#large-page-limits).
+`gbrain capture --file` and single-file `gbrain import <file>` convert `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline into bounded Markdown while keeping original files untouched (`gbrain import` defaults to `<stem>-<ext>`, accepts `--slug <slug>`, and refuses `slug_conflict` rather than overwriting an unrelated page; directory imports opt in with `gbrain import <dir> --convert-documents`). Importing a document again updates its note only while nobody has edited it; an edited note is kept, and a changed document is then reported as not imported. Conversion and image-decoding limits (`ingestion.zip_max_ratio`, `ingestion.max_image_pixels`) are in [limits per entry point](memory-boundaries.md#large-page-limits).
 
 **Say to your agent:** *"Remember this: ..."* — *"Save this thought to my brain"* — *"Capture this."* And to fill an empty brain from your existing life: *"Fill my brain"* (the cold-start skill walks your email, calendar, contacts, and archives one consented step at a time).
 
@@ -37,6 +37,12 @@ curl -X POST https://your-brain/ingest \
   -H "Content-Type: text/markdown" \
   -d "# a thought from a Shortcut"
 ```
+
+The 202 answer means queued, not stored: it carries a `job_id`. If gbrain
+cannot store the note, for example because its frontmatter cannot be read, the
+job ends `dead` with the reason and the line to fix. List such jobs on the
+brain host with `gbrain jobs list --status dead`, read one with
+`gbrain jobs get <job_id>`, then send the corrected note.
 
 For mobile capture, the inbox folder source watches `~/.gbrain/inbox/` for
 text files (`.md`, `.txt`, `.html`, `.json`) and convertible documents

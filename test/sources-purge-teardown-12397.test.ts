@@ -114,7 +114,7 @@ beforeAll(async () => {
       'set -euo pipefail',
       'STORE="' + cronStore + '"',
       'if [ "${1:-}" = "-l" ]; then',
-      '  if [ -s "$STORE" ]; then cat "$STORE"; exit 0; else exit 1; fi',
+      '  if [ -s "$STORE" ]; then cat "$STORE"; exit 0; else echo "no crontab for user" >&2; exit 1; fi',
       'elif [ "${1:-}" = "-" ]; then',
       '  cat > "$STORE"',
       '  exit 0',

@@ -73,10 +73,11 @@ const remember: Operation = {
   callShape: REMEMBER_CALL_SHAPE,
   params: {
     ...AGENT_CONTENT_PARAMS,
+    content_origin: { ...CONTENT_ORIGIN_PARAM, fullSurfaceOnly: false },
     fact: { type: 'string', description: 'One claim.' },
     items: {
       type: 'array',
-      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility}',
+      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}',
       items: { type: 'object' },
     },
     provenance: {
