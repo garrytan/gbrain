@@ -58,7 +58,9 @@ async function findSimilarScopedCorrections(engine: BrainEngine, sourceId: strin
  * What the owner is told before he confirms: the correction he named to be replaced, or the saved ones that share words with
  * this one, which all stay. gbrain never decides that one correction replaces another.
  */
-export async function planScopedCorrection(engine: BrainEngine, r: ScopedRule): Promise<string[]> {
+export async function planScopedCorrection(engine: BrainEngine, page: ScopedRule): Promise<string[]> {
+  const { saved, r } = await onSaved(engine, page);
+  if (saved) return [];
   const similar = (await findSimilarScopedCorrections(engine, r.source_id, r.text)).filter(c => c.rule_ref !== r.id);
   const same = similar.find(c => c.same_words && c.entity_slug === (r.entity?.toLowerCase() ?? null) && c.fact_id !== r.treatment.replaces);
   if (same) throw opError('correction_not_saved', `You already saved these exact words (fact #${same.fact_id}). Nothing was saved.`, `To save them with other settings, pass --replaces ${same.fact_id}.`, { reason: 'already_saved' });
@@ -71,12 +73,24 @@ export async function planScopedCorrection(engine: BrainEngine, r: ScopedRule): 
   return similar.slice(0, 3).map(c => `Also saved, and kept: fact #${c.fact_id} "${c.claim}" (to replace it instead, cancel and add --replaces ${c.fact_id})`);
 }
 
+/**
+ * What the page's correction still needs. `saved`: the fact already says what the page says. A page the owner edited
+ * replaces the fact it saved before.
+ */
+async function onSaved(engine: BrainEngine, r: ScopedRule): Promise<{ saved: SavedScopedCorrection | null; r: ScopedRule }> {
+  const fact = await findActiveScopedCorrection(engine, r.source_id, r.id);
+  if (!fact) return { saved: null, r };
+  const same = sanitizeRuleText(fact.claim) === sanitizeRuleText(r.text) && fact.meta?.disposition === r.treatment.disposition
+    && fact.meta.scope.action_class === r.treatment.action_class && (fact.meta.scope.entity_slug ?? null) === (r.entity?.toLowerCase() ?? null);
+  return same ? { saved: { fact_id: fact.fact_id, superseded_rule_ref: fact.superseded_rule_ref }, r } : { saved: null, r: { ...r, treatment: { ...r.treatment, replaces: fact.fact_id } } };
+}
+
 export interface SavedScopedCorrection { fact_id: number; superseded_rule_ref: string | null }
 
 /** Saves the confirmed page's correction once; a second call for the same page returns the one it saved. */
-export async function saveConfirmedScopedCorrection(engine: BrainEngine, r: ScopedRule): Promise<SavedScopedCorrection> {
+export async function saveConfirmedScopedCorrection(engine: BrainEngine, page: ScopedRule): Promise<SavedScopedCorrection> {
   await assertCorrectionEligible(engine);
-  const saved = await findActiveScopedCorrection(engine, r.source_id, r.id);
+  const { saved, r } = await onSaved(engine, page);
   if (saved) return saved;
   const out = await captureScopedCorrection(engine, saveInput(r));
   if (out.fact_id === undefined) throw refused(out);

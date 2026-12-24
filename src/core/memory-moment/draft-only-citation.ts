@@ -11,6 +11,7 @@ import {
   hasExplicitSendSignal,
   matchesScopedIdentifier,
   matchRuleRelevanceForShadow,
+  whenShown,
 } from './shadow-observer.ts';
 import { isBlanketSendRule, matchesSingleTargetSendRule } from '../policy/draft-only-narrow.ts';
 import { classifyOpenClawSessionKeyClass } from '../context/session-scope.ts';
@@ -68,17 +69,20 @@ export async function resolveDraftOnlyCorrectionLines(
     const remainingBeforeResolve = opts.deadlineAt !== undefined ? opts.deadlineAt - Date.now() : undefined;
     if (remainingBeforeResolve !== undefined && remainingBeforeResolve <= MIN_CITATION_REMAINING_MS) return [];
     const ac = new AbortController();
-    const resolvePromise = resolveOwnerDirectRules(engine, {
-      source_id: opts.sourceId,
+    const roomKey = opts.ownerSession.room_key;
+    const resolveIn = (source_id: string) => resolveOwnerDirectRules(engine, {
+      source_id,
       session,
       max_rules: MAX_CITATION_CANDIDATE_RULES,
       include_unfiltered_entity_and_project: true,
       skip_tenancy_when_no_rules: true,
       ...(remainingBeforeResolve !== undefined ? { signal: ac.signal } : {}),
-      ...(opts.ownerSession.room_key ? { room_key: opts.ownerSession.room_key } : {}),
+      ...(roomKey ? { room_key: roomKey } : {}),
       ...(opts.project ? { project_id: opts.project } : {}),
     });
-    let resolved: Awaited<ReturnType<typeof resolveOwnerDirectRules>>;
+    // The owner's default source holds what he saves without naming one, so his sessions in every source show it.
+    const resolvePromise = Promise.all([...new Set([opts.sourceId, 'default'])].map(resolveIn));
+    let resolved: Awaited<typeof resolvePromise>;
     if (remainingBeforeResolve !== undefined) {
       const budgetMs = Math.max(10, remainingBeforeResolve);
       const raced = await Promise.race([
@@ -100,14 +104,16 @@ export async function resolveDraftOnlyCorrectionLines(
     } else {
       resolved = await resolvePromise;
     }
-    if (resolved.wire.outcome !== 'items' || resolved.wire.items.length === 0) return [];
+    const items = resolved.flatMap(r => r.wire.outcome === 'items' ? r.wire.items : []);
+    if (items.length === 0) return [];
     const explicitProject = Boolean(opts.project?.trim());
     const promptHasSendSignal = hasExplicitSendSignal(prompt);
-    const matched = resolved.wire.items
+    const matched = items
       .filter((item) => {
         if (item.entity_slug && !matchesScopedIdentifier(prompt, item.entity_slug)) return false;
         if (item.project_id && !explicitProject && !matchesScopedIdentifier(prompt, item.project_id)) return false;
-        if (matchRuleRelevanceForShadow(prompt, item)) return true;
+        const when = whenShown(item).kind;
+        if (when === 'every' || (when === 'page' && item.action_class === 'guidance') || matchRuleRelevanceForShadow(prompt, item)) return true;
         if (promptHasSendSignal && (item.action_class === 'send' || item.action_class === '*')) {
           const hasScopedSendMatch =
             (Boolean(item.entity_slug) || Boolean(item.project_id)) &&

@@ -18,7 +18,8 @@ import {
 import { redactFindings } from '../secret-scan.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
-import { ownerCorrectionTransaction, saveScopedCorrection } from './rule-resolution.ts';
+import { ownerCorrectionTransaction } from './owner-correction-write.ts';
+import { saveScopedCorrection } from './rule-resolution.ts';
 import {
   classifyRuleAuthority,
   normalizeScopeIdentifier,
@@ -38,7 +39,7 @@ const MAX_RENDERED_CLAIM_CHARS = 400;
 const WITHHELD_TEXT = '[withheld: instruction-like content]';
 
 const REFUSED_INSTRUCTION_FAMILIES = new Set(['override', 'exfiltration', 'credential']);
-const UNTRUSTED_PROVENANCE_PREFIX_RE = /^(?:quote|transcript|import|connector):/i;
+export const UNTRUSTED_PROVENANCE_PREFIX_RE = /^(?:quote|transcript|import|connector):/i;
 const AUDIENCE_ROOM_SENTINELS = new Set(['world', 'project_shared', 'owner_direct']);
 
 const DISPOSITION_STRICTNESS: Readonly<Record<string, number>> = {
@@ -1016,11 +1017,11 @@ async function withdrawSingleScopedRowUnlocked(
       claimFingerprintKey(other.fact) === rowFp,
   );
   if (hasOtherActiveSameClaim) {
-    const expired = row.expired_at ? [] : await ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_undo', entity: row.entity_slug ?? null }, (tx) => tx.expireFactsByIds(sourceId, [row.id]));
+    const expired = row.expired_at ? [] : await ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_undo', entity: row.entity_slug ?? null, factIds: [row.id] }, (tx) => tx.expireFactsByIds(sourceId, [row.id]));
     const marked = await recordScopedWithdrawnIdUnlocked(engine, sourceId, row.id);
     return expired.length > 0 || marked;
   }
-  const res = await ownerCorrectionTransaction(engine, sourceId, null, (tx) => recordFactWithdrawal(tx, row.id, sourceId, false));
+  const res = await ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_undo', entity: row.entity_slug ?? null, ownBeliefs: true }, (tx, publication) => recordFactWithdrawal(tx, row.id, sourceId, false, publication));
   return res.withdrawn;
 }
 
@@ -1186,13 +1187,13 @@ export async function withdrawScopedFactsByRuleRef(
 }
 
 /** The live fact a rule page's correction was saved as, with the rule page of the correction it replaced, or null. */
-export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: string, ruleRef: string): Promise<{ fact_id: number; superseded_rule_ref: string | null } | null> {
+export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: string, ruleRef: string): Promise<{ fact_id: number; superseded_rule_ref: string | null; claim: string; meta: ReturnType<typeof parseRuleContext> } | null> {
   const refOf = (r: FactRow) => canonicalRuleRef(parseRuleContext(r.context)?.rule_ref ?? undefined);
   const { rows } = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true });
   const saved = rows.find((r) => !r.expired_at && refOf(r) === canonicalRuleRef(ruleRef));
   if (!saved) return null;
   const replaced = rows.find((r) => r.superseded_by === saved.id);
-  return { fact_id: saved.id, superseded_rule_ref: (replaced && refOf(replaced)) ?? null };
+  return { fact_id: saved.id, superseded_rule_ref: (replaced && refOf(replaced)) ?? null, claim: saved.fact, meta: parseRuleContext(saved.context) };
 }
 
 async function preCheckAndScanRules(

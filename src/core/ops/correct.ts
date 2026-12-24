@@ -42,7 +42,7 @@ const save_scoped_correction: Operation = {
   idempotent: true,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts on that subject show it. Relay next.user_message.',
+  description: 'Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts it fits show it. Relay next.user_message.',
   params: {
     correction: { type: 'string', required: true, description: 'The user\'s own words, one sentence.' },
     entity: { type: 'string', description: 'Page slug, when it applies to one subject only.' },
@@ -58,8 +58,8 @@ const save_scoped_correction: Operation = {
   cliHints: { hidden: true },
   annotations: { title: 'save_scoped_correction', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
-    const { correction, sends, replaces, ...rest } = p;
-    return (await import('../rules/correct.ts')).runCorrect(ctx, { ...rest, rule: correction }, { scoped: { sends, replaces } });
+    const { correction, entity, provenance, content_origin, sends, replaces, source_id, request_id } = p;
+    return (await import('../rules/correct.ts')).runCorrect(ctx, { rule: correction, scope: 'me', entity, provenance, content_origin, source_id, request_id }, { scoped: { sends, replaces } });
   },
 };
 

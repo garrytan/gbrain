@@ -177,6 +177,19 @@ export function extractSalientStems(text: string): Set<string> {
   return out;
 }
 
+/**
+ * Which prompts a correction is shown with. The page the owner named decides when he named one. Otherwise its own words
+ * do, two of them in one prompt; words that leave nothing to match (common ones, or another script) go with every prompt.
+ */
+export function whenShown(c: { claim: string; entity_slug: string | null; project_id?: string | null }): { kind: 'page' } | { kind: 'every' } | { kind: 'words'; words: string[] } {
+  if (c.entity_slug || c.project_id) return { kind: 'page' };
+  const byStem = new Map<string, string>();
+  for (const word of c.claim.toLowerCase().replace(/['\u2019]/g, '').split(/[^a-z0-9]+/)) for (const stem of extractSalientStems(word)) if (!byStem.has(stem)) byStem.set(stem, word);
+  const words = [...byStem.values()];
+  if (words.length === 1) words.push(...new Set(c.claim.toLowerCase().match(CADENCE_RE) ?? []));
+  return words.length < 2 ? { kind: 'every' } : { kind: 'words', words };
+}
+
 export function deriveShadowSessionContext(input: DeriveShadowSessionInput): ScopedSessionContext {
   if (input.unauthorized === true || input.remote !== false) {
     return {

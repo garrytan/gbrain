@@ -26,7 +26,7 @@ export function printUsage(): void {
     '      writes the rule (proposed), supersedes fact N with --corrected-fact or withdraws it (never purges),',
     '      then makes the rule active; at your own terminal it asks for a short code so your agents load it',
     '  correct --scoped "<correction>" [--sends draft-only|ask-first|never] [--replaces <fact number>] [--entity <slug>] [--provenance "<where>"] [--json]',
-    '      your own brain only: once you type the short code, later Claude Code and Codex prompts on that subject show it',
+    '      your own brain only: once you type the short code, later Claude Code and Codex prompts it fits show it',
     '      with its date and source; --sends also holds matching sends, --replaces retires the saved correction you name',
     '  correct status <receipt> [--json]   where a correction stands and what is next',
     '  correct resume <receipt> [--json]   run the steps a stopped correction has not committed',
@@ -88,9 +88,9 @@ function humanExplain(r: Record<string, any>): string {
   return lines.join('\n');
 }
 
-function human(r: Record<string, any>): string {
+export function human(r: Record<string, any>): string {
   const lines = [`Correction ${r.receipt_id}: ${r.state}${r.step ? ` at the ${r.step} step` : ''}. Rule ${r.rule_id} is ${r.effect?.rule}; fact ${r.effect?.fact}.`];
-  if (r.scoped) lines.push(r.scoped.saved ? `Later Claude Code and Codex prompts on this subject show it (fact ${r.scoped.fact_id}). Undo: gbrain rules retire ${r.rule_id}` : 'It is not shown to your agents until you approve it.');
+  if (r.scoped) lines.push(r.scoped.saved ? `Later Claude Code and Codex sessions show it with ${r.scoped.shown_with} (fact ${r.scoped.fact_id}). Undo: ${r.scoped.undo.join(' ')}` : 'It is not shown to your agents until you approve it.');
   if (r.effect?.standing) lines.push('Your agents load it in their standing rules.');
   if (r.next) lines.push(`Next (${r.next.who}): ${r.next.argv?.join(' ') ?? ''}${r.next.why ? ` — ${r.next.why}` : ''}`);
   return lines.join('\n');
