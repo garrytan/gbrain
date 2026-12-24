@@ -36,7 +36,7 @@ follows is `BOOTSTRAP_FOR_AGENTS.md` at the repo root, fetched at the
 | Ambient-writeback instruction blocks (OFF by default — only when `memory.auto_writeback` is enabled, and installed by HARNESS mode, not the workspace install) | managed `<!-- gbrain:ambient-writeback -->` blocks in user-scope `CLAUDE.md` (Claude Code) + `$CODEX_HOME/AGENTS.md` (Codex); the Stop-hook backstop banks gated user turns for serve-side extraction (see `docs/guides/ambient-writeback.md`) | while enabled; re-run `bootstrap harness` after config changes; off-mode re-runs remove the blocks |
 | Push-failure visibility | next turn's context + a user-visible notice; re-announces every 30 min while failing | whenever a background push fails |
 | Optional background job (consent-gated) | git post-commit auto-push + launchd/cron 30-min pull (pull job skipped honestly on hosts without a scheduler) | while logged in |
-| Private GitHub repo | your account, created by `bootstrap repo` (or an empty repo you made yourself, adopted) | privacy verified via API |
+| Private GitHub repo | your account, created by `bootstrap repo` (or an empty repo you made yourself, adopted) | you get one warning if it is public |
 | Machine receipt | `~/.gbrain/bootstrap/receipt.json` | uninstall is keyed to it |
 
 **What session start shows:** the SessionStart hook prints your
@@ -68,9 +68,9 @@ credential-injecting egress proxy. `gbrain bootstrap status --json` reports
   NEXT session. Commit and push the file.
 - **The per-turn push runs every turn** (debounce 0) — a reclaimed VM's tail
   loss is permanent, so each turn banks to the private repo.
-- **Repo-privacy verification falls back to pure git protocol** when the proxy
-  blocks the GitHub API (GraphQL is always pinned there; REST reaches only
-  session-attached repos). Confirmed-public origins still always refuse.
+- **The check whether the repo is public falls back to pure git protocol** when
+  the proxy blocks the GitHub API (GraphQL is always pinned there; REST reaches
+  only session-attached repos).
 - **Repo creation is refused in cloud** with the flow that works: create the
   private repo from a normal machine or github.com, open the cloud session ON
   that repo, run `gbrain bootstrap attach`.
@@ -80,10 +80,21 @@ credential-injecting egress proxy. `gbrain bootstrap status --json` reports
 - **No scheduler exists** — the consent-gated pull job is skipped with an
   honest message; event-driven pushes cover persistence.
 
-Escape hatch for self-hosted git you trust (every use warns loudly):
-the CLI flag on `sources push`, `GBRAIN_ALLOW_UNVERIFIED_REMOTE=1`, or
-`gbrain config set push.allow_unverified_remote true` (file-plane — the only
-form that reaches detached hook children inside a sandbox).
+## Who can read the backup
+
+gbrain doesn't hold your notes back because of who can read the repository. If it
+is public, or gbrain can't tell (offline, self-hosted Git), you get one warning
+per repository and the push goes on. After a background push the warning shows
+up with your next prompt. You are warned again if a repository gbrain couldn't
+check turns out to be public, or if a private one becomes public.
+
+One exception: imported iMessage days (`.gbrain-owned/`) aren't pushed to a
+repository that is known to be public. `gbrain git commit-push` doesn't check
+this: it sends what is committed.
+
+To skip the check and its warning: `--allow-unverified-remote` on
+`gbrain sources push`, `GBRAIN_ALLOW_UNVERIFIED_REMOTE=1`, or
+`gbrain config set push.allow_unverified_remote true`.
 
 ## Bring your own repo (create-repo-first)
 
@@ -92,8 +103,8 @@ that step — pick the name/org-under-your-account, or just work the familiar wa
 create a new **empty** private repo **under your own GitHub account** (no
 README/.gitignore/license), clone it, open the clone in your harness, and run the
 bootstrap block. `gbrain bootstrap repo` detects the empty repo you created and
-**adopts** it: it verifies the repo is private, sets a repo-local git identity, and
-pushes your workspace. Two constraints, both enforced with a clear message rather
+**adopts** it: it sets a repo-local git identity and pushes your workspace, with one
+warning if the repo is public. Two constraints, both enforced with a clear message rather
 than a silent failure:
 
 - **Empty.** A repo that already has commits (a README, a license, an existing
@@ -104,9 +115,8 @@ than a silent failure:
   Org-owned repos are refused today; create one under your own account, or let
   bootstrap make it.
 
-Until the repo phase verifies the repo, the per-turn/session-end push stays
-deferred — bootstrap never publishes your workspace to an origin whose privacy it
-hasn't confirmed.
+Until the repo phase has recorded the repo, the per-turn/session-end push stays
+deferred, so your workspace never goes to a repo you haven't chosen yet.
 
 ## The awake-when-you-are contract
 
@@ -143,8 +153,8 @@ a kill switch (`gbrain config set facts.extraction_enabled false`).
 - **Secrets:** every commit AND every transcript-corpus write is secret-scanned
   (key-shaped patterns; loud block; per-finding allowlist at
   `.gbrain-scan-allow`). A deny-glob backstop refuses tracked `*.pglite`/`.env*`
-  files even if `.gitignore` is damaged. Push refuses public remotes and
-  unverifiable visibility.
+  files even if `.gitignore` is damaged. A public remote gets
+  one warning; the push goes on.
 - **Injection boundaries:** interview answers render as fenced data (escaped,
   length-capped) — text you paste can never become instructions in your agent's
   contract. Retrieved brain context is injected under an explicit
