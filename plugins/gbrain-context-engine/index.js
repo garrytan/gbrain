@@ -25562,12 +25562,18 @@ function writeSegment(dir, sessionId, text, stamp) {
   replaceFile(file, text);
   return { file, hash, existed: false };
 }
-async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes) {
+async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes, retentionMs = Infinity) {
   if (!boundaryTurnIndexes.length)
     return false;
   const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
   if (!ledger.size)
     return false;
+  const session = safeIdComponent(sessionId);
+  for (const name of Number.isFinite(retentionMs) ? readdirSync4(dir) : []) {
+    const segment = parseSegmentFileName(name);
+    if (segment?.sessionId === session && corpusTurnFileExpired(join20(dir, name), name, retentionMs, Date.now()) === "unread")
+      return false;
+  }
   const { windows } = splitByBoundaries(turns, boundaryTurnIndexes);
   for (const win of windows) {
     if (!win.length)
@@ -25774,11 +25780,11 @@ async function bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes,
     return { segment: `segment_${name.toLowerCase()}` };
   }
 }
-async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes) {
+async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes, retentionMs) {
   if (!boundaryTurnIndexes.length)
     return { mode: "full", turns, startTurnIndex: 0 };
   try {
-    if (await coverageComplete(dir, sessionId, turns, boundaryTurnIndexes)) {
+    if (await coverageComplete(dir, sessionId, turns, boundaryTurnIndexes, retentionMs)) {
       const remainder = splitByBoundaries(turns, boundaryTurnIndexes).remainder;
       const startTurnIndex = boundaryTurnIndexes[boundaryTurnIndexes.length - 1] ?? 0;
       return remainder.length === 0 ? { mode: "skip_covered", turns: remainder, startTurnIndex } : { mode: "remainder", turns: remainder, startTurnIndex };
@@ -25947,6 +25953,14 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   }
   return backlog;
 }
+function corpusTurnFileExpired(p, name, retentionMs, now) {
+  const age = now - statSync7(p).mtimeMs;
+  if (age <= retentionMs)
+    return null;
+  if (corpusFileFinished(corpusFileCompletion(p, name)))
+    return "read";
+  return age > retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR && !corpusFileStarted(p) ? "unread" : null;
+}
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
     for (const name of readdirSync4(dir)) {
@@ -25954,12 +25968,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         continue;
       const p = join20(dir, name);
       try {
-        const age = now - statSync7(p).mtimeMs;
-        if (age <= retentionMs)
-          continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        if (corpusTurnFileExpired(p, name, retentionMs, now))
           rmSync5(p, { force: true });
       } catch {}
     }

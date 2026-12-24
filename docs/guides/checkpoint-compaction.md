@@ -74,7 +74,9 @@ compaction, a deadline'd segment write, or an unreadable ledger all fall back
 to the full-transcript write. Session-end reads the whole session file at any
 size, so a resumed session never replaces its saved text with less. Turns that
 were already extracted, from a segment or from an earlier version of the saved
-text, are recognized by their hashes and not sent to the model again.
+text, are recognized when a whole stretch of the conversation matches and has a
+message of 100 characters or more in it. They aren't sent to the model again;
+anything less certain is.
 A session where the harness never fires SessionEnd (e.g. `/exit`)
 keeps its banked segments; the post-last-boundary remainder waits for the
 next boundary or a manual `gbrain transcripts ingest`. Degraded

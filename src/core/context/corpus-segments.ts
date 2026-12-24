@@ -314,7 +314,8 @@ export function writeSegment(
 /**
  * Exact-set coverage: TRUE iff every NON-EMPTY boundary window's recomputed
  * redacted hash is present in the ledger (empty windows were skipped at
- * compact time by design — covered by construction). Scanner unavailable or
+ * compact time by design — covered by construction). A segment nothing has
+ * read and retention removes now covers nothing. Scanner unavailable or
  * no boundaries-with-ledger-mismatch ⇒ FALSE (caller falls back to the
  * full-transcript write; at-least-once, never loss).
  */
@@ -323,10 +324,16 @@ export async function coverageComplete(
   sessionId: string,
   turns: WindowTurn[],
   boundaryTurnIndexes: number[],
+  retentionMs = Infinity,
 ): Promise<boolean> {
   if (!boundaryTurnIndexes.length) return false;
   const ledger = new Set(readSegmentLedger(dir, sessionId).map((e) => e.hash));
   if (!ledger.size) return false;
+  const session = safeIdComponent(sessionId);
+  for (const name of Number.isFinite(retentionMs) ? readdirSync(dir) : []) {
+    const segment = parseSegmentFileName(name);
+    if (segment?.sessionId === session && corpusTurnFileExpired(join(dir, name), name, retentionMs, Date.now()) === 'unread') return false;
+  }
   const { windows } = splitByBoundaries(turns, boundaryTurnIndexes);
   for (const win of windows) {
     if (!win.length) continue;
@@ -629,10 +636,11 @@ export async function decideCorpusMode(
   sessionId: string,
   turns: WindowTurn[],
   boundaryTurnIndexes: number[],
+  retentionMs?: number,
 ): Promise<{ mode: 'full' | 'full_fallback' | 'remainder' | 'skip_covered'; turns: WindowTurn[]; startTurnIndex: number }> {
   if (!boundaryTurnIndexes.length) return { mode: 'full', turns, startTurnIndex: 0 };
   try {
-    if (await coverageComplete(dir, sessionId, turns, boundaryTurnIndexes)) {
+    if (await coverageComplete(dir, sessionId, turns, boundaryTurnIndexes, retentionMs)) {
       const remainder = splitByBoundaries(turns, boundaryTurnIndexes).remainder;
       // splitByBoundaries takes the remainder from the LAST boundary, so that
       // index is where the written span begins. Callers that derive anything
@@ -933,6 +941,14 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** Why retention removes a corpus `.txt` now: it was read, or it waited `unread` for the longer limit. Null while it stays. */
+function corpusTurnFileExpired(p: string, name: string, retentionMs: number, now: number): 'read' | 'unread' | null {
+  const age = now - statSync(p).mtimeMs;
+  if (age <= retentionMs) return null;
+  if (corpusFileFinished(corpusFileCompletion(p, name))) return 'read';
+  return age > retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR && !corpusFileStarted(p) ? 'unread' : null;
+}
+
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
  * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
@@ -947,11 +963,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
-        const age = now - statSync(p).mtimeMs;
-        if (age <= retentionMs) continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
+        if (corpusTurnFileExpired(p, name, retentionMs, now)) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

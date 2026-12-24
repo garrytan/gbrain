@@ -59,7 +59,8 @@ export const CORPUS_PROGRESS_LEASE_STALE_MS = 60 * 60 * 1000;
 const LOCK_STALE_MS = 30_000;
 const LOCK_ATTEMPTS = 40;
 const LOCK_RETRY_MS = 25;
-const MAX_RECORDED_TURNS = 20_000;
+/** Older versions of a file keep at least this many recorded turns. The turns it has now are all kept: one that dropped out would be extracted again. */
+const MIN_RECORDED_TURNS = 20_000;
 const MAX_ENTITY_SLUGS = 500;
 
 type PipelineResult = Awaited<ReturnType<typeof runFactsPipeline>>;
@@ -177,7 +178,7 @@ export function planCorpusWindows(
   from: { turn: number; offset: number },
   maxChars: number = MAX_TURN_TEXT_CHARS,
   skip: ReadonlySet<string> = new Set(),
-  opts?: { scrubberMode?: AgentNoiseScrubberMode; done?: ReadonlySet<number> },
+  opts?: { scrubberMode?: AgentNoiseScrubberMode; done?: ReadonlyMap<number, number> },
 ): CorpusWindow[] {
   const mode = opts?.scrubberMode ?? 'on';
   const scrubOn = mode === 'on';
@@ -205,8 +206,8 @@ export function planCorpusWindows(
   const firstUserTurn = turns.findIndex(turn => turn.role === 'user');
   for (let t = from.turn; t < turns.length; t++) {
     const { header, body, role } = turns[t];
-    let offset = t === from.turn ? Math.min(from.offset, body.length) : 0;
-    if (offset >= body.length || skip.has(turns[t].sha256) || opts?.done?.has(t)) {
+    let offset = Math.min(Math.max(t === from.turn ? from.offset : 0, opts?.done?.get(t) ?? 0), body.length);
+    if (offset >= body.length || skip.has(turns[t].sha256)) {
       last = { turn: t, offset: null };
       continue;
     }
@@ -285,32 +286,77 @@ export function resumePoint(turns: CorpusTurn[], progress: CorpusProgress | null
   return { turn, offset };
 }
 
+/** A turn this long doesn't stand in two places by chance, as a "yes" or a tool call's name does. */
+const DISTINCTIVE_TURN_CHARS = 100;
+/** A turn that stands in this many places says nothing about where a stretch belongs. */
+const MAX_PLACES = 8;
+
+type Recorded = Pick<CorpusProgress, 'turns' | 'continuation'>;
+interface RecordedTurn { start: number; end: number; sha256: string; upTo: number }
+
 /**
- * The turns that were extracted before, by index: from an earlier version of this file, or from another file of the
- * same session and source. A turn counts only next to one it was extracted with, so the "ok" to one question is never
- * taken for the "ok" to another; a turn extracted alone counts where nothing else says the same.
+ * How far turns were extracted before, by index: in an earlier version of this file, or in another file of the same
+ * session and source. Each holds one stretch of the same conversation, so where the two overlap they say the same from
+ * end to end, a long turn among it. Anything less is no proof: the "yes" to one question is not the "yes" to another.
+ * What isn't recognized is extracted once more, never skipped.
  */
-export function extractedTurns(turns: CorpusTurn[], recorded: ReadonlyArray<CorpusProgress['turns']>): Set<number> {
-  const done = new Set<number>();
-  for (const seq of recorded) {
-    const pairs = new Set(seq.slice(1).map((t, i) => seq[i].sha256 + t.sha256));
-    for (let i = 1; i < turns.length; i++) if (pairs.has(turns[i - 1].sha256 + turns[i].sha256)) done.add(i - 1).add(i);
-    const alone = seq.length === 1 ? turns.flatMap((t, i) => (t.sha256 === seq[0].sha256 ? [i] : [])) : [];
-    if (alone.length === 1) done.add(alone[0]);
+export function extractedTurns(turns: CorpusTurn[], recorded: readonly Recorded[]): Map<number, number> {
+  const places = new Map<string, number[]>();
+  for (const [i, t] of turns.entries()) {
+    if (!places.has(t.sha256)) places.set(t.sha256, []);
+    places.get(t.sha256)!.push(i);
+  }
+  const done = new Map<number, number>();
+  for (const stretch of recorded.flatMap((record) => stretches(turns, record))) {
+    const shifts = new Set<number>();
+    for (const [j, t] of stretch.entries()) {
+      const at = places.get(t.sha256) ?? [];
+      if (at.length <= MAX_PLACES) for (const i of at) shifts.add(i - j);
+    }
+    const fits = [...shifts].filter((shift) => {
+      let distinctive = false;
+      for (let i = Math.max(0, shift); i < Math.min(turns.length, shift + stretch.length); i++) {
+        if (turns[i].sha256 !== stretch[i - shift].sha256) return false;
+        distinctive ||= turns[i].body.length >= DISTINCTIVE_TURN_CHARS;
+      }
+      return distinctive;
+    });
+    if (fits.length !== 1) continue;
+    const [shift] = fits;
+    for (let i = Math.max(0, shift); i < Math.min(turns.length, shift + stretch.length); i++) {
+      done.set(i, Math.max(done.get(i) ?? 0, stretch[i - shift].upTo));
+    }
   }
   return done;
 }
 
+/** The recorded turns as the unbroken stretches they were extracted in, and what follows the part this file starts with. */
+function stretches(turns: CorpusTurn[], { turns: seq, continuation }: Recorded): RecordedTurn[][] {
+  const all: RecordedTurn[] = seq.map((t) => ({ ...t, upTo: Infinity }));
+  if (continuation) all.push({ start: Infinity, end: Infinity, sha256: continuation.turn_sha256, upTo: continuation.stripped_offset });
+  const out: RecordedTurn[][] = [];
+  let from = 0;
+  for (let i = 1; i <= all.length; i++) {
+    if (i < all.length && all[i].start >= all[i - 1].end) continue;
+    const stretch = all.slice(from, i);
+    let same = 0;
+    while (same < stretch.length && same < turns.length && stretch[same].sha256 === turns[same].sha256) same++;
+    out.push(stretch, ...(same > 0 && same < stretch.length ? [stretch.slice(same)] : []));
+    from = i;
+  }
+  return out;
+}
+
 /** What the other corpus files of this file's session had extracted into the same source. */
-async function siblingTurns(full: string, source: CorpusProgressSource | undefined): Promise<Array<CorpusProgress['turns']>> {
+async function siblingTurns(full: string, source: CorpusProgressSource | undefined): Promise<Recorded[]> {
   const name = basename(full);
   const session = corpusFileSessionId(name);
-  const out: Array<CorpusProgress['turns']> = [];
+  const out: Recorded[] = [];
   for (const other of await readdir(dirname(full))) {
     if (!other.endsWith('.txt') || other === name || corpusFileSessionId(other) !== session) continue;
     const progress = await readCorpusProgress(join(dirname(full), other));
     if (!progress || progress.source?.id !== source?.id || progress.source?.incarnation !== source?.incarnation) continue;
-    if (!CORPUS_NON_TERMINAL_SKIPS.includes(progress.skipped_reason ?? '')) out.push(progress.turns);
+    if (!CORPUS_NON_TERMINAL_SKIPS.includes(progress.skipped_reason ?? '')) out.push(progress);
   }
   return out;
 }
@@ -427,7 +473,7 @@ export async function adoptFinishedCorpusFile(full: string): Promise<boolean> {
   const turns = parseCorpusTurns(raw);
   const written = await updateProgress(full, (cur) => cur ? null : {
     ...freshProgress(),
-    turns: turns.slice(-MAX_RECORDED_TURNS).map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
+    turns: turns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h })),
     finished: st,
   });
   return written !== null;
@@ -472,14 +518,14 @@ export async function retireCorpusTurns(full: string, hashes: readonly string[])
     const added = hashes.filter((h) => !known.has(h));
     const retired = new Set(cur?.retired_turns ?? []);
     if (cur && added.length === 0 && hashes.every((h) => retired.has(h))) return null;
-    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+    return { ...(cur ?? freshProgress()), turns: [...(cur?.turns ?? []), ...added.map((h) => ({ start: 0, end: 0, sha256: h }))],
       retired_turns: mergeRetired(cur, hashes) };
   });
   return written !== null || (await readCorpusProgress(full)) !== null;
 }
 
 function mergeRetired(cur: CorpusProgress | null, hashes: readonly string[]): string[] {
-  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])].slice(-MAX_RECORDED_TURNS);
+  return [...new Set([...(cur?.retired_turns ?? []), ...hashes])];
 }
 
 /** #6091: turns that must never reach extraction, wherever a rewrite puts them. */
@@ -490,7 +536,7 @@ export function retiredTurns(progress: CorpusProgress | null): ReadonlySet<strin
 function mergeTurns(recorded: CorpusProgress['turns'], turns: CorpusTurn[]): CorpusProgress['turns'] {
   const known = new Set(recorded.map((t) => t.sha256));
   const added = turns.filter((t) => !known.has(t.sha256)).map(({ start, end, sha256: h }) => ({ start, end, sha256: h }));
-  return [...recorded, ...added].slice(-MAX_RECORDED_TURNS);
+  return [...recorded, ...added];
 }
 
 /** A failed window is retried on the next sweep, then after this delay, doubling per failure (10, 20, 40 minutes). */
@@ -801,7 +847,7 @@ export async function runCorpusWindows(opts: {
   }
 
   let cursor = resumePoint(turns, state);
-  const planOpts = { ...scrubOpts, done: extractedTurns(turns, [state.turns, ...siblings]) };
+  const planOpts = { ...scrubOpts, done: extractedTurns(turns, [state, ...siblings]) };
   const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), planOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
@@ -841,7 +887,7 @@ export async function runCorpusWindows(opts: {
         const slugs = r ? [...new Set([...cur.entity_slugs, ...r.entity_slugs])].slice(-MAX_ENTITY_SLUGS) : cur.entity_slugs;
         return {
           ...cur,
-          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))].slice(-MAX_RECORDED_TURNS),
+          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))].slice(-Math.max(MIN_RECORDED_TURNS, 2 * turns.length)),
           continuation: win.endOffset === null ? null : { turn_sha256: turns[win.endTurn].sha256, stripped_offset: win.endOffset },
           windows_done: cur.windows_done + (r ? 1 : 0),
           finished: isLast ? fileStat : null,

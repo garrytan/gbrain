@@ -1857,7 +1857,8 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // redacted hash is banked in the segment ledger (exact-set), write
         // only the post-last-boundary REMAINDER; any mismatch ⇒ full
         // transcript exactly as before (at-least-once).
-        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes);
+        const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
+        const decided = await decideCorpusMode(dir, sessionId, parsed.turns, parsed.boundaryTurnIndexes, retentionMs);
         const corpusTurns = decided.turns;
         if (decided.mode !== 'full' && speaker.bank === true) segmentMode = decided.mode;
         if (segmentMode !== 'skip_covered' && speaker.bank === true) {
@@ -1939,7 +1940,6 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             /* best effort */
           }
         }
-        const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         for (const gcDir of ownFolder ? [dir, root] : []) { // the spool and the legacy top level
           gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)
           gcCorpusArtifacts(gcDir, retentionMs, [CORPUS_INGESTED_SUFFIX, CORPUS_CLAIM_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, HARVEST_RECEIPT_SUFFIX, CORPUS_FAILURE_SUFFIX], [dir, root]); // #6611
