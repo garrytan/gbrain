@@ -28,7 +28,7 @@ import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
-import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
+import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
@@ -650,7 +650,7 @@ export async function runLoopsExtract(
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
   // Its facts and takes fences stay out (trust/hidden-inputs.ts): others can list the loops of a page they can read.
-  const fullBody = stripProtectedFencesForLlmExtraction(page.compiled_truth ?? '');
+  const fullBody = clipLongMessages(stripProtectedFencesForLlmExtraction(page.compiled_truth ?? ''));
   const bodyTruncated = fullBody.length > 12_000 || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;

@@ -12,7 +12,7 @@ import { load } from 'js-yaml';
 import { withEnv } from '../helpers/with-env.ts';
 import {
   HELPER_FAN_IN_LIMIT, SPECIAL_FILES, allTestFiles, changedFiles, defaultSeed, directImporters, expandHelper, iterationEstimateMs,
-  loadWeights, stressNeedsAddon, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
+  loadWeights, stressNeedsAddon, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef, replacementsFor,
 } from '../../scripts/stress/plan.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -149,6 +149,36 @@ describe('helper fan-in', () => {
     expect(expandHelper(root, 'test/helpers/wide.ts', tests, 'a'.repeat(40)).stressed).toEqual(a.stressed);
     expect(expandHelper(root, 'test/helpers/wide.ts', tests, 'b'.repeat(40)).stressed).not.toEqual(a.stressed);
     expect(seededSample([1, 2, 3, 4, 5], 3, 'x')).toEqual(seededSample([1, 2, 3, 4, 5], 3, 'x'));
+  });
+
+  test('only a file that a sample picked gets replacements, and they are the next importers in the same order', () => {
+    const files = Object.fromEntries([['test/helpers/wide.ts', ''], ['test/wide.test.ts', "import { h } from './helpers/wide.ts';\n"], ...Array.from({ length: 40 }, (_, i) => importer(i))]);
+    const root = repo(files);
+    const helper = expandHelper(root, 'test/helpers/wide.ts', allTestFiles(root), 'a'.repeat(40));
+    expect(helper.sample).toHaveLength(10);
+    expect(helper.spares).toHaveLength(10);
+    expect(helper.stressed).toEqual(expect.arrayContaining(helper.sample));
+    expect(helper.listedOnly).toEqual(expect.arrayContaining(helper.spares));
+
+    const all = replacementsFor(root, [], [helper]);
+    expect([...all.keys()]).toEqual(helper.sample);
+    expect(all.get(helper.sample[0]!)).toEqual(helper.spares);
+    expect(all.get(helper.sample[1]!)![0]).toBe(helper.spares[1]!);
+    expect(all.has('test/wide.test.ts')).toBe(false);
+    expect(replacementsFor(root, [helper.sample[0]!], [helper]).has(helper.sample[0]!)).toBe(false);
+    expect(replacementsFor(root, [], [helper], f => f !== helper.spares[0]).get(helper.sample[0]!)).toEqual(helper.spares.slice(1));
+
+    const narrow = { ...helper, helper: 'test/helpers/narrow.ts', stressed: [helper.sample[2]!], listedOnly: [], sample: [], spares: [], mode: 'all-importers' as const };
+    expect(replacementsFor(root, [], [helper, narrow]).has(helper.sample[2]!)).toBe(false);
+  });
+
+  test('a replacement needs the same setup as the file it stands in for', () => {
+    const names = Array.from({ length: 40 }, (_, i) => i % 2 ? `test/e2e/imp-${i}.test.ts` : `test/imp-${i}.test.ts`);
+    const root = repo({ 'test/helpers/wide.ts': '', ...Object.fromEntries(names.map(n => [n, `import { h } from '${n.includes('e2e') ? '../' : './'}helpers/wide.ts';\n`])) });
+    const helper = expandHelper(root, 'test/helpers/wide.ts', allTestFiles(root), 'a'.repeat(40));
+    for (const [file, spares] of replacementsFor(root, [], [helper])) {
+      expect(spares.every(s => s.includes('e2e') === file.includes('e2e')), `${file}: ${spares.join(' ')}`).toBe(true);
+    }
   });
 });
 

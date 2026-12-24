@@ -9,7 +9,7 @@ import { registerLocalWriter, withVerifiedLocalRegistration } from './identity.t
 import { rustOwnerServesPersistence } from '../rust-engine/owner-ipc/client.ts';
 import { startPersistenceConsumer, assertPersistenceAccepting } from './service.ts';
 import { isWriteErrorCode, isWriteReceipt } from './types.ts';
-import { LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, restoreRecoveryContract, type PersistenceIpcProvider } from './ipc.ts';
+import { LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, restoreRecoveryContract, wireAction, type PersistenceIpcProvider } from './ipc.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { runPersistenceAdministration } from './administration.ts';
 import { isReadOnlyPersistenceAdmin } from './admin-contract.ts';
@@ -137,6 +137,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
         // #6696 (A5): a verified local registration is the user's CLI or agent, as on the in-process entry points.
         admissionOrigin: 'interactive', pendingAsError: true,
         config, remote: verified.remote, transport: verified.remote || localSkillAdministration || localCliLocalOnly ? 'stdio' : undefined, sourceId, auth,
+        ...(LOCAL_CLI_OWNER_OPERATIONS.has(request.operation) ? { fixesFor: 'cli' as const } : {}),
         ...(writeWaitMs !== undefined ? { writeWaitMs } : {}),
         ...(withMeta || withRoom ? { noticeLedger: new NoticeLedger() } : {}),
         ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
@@ -194,6 +195,13 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
       typeof body.message === 'string' ? body.message : 'The local operation could not complete.',
       typeof body.suggestion === 'string' ? body.suggestion : undefined);
     restoreRecoveryContract(error, body);
+    // An owner-only refusal reads as it does without a server: its fix as such, not as the last words of the suggestion.
+    const fix = LOCAL_CLI_OWNER_OPERATIONS.has(request.operation) ? wireAction(body.fix) : undefined;
+    if (fix) {
+      error.fix = fix;
+      const step = ` Next: ${(body.fix as { command?: string }).command}`;
+      if (error.suggestion?.endsWith(step)) error.suggestion = error.suggestion.slice(0, -step.length);
+    }
     if (isWriteReceipt(body.write_request)) error.writeRequest = body.write_request;
     if (isWriteErrorCode(body.write_error)) error.writeError = body.write_error;
     if (body.protocol_version === 1) error.protocolVersion = 1;
