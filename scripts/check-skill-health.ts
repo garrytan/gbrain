@@ -29,6 +29,7 @@ import { execFileSync } from 'node:child_process';
 import { analyzeSkillDrift, descriptionBytes } from '../src/core/skill-drift.ts';
 import { cliSurface } from '../src/cli/skill-surface.ts';
 import { DESCRIPTION_CAP, NEW_SKILL_CAP, parseSkillBudgets } from '../src/core/skill-health.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ? resolve(process.env.GBRAIN_GUARD_ROOT) : resolve(import.meta.dir, '..');
 const SKILLS = join(ROOT, 'skills');
@@ -121,6 +122,7 @@ if (failures.length) {
   console.error(`FAIL: ${failures.length} skill health violation(s) (${coverage}):`);
   for (const f of failures) console.error(`  ${f}`);
   console.error('Why: a skill is what the agent follows; a command it shows must run as written, and every byte of it loads on every task that uses it.');
+  if (!invalid.length) console.error(shownLine('apply each fix line above, then bun run check:skill-health'));
   process.exit(1);
 }
 console.log(`OK: skill health (${coverage}; ${skillFiles.length} skills within budget)`);
