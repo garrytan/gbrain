@@ -106,7 +106,7 @@ export async function runDecide(req: DecideRequest, ctx: DecideContext): Promise
     throw new DecideError('budget_exhausted', 'decide: paid model calls are disabled on read-only engines because spend cannot be recorded');
   }
 
-  const verdict = await checkEgress(ctx.engine, cfg, provider, req.state, req.questions, { consent: req.consent, slot: req.slot });
+  const verdict = await checkEgress(ctx.engine, cfg, provider, req.state, req.questions, { consent: req.consent });
   const refusedIds = new Set(Object.keys(verdict.refused));
   const allowed = req.questions.filter((q) => !refusedIds.has(q.id));
   const withFallback = async (result: DecideResult): Promise<DecideResult> => {
