@@ -186,6 +186,15 @@ sweep picks up where it left off; nothing was spent in between. An id-shaped
 token (`Label_12`, `CATEGORY_FORUMS`) still applies when the list cannot be
 read.
 
+**When a fact can't be saved.** A commitment is saved twice: as an open loop and
+as a fact on the person's page. If that page refuses the fact, for example
+because its `## Facts` table has a row gbrain can't read, the loop is still
+saved and the job's result says `facts_not_saved` with the page and the row
+(`gbrain jobs get <id>`). Repair the row, then save the fact with
+`gbrain remember`. If the fact was still being saved when the job ended, the
+result gives a request to check with `gbrain write-request <id>` instead. The job doesn't run again by itself, because that would pay
+for reading the mail a second time.
+
 **What it may spend.** Extraction runs under a daily cap,
 `loops.extraction_max_usd_per_day` (default $2.00, per UTC day, across every
 source of the brain). Every `loops_extract` job a sweep or the managed
@@ -280,8 +289,9 @@ own; the agent reaches for the command directly).
 
 **Who else sees a loop.** Other people and agents with access to a source get its
 loops with `open_loops`, except loops from a page they can't open and loops you
-hid with `gbrain loops hide <id>`. A hidden loop comes back when its thread changes
-and gbrain reads it again, because it is then written anew.
+hid with `gbrain loops hide <id>`. A hidden loop stays hidden when gbrain reads its
+thread again, as long as gbrain recognizes it as the same loop. If the quoted
+sentence changes, it can come back as a new loop.
 
 `gbrain waiting` and `gbrain loops list` read across **every source in the
 brain** by default (loops live in google sources, not `default` — a

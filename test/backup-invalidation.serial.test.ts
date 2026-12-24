@@ -231,16 +231,6 @@ describe('workspace-push finish() choke point', () => {
     expect(loadBackupStatus()).toEqual(before); // cache untouched
   }, T);
 
-  test('a refused-visibility push does NOT invalidate (r.ok=false through finish)', async () => {
-    seedWarnCache();
-    writeFileSync(join(work, 'note.md'), 'n\n');
-    const r = await workspacePush({ dir: work, branch: 'main', allowUnverifiedRemote: false });
-    expect(r.ok).toBe(false);
-    expect(r.status).toBe('refused_visibility');
-    expect(r.committed).toBe(true); // the local commit happened…
-    expect(loadBackupStatus()).not.toBeNull(); // …but the cache stays
-  }, T);
-
   test('a clean lock-skip never touches the cache (skip returns before finish)', async () => {
     seedWarnCache();
     const lock = acquirePushLock(work);

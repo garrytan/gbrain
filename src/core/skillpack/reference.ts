@@ -14,10 +14,11 @@
  */
 
 import { assertLegacySkillFilesystemWrite, confinedSkillChildWrite } from './writer-guard.ts';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
 import {
+  BundleError,
   enumerateScaffoldEntries,
   loadBundleManifest,
   bundledSkillSlugs,
@@ -142,10 +143,10 @@ export interface ReferenceApplyOptions extends ReferenceOptions {
 export interface ReferenceApplyFileResult {
   source: string;
   target: string;
-  status: 'identical' | 'missing' | 'applied_clean' | 'partial' | 'binary_skip';
-  /** Hunks applied to the target. 0 when identical / missing / binary. */
+  status: 'identical' | 'missing' | 'applied_clean' | 'conflict' | 'binary_skip';
+  /** Hunks applied to the target. 0 when identical / missing / binary / conflict. */
   hunksApplied: number;
-  /** Hunks that conflicted and were left alone. */
+  /** Hunks that conflicted. One is enough to leave the whole file as it was. */
   hunksConflicted: number;
   /** Detail entries for each conflicting hunk — `file:line: Manual merge needed.` */
   conflicts: string[];
@@ -159,7 +160,7 @@ export interface ReferenceApplyResult {
   files: ReferenceApplyFileResult[];
   summary: {
     filesApplied: number;
-    filesPartial: number;
+    filesConflicted: number;
     filesIdentical: number;
     filesMissing: number;
     filesBinarySkipped: number;
@@ -171,9 +172,9 @@ export interface ReferenceApplyResult {
 /**
  * Run `reference --apply-clean-hunks`. For each `differs` file, parses
  * the diff between the user's local copy (target) and gbrain's bundle
- * (source), then applies every hunk whose pre-change context appears
- * uniquely in the user's file. Writes the result back. Conflicting
- * hunks are left alone and reported.
+ * (source) and looks for every hunk's pre-change context in the user's
+ * file. All found exactly once: the file becomes gbrain's version. Any
+ * conflict: the file is left as it was and the conflicts are reported.
  *
  * **Two-way merge limitation (D15 contract).** Without scaffold-time
  * base tracking, this command cannot distinguish "gbrain changed line
@@ -201,6 +202,7 @@ export function runReferenceApply(opts: ReferenceApplyOptions): ReferenceApplyRe
     manifest,
   });
 
+  assertSeparateTargets(opts.targetWorkspace, entries);
   const files: ReferenceApplyFileResult[] = [];
   if (!opts.dryRun) for (const entry of entries) confinedSkillChildWrite(opts.targetWorkspace, entry.relWorkspaceTarget);
   for (const entry of entries) {
@@ -213,7 +215,7 @@ export function runReferenceApply(opts: ReferenceApplyOptions): ReferenceApplyRe
     files,
     summary: {
       filesApplied: files.filter(f => f.status === 'applied_clean').length,
-      filesPartial: files.filter(f => f.status === 'partial').length,
+      filesConflicted: files.filter(f => f.status === 'conflict').length,
       filesIdentical: files.filter(f => f.status === 'identical').length,
       filesMissing: files.filter(f => f.status === 'missing').length,
       filesBinarySkipped: files.filter(f => f.status === 'binary_skip').length,
@@ -251,10 +253,6 @@ function applyOne(
     return { ...base, status: 'binary_skip' };
   }
 
-  const diff = unifiedDiff(aBuf.toString('utf-8'), bBuf.toString('utf-8'));
-  // The diff above is target→source (b→a). We need source→target for
-  // apply: gbrain (a) is what we want to bring into the target. So
-  // recompute with the operands swapped.
   const diffApply = unifiedDiff(bBuf.toString('utf-8'), aBuf.toString('utf-8'));
   const parsed = parseUnifiedDiff(diffApply);
   const result = applyHunks(bBuf.toString('utf-8'), parsed);
@@ -269,19 +267,14 @@ function applyOne(
     );
   }
 
-  base.hunksApplied = result.applied;
   base.hunksConflicted = result.conflicted;
+  if (result.conflicted > 0) return { ...base, status: 'conflict' };
 
-  if (!dryRun && result.applied > 0) {
+  if (!dryRun) {
     assertLegacySkillFilesystemWrite(target);
-    writeFileSync(target, result.text);
+    writeFileSync(target, aBuf);
   }
-
-  const status: ReferenceApplyFileResult['status'] =
-    result.applied > 0 && result.conflicted === 0
-      ? 'applied_clean'
-      : 'partial';
-  return { ...base, status };
+  return { ...base, hunksApplied: result.applied, status: 'applied_clean' };
 }
 
 function diffOne(targetWorkspace: string, entry: ScaffoldEntry): ReferenceFileResult {
@@ -325,4 +318,24 @@ function diffOne(targetWorkspace: string, entry: ScaffoldEntry): ReferenceFileRe
     sourceBytes,
     targetBytes,
   };
+}
+
+/** Two paths that lead to one file would let one update overwrite what the other just decided to keep. */
+function assertSeparateTargets(targetWorkspace: string, entries: readonly ScaffoldEntry[]): void {
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relWorkspaceTarget comes from gbrain's own bundle; only resolved to compare paths, no read or write
+    const target = join(targetWorkspace, entry.relWorkspaceTarget);
+    if (!existsSync(target)) continue;
+    const file = realpathSync(target);
+    const other = seen.get(file);
+    if (other !== undefined) {
+      throw new BundleError(
+        `${other} and ${target} are the same file, because one links to the other. Nothing was changed. ` +
+          'Replace the link with its own copy, then run this again.',
+        'shared_target',
+      );
+    }
+    seen.set(file, target);
+  }
 }

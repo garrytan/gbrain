@@ -204,13 +204,13 @@ test('Q3: every strict writer is classified when it prepares; a managed import, 
     expect([atHead(root, 'notes/back.md'), atHead(root, 'cache/quiet.md')]).toEqual(['', '']);
     writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - cache/\n');
     git(root, 'add', 'gbrain.yml'); git(root, 'commit', '-qm', 'db_only');
-    expect(await put(ctx, 'notes/back', page('Back', 'World again.'), randomUUID(), hidden.revision)).toMatchObject({ state: 'committed' });
+    expect(await put(ctx, 'notes/back', page('Back', 'World again.', 'visibility: world\n'), randomUUID(), hidden.revision)).toMatchObject({ state: 'committed' });
     expect(git(root, 'show', 'HEAD:notes/back.md')).toContain('World again.');
-    expect(await row(engine, 'notes/back')).toEqual({ live: true, reason: null, source_path: 'notes/back.md', visibility: null });
+    expect(await row(engine, 'notes/back')).toEqual({ live: true, reason: null, source_path: 'notes/back.md', visibility: 'world' });
     const before = head(root);
-    expect(await put(ctx, 'cache/quiet', page('Quiet', 'World again.'), randomUUID(), hiddenToo.revision)).toMatchObject({ state: 'committed' });
+    expect(await put(ctx, 'cache/quiet', page('Quiet', 'World again.', 'visibility: world\n'), randomUUID(), hiddenToo.revision)).toMatchObject({ state: 'committed' });
     expect(head(root)).toBe(before);
-    expect(await row(engine, 'cache/quiet')).toEqual({ live: true, reason: null, source_path: null, visibility: null });
+    expect(await row(engine, 'cache/quiet')).toEqual({ live: true, reason: null, source_path: null, visibility: 'world' });
     await settleManagedGitEffects(engine);
     expect(git(root, 'status', '--porcelain').trim()).toBe('');
   }, { databaseUrl, setup }), 120_000);

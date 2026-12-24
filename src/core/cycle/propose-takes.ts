@@ -62,7 +62,7 @@ import { TAKE_KIND_VALUES } from '../takes-fence.ts';
 import { publicBody } from '../mentions/aliases.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { downgradeAssistantOnlyHolders } from './propose-takes-attribution.ts';
-import { ProposeTakesFailures, PROPOSE_TAKES_HOLD_RUNS, type FailedPage } from './propose-takes-failures.ts';
+import { ProposeTakesFailures, TOMBSTONE_PREFIX, type FailedPage } from './propose-takes-failures.ts';
 import type { OperationContext } from '../operations.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
@@ -283,7 +283,7 @@ export interface ProposeTakesResult {
   llm_calls_failed: number;
   /** GBRA-130 A-25: every page whose extractor call failed this run, with its counted attempts; a `held` page got a failure tombstone. */
   failed_pages: FailedPage[];
-  /** Failure tombstones written this run (pages held after PROPOSE_TAKES_HOLD_RUNS counted runs failing the same way). */
+  /** Failure tombstones written this run (pages held; propose-takes-failures.ts). */
   failure_tombstones_written: number;
   /** Set when most fresh pages failed (item_failures_systemic): this run's failures were recorded but not counted. */
   systemic?: { code: string; message: string };
@@ -501,21 +501,25 @@ function phaseBoundedCallTimeout(configuredMs: number | undefined, phaseRemainin
  * streak, the page loop halts instead of burning an LLM call (and its input
  * tokens) on every remaining page. Any single success disarms the halt for
  * the rest of the run — a mixed run is per-page noise, not a dead lane.
- * Deliberately NO failure tombstone (#3910 policy): failed pages retry next
- * cycle once the underlying cause clears.
+ * A page whose paid reply can't be used is held (#13157); any other failed
+ * page retries next cycle once the underlying cause clears.
  */
 export const EXTRACTOR_FAILURE_HALT_STREAK = 5;
 
 /**
- * Production extractor — calls gateway.chat with the EXTRACT_TAKES_PROMPT
- * and parses the JSON array output. Returns [] on parse failure (logged as
- * warning, not thrown — one bad page must not abort the phase).
- *
- * Stub-prompt note: the v0.36.1.0 ship-state prompt is a placeholder. Real
- * extractor lands when T19 corpus build produces the tuned prompt. Until
- * then, the production extractor returns whatever the stub LLM produces —
- * empirically often a sparse list or [].
+ * Typed item-scoped errors for billed extractor replies that cannot be used.
+ * item-failure.ts maps both to content-class failures, and the page is held
+ * at once instead of being billed again (#13157).
  */
+export class ExtractorTruncatedError extends Error {
+  override readonly name = 'ExtractorTruncatedError';
+}
+export class ExtractorUnparseableError extends Error {
+  override readonly name = 'ExtractorUnparseableError';
+}
+
+const FAILURE_HOLD_GUIDANCE =
+  'the page is not sent again until it or the model changes; to send it again, run gbrain takes propose --retry-failed';
 /** Prompt flags read once per phase run: #5425 attribution rules and extraction.date_grounding. */
 async function takesPromptFlags(engine: BrainEngine): Promise<{ attributionRules: boolean; dateGrounding: boolean }> {
   const attributionRules = String(await Promise.resolve(engine.getConfig?.('dream.propose_takes.attribution_rules')).catch(() => null) ?? '').trim() === 'true';
@@ -590,24 +594,24 @@ export async function defaultExtractor(
     );
     result = await call(retryMaxTokens);
     if (result.stopReason === 'length') {
-      throw new Error(
+      throw new ExtractorTruncatedError(
         `propose_takes extractor: output truncated (stopReason=length) even at ` +
         `maxTokens=${retryMaxTokens} on ${input.pagePath} — ` +
         `page prose extracts more than the cap can carry; raise ` +
         `dream.propose_takes.max_tokens (thinking models spend reasoning tokens ` +
-        `inside this budget); no tombstone written, page retries next cycle`,
+        `inside this budget); ${FAILURE_HOLD_GUIDANCE}`,
       );
     }
   }
 
-  // ChatResult.text is already the concatenated text content. The caller
-  // memoizes an empty extraction with a tombstone, so only a reply whose first
-  // JSON value is a complete empty array (and that carries no takes after it)
-  // counts as "no claims"; anything unparseable is transient and throws, so the
-  // phase retries the page next cycle (writing no tombstone).
+  // Only a reply whose first JSON value is a complete empty array (carrying no
+  // later takes) memoizes as empty; anything unparseable throws a content-class
+  // error, which holds the page.
   const outcome = extractorOutcome(result.text);
   if (outcome.kind === 'invalid') {
-    throw new Error('propose_takes extractor: no parseable takes JSON (transient — retry)');
+    throw new ExtractorUnparseableError(
+      `propose_takes extractor: no parseable takes JSON on ${input.pagePath}; ${FAILURE_HOLD_GUIDANCE}`,
+    );
   }
   const takes = outcome.kind === 'valid_nonempty' ? outcome.takes : [];
   // #4737: model_id provenance comes from the RESPONSE, not the request —
@@ -635,7 +639,7 @@ const LEGACY_EXTRACTOR_KIND_MAP: Record<string, ProposedTake['kind']> = {
  * count); `valid_nonempty` when the first value (an array, or a lone object)
  * yields at least one take; `invalid` for everything else (prose only,
  * truncated or malformed JSON, a claim-less value, or an empty array followed
- * by takes), which the caller retries and never tombstones.
+ * by takes), which the caller treats as a failure, never as an empty page.
  */
 export type ExtractorOutcome = { kind: 'valid_empty' } | { kind: 'valid_nonempty'; takes: ProposedTake[] } | { kind: 'invalid' };
 
@@ -972,7 +976,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
     // version is retried after the fresh pages, so failing pages at the head of
     // the list cannot halt the run before the rest are tried.
     const listed = await listCandidatePages(engine, scope, pageLimit, await proposeTakesTypes(engine));
-    const failures = await ProposeTakesFailures.load(engine, listed.map(page => page.source_id ?? scope.sourceId ?? 'default'), promptVersion);
+    const failures = await ProposeTakesFailures.load(engine, listed.map(page => page.source_id ?? scope.sourceId ?? 'default'), promptVersion, { proposalRunId, modelId });
     const pages = failures.order(listed, page => [page.source_id ?? scope.sourceId ?? 'default', proposalKey(page.compiled_truth ?? '')]);
 
     if (opts.reporter) {
@@ -1012,12 +1016,14 @@ class ProposeTakesPhase extends BaseCyclePhase {
 
       // Idempotency check. If a row exists for (source_id, page_slug, content_hash,
       // prompt_version), this page was already processed — skip and count as cache hit.
+      // A failure tombstone counts only for the model that failed.
       const sourceId = page.source_id ?? scope.sourceId ?? 'default';
       const cached = await engine.executeRaw<{ id: number }>(
         `SELECT id FROM take_proposals
          WHERE source_id = $1 AND page_slug = $2 AND content_hash = ANY($3::text[]) AND prompt_version = $4
+           AND NOT (status = 'rejected' AND acted_at IS NULL AND starts_with(claim_text, $5) AND model_id IS DISTINCT FROM $6)
          LIMIT 1`,
-        [sourceId, page.slug, cacheKeys, promptVersion],
+        [sourceId, page.slug, cacheKeys, promptVersion, TOMBSTONE_PREFIX, modelId],
       );
       if (cached.length > 0) {
         await supersedeStalePendingProposals(engine, sourceId, page.slug, cacheKeys, promptVersion);
@@ -1060,13 +1066,12 @@ class ProposeTakesPhase extends BaseCyclePhase {
         });
       } catch (err) {
         // GBRA-130: a run-scoped error (abort, lost connection, failed
-        // transaction) stops the phase and records nothing. Every failure feeds
-        // the breaker except a recorded page repeating its content-class code.
-        failures.fail(sourceId, page.slug, ch, err);
+        // transaction) stops the phase and records nothing.
+        await failures.fail(engine, sourceId, page.slug, ch, err);
         result.llm_calls_failed += 1;
         const msg = err instanceof Error ? err.message : String(err);
         const detail = `extractor failed on ${page.slug}: ${msg}`;
-        const decision = llmHalt.observe(err);
+        const decision = err instanceof ExtractorTruncatedError || err instanceof ExtractorUnparseableError ? 'continue' : llmHalt.observe(err);
         if (decision !== 'continue') {
           result.aborted_global_error = haltedClassOf(decision)!;
           result.warnings.push(
@@ -1080,8 +1085,8 @@ class ProposeTakesPhase extends BaseCyclePhase {
         // Halt instead of spending an LLM call on every remaining page. A
         // single success anywhere in the run keeps llm_calls_succeeded > 0
         // and permanently disarms this halt (mixed runs are per-page noise).
-        // GBRA-130 A-25: a recorded page repeating its content-class code is the
-        // expected outcome and does not count; a transient or provider failure
+        // GBRA-130 A-25: a recorded page repeating a refusal is the expected
+        // outcome and does not count; a transient or provider failure
         // always does, so an outage halts even on pages that failed before.
         if (
           result.llm_calls_succeeded === 0 &&
@@ -1091,7 +1096,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
           result.warnings.push(
             `aborting phase at page ${result.pages_scanned}/${pages.length}: ` +
             `${result.llm_calls_failed} consecutive extractor failures with zero successes — ` +
-            `halting to avoid re-billing every remaining page (no tombstones written; pages retry next cycle)`,
+            `halting before every remaining page is billed`,
           );
           break;
         }
@@ -1185,12 +1190,9 @@ class ProposeTakesPhase extends BaseCyclePhase {
 
     if (opts.reporter) opts.reporter.finish();
 
-    // GBRA-130 A-25: fold this run into the failure ledgers. A page failing the
-    // same content-class way in PROPOSE_TAKES_HOLD_RUNS counted runs gets a
-    // failure tombstone (the idempotency check then skips it until its content
-    // or the prompt version changes); a systemic run or a whole-run LLM halt
-    // counts nothing.
-    const settled = await failures.settle(engine, { counted: result.aborted_global_error === undefined, proposalRunId, modelId });
+    // GBRA-130 A-25: fold this run into the failure ledgers and hold the pages
+    // whose paid reply can't be used or whose refusal repeated.
+    const settled = await failures.settle(engine, { counted: result.aborted_global_error === undefined });
     result.failed_pages = settled.failed;
     result.failure_tombstones_written = settled.tombstones;
     if (settled.systemic) result.systemic = settled.systemic;
@@ -1217,7 +1219,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
           ? `; ${result.rejected_claims_skipped} claim(s) rejected before on the same page not proposed again`
           : '') +
         (result.failure_tombstones_written > 0
-          ? `; ${result.failure_tombstones_written} page(s) held after ${PROPOSE_TAKES_HOLD_RUNS} failed runs (gbrain takes propose --failed)`
+          ? `; ${result.failure_tombstones_written} page(s) held (gbrain takes propose --failed)`
           : '') +
         (result.aborted_global_error
           ? `; aborted on ${result.aborted_global_error} error after ${result.pages_scanned} page(s)`

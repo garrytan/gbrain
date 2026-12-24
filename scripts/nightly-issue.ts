@@ -161,6 +161,8 @@ export function dispatchArgv(run: RunInfo, failures: Failure[]): string[] {
     const pages = failures.map(f => /\b(\d{4,})$/.exec(f.job)?.[1]).find(Boolean);
     if (pages) argv.push('-f', `pages=${pages}`);
   }
+  // A dispatch leaves the macOS cells out unless asked (docs/ci-event-parity.md#macos-runners).
+  if (['test.yml', 'rust-engine.yml'].includes(basename(run.path)) && failures.some(f => /darwin|macos/i.test(f.job))) argv.push('-f', 'macos=true');
   return argv;
 }
 
