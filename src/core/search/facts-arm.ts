@@ -289,6 +289,7 @@ export function factsArmRead(engine: BrainEngine, query: string, scope: FactsArm
   return {
     start: async queryEmbedding => {
       if (closestOnly && !queryEmbedding) return null;
+      // silent-read-ok: null means no fact rows, never "no facts saved"; the page rows stand without them, as in applyFactsArm.
       const pool = await (pending ??= readFactsArmPool(engine, query, scope, queryEmbedding, true).catch(() => null));
       return pool && closestOnly ? { ...pool, matched: [] } : pool;
     },
