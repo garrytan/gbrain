@@ -70,7 +70,7 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { fileHasTimes, mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
+import { largerUnread, unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
 import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, keepPartSettings, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
@@ -138,7 +138,8 @@ export interface ArchiveScanOpts {
   sinceMs?: number;
   minMtimeMs?: number;
   dayOf: (ts: string) => string;
-  /** Validated store byte-cap override (applies to SQLite stores like Hermes; JSONL stays bounded at TRANSCRIPT_JSONL_HARD_CAP). */
+  longFilesOnly?: boolean;
+  /** Validated store byte-cap override (see effectiveArchiveMaxBytes for what it means per format). */
   maxBytes?: number;
   /** Run-scoped Hermes snapshot pool closed by archiveSource() in finally. */
   snapshotPool?: HermesSnapshotPool;
@@ -194,7 +195,7 @@ interface ArchiveReadRecord {
   mode?: 'run' | 'backfill';
   conversations?: number;
   newest?: string;
-  unread?: UnreadSessions;
+  unread?: UnreadSessions; waiting?: { run?: string; backfill?: string }; // since when runs or backfills reach their deadline before this reader
   error?: { at: string; code: string; message: string; fix?: Action };
 }
 
@@ -249,7 +250,8 @@ export interface ArchiveRunOpts {
   now?: Date;
   /** Override transcripts.archive.quiet_minutes for this run (0 releases same-day open-day holds immediately). */
   quietMinutes?: number;
-  /** Override transcripts.archive.max_bytes for this run (SQLite store cap up to 16 GiB; JSONL stays bounded at 50 MiB). */
+  longFilesOnly?: boolean; // only Claude Code and Codex sessions over 50 MiB; in the last-read record it only adds the ones it couldn't read
+  /** Override transcripts.archive.max_bytes for this run (see effectiveArchiveMaxBytes for what it means per format). */
   maxBytes?: number;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (default false, or transcripts.codex.include_guardian). */
   includeGuardian?: boolean;
@@ -654,17 +656,17 @@ interface DayWrite {
   hasProgress?: boolean;
 }
 
-
-
-/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. */
+/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. The reader that has waited longest for a run with time left goes first, so one with very much to read never keeps the others out for good. */
 async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOpts: ArchiveScanOpts,
   ctx: { sourceId: string; mode: 'run' | 'backfill'; dryRun: boolean; at: string; result: ArchiveRunResult; pastDeadline: () => boolean }): Promise<ArchiveScanEntry[]> {
   const entries: ArchiveScanEntry[] = [];
-  const { result, pastDeadline } = ctx;
+  const { result, pastDeadline, at } = ctx;
+  const record = await readArchiveReads(engine, ctx.sourceId);
   const reads = new Map<string, { harness: string; conversations: number; newest?: string; unread?: UnreadSessions; error?: ArchiveReaderError }>();
-  for (const reader of readers) {
-    if (entries.length && pastDeadline()) break;
+  const waitingSince = (r: ArchiveReader) => Date.parse(record[r.name]?.waiting?.[ctx.mode] ?? '') || Date.parse(at);
+  for (const reader of [...readers].sort((a, b) => waitingSince(a) - waitingSince(b))) {
     if (reader.unavailable) { result.info.push(reader.unavailable); continue; }
+    if (entries.length && pastDeadline()) { record[reader.name] = { ...record[reader.name], harness: reader.harness, waiting: { [ctx.mode]: at, ...record[reader.name]?.waiting } }; continue; }
     try {
       let found = 0;
       let newest: string | undefined;
@@ -677,7 +679,7 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
       const unreadNote = unreadMessage(reader.harness, unread);
       if (unreadNote) result.unread = { ...result.unread, [reader.harness]: unread };
       reads.set(reader.name, { harness: reader.harness, conversations: found, ...(newest ? { newest } : {}), ...(unreadNote ? { unread } : {}) });
-      if (found === 0 && !unreadNote) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
+      if (found === 0 && !unreadNote && !scanOpts.longFilesOnly) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
     } catch (err) {
       if (classifyItemFailure(err).scope === 'run') throw err;
       const e = err as { code?: string; message?: string; fix?: Action };
@@ -687,16 +689,16 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
     }
   }
   if (ctx.dryRun || !reads.size) return entries;
-  const { at } = ctx;
-  const record = await readArchiveReads(engine, ctx.sourceId);
   for (const [name, read] of reads) {
-    const prior = record[name];
+    const waiting = { ...record[name]?.waiting, [ctx.mode]: undefined };
+    const prior = record[name] && { ...record[name], waiting };
+    if (scanOpts.longFilesOnly) { if (prior) record[name] = { ...prior, ...(read.unread ? { unread: largerUnread(prior.unread, read.unread) } : {}) }; continue; }
     if (read.error) {
       record[name] = { ...prior, harness: read.harness, error: { at, code: read.error.code, message: read.error.message, ...(read.error.fix ? { fix: read.error.fix } : {}) } };
       continue;
     }
     const newest = [prior?.newest, read.newest].filter((v): v is string => !!v).sort().pop();
-    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(read.unread ? { unread: read.unread } : {}) };
+    record[name] = { harness: read.harness, waiting, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(read.unread ? { unread: read.unread } : {}) };
   }
   await engine.setConfig(LAST_READ_PREFIX + ctx.sourceId, JSON.stringify(record));
   return entries;
@@ -809,8 +811,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   if (!tz.pinned && !dryRun) await engine.setConfig(PIN_PREFIX + sourceId, tz.timezone);
   const today = localDay(now.toISOString(), tz.timezone);
 
-  let from: string;
-  let to: string;
+  let from: string, to: string;
   if (opts.mode === 'run') {
     to = today;
     from = addDays(today, -(positiveInt(await engine.getConfig(ARCHIVE_RUN_WINDOW_KEY), DEFAULT_RUN_WINDOW_DAYS)));
@@ -836,7 +837,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
 
   const maxBytes = await resolveArchiveMaxBytes(engine, opts.maxBytes);
   const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
-  const readers = opts.readers ?? await defaultArchiveReaders();
+  const readers = (opts.readers ?? await defaultArchiveReaders()).filter(r => !opts.longFilesOnly || r.scan);
   const sinceMs = opts.mode === 'run' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : undefined;
   const minMtimeMs = opts.mode === 'backfill' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : sinceMs;
   const dayOf = (ts: string) => localDay(ts, tz.timezone);
@@ -847,8 +848,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`)));
   const embedLive = opts.mode === 'run' && opts.embed === true;
   const embedSlugs = new Set<string>();
-  let batch: DayWrite[] = [];
-  let batchBytes = 0;
+  let batch: DayWrite[] = [], batchBytes = 0;
   const ledger = new Map((await readArchiveLedger(engine, sourceId)).map(e => [e.harness + '.' + e.conversation_key_hash + '.' + e.day, e]));
   const flushBatch = async () => {
     if (!batch.length) return;
@@ -868,7 +868,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (hasFlushErr) throw flushErr;
   };
   try {
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, longFilesOnly: opts.longFilesOnly, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();

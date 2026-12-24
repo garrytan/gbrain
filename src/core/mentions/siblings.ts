@@ -19,6 +19,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { readOldSlugs } from '../engine-sql/old-slug-facts.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { canonicalTypeOf, linkableTypesFor, loadSourcePack, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
@@ -135,7 +136,8 @@ export async function siblingCanonical(engine: BrainEngine, sourceId: string, sl
  * its identity siblings, the slug of its title subject (what a fact saved
  * by name got before its siblings resolved) and its bare basename
  * (`companies/acme-example` -> `acme-example`, what a fact saved before the
- * page existed got, #4828) when no other page claims that basename. The
+ * page existed got, #4828) when no other page claims that basename, and the
+ * page's old slugs no other page ever had (#13121; none for a page the caller may not read). The
  * entity card and recall read all of them, so a saved fact shows up whichever
  * sibling a reader asks for.
  */
@@ -158,7 +160,8 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
   const { slugify } = await import('../entities/resolve.ts');
   const subject = slugify(titleName(page.title ?? ''));
   const basename = await unclaimedBasename(engine, sourceId, slug, cutoff);
-  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename] : []), ...(folded ? [folded] : [])])];
+  const oldSlugs = lacksRawSql(engine) ? [] : await readOldSlugs(engine, sourceId, slug, opts.excludePrivate ?? true);
+  return [...new Set([slug, ...siblings.pages.map(p => p.slug), ...(subject && subject !== slug ? [subject] : []), ...(basename ? [basename] : []), ...(folded ? [folded] : []), ...oldSlugs])];
 }
 
 /**
