@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -1291,6 +1291,23 @@ BEGIN
   END IF;
   RETURN NEW;
 END
+\$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_person_keys(source_id text, title text, frontmatter jsonb)
+ RETURNS bigint[]
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE COST 1000
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  SELECT array_agg(DISTINCT key) FILTER (WHERE key IS NOT NULL) FROM (
+    SELECT hashtextextended('name:' || folded, hashtextextended(source_id, 0)) AS key FROM (SELECT trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')) AS folded) t
+    UNION ALL SELECT hashtextextended('first:' || split_part(trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')), ' ', 1), hashtextextended(source_id, 0))
+    UNION ALL SELECT hashtextextended('lower:' || lower(title), hashtextextended(source_id, 0))
+    UNION ALL SELECT hashtextextended('name:' || trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(al, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al
+    UNION ALL SELECT hashtextextended('lower:' || lower(al), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al
+    UNION ALL SELECT hashtextextended('email:' || lower(regexp_replace(trim(em),'^mailto:','','i')), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em
+    UNION ALL SELECT hashtextextended('email:' || lower(regexp_replace(trim(em),'^mailto:','','i')), hashtextextended(source_id, 0)) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em
+  ) k
 \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_preserve_fact_withdrawal()
@@ -5568,7 +5585,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6959,6 +6976,8 @@ CREATE INDEX idx_oauth_tokens_expiry ON public.oauth_tokens USING btree (expires
 CREATE INDEX idx_oauth_tokens_family ON public.oauth_tokens USING btree (family_id) WHERE (family_id IS NOT NULL);
 
 CREATE INDEX idx_pages_frontmatter ON public.pages USING gin (frontmatter);
+
+CREATE INDEX idx_pages_person_keys ON public.pages USING gin (gbrain_person_keys(source_id, title, frontmatter)) WITH (fastupdate=off) WHERE ((type = 'person'::text) AND (deleted_at IS NULL));
 
 CREATE INDEX idx_pages_projection_pending ON public.pages USING btree (source_id, page_kind, slug) WHERE ((deleted_at IS NULL) AND (text_projection_revision IS DISTINCT FROM knowledge_revision));
 

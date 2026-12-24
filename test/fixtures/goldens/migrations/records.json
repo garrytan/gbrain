@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 355,
+    "count": 356,
     "gaps": [
       17,
       18,
@@ -63,6 +63,9 @@
       "PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX": "4759eaf319a6ad8d99aae7648acb6556745ed7cba051175273e2f46927c77d52",
       "PERSISTENCE_SYNC_RUN_INDEXES": "e1b12613c5fd2facb850e6857b0bddcf49b2478ec258fa226fe15e71e55df9c1",
       "PERSISTENCE_SYNC_WATERMARK_INDEX": "93523954a30e8483717f07ec97a3e0cd062b15d8a60cc759281054b06c23bb40",
+      "PERSON_KEYS_FUNCTION_SQL": "e758182f400aaf9fef82426813d6d14b31562ad85264bf4306431b00c5decfb0",
+      "PERSON_KEYS_INDEX": "2386024e2447832b6548d9e2e86114855e510aed87a60ef2f8ab794d4d2ffaf0",
+      "PERSON_KEYS_INDEX_SQL": "e8462f7fb8d9e163842b840df091cc222e019ce25fd6cd7f2879207111a50865",
       "PLANNER_REPAIR_TABLES": "008725595e099adba279d4292661eb4a59930b777c35db43c340220f7f12e093",
       "POSTGRES_15_GATE": "09c990d8c0bd6e4ebeb3b897477748609035b0e695b5b2c6a9bf7539f7352193",
       "SEED_GRANDFATHER_CUTOFF_SQL": "3de4849ac0132ce87566156cccb34a3ad962d4540dbe89a64a3cee2c5ba2620d",
@@ -83,6 +86,7 @@
       "buildIndexOnline": "ab36881682c3dbda20fb7a389875d80a41ca91981fde5707562e7ac6f86a3826",
       "buildIndexesOnlineOrStop": "8b9d34a66df76195713ec0976263a741d710d4854ece1632f6067c8942a6ca18",
       "buildOriginIndexIfClean": "8883d0f776e81c1ea0451fe8c049f99c819a2bc2aefcc7fba7d1c1967d683773",
+      "buildPersonKeysIndex": "16adabd392c7fc01b1d565fa1fc533a7d4c30b503798effc3c810ceb8e4c0746",
       "buildSpellingIndex": "5dc1389b1e2a6992bd0474c93830d6aad6a4155a534b20e211570a4c8185e9f7",
       "checkpointKey": "337ef776b18f428542093e27c4d570249d6a5856e5a17e4499d26a22877af34b",
       "chunkSearchVectorTriggerFnSql": "9ac61adf64b64fdef7c0b786d093bc7aeb51c561fd680823d2fc4fc720b2bc33",
@@ -129,7 +133,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 360,
+    "latest": 361,
     "records": [
       {
         "handler": {
@@ -5984,6 +5988,40 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 360
+      },
+      {
+        "handler": {
+          "form": "identifier",
+          "helpers": [
+            "PERSON_KEYS_FUNCTION_SQL",
+            "PERSON_KEYS_INDEX",
+            "PERSON_KEYS_INDEX_SQL",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildPersonKeysIndex",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "serverEncoding",
+            "tableRows"
+          ],
+          "sha256": "19a1b9c8329e09db37c12a5277fc748a27dda8a59f093b4d67947bab2752549a"
+        },
+        "idempotent": true,
+        "name": "pages_person_keys_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 361
       }
     ],
     "versions": [
@@ -6341,7 +6379,8 @@
       357,
       358,
       359,
-      360
+      360,
+      361
     ]
   },
   "normalizer": "migrations-record-v1"
