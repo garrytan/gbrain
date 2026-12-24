@@ -136,7 +136,7 @@ for (const kind of testBackends()) {
       expect(same.claim_ignored).toBeUndefined();
     });
 
-    test('write-time supersession stays inside a claim slot: a monthly series is history, the same month supersedes, untyped writes behave as before', async () => {
+    test('no figure ends another by itself: a monthly series is history, and a corrected month names the one it replaces', async () => {
       const claim = { claim_metric: 'mrr', claim_unit: 'USD', claim_period: 'monthly' };
       const march = await remember({ fact: 'SAME-CLAIM Acme MRR 40k', ...claim, claim_value: 40000, valid_from: '2026-03-01' });
       const april = await remember({ fact: 'SAME-CLAIM Acme MRR 45k', ...claim, claim_value: 45000, valid_from: '2026-04-01' });
@@ -144,10 +144,12 @@ for (const kind of testBackends()) {
       expect(await row(march.id)).toMatchObject({ expired: false });
       const otherMetric = await remember({ fact: 'SAME-CLAIM Acme ARR 540k', claim_metric: 'arr', claim_unit: 'USD', claim_value: 540000, valid_from: '2026-04-02' });
       expect(otherMetric.status).toBe('inserted');
-      const aprilFix = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20' });
+      const aprilFix = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20', replaces: april.id });
       expect(aprilFix).toMatchObject({ status: 'superseded', superseded_fact_id: april.id });
       const untyped = await remember({ fact: 'SAME-CLAIM Acme MRR is about 46k' });
-      expect(untyped.status).toBe('superseded');
+      expect(untyped.status).toBe('inserted');
+      expect((untyped.similar_facts as Array<{ fact_id: string }>).map(f => f.fact_id).sort()).toEqual([march.id, otherMetric.id, aprilFix.id].map(String).sort());
+      expect(await row(aprilFix.id)).toMatchObject({ expired: false });
     });
 
     test('a held claim keeps its fields when the owner releases it', async () => {

@@ -126,13 +126,16 @@ const PARAM_DESCRIPTION_CAPS: Readonly<Record<string, number>> = { 'remember.con
  * 18,000); measured at 255 and 408; all existing served core/starter char, token, byte, and instruction ceilings hold unchanged.
  * remember 1080 -> 1495 (GBRA-2134): content_origin joins the small lists. Without it an agent on a default install cannot say
  * that a pasted page is tool_output, so its claim was saved like the agent's own note. +96 cl100k tokens on each list; measured at 1,494.
+ * remember 1495 -> 1660: `replaces` and `valid_from` are on starter, because gbrain ends no fact on its own guess: the reply names
+ * similar_facts and the agent ends one with replaces. Measured at 1,650; the core and starter ceilings hold, paid for by words that
+ * list_pages, traverse_graph, edit_page, synthesize, entity_timeline, capture and source_ids said twice or could spare.
  */
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
   get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
   library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1495, request_tools: 530, resolve_slugs: 410, search: 1420,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1660, request_tools: 530, resolve_slugs: 410, search: 1420,
   submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
 };
 

@@ -535,20 +535,30 @@ for (const kind of testBackends()) {
       .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<time>')
       .replace(/"id":"\d+"/g, '"id":"<id>"').replace(/fact #\d+/g, 'fact #<id>');
 
+    /** The replies without `similar_facts`, after checking that every fact named there is the member's own. */
+    const withoutOwnSimilar = async <T extends { text: string }>(replies: T[]): Promise<T[]> => {
+      const own = new Set((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_markdown_slug=$1', ['memory/members/alice-example'])).map(r => String(r.id)));
+      return replies.map(reply => ({ ...reply, text: reply.text.replace(/"similar_facts":(\[(?:"(?:\\.|[^"\\])*"|[^\]"])*\]),?/g, (_all, list: string) => {
+        expect((JSON.parse(list) as Array<{ fact_id: string }>).filter(f => !own.has(f.fact_id))).toEqual([]);
+        return '';
+      }) }));
+    };
+
     test("a member's save on its own page answers the same whether or not a claim it never read exists, existed or was withdrawn", async () => {
       const claim = 'Acme pays a quiet signing bonus canarypart2';
-      const never = await h.remember('alice', claim + 'never');
+      let never = await h.remember('alice', claim + 'never');
       // The brain host's private copy of the claim exists, then the host withdraws one, then the owner withdraws one remotely.
       await hostFact(claim + 'exists');
-      const exists = await h.remember('alice', claim + 'exists');
+      let exists = await h.remember('alice', claim + 'exists');
       const hostWithdrawn = await hostFact(claim + 'host');
       const hostForget = await dispatchToolCall(engine, 'forget', { id: hostWithdrawn }, { remote: false, sourceId: SRC });
       expect(hostForget.isError === true ? hostForget.content[0]?.text : 'ok').toBe('ok');
-      const afterHost = await h.remember('alice', claim + 'host');
+      let afterHost = await h.remember('alice', claim + 'host');
       const ownerWithdrawn = await hostFact(claim + 'owner');
       const ownerForget = await h.call('owner', 'forget', { id: ownerWithdrawn });
       expect(ownerForget.isError ? ownerForget.text : 'ok').toBe('ok');
-      const afterOwner = await h.remember('alice', claim + 'owner');
+      let afterOwner = await h.remember('alice', claim + 'owner');
+      [never, exists, afterHost, afterOwner] = await withoutOwnSimilar([never, exists, afterHost, afterOwner]);
       for (const reply of [never, exists, afterHost, afterOwner]) expect(reply.text).not.toContain('canarypart2');
       expect(normalized(exists.text)).toBe(normalized(never.text));
       expect(normalized(afterHost.text)).toBe(normalized(never.text));
@@ -566,14 +576,15 @@ for (const kind of testBackends()) {
       const claim = 'Acme pays a quiet batch bonus canarybatch';
       const batch = (suffix: string) => h.call('alice', 'remember', { provenance: 'owner facts test', items: [
         { fact: 'Acme keeps a batch neighbour note canarybatchside' + suffix, entity: ACME }, { fact: claim + suffix, entity: ACME }] });
-      const never = await batch('never');
+      let never = await batch('never');
       const hostWithdrawn = await hostFact(claim + 'host');
       expect((await dispatchToolCall(engine, 'forget', { id: hostWithdrawn }, { remote: false, sourceId: SRC })).isError).not.toBe(true);
-      const afterHost = await batch('host');
+      let afterHost = await batch('host');
       const ownerWithdrawn = await hostFact(claim + 'owner');
       const ownerForget = await h.call('owner', 'forget', { id: ownerWithdrawn });
       expect(ownerForget.isError ? ownerForget.text : 'ok').toBe('ok');
-      const afterOwner = await batch('owner');
+      let afterOwner = await batch('owner');
+      [never, afterHost, afterOwner] = await withoutOwnSimilar([never, afterHost, afterOwner]);
       for (const reply of [never, afterHost, afterOwner]) expect(reply.text).not.toContain('canarybatch');
       expect(normalized(afterHost.text)).toBe(normalized(never.text));
       expect(normalized(afterOwner.text)).toBe(normalized(never.text));
@@ -588,15 +599,15 @@ for (const kind of testBackends()) {
       /** Every reply the member gets for one claim: the save, its replay, its receipt, a replace onto the claim, that replace's replay and receipt. */
       const replies = async (suffix: string) => {
         const saveId = randomUUID();
-        const save = await h.remember('alice', claim + suffix, { request_id: saveId });
-        const replay = await h.remember('alice', claim + suffix, { request_id: saveId });
+        const [save, replay] = await withoutOwnSimilar([await h.remember('alice', claim + suffix, { request_id: saveId }),
+          await h.remember('alice', claim + suffix, { request_id: saveId })]);
         const receipt = await h.call('alice', 'get_write_request', { request_id: saveId });
         const old = await h.remember('alice', 'Acme keeps a draft replay note canaryreplayold' + suffix);
         const replaceId = randomUUID();
         const replace = await h.remember('alice', claim + suffix + ' revised', { replaces: String(old.json.id), request_id: replaceId });
         const replaceReplay = await h.remember('alice', claim + suffix + ' revised', { replaces: String(old.json.id), request_id: replaceId });
         const replaceReceipt = await h.call('alice', 'get_write_request', { request_id: replaceId });
-        const all = { save, replay, receipt, replace, replaceReplay, replaceReceipt };
+        const all = { save: save!, replay: replay!, receipt, replace, replaceReplay, replaceReceipt };
         for (const [name, reply] of Object.entries(all)) expect([name, reply.text.includes('canaryreplay')]).toEqual([name, false]);
         // Also replaced: the superseded fact's id, and the background embedding effect's progress (a timing, not an answer).
         return Object.fromEntries(Object.entries(all).map(([name, reply]) => [name, normalized(reply.text)

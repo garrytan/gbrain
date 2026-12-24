@@ -237,7 +237,7 @@ const SWEEP: Record<string, Row> = {
   episode_query: { skip: 'opt-in publish-gated episode projection (never reads stored page/fact text; requires verified principal and private-source grant); owned by test/episodes-mcp-op.test.ts' },
   // no_stored_text — write receipts (the planted content is the caller's own
   // input here; the receipt must not echo it)
-  remember: { args: { fact: planted('remembered'), provenance: 'test:sweep', request_id: randomUUID() } },
+  remember: { args: { fact: planted('remembered'), entity: 'people/alice-example', provenance: 'test:sweep', request_id: randomUUID() } },
   put_page: { args: { slug: 'notes/sweep-put', content: `---\ntitle: sweep\n---\n${planted('put body')}`, request_id: randomUUID() } },
   capture: { args: { content: planted('captured'), request_id: randomUUID() } },
   log_ingest: { args: { source_type: 'test', source_ref: 'sweep', pages_updated: ['notes/n1'], summary: planted('logged') } },

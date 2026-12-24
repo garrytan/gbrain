@@ -539,7 +539,7 @@ const list_pages: Operation = {
     },
     updated_after_slug: {
       type: 'string',
-      description: "Last row's slug (with updated_after).",
+      description: "Last row's slug.",
     },
     sort: {
       type: 'string', description: 'Default updated_desc.',
@@ -717,7 +717,7 @@ const capture: Operation = {
   params: {
     ...AGENT_CONTENT_PARAMS, expected_revision: { ...AGENT_CONTENT_PARAMS.expected_revision, fullSurfaceOnly: true }, force: { ...AGENT_CONTENT_PARAMS.force, fullSurfaceOnly: true },
     ...CAPTURE_EVENT_PARAMS, ...CAPTURE_CLI_PROVENANCE_PARAMS,
-    content: { type: 'string', required: true, description: 'Markdown or text (not a file path).' },
+    content: { type: 'string', required: true, description: 'Text, not a file path.' },
     local_file: { type: 'string', description: 'Local CLI only.', required: false, fullSurfaceOnly: true },
     slug: { type: 'string', required: false, description: 'Default inbox/<date>-<hash>.' },
     type: { type: 'string', required: false, description: 'Page type (default note).' },

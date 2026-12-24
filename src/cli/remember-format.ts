@@ -22,8 +22,10 @@ export function formatRememberResult(r: Record<string, any>, params: Record<stri
   if (r.entity_slug) lines.push(`  entity: ${r.entity_slug}${r.entity_inferred ? ' (inferred from mention)' : ''}`);
   if (r.write_through?.skipped === 'entity_page_missing') lines.push('  note: the entity has no page, so this fact is stored in the database only');
   if (r.database_only && r.note) lines.push(`  note: ${r.note}`);
+  for (const f of Array.isArray(r.similar_facts) ? r.similar_facts : []) lines.push(`  similar: fact #${f.fact_id}: ${f.fact}`);
+  if (r.similar_facts?.length) lines.push('  all of them stay; to end one that is no longer true, save the same fact again with --replaces <id>');
   if (r.valid_until) lines.push(`  expires: ${r.valid_until}`);
-  if (r.degraded_dedup) lines.push('  note: no embedding provider — duplicate detection degraded');
+  if (r.degraded_dedup) lines.push('  note: no embedding provider: similar facts are found by shared words only');
   if (params.visibility === 'private') lines.push('  note: private — local CLI recall only; not pushed into new agent sessions');
   if (Array.isArray(r.warnings)) for (const warning of r.warnings) lines.push(`  warning: ${warning}`);
   if (r.hint) lines.push(`  hint: ${r.hint}`);

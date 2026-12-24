@@ -68,7 +68,7 @@ const REMEMBER_CALL_SHAPE = 'A valid call: {"fact": "<one claim>", "entity": "<s
 const remember: Operation = {
   name: 'remember',
   idempotent: true,
-  outputRedaction: 'no_stored_text',
+  outputRedaction: 'retrieval',
   description: 'Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.',
   callShape: REMEMBER_CALL_SHAPE,
   params: {
@@ -77,7 +77,7 @@ const remember: Operation = {
     fact: { type: 'string', description: 'One claim.' },
     items: {
       type: 'array',
-      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}',
+      description: '≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces,content_origin}',
       items: { type: 'object' },
     },
     provenance: {
@@ -91,8 +91,7 @@ const remember: Operation = {
     },
     valid_from: {
       type: 'string',
-      description: 'When true (ISO).',
-      fullSurfaceOnly: true,
+      description: 'True since (ISO).',
     },
     entity: {
       type: 'string',
@@ -117,7 +116,7 @@ const remember: Operation = {
       description: 'world (default) or private (local CLI). Members: use share.',
       fullSurfaceOnly: true,
     },
-    replaces: { type: 'string', description: 'fact_id this fact replaces (same entity, or none).', fullSurfaceOnly: true },
+    replaces: { type: 'string', description: 'fact_id it ends (see similar_facts).' },
     claim_metric: { type: 'string', description: 'Typed claim metric, e.g. mrr (with claim_value).', fullSurfaceOnly: true },
     claim_value: { type: 'number', description: 'Typed claim value (finite number).', fullSurfaceOnly: true },
     claim_unit: { type: 'string', description: 'Typed claim unit, e.g. USD.', fullSurfaceOnly: true },
@@ -128,7 +127,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', destructiveHint: false, idempotentHint: true },
+  annotations: { title: 'Save a fact', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {
@@ -296,7 +295,7 @@ const entity: Operation = {
   },
   scope: 'read',
   verb: true,
-  annotations: { title: 'entity (card lookup, zero LLM)', readOnlyHint: true },
+  annotations: { title: 'Entity card', readOnlyHint: true },
   handler: async (ctx, p) => {
     const { verbError } = await import('./ops/contract.ts');
     // #6723: resolve across the caller's readable sources (home first) unless source_id pins one.
@@ -393,8 +392,8 @@ const synthesize: Operation = {
   description: '[EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. Lookups: recall or entity.',
   params: {
     question: { type: 'string', description: 'The question.', required: true },
-    since: { type: 'string', description: 'Window start (ISO 8601).' },
-    until: { type: 'string', description: 'Window end (ISO 8601).' },
+    since: { type: 'string', description: 'From (ISO 8601).' },
+    until: { type: 'string', description: 'To (ISO 8601).' },
   },
   scope: 'read',
   verb: true,
@@ -755,12 +754,14 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       status_text: { type: 'string', description: 'Human rendering of status. Display only — never branch on it.' },
       entity_slug: { type: ['string', 'null'] },
       valid_until: { type: ['string', 'null'], description: 'ISO 8601 or null (never expires).' },
-      degraded_dedup: { type: 'boolean', description: 'Present (true) when no embedding provider — near-duplicates may insert.' },
+      degraded_dedup: { type: 'boolean', description: 'Present (true) when no embedding provider: similar_facts is ranked by shared words.' },
       entity_inferred: { type: 'string', enum: ['mention'], description: 'Present when `entity` was omitted and the subject was inferred from an exact mention.' },
       warnings: { type: 'array', items: { type: 'string', enum: ['NO_ENTITY', 'ENTITY_LINK_FAILED'] },
         description: 'NO_ENTITY: saved unattributed. ENTITY_LINK_FAILED: an inferred entity could not be linked; saved unattributed.' },
       hint: { type: 'string', description: 'Present with warnings: how to attribute the fact (pass `entity`).' },
       superseded_fact_id: { type: 'string', description: 'Present on status=superseded: the fact this one replaced.' },
+      similar_facts: { type: 'array', description: 'Active facts about the same entity that read like the saved one. Nothing ended them: when one is no longer true, call remember again with the same fact and replaces: its fact_id.',
+        items: { type: 'object', required: ['fact_id', 'fact', 'valid_from'], properties: { fact_id: { type: 'string' }, fact: { type: 'string' }, valid_from: { type: ['string', 'null'] } } } },
       replaced_by_caller: { type: 'boolean', description: 'Present (true) when the caller named the replaced fact with `replaces`.' },
       write_request: WRITE_RECEIPT_SCHEMA,
     },

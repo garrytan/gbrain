@@ -79,7 +79,7 @@ describe('correct without a rule on the starter surface', () => {
     expect(live.map(f => f.fact)).toEqual(['Bob Example lives in Porto.']);
   });
 
-  test('replaces stays off the starter schema, so the starter tool list does not grow', () => {
-    expect(filterOpsForSurface(operations.filter(op => op.name === 'remember'), 'starter')[0]!.params).not.toHaveProperty('replaces');
+  test('the starter schema lists replaces, because only the agent ends an outdated fact', () => {
+    expect(filterOpsForSurface(operations.filter(op => op.name === 'remember'), 'starter')[0]!.params).toHaveProperty('replaces');
   });
 });

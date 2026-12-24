@@ -213,8 +213,8 @@ Two facts conflict when they are about the same entity and state the same
 metric, unit and period in the same as-of bucket: the `valid_from` day, or its
 ISO week, month, quarter or year when the period names that cadence. Figures in
 different buckets are history, so a monthly MRR series, a run of funding rounds
-or a forecast next to an actual (different metrics) are never flagged. A typed
-write never supersedes a typed fact in another bucket either.
+or a forecast next to an actual (different metrics) are never flagged. A write
+ends a figure only when it names it with `replaces`.
 
 The nightly dream cycle finds conflicts by default. It needs no key and only
 files proposals, so nothing changes until you decide. Turn it off, or run it now:

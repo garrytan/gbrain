@@ -388,7 +388,7 @@ List pages with optional filters. For 'what's recent / what did I touch this wee
 | `slug_prefix` | string | starter (callable) | Literal slug prefix, e.g. 'deals/'. |
 | `where` | object | starter (callable) | Frontmatter equality, e.g. {status: "active"}; a list matches any. |
 | `source_id` | string | starter | Scope listing to a single source. Defaults to OperationContext.sourceId / federated scope. Pass '__all__' to span every source for trusted local callers; for remote callers '__all__' spans only your granted sources. |
-| `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
+| `source_ids` | string[] | starter (callable) | Only these sources. |
 
 ## `list_write_requests`
 
@@ -510,7 +510,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `budget_tokens` | number | starter | MEMORY_VERBS v1: server-side token budget (char/4 estimate). Facts pack first, then results. Response adds budget_tokens, budget_used, dropped_count. |
 | `budget_policy` | string (`facts_first`, `query_first`) | full only | Optional packing order. facts_first (default) packs facts first, then page results. query_first packs the ranked page prefix before facts only with a nonblank query and positive finite budget; a positive budget below one token keeps neither arm. Without a nonblank query and an active budget, packing stays facts_first. Neither policy skips oversized items or truncates. Supplying this option adds budget_packing accounting. Keep fact-focused/entity-filtered questions on facts_first. |
 | `source_id` | string | starter | Optional concrete source id for both facts and page results. Narrows the caller’s authorized scope, including an explicit default; a denied, missing, or archived source fails rather than widening. Omit to preserve the existing context/grant scope. |
-| `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
+| `source_ids` | string[] | starter (callable) | Only these sources. |
 | `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
 | `include_undated` | boolean | full only | With since: also facts with no event date saved inside the window. |
 | `session_id` | string | starter | Source session id (e.g. topic-A). Returns facts captured in that session. |
@@ -542,16 +542,16 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 | `fact` | string | starter | The fact to remember, one claim per call. |
-| `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin} |
+| `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces,content_origin} |
 | `provenance` | string | starter | Where this fact came from (REQUIRED, free text, max 500 chars). Examples: "conversation 2026-06-12", "user said in chat", "import: meeting-notes.md". |
 | `ttl` | string | starter | Optional expiry: duration shorthand ("30d", "12h", "45m") or absolute ISO 8601 timestamp ("2026-07-12T00:00:00Z"). NOT ISO-8601 durations ("P30D" is rejected). Omit = never expires. |
-| `valid_from` | string | starter (callable) | When true (ISO). |
+| `valid_from` | string | starter | True since (ISO). |
 | `entity` | string | starter | Person/company/project this fact is about (name or slug; canonicalized server-side). Set it whenever the fact has a subject — entity-scoped recall misses unattributed facts. |
 | `infer_entity` | boolean | starter (callable) | Default true. When `entity` is omitted, link the fact to the one entity page the text names exactly (response `entity_inferred: "mention"`); pass false to save it unattributed. |
 | `kind` | string (`event`, `preference`, `commitment`, `belief`, `fact`) | starter | Fact kind: event \| preference \| commitment \| belief \| fact (default). |
 | `share` | boolean | starter | Members private, owner shared; true shares to source. Not for facts about a person. |
 | `visibility` | string (`world`, `private`) | starter (callable) | world (default): readable by every agent connected to this brain — required for the remote remember→recall round-trip. private: local CLI reads only. |
-| `replaces` | string | starter (callable) | fact_id this fact replaces (same entity, or none). |
+| `replaces` | string | starter | fact_id it ends (see similar_facts). |
 | `claim_metric` | string | full only | Typed claim metric, e.g. mrr (with claim_value). |
 | `claim_value` | number | full only | Typed claim value (finite number). |
 | `claim_unit` | string | full only | Typed claim unit, e.g. USD. |

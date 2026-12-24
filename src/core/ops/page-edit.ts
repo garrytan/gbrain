@@ -19,7 +19,7 @@ const edit_page: Operation = {
     expected_revision: { type: 'string', required: true, description: 'From get_page.' },
     edits: {
       type: 'array',
-      description: `1-${EDIT_PAGE_MAX_EDITS} replacements (or use section).`,
+      description: `1-${EDIT_PAGE_MAX_EDITS} replacements.`,
       items: {
         type: 'object',
         properties: {

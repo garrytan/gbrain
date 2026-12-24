@@ -13,7 +13,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   {
     "name": "remember",
     "idempotent": true,
-    "outputRedaction": "no_stored_text",
+    "outputRedaction": "retrieval",
     "description": "Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
     "callShape": "A valid call: {\"fact\": \"<one claim>\", \"entity\": \"<subject-slug>\", \"provenance\": \"<where you learned it, with the date>\"}; several: items: [{fact, entity, provenance}, ...]. provenance (where the fact came from) is required.",
     "params": {
@@ -49,7 +49,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "items": {
         "type": "array",
-        "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}",
+        "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces,content_origin}",
         "items": {
           "type": "object"
         }
@@ -64,8 +64,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "valid_from": {
         "type": "string",
-        "description": "When true (ISO).",
-        "fullSurfaceOnly": true
+        "description": "True since (ISO)."
       },
       "entity": {
         "type": "string",
@@ -102,8 +101,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "replaces": {
         "type": "string",
-        "description": "fact_id this fact replaces (same entity, or none).",
-        "fullSurfaceOnly": true
+        "description": "fact_id it ends (see similar_facts)."
       },
       "claim_metric": {
         "type": "string",
@@ -140,7 +138,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "verb": true,
     "annotations": {
-      "title": "remember (memory write)",
+      "title": "Save a fact",
       "destructiveHint": false,
       "idempotentHint": true
     },
@@ -195,7 +193,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "verb": true,
     "annotations": {
-      "title": "entity (card lookup, zero LLM)",
+      "title": "Entity card",
       "readOnlyHint": true
     },
     "cliHints": {
@@ -222,11 +220,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "since": {
         "type": "string",
-        "description": "Window start (ISO 8601)."
+        "description": "From (ISO 8601)."
       },
       "until": {
         "type": "string",
-        "description": "Window end (ISO 8601)."
+        "description": "To (ISO 8601)."
       }
     },
     "scope": "read",
@@ -657,7 +655,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "updated_after_slug": {
         "type": "string",
-        "description": "Last row's slug (with updated_after)."
+        "description": "Last row's slug."
       },
       "sort": {
         "type": "string",
@@ -694,7 +692,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all).",
+        "description": "Only these sources.",
         "fullSurfaceOnly": true
       }
     },
@@ -871,7 +869,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "content": {
         "type": "string",
         "required": true,
-        "description": "Markdown or text (not a file path)."
+        "description": "Text, not a file path."
       },
       "local_file": {
         "type": "string",
@@ -1006,7 +1004,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "edits": {
         "type": "array",
-        "description": "1-50 replacements (or use section).",
+        "description": "1-50 replacements.",
         "items": {
           "type": "object",
           "properties": {
@@ -1578,7 +1576,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       },
       "types": {
         "type": "array",
@@ -1859,7 +1857,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       },
       "cross_modal": {
         "type": "string",
@@ -2620,11 +2618,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "link_type": {
         "type": "string",
-        "description": "Only this link type."
+        "description": "Link type."
       },
       "direction": {
         "type": "string",
-        "description": "Remote default both.",
+        "description": "Default both.",
         "enum": [
           "in",
           "out",
@@ -2815,7 +2813,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       }
     },
     "scope": "read",
@@ -2839,7 +2837,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "slug": {
         "type": "string",
         "required": true,
-        "description": "Entity page slug, e.g. companies/acme-example."
+        "description": "Slug, e.g. companies/acme-example."
       },
       "source_id": {
         "type": "string",
@@ -2877,15 +2875,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "slug": {
         "type": "string",
         "required": true,
-        "description": "Entity page slug, e.g. people/alice-example."
+        "description": "Slug, e.g. people/alice-example."
       },
       "after": {
         "type": "string",
-        "description": "Events on or after YYYY-MM-DD."
+        "description": "From YYYY-MM-DD."
       },
       "before": {
         "type": "string",
-        "description": "Events on or before YYYY-MM-DD."
+        "description": "To YYYY-MM-DD."
       },
       "source_id": {
         "type": "string",
@@ -7589,7 +7587,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       }
     },
     "cliHints": {
@@ -7926,7 +7924,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all).",
+        "description": "Only these sources.",
         "fullSurfaceOnly": true
       },
       "since": {
@@ -8032,7 +8030,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "verb": true,
     "annotations": {
-      "title": "recall (memory read)",
+      "title": "Recall facts",
       "readOnlyHint": true
     },
     "area": "memory-verbs",
@@ -8173,7 +8171,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "context-pack"
     },
     "annotations": {
-      "title": "context_pack (boundary bundle)",
+      "title": "Context pack",
       "readOnlyHint": true
     },
     "area": "memory-verbs",
@@ -8260,7 +8258,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "delta"
     },
     "annotations": {
-      "title": "delta (what changed since)",
+      "title": "What changed",
       "readOnlyHint": true
     },
     "area": "memory-verbs",
@@ -8782,7 +8780,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       }
     },
     "cliHints": {

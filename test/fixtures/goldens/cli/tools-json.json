@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366433,
-    "stdoutSha256": "fd6af57f885fcf7a6921d39aa84ac479cfad206ea3631ac8a3f38460d556e8e0",
+    "stdoutBytes": 366161,
+    "stdoutSha256": "99b984a1b4beb43d1ae0ebb1bdf521f2b90f2510a863a17dbe417fa76b193672",
     "toolNames": [
       "remember",
       "entity",
@@ -327,7 +327,7 @@
               "type": "boolean"
             },
             "items": {
-              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin}",
+              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces,content_origin}",
               "items": {
                 "type": "object"
               },
@@ -353,7 +353,7 @@
               "type": "string"
             },
             "replaces": {
-              "description": "fact_id this fact replaces (same entity, or none).",
+              "description": "fact_id it ends (see similar_facts).",
               "type": "string"
             },
             "request_id": {
@@ -373,7 +373,7 @@
               "type": "string"
             },
             "valid_from": {
-              "description": "When true (ISO).",
+              "description": "True since (ISO).",
               "type": "string"
             },
             "visibility": {
@@ -459,11 +459,11 @@
               "type": "string"
             },
             "since": {
-              "description": "Window start (ISO 8601).",
+              "description": "From (ISO 8601).",
               "type": "string"
             },
             "until": {
-              "description": "Window end (ISO 8601).",
+              "description": "To (ISO 8601).",
               "type": "string"
             }
           },
@@ -913,7 +913,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -932,7 +932,7 @@
               "type": "string"
             },
             "updated_after_slug": {
-              "description": "Last row's slug (with updated_after).",
+              "description": "Last row's slug.",
               "type": "string"
             },
             "where": {
@@ -1055,7 +1055,7 @@
         "schema": {
           "properties": {
             "content": {
-              "description": "Markdown or text (not a file path).",
+              "description": "Text, not a file path.",
               "type": "string"
             },
             "content_origin": {
@@ -1245,7 +1245,7 @@
         "schema": {
           "properties": {
             "edits": {
-              "description": "1-50 replacements (or use section).",
+              "description": "1-50 replacements.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -2002,7 +2002,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -2245,7 +2245,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -3003,7 +3003,7 @@
               "type": "number"
             },
             "direction": {
-              "description": "Remote default both.",
+              "description": "Default both.",
               "enum": [
                 "in",
                 "out",
@@ -3029,7 +3029,7 @@
               "type": "array"
             },
             "link_type": {
-              "description": "Only this link type.",
+              "description": "Link type.",
               "type": "string"
             },
             "slug": {
@@ -3203,7 +3203,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -3240,7 +3240,7 @@
               "type": "number"
             },
             "slug": {
-              "description": "Entity page slug, e.g. companies/acme-example.",
+              "description": "Slug, e.g. companies/acme-example.",
               "type": "string"
             },
             "source_id": {
@@ -3272,11 +3272,11 @@
         "schema": {
           "properties": {
             "after": {
-              "description": "Events on or after YYYY-MM-DD.",
+              "description": "From YYYY-MM-DD.",
               "type": "string"
             },
             "before": {
-              "description": "Events on or before YYYY-MM-DD.",
+              "description": "To YYYY-MM-DD.",
               "type": "string"
             },
             "limit": {
@@ -3284,7 +3284,7 @@
               "type": "number"
             },
             "slug": {
-              "description": "Entity page slug, e.g. people/alice-example.",
+              "description": "Slug, e.g. people/alice-example.",
               "type": "string"
             },
             "source_id": {
@@ -8293,7 +8293,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -8753,7 +8753,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -9531,7 +9531,7 @@
               "type": "number"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },

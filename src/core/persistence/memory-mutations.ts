@@ -35,7 +35,7 @@ import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
 import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
-import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
 import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, memberPageNotOwned, memberPageSlug, ownMemberFactIds, scopePageIsShared, scopePageNotShared, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
@@ -43,6 +43,7 @@ import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { findSimilarFacts, type SimilarFact } from '../facts/similar-facts.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
 import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -265,7 +266,7 @@ async function resolveRememberCompanionBinding(
     if (unlinked !== null) {
       const linked = await decideReplacement(ctx.engine, sourceId, factIntent, unlinked,
         { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes }).catch(() => null);
-      candidate = retires(linked);
+      candidate = linked?.restatedBy ? null : retires(linked);
     }
     if (!candidate && claim !== null) {
       const exact = await decideSingleFact(ctx.engine, sourceId, factIntent, null, null, undefined, { excludePrivate });
@@ -468,7 +469,8 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const savedStatus = response.status;
   const savedId = Number(response.id);
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
-  if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
+  let similar: SimilarFact[] = [];
+  if (!response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
     const signal = AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS);
     const clock = startClaimPhase(Date.now(), signal, DUPLICATE_LOOKUP_MS);
@@ -476,7 +478,13 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       .then(raw => resolveReadEligibility(ctx, { config: { mode: raw?.trim().toLowerCase() === 'filter' ? 'filter' : 'label', activation: 'allow' } }))
       // silent-read-ok: fail closed (skip advisory lookup) if trust read policy cannot be read strictly so filter mode and caller trust floor are never dropped
       .catch(() => null);
-    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(ctx.engine, {
+    // The caller that named the replaced fact has already read what it knows about the subject.
+    if (eligibility !== null && savedEntity !== null && response.replaced_by_caller !== true) {
+      similar = await findSimilarFacts(ctx.engine, { id: savedId, sourceId: row.source_id, fact: intent.fact, entitySlug: savedEntity },
+        { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote).catch(() => true), minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged },
+        { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null, memberPage: intent.member_page === true ? row.slug : null, untrusted: appliesRemoteReadPolicy(ctx.remote) }, clock);
+    }
+    const dupes = opts.replay || eligibility === null || !ctx.emitNotice ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
       savedId,
       fact: intent.fact,
@@ -488,7 +496,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       eligibility,
     }, clock);
     if (dupes.length > 0) {
-      ctx.emitNotice(crossEntityDuplicateNotice({
+      ctx.emitNotice?.(crossEntityDuplicateNotice({
         sourceId: row.source_id,
         savedId: response.id as string | number,
         savedEntity,
@@ -496,7 +504,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       }));
     }
   }
-  return { ...response, ...(intent?.fence === true && response.database_only !== true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
+  return { ...response, ...(similar.length ? { similar_facts: similar } : {}), ...(intent?.fence === true && response.database_only !== true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
 }
 
 /**
