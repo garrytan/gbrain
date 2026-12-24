@@ -8,8 +8,20 @@ function publicJob(job: MinionJob) {
   return { ...visible, private_queue_owner_token: job.private_queue_owner_token == null ? null : '[redacted]' };
 }
 
+/**
+ * A job that writes only private pages (SubagentHandlerData.private_output) carries text from private pages, so a remote
+ * caller that sees the whole queue but no private page (an unauthenticated stdio server) gets the job without its text.
+ */
+function withoutPrivateText(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null): MinionJob[] {
+  const access = currentCallerAccess();
+  if (owner !== null || ctx.remote === false || access.owner || !access.hidePrivate) return jobs;
+  return jobs.map(job => (job.data as Record<string, unknown> | null)?.private_output !== true ? job : { ...job, result: null, progress: null, error_text: null, stacktrace: [], idempotency_key: null,
+    data: { private_output: true, note: `This job works on private pages, so its text isn't shown here. The brain's owner sees it with: gbrain jobs get ${job.id}` } });
+}
+
 /** Public jobs for a caller; a fenced caller's rows leave out other callers' child tokens and parent id (withFencedCounts). */
-async function visibleJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
+async function visibleJobs(ctx: OperationContext, rows: MinionJob[], owner: JobOwner | null) {
+  const jobs = withoutPrivateText(ctx, rows, owner);
   if (owner === null) return jobs.map(publicJob);
   const { describeJobs, withFencedCounts } = await import('../minions/job-insight.ts');
   const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesRemoteReadPolicy(ctx.remote) });
@@ -17,7 +29,8 @@ async function visibleJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobO
 }
 
 /** #7241: public jobs with submitted_by, blocked_by, liveness and spend (job-insight.ts), fenced like the row read. */
-async function insightJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
+async function insightJobs(ctx: OperationContext, rows: MinionJob[], owner: JobOwner | null) {
+  const jobs = withoutPrivateText(ctx, rows, owner);
   const { describeJobs, withInsight } = await import('../minions/job-insight.ts');
   const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesRemoteReadPolicy(ctx.remote) });
   return jobs.map(job => withInsight(publicJob(job), insight.get(job.id)));
@@ -79,7 +92,8 @@ import {
  * the JobOwner to fence on, or null when the caller is unfenced (the whole queue):
  *
  *   - trusted local CLI (ctx.remote === false): unfenced
- *   - stdio MCP with no per-token auth: unfenced (the local pipe is the host operator)
+ *   - stdio MCP with no per-token auth: unfenced (the local pipe is the host operator), without the text of jobs that
+ *     work on private pages (withoutPrivateText)
  *   - an admin credential bound to the brain owner (config access.owner_member, CallerAccess.owner) speaking for
  *     itself: unfenced, the operator's whole-queue view
  *   - every other remote caller, admin scope included: fenced on its verified principal (with the `__owner_client_id`
@@ -856,7 +870,7 @@ const get_job_progress: Operation = {
     const queue = new MinionQueue(ctx.engine);
     const job = await queue.getJob(p.id as number);
     if (!job) throw jobNotFound(`Job not found: ${p.id}`);
-    return { id: job.id, name: job.name, status: job.status, progress: job.progress };
+    return { id: job.id, name: job.name, status: job.status, progress: withoutPrivateText(ctx, [job], owner)[0]!.progress };
   },
 };
 

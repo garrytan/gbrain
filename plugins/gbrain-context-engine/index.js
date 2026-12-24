@@ -7842,6 +7842,7 @@ var init_config = __esm(() => {
     "dream.propose_takes.call_timeout_ms",
     "dream.patterns.lookback_days",
     "dream.patterns.min_evidence",
+    "dream.patterns.private",
     "dream.patterns.subagent_timeout_ms",
     "dream.patterns.subagent_wait_timeout_ms",
     "dream.patterns.min_interval_hours",

@@ -17,7 +17,7 @@ import { spliceLabelLines, withStoredLabels } from '../persistence/label-edit.ts
 import type { WriteRequest } from '../persistence/model.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
-import { isDerivationPrivate } from '../search/private-visibility.ts';
+import { isDerivationPrivate, privatePagesFilterForCaller, withPrivateReadableSources } from '../search/private-visibility.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { slugifyPath } from '../sync.ts';
 import { sessionKey } from '../transcripts/discover.ts';
@@ -44,6 +44,14 @@ export async function closedWithInputs(engine: BrainEngine, pageIds: readonly nu
        SELECT 1 FROM derivation_inputs d JOIN pages i ON i.id=(CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
         WHERE d.derived_table='pages' AND d.derived_id=p.id::text AND d.input_table='pages' AND ${hiddenPageSql('i')}))`,
     [ids]));
+  return new Set(rows.map(row => Number(row.id)));
+}
+
+/** Of `pageIds` in `sourceId`, those that the private mark alone closes, so the owner reads them; not one limited by a reader list or a folder rule. */
+export async function ownerReadable(engine: BrainEngine, pageIds: readonly number[], sourceId: string): Promise<Set<number>> {
+  if (!pageIds.length) return new Set();
+  const rows = await asOtherReader(engine, () => withPrivateReadableSources([sourceId], () => engine.executeRaw<{ id: number | string }>(
+    `SELECT p.id FROM pages p WHERE p.id=ANY($1::bigint[]) AND p.source_id=$2 AND ${privatePagesFilterForCaller('p')}`, [[...pageIds], sourceId])));
   return new Set(rows.map(row => Number(row.id)));
 }
 
