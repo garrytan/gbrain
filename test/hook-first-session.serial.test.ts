@@ -110,11 +110,16 @@ async function rawServe(cfg: IpcPathConfig, answer: (line: string, n: number) =>
   servers.push(server);
 }
 
-async function sessionStart(source: string, sessionId = `sess-${source}-${randomUUID()}`, harness: 'claude-code' | 'codex' = 'claude-code'): Promise<string> {
+/** These cases check what the hook delivers, not how fast: the serve shares the hook's thread here, so a slow runner spent the
+ *  hook's 1.5 s loading the serve. A case about time passes `{}` and gets the real limits (hook-session-start-serve-wait too). */
+const UNHURRIED = { sessionStartDeadlineMs: 10_000, serveAnswerTimeoutMs: 10_000 };
+
+async function sessionStart(source: string, sessionId = `sess-${source}-${randomUUID()}`, harness: 'claude-code' | 'codex' = 'claude-code',
+  limits: Partial<typeof UNHURRIED> = UNHURRIED): Promise<string> {
   let out = '';
   const code = await runHook(['session-start'], {
     stdin: JSON.stringify({ session_id: sessionId, source, cwd: ws, hook_event_name: 'SessionStart' }),
-    cwd: ws, harness,
+    cwd: ws, harness, ...limits,
     write: (s: string) => { out += s; },
     spawnPush: () => {},
     spawnBackupCheck: () => {},
@@ -142,6 +147,7 @@ describe('SessionStart first-session section', () => {
   test('startup: the section is in the payload, counts after the receipt, and the outcome is delivered', async () => {
     const cfg = config();
     await serve(cfg);
+    await sessionStart('resume'); // takes no slot; loads the hook's modules, which on a busy runner alone outlast its time budget
     const out = await sessionStart('startup');
     expect(out).toContain(SECTION_HEAD + ' (1 of 3)');
     expect(out).toContain('gbrain onboarding off');
@@ -180,7 +186,7 @@ describe('SessionStart first-session section', () => {
     if (!server) throw new Error('the test serve did not start');
     servers.push(server);
     try {
-      const out = await sessionStart('startup');
+      const out = await sessionStart('startup', undefined, 'claude-code', {});
       expect(out).toContain(SECTION_HEAD + ' (1 of 3)');
       expect((await firstSessionStatus(engine)).delivered_sessions).toBe(1);
       expect(lastOutcome()).toMatchObject({ harness: 'claude-code', outcome: 'delivered' });
@@ -198,7 +204,7 @@ describe('SessionStart first-session section', () => {
     }));
     const late = setTimeout(() => void serve(cfg), 300);
     try {
-      const out = await sessionStart('startup', 'codex-cold-1', 'codex');
+      const out = await sessionStart('startup', 'codex-cold-1', 'codex', {});
       expect(lastOutcome()).toMatchObject({ harness: 'codex', outcome: 'delivered' });
       expect(codexSessionStartContext(out)).toContain(SECTION_HEAD);
     } finally {

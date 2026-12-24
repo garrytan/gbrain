@@ -38,7 +38,7 @@ const SENTINEL_SOURCES = new Set<string>([NO_SOURCES, '__none__', '__denied__', 
  * hidePrivate stays true even under GBRAIN_REMOTE_PRIVATE_PAGES=1 or
  * search.remote_private_pages=visible, and caller owner/private grants never bleed in.
  */
-export function withStrictWorldAccess<T>(fn: () => T): T {
+export function withStrictWorldAccess<T>(fn: () => T, nothingClosed = callerAccessRecord()?.nothingClosed === true): T {
   const schemaVersion = callerAccessRecord()?.remotePolicy?.schemaVersion ?? scopedSchemaVersion();
   return withCallerAccess(
     {
@@ -48,6 +48,7 @@ export function withStrictWorldAccess<T>(fn: () => T): T {
       actor: null,
       satisfiedRuleIds: [],
       liveFolderCoverage: true,
+      nothingClosed,
       privateReadableSources: [],
       privateFactSources: [],
       hidePrivate: true,
@@ -70,6 +71,14 @@ export function withStrictWorldAccess<T>(fn: () => T): T {
     },
     fn,
   );
+}
+
+export type StrictWorldReader = <T>(fn: () => T | Promise<T>) => Promise<T>;
+
+/** withStrictWorldAccess for the reads of one pack or turn, which ask once whether a source is closed. */
+export function strictWorldReader(engine: BrainEngine): StrictWorldReader {
+  const nothingClosed = import('../belief/closed-sources.ts').then(m => m.noSourceIsClosed(engine), () => false);
+  return async fn => withStrictWorldAccess(fn, await nothingClosed);
 }
 
 /** Preserve non-enumerable RECORD_VISIBILITY_SYM across object spreads. */

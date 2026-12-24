@@ -31,7 +31,9 @@ export type PassResultReason = 'not_converged' | 'admission_paused' | 'reconcile
   | 'held_needs_human';
 /** #6712 PR 4b: `SyncResult.pass`, the live pass that produced a sync result (non-company managed sources; sync-pass-run.ts). */
 export interface PassResultSummary { pass_id: string; kind: PassKind; round: number; outcome: string; stop_reason: string | null; candidates: number; settled: number;
-  remaining: number; not_converged_streak: number }
+  remaining: number; not_converged_streak: number;
+  /** Files an older parser read: how many this pass read again after its stamp, and how many it left to the next ones. */
+  reread?: { done: number; left: number } }
 
 /** What a pass syncs (design §6): an episode stores it, the configured one stamps `last_commit`. */
 export interface SyncSelection { exclude: string[]; includeHidden: string[]; strategy: string | null; srcSubpath: string | null; mode: 'committed' | 'working' }
@@ -138,6 +140,8 @@ export interface ManagedSyncPassValue {
     step?: { name: 'level_read' | 'drift_history'; at: string; done?: number; total?: number };
     /** GST-3534: the commits the pass's rounds read, and how many rounds read `I⋈P` whole or patched the previous read. */
     levels?: { heads: number; whole: number; patched: number };
+    /** sync-pass-reread.ts: files an older parser read, re-read after the stamp (`done`) or left to the next pass (`left`), which goes on behind the path `after`. */
+    reread?: { done: number; left: number; after?: string };
   };
 }
 

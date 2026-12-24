@@ -18,7 +18,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { makeContextPackIpcHandler } from '../src/mcp/context-pack-handler.ts';
-import { LEARNING_PUSH_KEY } from '../src/core/learning/push.ts';
+import { LEARNING_PUSH_KEY, learnedPushLine } from '../src/core/learning/push.ts';
 import { LEARNING_WATERMARK_KEY } from '../src/core/learning/derive.ts';
 import type { LearnedView } from '../src/core/learning/read.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -88,6 +88,43 @@ for (const backend of testBackends()) {
       expect(view.items.map(i => i.text)).toEqual(['Bob owns a red canoe']);
       expect(await startLine()).not.toContain('Nightly learning');
       void first;
+    });
+
+    test('with nothing waiting, session start skips the count query, whose plan alone takes about 100 ms', async () => {
+      const statements: string[] = [];
+      const recording = new Proxy(engine, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== 'function') return value;
+          if (key !== 'executeRaw') return value.bind(target);
+          return (sql: string, ...rest: unknown[]) => { statements.push(sql); return value.call(target, sql, ...rest); };
+        },
+      }) as BrainEngine;
+      expect(await learnedPushLine(recording, SRC)).toBeNull();
+      expect(statements.some(sql => sql.includes('learning_items'))).toBe(true);
+      expect(statements.filter(sql => sql.includes('open_loops'))).toEqual([]);
+
+      await insertFact('Bob owns a red canoe');
+      await derive();
+      expect((await learnedPushLine(recording, SRC))?.count).toBe(1);
+      expect(statements.filter(sql => sql.includes('open_loops'))).toHaveLength(1);
+    });
+
+    test('the count query runs with JIT off, so a large ledger stays fast', async () => {
+      await insertFact('Bob owns a red canoe');
+      await derive();
+      const original = engine.executeRaw.bind(engine);
+      let seen: boolean | undefined;
+      (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = async (sql, params, opts) => {
+        if (sql.includes('array_agg') && sql.includes('learning_items')) seen = opts?.jitOff;
+        return original(sql, params, opts);
+      };
+      try {
+        expect((await learnedPushLine(engine, SRC))?.count).toBe(1);
+      } finally {
+        (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = original;
+      }
+      expect(seen).toBe(true);
     });
   });
 }

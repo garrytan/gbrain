@@ -5496,6 +5496,13 @@ function closesFence(s, start, end, opener) {
   return true;
 }
 function pushInlineCodeRanges(s, start, end, out) {
+  const lastRun = new Map;
+  for (let at = s.indexOf("`", start);at !== -1 && at < end; at = s.indexOf("`", at)) {
+    const from = at;
+    while (at < end && s[at] === "`")
+      at++;
+    lastRun.set(at - from, from);
+  }
   let k = start;
   while (k < end) {
     k = s.indexOf("`", k);
@@ -5508,7 +5515,7 @@ function pushInlineCodeRanges(s, start, end, out) {
     let escaped = 0;
     for (let b = k - 1;b >= start && s[b] === "\\"; b--)
       escaped++;
-    if (escaped % 2 === 1) {
+    if (escaped % 2 === 1 || lastRun.get(len) < run) {
       k = run;
       continue;
     }
@@ -5980,6 +5987,96 @@ function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) 
     WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
 }
 
+// src/core/facts/provenance-slug-sql.ts
+function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
+  const pol = `${aliasPrefix}pol`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
+  const t = `${aliasPrefix}t`;
+  const pol = `${aliasPrefix}p`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  const list = tables.map((n) => `'${n}'`).join(",");
+  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+function factProvenanceSlugSql(f) {
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
+}
+function factDerivationInputPagesExistSql(alias = "elig_di_any") {
+  return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;
+}
+function factDerivationInputPageMatchSql(diAlias, pageAlias) {
+  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
+}
+function factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, opts) {
+  const join = opts?.leftJoin ? "LEFT JOIN" : "JOIN";
+  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
+}
+function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "elig_rn", extraGuardSql, includeRlsGuard = true) {
+  const prov = factProvenanceSlugSql(factAlias);
+  const guard = extraGuardSql ? `${extraGuardSql} AND ` : "";
+  return [
+    ...includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : [],
+    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
+    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
+  ];
+}
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+var init_provenance_slug_sql = __esm(() => {
+  PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
+  FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
+  SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
+  DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql("derivation_inputs", "elig_di");
+  SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql("slug_aliases", "elig_sa");
+  SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql("slug_rename_history", "elig_srh");
+  RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["slug_aliases", "slug_rename_history"], "elig_rn");
+  ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_ox");
+  FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["fact_withdrawals", "needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fp");
+  FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fr");
+  ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["access_rules", "access_pending_coverage", "access_policy_state"], "elig_ac");
+});
+
+// src/core/access/closed-lineage.ts
+function madeRows(closed) {
+  const edge = `cl_d.derived_table || ':' || cl_d.derived_id`;
+  const first = Object.entries(INPUT_SOURCES).map(([table, [join, source]]) => `SELECT ${edge} FROM derivation_inputs cl_d ${join}
+        WHERE cl_d.input_table = '${table}' AND (${source} IS NULL OR ${source} IN (${closed}))`);
+  return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
+        UNION ALL `)}
+        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
+        WHERE COALESCE(CASE ${KIND} WHEN 'pages' THEN (SELECT cl_p.source_id FROM pages cl_p WHERE cl_p.id = ${number(ID)}) WHEN 'facts' THEN (SELECT cl_f.source_id FROM facts cl_f WHERE cl_f.id = ${number(ID)}) END, '') NOT IN (${closed})
+      UNION SELECT cl_n.k FROM cl_made cl_m CROSS JOIN LATERAL (
+        SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table = ${KIND} AND cl_d.input_id = ${ID}
+        UNION ALL SELECT ${edge} FROM pages cl_p JOIN derivation_inputs cl_d ON cl_d.input_table = 'pages' AND cl_d.input_id = cl_p.source_id || ':' || cl_p.slug WHERE ${KIND} = 'pages' AND cl_p.id = ${number(ID)}
+        UNION ALL SELECT 'pages:' || cl_p.id FROM facts cl_f JOIN pages cl_p ON cl_p.source_id = cl_f.source_id AND cl_p.slug = cl_f.source_markdown_slug WHERE ${KIND} = 'facts' AND cl_f.id = ${number(ID)}
+        UNION ALL SELECT 'pages:' || cl_t.page_id FROM takes cl_t WHERE ${KIND} = 'takes' AND cl_t.id = ${number(ID)}
+        UNION ALL SELECT 'pages:' || cl_e.page_id FROM timeline_entries cl_e WHERE ${KIND} = 'timeline_entries' AND cl_e.id = ${number(ID)}) cl_n(k))`;
+}
+function madeFromClosedSourceSql(table, alias, closedSources = MARKED) {
+  return `(EXISTS (${closedSources}) AND (NOT (${READABLE}) OR '${table}:' || ${alias}.id IN (${madeRows(closedSources)}
+    SELECT k FROM cl_made)))`;
+}
+function notMadeFromClosedSourceSql(access, table, alias) {
+  return access && (access.liveFolderCoverage && !access.nothingClosed || access.folderCoverage.some((c) => c.prefix === "")) ? ` AND NOT ${madeFromClosedSourceSql(table, alias)}` : "";
+}
+var MARKED = `SELECT source_id FROM access_pending_coverage WHERE prefix = '' AND detail -> 'purge_replay' IS NOT NULL`, READABLE, number = (text) => `(CASE WHEN ${text} ~ '^[0-9]{1,18}$' THEN ${text}::bigint END)`, INPUT, KIND = `split_part(cl_m.k, ':', 1)`, ID = `substr(cl_m.k, strpos(cl_m.k, ':') + 1)`, INPUT_SOURCES;
+var init_closed_lineage = __esm(() => {
+  init_provenance_slug_sql();
+  READABLE = `gbrain_owner_only_reads_complete('derivation_inputs', 'r') AND gbrain_owner_only_reads_complete('slug_rename_history', 'r') AND ${tablesReadableUnderRlsSql(["facts", "takes", "timeline_entries"], "elig_cl", { allowRestrictive: true })}`;
+  INPUT = number("cl_d.input_id");
+  INPUT_SOURCES = {
+    pages: [`LEFT JOIN pages cl_p ON cl_p.id::text = cl_d.input_id LEFT JOIN pages cl_s ON cl_s.source_id || ':' || cl_s.slug = cl_d.input_id
+        LEFT JOIN slug_rename_history cl_h ON cl_h.source_id || ':' || cl_h.old_slug = cl_d.input_id`, "COALESCE(cl_p.source_id, CASE WHEN cl_h.old_slug IS NULL THEN cl_s.source_id END)"],
+    facts: [`LEFT JOIN facts cl_f ON cl_f.id = ${INPUT}`, "cl_f.source_id"],
+    takes: [`LEFT JOIN takes cl_t ON cl_t.id = ${INPUT} LEFT JOIN pages cl_p ON cl_p.id = cl_t.page_id`, "cl_p.source_id"],
+    timeline_entries: [`LEFT JOIN timeline_entries cl_e ON cl_e.id = ${INPUT} LEFT JOIN pages cl_p ON cl_p.id = cl_e.page_id`, "cl_p.source_id"]
+  };
+});
+
 // src/core/derived-state-maintainers.ts
 function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
   return [
@@ -6330,59 +6427,6 @@ var JSONB_PARAM;
 var init_executor = __esm(() => {
   JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
 });
-// src/core/facts/provenance-slug-sql.ts
-function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
-  const pol = `${aliasPrefix}pol`;
-  const r = `${aliasPrefix}r`;
-  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
-  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
-}
-function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
-  const t = `${aliasPrefix}t`;
-  const pol = `${aliasPrefix}p`;
-  const r = `${aliasPrefix}r`;
-  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
-  const list = tables.map((n) => `'${n}'`).join(",");
-  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
-}
-function factProvenanceSlugSql(f) {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
-  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
-}
-function factDerivationInputPagesExistSql(alias = "elig_di_any") {
-  return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;
-}
-function factDerivationInputPageMatchSql(diAlias, pageAlias) {
-  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
-}
-function factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, opts) {
-  const join = opts?.leftJoin ? "LEFT JOIN" : "JOIN";
-  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
-}
-function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "elig_rn", extraGuardSql, includeRlsGuard = true) {
-  const prov = factProvenanceSlugSql(factAlias);
-  const guard = extraGuardSql ? `${extraGuardSql} AND ` : "";
-  return [
-    ...includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : [],
-    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
-    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
-  ];
-}
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
-var init_provenance_slug_sql = __esm(() => {
-  PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
-  FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
-  SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
-  DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql("derivation_inputs", "elig_di");
-  SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql("slug_aliases", "elig_sa");
-  SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql("slug_rename_history", "elig_srh");
-  RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["slug_aliases", "slug_rename_history"], "elig_rn");
-  ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_ox");
-  FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["fact_withdrawals", "needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fp");
-  FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fr");
-  ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["access_rules", "access_pending_coverage", "access_policy_state"], "elig_ac");
-});
-
 // src/core/quarantine.ts
 function quarantineFilterFragment(pageAlias) {
   return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
@@ -6521,7 +6565,7 @@ function accessAllowedForAllSql(pageAlias, identities, satisfied, derived = fals
   return `(${readers} AND ${folderRulesAllowedSql(pageAlias, satisfied, derived)} AND ${originAllowedSql(pageAlias)}${ownerOnly})`;
 }
 function ownerOnlyAllowedSql(pageAlias, access) {
-  return access.owner ? "" : ` AND NOT ${ownerOnlyPageSql(pageAlias, ownerOnlyForm(readSchemaVersion()))}`;
+  return `${access.owner ? "" : ` AND NOT ${ownerOnlyPageSql(pageAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), "pages", pageAlias)}`;
 }
 function folderRulesAllowedSql(alias, satisfied, derived = false) {
   const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
@@ -6833,6 +6877,7 @@ var init_private_visibility = __esm(() => {
   init_folder_rules();
   init_facts_fence();
   init_basename_dirs();
+  init_closed_lineage();
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
@@ -9593,6 +9638,33 @@ var init_link_validity = __esm(() => {
   OFF_VALUES = new Set(["off", "false", "0", "no", "disabled"]);
 });
 
+// src/core/engine-sql/old-slug-facts.ts
+var RENAME_RECORDS, SAVED_BEFORE_PAGE_TOOK_SLUG, ONLY_ONE_PAGE_HAD_SLUG;
+var init_old_slug_facts = __esm(() => {
+  init_basename_dirs();
+  init_private_visibility();
+  init_utils();
+  init_fragment();
+  RENAME_RECORDS = sqlFragment`(SELECT source_id, alias_slug AS old_slug, canonical_slug AS new_slug, created_at AS at FROM slug_aliases
+  UNION SELECT source_id, old_slug, new_slug, created_at FROM slug_rename_history)`;
+  SAVED_BEFORE_PAGE_TOOK_SLUG = sqlFragment`EXISTS (
+  SELECT 1 FROM (SELECT p.slug AS slug, 'infinity'::timestamptz AS left_at
+      UNION ALL SELECT o.old_slug, max(o.at) FROM ${RENAME_RECORDS} o WHERE o.source_id = p.source_id AND o.new_slug = p.slug AND o.old_slug <> p.slug GROUP BY o.old_slug) held
+    CROSS JOIN LATERAL (SELECT max(r.at) AS left_by_other FROM ${RENAME_RECORDS} r
+      WHERE r.source_id = p.source_id AND r.old_slug = held.slug AND r.new_slug <> p.slug AND r.at <= held.left_at) other
+   WHERE other.left_by_other IS NOT NULL AND f.created_at < COALESCE(
+     GREATEST((SELECT max(h.at) FROM ${RENAME_RECORDS} h WHERE h.source_id = p.source_id AND h.new_slug = p.slug AND h.old_slug <> p.slug
+         AND h.at >= other.left_by_other AND h.at < held.left_at),
+       CASE WHEN p.created_at >= other.left_by_other THEN p.created_at END),
+     CASE WHEN held.left_at < 'infinity' THEN held.left_at END,
+     (SELECT max(v.snapshot_at) FROM page_versions v WHERE v.page_id = p.id AND v.is_deleted AND v.snapshot_at >= other.left_by_other),
+     p.updated_at))`;
+  ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
+  AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
+  AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
+  AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
+});
+
 // src/core/engine-capabilities.ts
 function capabilitiesForEngineKind(kind) {
   const caps = new Set(ENGINE_CAPABILITIES.filter((c) => !ENGINE_SPECIFIC.has(c)));
@@ -9696,6 +9768,7 @@ var init_resolve = __esm(() => {
   init_quarantine();
   init_date_bounds();
   init_link_validity();
+  init_old_slug_facts();
   init_legacy_part5_surface();
   init_utils();
   init_private_visibility();
@@ -12570,10 +12643,111 @@ var init_speaker_owner = __esm(() => {
   SPEAKER_OWNER_CONNECTOR_KINDS = CONNECTOR_AUTHOR_KINDS.filter((kind) => kind !== "meetings");
 });
 
+// src/core/text-scan.ts
+function checkLimit() {
+  if (limit && performance.now() > limit.stopAt)
+    throw new TextScanLimitError(limit.ms);
+}
+function step() {
+  if (limit && (++steps & 63) === 0)
+    checkLimit();
+}
+function finder(text, what) {
+  let asked = 0;
+  let at = -1;
+  const re = typeof what === "string" ? null : new RegExp(what.source, "g");
+  return (from) => {
+    step();
+    if (at >= from && asked <= from)
+      return at;
+    asked = from;
+    if (re) {
+      re.lastIndex = from;
+      at = re.exec(text)?.index ?? NONE;
+    } else {
+      const found = text.indexOf(what, from);
+      at = found === -1 ? NONE : found;
+    }
+    return at;
+  };
+}
+function* matchesAt(text, pattern, findStart) {
+  const re = new RegExp(pattern.source, pattern.flags.replace("g", "y"));
+  let from = 0;
+  while (from < text.length) {
+    step();
+    const start = findStart(from);
+    if (start === -1)
+      return;
+    re.lastIndex = start;
+    const match = re.exec(text);
+    if (match)
+      yield match;
+    from = match ? start + match[0].length : start + 1;
+  }
+}
+var TextScanLimitError, limit = null, steps = 0, NONE, TAIL = "(.+?)\\s*$", RestOfLine, restOfLine = (line) => new RestOfLine(line);
+var init_text_scan = __esm(() => {
+  TextScanLimitError = class TextScanLimitError extends Error {
+    name = "TextScanLimitError";
+    code = "unreadable_item";
+    constructor(ms) {
+      super(`Reading this page's text took more than ${ms} ms, so it was stopped. Its links are unfinished and the earlier ones were kept.`);
+    }
+  };
+  NONE = Number.POSITIVE_INFINITY;
+  RestOfLine = class RestOfLine extends RegExp {
+    head;
+    constructor(line) {
+      super(line);
+      if (!line.source.startsWith("^") || !line.source.endsWith(TAIL))
+        throw new Error(`not a rest-of-line pattern: ${line.source}`);
+      this.head = new RegExp(line.source.slice(0, -TAIL.length), line.flags);
+    }
+    exec(text) {
+      const start = this.head.exec(text);
+      if (!start)
+        return null;
+      const rest = text.slice(start[0].length).trimEnd();
+      if (rest === "")
+        return super.exec(text);
+      if (/[\r\n\u2028\u2029]/.test(rest))
+        return null;
+      start.push(rest);
+      start[0] = text;
+      return start;
+    }
+  };
+});
+
+// src/core/prose-patterns.ts
+var MD_IMAGE_RE, MD_LINK_RE, markupMatches = (regex, opener) => (text) => {
+  const nextClose = finder(text, "](");
+  const nextOpen = finder(text, opener);
+  const nextEnd = finder(text, ")");
+  return matchesAt(text, regex, (from) => {
+    for (let close = nextClose(from);close !== NONE && nextEnd(close) !== NONE; close = nextClose(close + 1)) {
+      const open = nextOpen(Math.max(from, text.lastIndexOf("]", close - 1) + 1));
+      if (open < close)
+        return open;
+    }
+    return -1;
+  });
+}, imageMatches, linkMatches;
+var init_prose_patterns = __esm(() => {
+  init_text_scan();
+  MD_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
+  MD_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
+  imageMatches = markupMatches(MD_IMAGE_RE, "![");
+  linkMatches = markupMatches(MD_LINK_RE, "[");
+});
+
 // src/core/content-sanity.ts
 var DEFAULT_BYTES_WARN = 50000, BUILT_IN_JUNK_PATTERNS;
 var init_content_sanity = __esm(() => {
   init_page_size_policy();
+  init_prose_patterns();
+  init_text_scan();
   BUILT_IN_JUNK_PATTERNS = Object.freeze([
     {
       name: "cloudflare_attention_required",
@@ -12691,9 +12865,13 @@ var init_markdown_code = __esm(() => {
 });
 
 // src/core/timeline-citations.ts
+var TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN;
 var init_timeline_citations = __esm(() => {
   init_fence_scan();
   init_markdown_code();
+  init_text_scan();
+  TIMELINE_LINE_RE = restOfLine(/^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/);
+  TIMELINE_LINE_RE_CN = restOfLine(/^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/);
 });
 
 // src/core/conversation-parser/builtins.ts
@@ -14520,6 +14698,7 @@ var init_member_facts = __esm(() => {
   init_private_visibility();
   init_facts_fence();
   init_folder_rules();
+  init_closed_lineage();
   init_owner_only();
   init_sql();
   init_engine_scope();
@@ -14773,7 +14952,7 @@ async function readPageSnapshot(query, slug, opts) {
   }
   return readSnapshotStatement(query, slug, opts);
 }
-async function readSnapshotStatement(query, slug, opts) {
+async function readSnapshotStatement(query, slug, opts, timelineLeadOut) {
   const params = [slug];
   const filters = [];
   if (opts?.sourceIds?.length) {
@@ -14844,6 +15023,10 @@ async function readSnapshotStatement(query, slug, opts) {
   if (!isSegmentedPage(page)) {
     page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ""), withdrawals);
     page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ""), withdrawals);
+  }
+  if (timelineLeadOut) {
+    const rawLead = isSegmentedPage(page) ? String(row.timeline_lead ?? "") : page.timeline ?? "";
+    timelineLeadOut.lead = isSegmentedPage(page) ? (await overlayCanonicalBodies(query, "", rawLead, withdrawals, { sourceId: page.source_id, marker: globalPurges, withdrawalMarker: globalWithdrawals })).timeline : rawLead;
   }
   return {
     page,
@@ -24425,6 +24608,10 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     return null;
   if (!await learningTablePresent(engine))
     return null;
+  const params = [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()];
+  const [waiting] = await engine.executeRaw(`SELECT 1 FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz LIMIT 1`, params);
+  if (!waiting)
+    return null;
   const [row] = await engine.executeRaw(`WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.source_id = $1 AND li.state = 'pending'
         AND li.shown_at IS NULL AND li.created_at >= $2::timestamptz)
      SELECT count(*)::int AS n, count(*) FILTER (WHERE li.kind IN (${list2(QUESTION_KINDS)}))::int AS q,
@@ -24441,7 +24628,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
           AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug AND lp.deleted_at IS NOT NULL)))
         WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
         WHEN 'duplicate_to_confirm' THEN TRUE
-        ELSE FALSE END`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
+        ELSE FALSE END`, params, { jitOff: true });
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id)
     return null;

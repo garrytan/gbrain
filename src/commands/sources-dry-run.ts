@@ -11,7 +11,6 @@ import type { BrainEngine } from '../core/engine.ts';
 import {
   formatImpact,
   listArchivedSources,
-  SOFT_DELETE_TTL_HOURS,
   type DestructiveImpact,
   type PurgeExpiredResult,
 } from '../core/destructive-guard.ts';
@@ -33,18 +32,18 @@ export async function previewArchiveSource(
       source_id: id,
       already_archived: alreadyArchived,
       page_count: impact.pageCount,
-      retention_hours: SOFT_DELETE_TTL_HOURS,
+      data_kept: true,
     }, null, 2));
     return;
   }
   if (alreadyArchived) {
     console.log(`Source "${id}" is already archived — nothing to do.`);
-    console.log(`  'gbrain sources archived' shows its purge expiry; 'gbrain sources restore ${id}' un-archives it.`);
+    console.log(`  It stays stored; 'gbrain sources restore ${id}' un-archives it.`);
     console.log('(dry-run; no side effects)');
     return;
   }
   console.log(
-    `Would archive source "${id}" (${impact.pageCount} pages; removed from search, retained for ${SOFT_DELETE_TTL_HOURS}h before purge).`,
+    `Would archive source "${id}" (${impact.pageCount} pages; removed from search; its text stays stored until you purge it).`,
   );
   console.log('(dry-run; no side effects)');
 }
