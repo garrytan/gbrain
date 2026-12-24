@@ -503,7 +503,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 25,
+      "raw": 26,
       "tx": 1
     },
     "updateSlug#noop": {

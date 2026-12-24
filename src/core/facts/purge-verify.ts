@@ -15,6 +15,8 @@
  * stored receipt, the effects and a fingerprint probe.
  */
 
+import { keptClaimsSql } from '../persistence/kept-claims.ts';
+import { KEPT_FROM_PAGES_SQL, keptFromPagesParams } from '../persistence/kept-pages.ts';
 import { spawn } from '../spawn.ts';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -59,6 +61,7 @@ import { persistenceConsumerConfig } from '../persistence/service.ts';
 import { CONSUMER_LIVE_MS, RESIDENT_CONSUMER_KINDS } from '../persistence/consumer-heartbeat.ts';
 import { PENDING_WRITE_EXIT_CODE, PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { describePlaces, readPurgeCheck, savePurgeCheck, SEARCH_DID_NOT_FINISH, searchPurgePlaces, shownName, unchecked, withKept, type PlaceSearch, type PurgePlace } from './purge-places.ts';
+import { keptOfPagesSql } from '../persistence/moved-on.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;
@@ -604,6 +607,9 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, plan.factIds], plan.review.decide_proposals, plan.review.decide_proposals);
   await swept('take_proposals', 'SELECT 1 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2', [src, target.fact_hash], 0, removed.take_proposals);
   await swept('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND strpos(lower(base_text),$2)>0', [src, needle], 0, removed.core_edit_notices);
+  const kept = keptClaimsSql([claim]);
+  const copies = dryRun ? await boundedCount(engine, kept.sql, kept.params(src), deadline) : null;
+  await swept('kept_page_rows', kept.sql, kept.params(src), copies && 'count' in copies ? copies.count : 0, removed.kept_page_rows);
   stores.push({ store: 'derived_artifacts', status: plan.derived.truncated ? 'unverified' : plan.derived.rows.length ? (dryRun ? 'would_remove' : 'retained_inactive') : 'not_present',
     removed: plan.derived.rows.length, ...(plan.derived.truncated ? { reason: 'derivation_walk_bound' } : {}),
     ...(plan.derived.rows.length ? { detail: 'Model-derived rows built from this fact are hidden and marked needs_rederive; they are not counted as removed text.' } : {}) });
@@ -726,6 +732,8 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   await keyed('pages', 'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [src, slug]);
   if (context) for (const table of ['content_chunks', 'page_versions', 'takes', 'timeline_entries']) await keyed(table, `SELECT 1 FROM ${table} WHERE page_id=$1`, [context.pageId]);
   await keyed('facts', 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
+  await keyed('kept_pages', `SELECT 1 FROM kept_pages k WHERE k.source_id=$1 AND ${keptOfPagesSql('k', '$2::text[]', '$3::bigint[]')}`, [src, [slug], context ? [context.pageId] : []]);
+  await keyed('kept_page_rows', `SELECT 1 ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(src, [slug], context ? [context.pageId] : []));
   for (const table of ['take_proposals', 'open_loops']) await keyed(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND page_slug=$2`, [src, slug]);
   await keyed('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND slug=$2', [src, slug]);
   await keyed('page_aliases', 'SELECT 1 FROM page_aliases WHERE source_id=$1 AND slug=$2', [src, slug]);

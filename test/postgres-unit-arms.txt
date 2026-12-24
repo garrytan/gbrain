@@ -655,6 +655,11 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/kept-pages-by-order.test.ts
+test/kept-pages-erase-paths.test.ts
+test/kept-pages-moved.test.ts
+test/kept-pages-replay.test.ts
+test/kept-pages.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
@@ -1027,6 +1032,7 @@ test/persistence-drift-classifier-shadow-6170.test.ts
 test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
+test/persistence-effect-stopped-pass.test.ts
 test/persistence-embedding-noop-settle.test.ts
 test/persistence-fast-import-head.test.ts
 test/persistence-file-import.test.ts
@@ -1043,6 +1049,7 @@ test/persistence-opt-in-caps.test.ts
 test/persistence-owner-activity.test.ts
 test/persistence-page-authority.test.ts
 test/persistence-physical-root-device.test.ts
+test/persistence-postgres-template.test.ts
 test/persistence-preactivation-claim.test.ts
 test/persistence-publication-deadline.test.ts
 test/persistence-receipt-git-state.test.ts
@@ -1177,6 +1184,7 @@ test/remote-round-trips-13054.test.ts
 test/remote-save-unreadable-facts.test.ts
 test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
+test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts

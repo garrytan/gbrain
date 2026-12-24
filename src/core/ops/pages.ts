@@ -42,6 +42,7 @@ import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
+import { namingKeptCopies } from './kept-copies-hint.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { normalizeSlug } from '../utils.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
@@ -459,7 +460,7 @@ const delete_page: Operation = {
     }
     if (p.purge === true) delete p.force; // a purge names the revision that was shown (belief/purge-gate.ts)
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
-    return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId);
+    return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
   cliHints: { name: 'delete', positional: ['slug'] },
 };
@@ -488,7 +489,7 @@ const restore_page: Operation = {
       }
       return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true });
+    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true }).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };
