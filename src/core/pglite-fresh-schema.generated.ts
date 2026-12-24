@@ -613,8 +613,8 @@ AS \$function\$
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?\$') THEN ':'
               WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
             CASE WHEN word ~ '^[\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]?\\.?[0-9]' AND before ~ '[^-\\u2014/]-([\$] ?)?\$' AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[\$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '—') > 0 THEN '--' ELSE '-' END
-              WHEN before ~ '-|\\u2014[^ ]*\$' OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3} ?\$')
-                OR (before ~ '[(][^ ]* ?\$' AND after ~ '^( ?[^ ]*[)]|,\$)') OR after ~ '^[%\$]?-([ .,;:)]|\$)' THEN '?' WHEN pg_catalog.strpos(before, '—') > 0 THEN '~' ELSE '' END AS sign,
+              WHEN before ~ '-|\\u2014[^ ]*\$' OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '[-(][^ ]{0,3} ?\$')
+                OR before ~ '[(][^ ]* ?\$' OR after ~ '^[%\$]?-([ .,;:)]|\$)' THEN '?' WHEN pg_catalog.strpos(before, '—') > 0 THEN '~' ELSE '' END AS sign,
             CASE WHEN follows THEN '' ELSE pg_catalog.regexp_replace(before, '[^\$%]', '', 'g') END || pg_catalog.regexp_replace(after, '[^\$%]', '', 'g') || CASE WHEN next_word <> '' AND NOT leads AND after ~ '[^\$%]+[\$][^\$% ]*\$' THEN '*' ELSE '' END AS unit
           FROM read
         ), runs AS (

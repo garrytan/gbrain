@@ -42,8 +42,8 @@ const RE = {
   short: '^[A-Za-z]{1,4}$',
   /** A minus that touches the amount after it and no word before it. */
   minus: '[^-\\u2014/]-([$] ?)?$',
-  /** Any other dash there, and an amount in parentheses, which is a loss in accounting. */
-  dash: '-|\\u2014[^ ]*$', loss: '[(][^ ]* ?$', closed: '^( ?[^ ]*[)]|,$)', after: '^[%$]?-([ .,;:)]|$)',
+  /** Any other dash there, and an amount that opens a parenthesis, which is a loss in accounting: "($12 million)". */
+  dash: '-|\\u2014[^ ]*$', loss: '[(][^ ]* ?$', after: '^[%$]?-([ .,;:)]|$)',
   /** "US$5" and "$US 5". */
   dollar: '^([Uu][Ss]|[Aa][Uu]|[Cc][Aa]|[Nn][Zz]|[Hh][Kk]|[Ss][Gg]|[Nn][Tt]|[Mm][Xx])$',
   /** A `$` after a number may as well belong to the word behind it ("5 $ACME"). */
@@ -75,7 +75,7 @@ export function ledgerMarks(claim: string): string {
     const compared = before.includes('\u0002') || (before.includes('<') && before.includes('>')) || /[<>].*[^<>!]=|=.*[<>]/.test(before) || (short && !code && /[<>\u0002][^ ]{0,3} ?$/.test(previous!.gap)) ? ':'
       : before.includes('!=') ? '!' : /[<>]=?/.exec(before)?.[0] ?? '';
     const sign = is('amount', word) && is('minus', before) && !(code && gap.startsWith('-')) && !(previous?.number && /^[$%]*-/.test(gap)) ? (before.includes('\u2014') ? '--' : '-')
-      : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /-[^ ]{0,3} ?$/.test(previous!.gap)) || (is('loss', before) && is('closed', after)) || is('after', after) ? '?' : before.includes('\u2014') ? '~' : '';
+      : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /[-(][^ ]{0,3} ?$/.test(previous!.gap)) || is('loss', before) || is('after', after) ? '?' : before.includes('\u2014') ? '~' : '';
     if (!previous?.number) { start = i + 1; units = unitsOf(before); }
     pending += `${compared && `${i + 1}${compared} `}${sign && `${i + 1}${sign} `}`;
     units += next && !next.number && next.word && is('ticker', after) ? `${unitsOf(after)}*` : unitsOf(after);
@@ -135,8 +135,8 @@ const MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim T
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?$') THEN ':'
               WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
             CASE WHEN ${has('amount', 'word')} AND ${has('minus', 'before')} AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '--' ELSE '-' END
-              WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3} ?$')
-                OR (${has('loss', 'before')} AND ${has('closed', 'after')}) OR ${has('after', 'after')} THEN '?' WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '~' ELSE '' END AS sign,
+              WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '[-(][^ ]{0,3} ?$')
+                OR ${has('loss', 'before')} OR ${has('after', 'after')} THEN '?' WHEN pg_catalog.strpos(before, '\u2014') > 0 THEN '~' ELSE '' END AS sign,
             CASE WHEN follows THEN '' ELSE ${unitsSql('before')} END || ${unitsSql('after')} || CASE WHEN next_word <> '' AND NOT leads AND ${has('ticker', 'after')} THEN '*' ELSE '' END AS unit
           FROM read
         ), runs AS (

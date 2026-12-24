@@ -45,6 +45,7 @@ const SPELLINGS = [
   ['Alice owns 12% of Acme', 'Alice owns 12\\% of Acme'], ['Alice owns 12% of Acme', 'Alice owns `12`% of Acme'], ['The fee is $500', 'The fee is $\u201c500\u201d'], ['The fee is $500', 'The fee is ${500}'],
   ['Growth was 5%-10%', 'Growth was 5% \u2014 10%'], ['Growth was 5%-10%', 'Growth was 5%/10%'], ['The split is 50%/50%', 'The split is 50%-50%'], ['The fee is $US 500', 'The fee is US$500'],
   ['The rate: \u2014 5%', 'The rate: -5%'], ['The total was THB -12', 'The total was - THB 12'],
+  ['The result was -$12.3 million', 'The result was ($12.3 million)'], ['The change was -12 percent', 'The change was (12 percent)'], ['The total was THB -12', 'The total was (THB 12)'],
 ] as const;
 const COMMA = 'Operating margin was 12%, in 2026';
 const row = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`;

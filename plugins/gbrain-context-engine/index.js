@@ -5961,7 +5961,7 @@ function ledgerMarks(claim) {
     const before = code ? previous.gap + gap.replace(/^ +/, "") : gap;
     const after = next?.gap ?? "";
     const compared = before.includes("\x02") || before.includes("<") && before.includes(">") || /[<>].*[^<>!]=|=.*[<>]/.test(before) || short && !code && /[<>\u0002][^ ]{0,3} ?$/.test(previous.gap) ? ":" : before.includes("!=") ? "!" : /[<>]=?/.exec(before)?.[0] ?? "";
-    const sign = is("amount", word) && is("minus", before) && !(code && gap.startsWith("-")) && !(previous?.number && /^[$%]*-/.test(gap)) ? before.includes("—") ? "--" : "-" : is("dash", before) || previous?.number && gap.startsWith("—") || short && !code && /-[^ ]{0,3} ?$/.test(previous.gap) || is("loss", before) && is("closed", after) || is("after", after) ? "?" : before.includes("—") ? "~" : "";
+    const sign = is("amount", word) && is("minus", before) && !(code && gap.startsWith("-")) && !(previous?.number && /^[$%]*-/.test(gap)) ? before.includes("—") ? "--" : "-" : is("dash", before) || previous?.number && gap.startsWith("—") || short && !code && /[-(][^ ]{0,3} ?$/.test(previous.gap) || is("loss", before) || is("after", after) ? "?" : before.includes("—") ? "~" : "";
     if (!previous?.number) {
       start = i + 1;
       units = unitsOf(before);
@@ -6043,7 +6043,6 @@ var init_claim_marks = __esm(() => {
     minus: "[^-\\u2014/]-([$] ?)?$",
     dash: "-|\\u2014[^ ]*$",
     loss: "[(][^ ]* ?$",
-    closed: "^( ?[^ ]*[)]|,$)",
     after: "^[%$]?-([ .,;:)]|$)",
     dollar: "^([Uu][Ss]|[Aa][Uu]|[Cc][Aa]|[Nn][Zz]|[Hh][Kk]|[Ss][Gg]|[Nn][Tt]|[Mm][Xx])$",
     ticker: "[^$%]+[$][^$% ]*$"
@@ -6073,8 +6072,8 @@ var init_claim_marks = __esm(() => {
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR before ~ '[<>].*[^<>!]=|=.*[<>]' OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3} ?$') THEN ':'
               WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' ELSE COALESCE(pg_catalog.substring(before, '[<>]=?'), '') END AS compared,
             CASE WHEN ${has("amount", "word")} AND ${has("minus", "before")} AND NOT (code AND pg_catalog.left(gap, 1) = '-') AND NOT (follows AND gap ~ '^[$%]*-') THEN CASE WHEN pg_catalog.strpos(before, '—') > 0 THEN '--' ELSE '-' END
-              WHEN ${has("dash", "before")} OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3} ?$')
-                OR (${has("loss", "before")} AND ${has("closed", "after")}) OR ${has("after", "after")} THEN '?' WHEN pg_catalog.strpos(before, '—') > 0 THEN '~' ELSE '' END AS sign,
+              WHEN ${has("dash", "before")} OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '[-(][^ ]{0,3} ?$')
+                OR ${has("loss", "before")} OR ${has("after", "after")} THEN '?' WHEN pg_catalog.strpos(before, '—') > 0 THEN '~' ELSE '' END AS sign,
             CASE WHEN follows THEN '' ELSE ${unitsSql("before")} END || ${unitsSql("after")} || CASE WHEN next_word <> '' AND NOT leads AND ${has("ticker", "after")} THEN '*' ELSE '' END AS unit
           FROM read
         ), runs AS (
