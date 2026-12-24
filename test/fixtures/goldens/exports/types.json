@@ -7626,7 +7626,7 @@
         "kind": "type",
         "name": "RecallFactReadOpts",
         "signature": [
-          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; }"
+          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; ownPreferences?: OwnPreferenceRead; }"
         ]
       },
       {

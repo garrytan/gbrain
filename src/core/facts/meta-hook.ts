@@ -67,6 +67,7 @@ import {
   type HotMemoryRankingMode,
   type HotMemoryTailScoring,
 } from './reinforcement.ts';
+import { OWN_PREFERENCE_PLACES, wordedLikeAnOrder, type OwnPreferenceRead } from './own-preferences.ts';
 
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_TOP_K = 10;
@@ -214,13 +215,18 @@ export interface GetBrainHotMemoryOpts {
   now?: Date;
   /** Strictly enforce world-only facts and private-page exclusion even when remote privacy is relaxed (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** The startup list: keep places for the user's own preferences, whatever their age. Off for the per-message block and passive `_meta`. */
+  keepOwnPreferences?: boolean;
 }
+
+const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['marked'];
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
 type RankedHotRow = CollapsedHotFact<FactRow> & {
   collapsed_ids: number[];
   _lane: HotMemoryLane;
   _reinforcedDays: number;
+  _ownPreference?: number;
   _unconfirmed: boolean;
   _quotedProvenance: boolean;
   quoted?: 'fact' | 'transcript';
@@ -249,9 +255,39 @@ function pickNewestAdmitted(list: readonly AdmittedFact[]): AdmittedFact {
   );
 }
 
+/** Adds the rows of the own-preference reads, best marked first, to `fetched`. True when a read failed, which costs only its places. */
+function addOwnPreferences(reads: readonly PromiseSettledResult<FactRow[]>[], fetched: FactRow[], ownRank: Map<number, number>, ownOnly: Set<number>): boolean {
+  const ranked = new Set(fetched.map((r) => r.id));
+  let failed = false;
+  reads.forEach((read, order) => {
+    if (read.status === 'rejected') {
+      rethrowCapabilityRefusal(read.reason);
+      failed = true;
+      return;
+    }
+    for (const row of read.value) {
+      if (ownRank.has(row.id) || wordedLikeAnOrder(row)) continue;
+      ownRank.set(row.id, order);
+      if (ranked.has(row.id)) continue;
+      ownOnly.add(row.id);
+      fetched.push(row);
+    }
+  });
+  return failed;
+}
+
+/** The newest of the best-marked own preferences in a cluster, or undefined when it holds none. */
+function pickOwnPreference(members: readonly AdmittedFact[], ownRank: ReadonlyMap<number, number>): AdmittedFact | undefined {
+  const own = members.filter((m) => ownRank.has(m.item.id));
+  if (own.length === 0) return undefined;
+  const best = Math.min(...own.map((m) => ownRank.get(m.item.id)!));
+  return pickNewestAdmitted(own.filter((m) => ownRank.get(m.item.id) === best));
+}
+
 /**
  * GST-5461 Step 1 non-legacy selection pipeline:
  *   1. Fetch session facts + (Choice D1, when allowWidenedFallback && !sessionOnly) widened 90d pool concurrently.
+ *      The startup list also reads the user's own preferences of any age (`keepOwnPreferences`).
  *   2. Apply read-time slot ends.
  *   3. Partition each raw candidate via activation control BEFORE collapsing (so a withheld newer
  *      copy never hides an eligible older duplicate).
@@ -274,6 +310,7 @@ async function selectRankedHotFacts(
     worldOnly: boolean;
     policy: Awaited<ReturnType<typeof proactiveEligibility>>;
     eligibility: Awaited<ReturnType<typeof proactiveEligibility>>;
+    keepOwnPreferences: boolean;
     excludeFact?: (fact: HotMemoryFactPreview) => boolean;
     tailScoring: HotMemoryTailScoring;
     now: Date;
@@ -281,18 +318,20 @@ async function selectRankedHotFacts(
 ): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined; alreadyQuoted: boolean; degradedBackfill: boolean }> {
   const {
     sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
-    visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact, tailScoring, now,
+    visibility, excludePrivate, worldOnly, policy, eligibility, keepOwnPreferences, excludeFact, tailScoring, now,
   } = params;
 
   const sessionLimit = Math.min(topK * 3, MAX_SEARCH_LIMIT);
   let fetched: FactRow[] = [];
   let degradedBackfill = false;
+  const ownRank = new Map<number, number>();
+  const ownOnly = new Set<number>();
   if (!sessionOnly && allowWidenedFallback) {
     // Fetch current session rows and bounded 90d pool concurrently so raw duplicate/expired/withheld
     // session rows can never suppress 90d backfill or drop cross-day corroborations.
     // Preserve a populated current-session read if the 90d backfill fails with an ordinary error.
     const since = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000);
-    const [sessionRes, wideRes] = await Promise.allSettled([
+    const [sessionRes, wideRes, ...ownRes] = await Promise.allSettled([
       sessionId
         ? ctx.engine.listFactsBySession(sourceId, sessionId, {
             activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
@@ -301,6 +340,9 @@ async function selectRankedHotFacts(
       ctx.engine.listFactsSince(sourceId, since, {
         activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
       }),
+      ...(keepOwnPreferences ? OWN_PREFERENCE_READS : []).map((ownPreferences) => ctx.engine.listFactsSince(sourceId, new Date(0), {
+        activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility: { ...eligibility, suppressFlagged: true }, ownPreferences,
+      })),
     ]);
     if (sessionRes.status === 'rejected') throw sessionRes.reason;
     const sessionRows = sessionRes.value;
@@ -325,6 +367,7 @@ async function selectRankedHotFacts(
         }
       }
     }
+    if (addOwnPreferences(ownRes, fetched, ownRank, ownOnly)) degradedBackfill = true;
   } else {
     if (sessionId) {
       fetched = await ctx.engine.listFactsBySession(sourceId, sessionId, {
@@ -414,11 +457,14 @@ async function selectRankedHotFacts(
     const ownerBacked = ownerMembers.length > 0;
     const scopeMembers = ownerBacked ? ownerMembers : members;
     const rawRep = admittedById.get(rep.id)!;
-    const repMember = ownerBacked
+    // A user's own preference is shown in its own words: the fingerprint folds symbols, so a copy can read otherwise.
+    const ownMember = pickOwnPreference(scopeMembers, ownRank);
+    const own = ownMember && ownRank.get(ownMember.item.id);
+    const repMember = ownMember ?? (ownerBacked
       ? (ownerMembers.some((m) => m.item.id === rawRep.item.id) ? rawRep : pickNewestAdmitted(ownerMembers))
       : (cleanMembers.length > 0 && (rawRep.unconfirmed || rawRep.tier === 'external_untrusted')
           ? pickNewestAdmitted(cleanMembers)
-          : rawRep);
+          : rawRep));
 
     const collapsedIds = [...new Set([repMember.item.id, ...scopeMembers.map((m) => m.item.id)])].sort((a, b) => a - b);
     const scopeSlugs: string[] = [];
@@ -486,6 +532,8 @@ async function selectRankedHotFacts(
 
     return {
       fact: repRow,
+      ...(own !== undefined ? { ownPreference: own } : {}),
+      ...(members.every((m) => ownOnly.has(m.item.id)) ? { ownPreferenceOnly: true } : {}),
       trustTier: repMember.tier,
       fenced: repMember.fenced,
       inSession,
@@ -526,11 +574,13 @@ async function selectRankedHotFacts(
     if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
 
-  const selected = selectHotMemoryFacts(candidates, { topK, asOf: now, tailScoring });
+  const ownById = new Map(candidates.map((c) => [c.fact.id, c.ownPreference]));
+  const selected = selectHotMemoryFacts(candidates, { topK, asOf: now, tailScoring, ownPreferencePlaces: keepOwnPreferences ? OWN_PREFERENCE_PLACES : 0 });
   const rows: RankedHotRow[] = selected.map((s) => ({
     ...s.fact,
     _lane: s.lane,
     _reinforcedDays: s.reinforcedDays,
+    _ownPreference: ownById.get(s.fact.id),
   }));
   return { rows, suppressed, alreadyQuoted, degradedBackfill };
 }
@@ -588,6 +638,7 @@ export async function getBrainHotMemoryMeta(
   const topK = Math.max(1, Math.min(opts.topK ?? DEFAULT_TOP_K, 25));
   const allowWidenedFallback = opts.allowWidenedFallback === true;
   const tailScoring: HotMemoryTailScoring = opts.tailScoring ?? 'actr';
+  const keepOwnPreferences = opts.keepOwnPreferences === true;
 
   // The watermark, trust generation, runtime ranking switch, and (on active surfaces
   // where the caller omitted sessionOnly) context.hot_memory.session_only are read
@@ -648,6 +699,7 @@ export async function getBrainHotMemoryMeta(
     topK,
     ranking,
     allowWidenedFallback,
+    keepOwnPreferences,
     tailScoring,
     identityKey,
     ownerOnlyFormKey,
@@ -691,7 +743,7 @@ export async function getBrainHotMemoryMeta(
   if (ranking !== 'recent') {
     const runRanked = () => selectRankedHotFacts(ctx, {
       sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
-      visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now,
+      visibility, excludePrivate, worldOnly, policy, eligibility, keepOwnPreferences, excludeFact: opts.excludeFact, tailScoring, now,
     });
     const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = forceExcludePrivate
       ? await withStrictWorldAccess(runRanked)
@@ -725,6 +777,7 @@ export async function getBrainHotMemoryMeta(
               ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
               ...(r.quoted ? { quoted: r.quoted } : {}),
               lane: r._lane,
+              ...(r._ownPreference !== undefined ? { own_preference: true as const } : {}),
               ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
             };
             if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');

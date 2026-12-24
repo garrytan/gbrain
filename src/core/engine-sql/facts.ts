@@ -22,6 +22,7 @@ import type {
 import { MAX_SEARCH_LIMIT, clampSearchLimit } from '../engine.ts';
 import { tryParseEmbedding } from '../utils.ts';
 import { AUDIT_ROW_SOURCES, notAuditRowSql } from '../facts/audit-sources.ts';
+import { ownPreferenceSql } from '../facts/own-preferences.ts';
 import { resolveSupersededByRow, isInt4RowRef, supersessionChainOf, type SupersedeTarget } from '../facts/supersede-resolve.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
@@ -92,7 +93,7 @@ function grepPattern(opts: FactListOpts | undefined): string | null {
 /**
  * The pre-LIMIT narrowing both recall cursor reads apply (listFactsSince and,
  * for --since-last-run paging, listFactsKeyset): entity, the page the fact sits
- * on (memory_recall's own-member-page arm), session, audit rows and --grep. Each part is opt-in, so a caller passing none (delta) gets none.
+ * on (memory_recall's own-member-page arm), session, audit rows, own preferences and --grep. Each part is opt-in, so a caller passing none (delta) gets none.
  */
 function recallNarrowing(opts: RecallFactReadOpts | undefined) {
   const grep = grepPattern(opts);
@@ -100,6 +101,7 @@ function recallNarrowing(opts: RecallFactReadOpts | undefined) {
     opts?.sourceMarkdownSlug != null ? sqlFragment` AND source_markdown_slug = ${opts.sourceMarkdownSlug}` : sqlFragment``}${
     opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}${
     opts?.excludeAuditRows ? sqlFragment` AND ${trustedSql(notAuditRowSql())}` : sqlFragment``}${
+    opts?.ownPreferences ? sqlFragment` AND ${trustedSql(ownPreferenceSql(opts.ownPreferences))}` : sqlFragment``}${
     grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}${
     (opts as { ruleMetaOnly?: boolean } | undefined)?.ruleMetaOnly ? sqlFragment` AND context LIKE '%rule_meta:%'` : sqlFragment``}`;
 }

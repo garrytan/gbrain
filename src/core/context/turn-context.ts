@@ -136,6 +136,8 @@ export interface TurnContextFact {
   quoted?: 'transcript';
   /** GST-5461: hot-memory selection lane (omitted when context.hot_memory.ranking === 'recent'). */
   lane?: HotMemoryLane;
+  /** Startup list: the user's own preference, rendered with the day it was saved. */
+  own_preference?: true;
   /** GST-5461: distinct corroboration UTC days beyond first observation (omitted when 0 or legacy). */
   reinforced_days?: number;
 }
@@ -801,6 +803,7 @@ async function fetchHotFacts(
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
+      keepOwnPreferences: true,
       ...(strictPush ? { forceExcludePrivate: true } : {}),
       ...(suppressRuleMeta ? { excludeFact: excludeRuleMeta } : {}),
     });
@@ -1409,7 +1412,7 @@ export const renderThreadLine = (t: EntityOpenThread): string =>
   `- [${t.kind}] ${labeled(t, oneLine(t.text))}${t.date ? ` (${t.date})` : ''}`;
 /** A quoted fact's fence closes on its own line (GST-687): its label rides the marker line and the slug and confidence follow the fence. */
 export const renderFactLine = (f: TurnContextFact): string =>
-  `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : oneLine(neutralizeForPrompt(f.fact).text))}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.confidence.toFixed(2)})`;
+  `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : oneLine(neutralizeForPrompt(f.fact).text))}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.own_preference && f.created_at ? `saved ${f.created_at.slice(0, 10)}, ` : ''}${f.confidence.toFixed(2)})`;
 /**
  * #7023: the substrings that mark a fact as already injected: its rendered line, then its unlabeled form, each without the "- " bullet and the confidence.
  * #8377: a quoted fact also matches its line from before the push hook quoted it.

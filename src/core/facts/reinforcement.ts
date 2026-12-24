@@ -42,7 +42,7 @@ export const HOT_MEMORY_RANKING_KEY = 'context.hot_memory.ranking';
 export const HOT_MEMORY_RANKING_MODES = ['recent', 'recency_head', 'reinforced'] as const;
 export type HotMemoryRankingMode = typeof HOT_MEMORY_RANKING_MODES[number];
 export const DEFAULT_HOT_MEMORY_RANKING: HotMemoryRankingMode = 'recency_head';
-export type HotMemoryLane = 'session' | 'recent_head' | 'reinforced';
+export type HotMemoryLane = 'session' | 'recent_head' | 'own_preference' | 'reinforced';
 export type HotMemoryTailScoring = 'actr' | 'effective_confidence';
 
 export type HotMemoryRankableFact = Pick<
@@ -68,6 +68,10 @@ export interface HotMemoryCandidate<R extends HotMemoryRankableFact = HotMemoryR
   recencyAnchor?: Date;
   /** Distinct UTC 'YYYY-MM-DD' corroboration days from eligible same-domain members. */
   reinforcementDays?: readonly string[];
+  /** The user's own preference (own-preferences.ts): 0 when its save says so; a higher number comes later. */
+  ownPreference?: number;
+  /** Read only as an own preference (outside the ranked window), so it takes a kept or an empty place and never ranks. */
+  ownPreferenceOnly?: boolean;
 }
 
 export interface SelectedHotMemoryFact<R extends HotMemoryRankableFact = HotMemoryRankableFact> {
@@ -90,6 +94,8 @@ export interface SelectHotMemoryOpts {
   asOf?: Date;
   alpha?: number;
   tailScoring?: HotMemoryTailScoring;
+  /** Places kept for the user's own preferences (startup list only; default 0). */
+  ownPreferencePlaces?: number;
 }
 
 /**
@@ -298,8 +304,11 @@ function cmpRank<R extends HotMemoryRankableFact>(a: ScoredCandidate<R>, b: Scor
  *      newest-first anchor order as a contiguous prefix so downstream budget
  *      trimmers (turn-context, context_pack, session-start-output) shed tail
  *      facts before touching what just happened.
- *   3. Blended ACT-R × GBrain trust/confidence tail ranking with strict total
+ *   3. Own preferences (`ownPreferencePlaces`, startup list only): the marked ones first, each group newest first,
+ *      until that many are on the list, whatever their age. Ones already picked above count.
+ *   4. Blended ACT-R × GBrain trust/confidence tail ranking with strict total
  *      tie-breaking (never pairwise epsilon).
+ *   5. Own preferences again, in the same order, in places still empty.
  */
 export function selectHotMemoryFacts<R extends HotMemoryRankableFact>(
   candidates: readonly HotMemoryCandidate<R>[],
@@ -383,9 +392,21 @@ export function selectHotMemoryFacts<R extends HotMemoryRankableFact>(
     }
   }
 
-  // 3. Ranked tail — all remaining unselected candidates (including untrusted/unconfirmed/quoted) sorted by cmpRank.
+  // 3. Kept places. An own preference counts only the ones at least as well marked, so marked ones are never crowded out.
+  const ownPlaces = opts.ownPreferencePlaces ?? 0;
+  const ownRank = (s: ScoredCandidate<R>) => s.candidate.ownPreference ?? Infinity;
+  const own = ownPlaces > 0 ? scored.filter((s) => s.candidate.ownPreference !== undefined && s.eligibleHead) : [];
+  own.sort((a, b) => ownRank(a) - ownRank(b) || cmpRecency(a, b));
+  const placeOwn = (s: ScoredCandidate<R>) => {
+    if (picked.has(s) || ordered.length >= topK) return;
+    picked.add(s);
+    ordered.push({ item: s, lane: 'own_preference', pinned: false });
+  };
+  for (const s of own) if (ordered.filter((o) => ownRank(o.item) <= ownRank(s)).length < ownPlaces) placeOwn(s);
+
+  // 4. Ranked tail — all remaining unselected candidates (including untrusted/unconfirmed/quoted) sorted by cmpRank.
   if (ordered.length < topK) {
-    const tail = scored.filter((s) => !picked.has(s));
+    const tail = scored.filter((s) => !picked.has(s) && s.candidate.ownPreferenceOnly !== true);
     tail.sort(cmpRank);
     for (const s of tail) {
       if (ordered.length >= topK) break;
@@ -393,6 +414,9 @@ export function selectHotMemoryFacts<R extends HotMemoryRankableFact>(
       ordered.push({ item: s, lane: 'reinforced', pinned: false });
     }
   }
+
+  // 5. Empty places.
+  own.forEach(placeOwn);
 
   return ordered.map(({ item, lane, pinned }, idx) => ({
     fact: item.candidate.fact,

@@ -519,6 +519,14 @@ With default `recency_head` on `turn_context` and `context_pack`:
   pinned at the front and survive token-budget trimming ahead of older tail
   facts. Untrusted, unconfirmed, and quoted third-party rows never enter the
   protected head.
+- **Your own preferences (`context_pack` only):** The list an agent gets at
+  session start keeps two places, right after the newest and current-session
+  facts, for preferences you stated yourself, whatever their age. If the list
+  still has room, your other preferences fill it, newest first. Each shows the
+  day it was saved. A preference counts when it was saved with `remember` and
+  `content_origin: user_said`, or when you confirmed it (`gbrain trust confirm`). Guesses, tool output, private
+  facts for a remote agent, and text worded like an order get no place, and a
+  brain that serves other people, or did, keeps none. The per-message block doesn't change.
 - **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
   activation and trust/confidence decay, rewarding trusted facts corroborated
   across distinct UTC days in the same visibility and member-page domain.

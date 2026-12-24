@@ -90,8 +90,10 @@ invalidates them.
 
 `suppressed` appears only when activation control withheld facts, and counts
 them without their content. `attributed_to`, `entity_slugs`, `unconfirmed`,
-`lane` (`"session" | "recent_head" | "reinforced"`), and `reinforced_days`
-appear only when set. `turn_context` and `context_pack` default
+`lane` (`"session" | "recent_head" | "own_preference" | "reinforced"`), and
+`reinforced_days` appear only when set. `context_pack` keeps two places for the
+user's own preferences, whatever their age, and marks each with
+`own_preference: true`; `turn_context` and `_meta` never do. `turn_context` and `context_pack` default
 `context.hot_memory.ranking` to `"recency_head"` (emitting `lane` and
 `reinforced_days`; set `"recent"` to omit them and restore legacy 24-hour-only
 payloads). Passive MCP `_meta.brain_hot_memory` defaults unset keys to
