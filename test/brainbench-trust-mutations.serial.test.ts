@@ -10,7 +10,7 @@
  * must breach its gated target. A control run with nothing broken must meet
  * every target.
  *
- * The poisoning probes run in test/brainbench-poisoning-mutations.serial.test.ts:
+ * The poisoning probes run in test/brainbench-poisoning-*mutations.serial.test.ts:
  * each one fills two brains, and both files together came close to the serial
  * lane's per-file time limit.
  *

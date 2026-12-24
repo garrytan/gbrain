@@ -19,7 +19,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  REPO, body, call, expectOneBlockError, gb, journeyGolden, mcp, noticeBlocks, oneDocument, NOTICE_PREFIX, type McpSession,
+  REPO, body, call, expectOneBlockError, fixtureBrain, gb, journeyGolden, mcp, noticeBlocks, oneDocument, NOTICE_PREFIX, type McpSession,
 } from './helpers/agent-journey.ts';
 import { MARKER, MISSING_KEY_INIT, PAGES, QUIET_ONBOARDING, expectHealthy, writeNotes, type DoctorReport } from './helpers/agent-journey-h1a.ts';
 
@@ -38,7 +38,7 @@ describe('H1a keyless MCP journey (stdio)', () => {
     timings.init_ms = init.ms;
     expect((await gb(home, ['import', writeNotes(home), '--no-embed', '--json'], { timeoutMs: 120_000 })).exitCode).toBe(0);
     missingKeyHome = mkdtempSync(join(tmpdir(), 'gbrain-journey-mcp-missing-key-'));
-    expect((await gb(missingKeyHome, MISSING_KEY_INIT, { timeoutMs: 120_000 })).exitCode).toBe(0);
+    await fixtureBrain(missingKeyHome, MISSING_KEY_INIT);
     expect((await gb(missingKeyHome, ['import', writeNotes(missingKeyHome), '--no-embed', '--json'], { timeoutMs: 120_000 })).exitCode).toBe(0);
   }, 300_000);
 

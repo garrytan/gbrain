@@ -446,11 +446,15 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_api_access',
   'google_oauth',
   'home_dir_in_worktree',
+  // Encrypted credentials on this machine: local owner only, never recorded (doctor/checks/custody.ts).
+  'custody',
   'mount_path_boundary',
   // #13791: child safety alerts and requests the relay never got to the parent (doctor/checks/relay-parent-cards.ts).
   'relay_parent_cards',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
+  // Names in a folder's .env that gbrain does not take (doctor/checks/folder-env-names.ts).
+  'folder_env_names',
   'index_audit',
   'npm_squat',
   'oauth_client_scope_health',

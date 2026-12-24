@@ -215,7 +215,15 @@
       },
       {
         "category": "ops",
+        "name": "folder_env_names"
+      },
+      {
+        "category": "ops",
         "name": "graduation_interrupted"
+      },
+      {
+        "category": "ops",
+        "name": "custody"
       },
       {
         "category": "ops",

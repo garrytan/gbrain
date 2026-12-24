@@ -25,7 +25,8 @@ export interface ImportLinkExtractionSummary {
  * `links_extracted_at` watermarks) for pages imported by `gbrain import`, using the
  * same deterministic DB extractors as `sync` / `extract --stale` (zero LLM keys).
  * Imported slugs always run first; any remaining stale backlog (such as earlier
- * `wanted_links` origins unblocked by this import) drains within the same cap.
+ * `wanted_links` origins unblocked by this import) drains within the same cap. A run that
+ * imported nothing starts only when one of the unchanged pages it met is stale.
  */
 export async function extractImportLinks(
   engine: BrainEngine,
@@ -33,6 +34,8 @@ export async function extractImportLinks(
     sourceId: string;
     managed: boolean;
     importedSlugs: readonly string[];
+    /** The unchanged pages the run met: one cut off after saving them may have left their links out. */
+    unchangedSlugs?: readonly string[];
     noExtract?: boolean;
     company?: boolean;
     signal?: AbortSignal;
@@ -40,15 +43,17 @@ export async function extractImportLinks(
     maxPages?: number;
   },
 ): Promise<ImportLinkExtractionSummary | null> {
-  if (opts.noExtract || opts.company || opts.importedSlugs.length === 0 || lacksRawSql(engine)) return null;
+  if (opts.noExtract || opts.company || (opts.importedSlugs.length === 0 && !opts.unchangedSlugs?.length) || lacksRawSql(engine)) return null;
   if (opts.signal?.aborted || requestSignal()?.aborted) return null;
+  if (opts.importedSlugs.length === 0 && await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, slugs: opts.unchangedSlugs }) === 0) return null;
+  const slugs = opts.importedSlugs.length ? { slugs: opts.importedSlugs } : {};
   const timeBudgetMs = opts.timeBudgetMs ?? IMPORT_LINKS_BUDGET_MS;
   const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, opts.importedSlugs.length);
   try {
     if (opts.managed) {
       const r = await withNonResidentEffectsPaused(engine, () => extractManagedStaleLinks(engine, {
         sourceId: opts.sourceId,
-        slugs: opts.importedSlugs,
+        ...slugs,
         maxPages,
         timeBudgetMs,
         signal: opts.signal,
@@ -74,7 +79,7 @@ export async function extractImportLinks(
       maxPages,
       signal: opts.signal,
       mentions: false,
-      slugs: opts.importedSlugs,
+      ...slugs,
     });
     const attendanceSkipped = r.skippedAttendanceIncomplete ?? 0;
     return {

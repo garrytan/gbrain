@@ -7,7 +7,7 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
-import { extractorOwnedAtomSql } from '../persistence/atom-preservation.ts';
+import { atomVisibilityCurrent, extractorOwnedAtomSql } from '../persistence/atom-preservation.ts';
 import { bodyBeforeWithdrawals, claimWithdrawalHashes, withdrawnClaimsMatchingHashes } from '../remote-body.ts';
 
 /**
@@ -126,7 +126,7 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
     [sourceId, item.slug, item.identity.pageId]);
   const scanned = scan.content_hash.slice(0, 16), current = item.contentHash.slice(0, 16);
   const fits = atoms.every(atom => !atom.managed && atom.source_slug === item.slug && (atom.source_hash === scanned || atom.source_hash === current)
-    && sameInstant(atom.date, page.date) && (page.visibility === 'world') === (atom.visibility === 'world') && !atom.predates_withdrawal);
+    && sameInstant(atom.date, page.date) && atomVisibilityCurrent(page.visibility, atom.visibility) && !atom.predates_withdrawal);
   return fits ? atoms.map(atom => atom.slug) : null;
 }
 
@@ -198,6 +198,24 @@ export async function renamedOriginSlugs(engine: SqlEngine, sourceId: string, sl
         AND a.frontmatter->>'source_slug' = ANY(ARRAY(${renamedFromSql}))`,
     [sourceId, slug, String(pageId), managed]);
   return rows.map(row => ({ slug: row.slug, generation: Number(row.generation) }));
+}
+
+/**
+ * Looks up the `visibility` stored on the atom a new extraction of this page writes at `slug`: the live atom there, else
+ * the latest one with that title made from the page, also under a slug the page had before a rename (its atoms then get
+ * new slugs). A live atom goes before a deleted one, and among live ones the page's current slug before an earlier one.
+ * The provenance link finds an earlier atom whose old source slug has a new page; a transcript's atoms don't count.
+ */
+export async function storedAtomVisibility(engine: SqlEngine, sourceId: string, item: AtomPageInput): Promise<(slug: string, title: string) => string | null | undefined> {
+  const rows = await engine.executeRaw<{ slug: string; title: string; visibility: string | null; live: boolean }>(
+    `SELECT a.slug, a.title, a.frontmatter->>'visibility' AS visibility, a.deleted_at IS NULL AS live FROM pages a
+      WHERE a.source_id=$1 AND a.type='atom' AND ${extractorOwnedAtomSql('a')} AND a.frontmatter->>'source_path' IS NULL
+        AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
+          OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=$3 AND l.link_source='atom-provenance'))
+      ORDER BY a.deleted_at IS NOT NULL, a.deleted_at IS NULL AND a.frontmatter->>'source_slug' IS DISTINCT FROM $2::text, a.updated_at DESC, a.id DESC`,
+    [sourceId, item.slug, item.identity?.pageId ?? null]);
+  const key = (title: string) => title.trim().toLowerCase();
+  return (slug, title) => (rows.find(row => row.live && row.slug === slug) ?? rows.find(row => key(row.title) === key(title)))?.visibility;
 }
 
 /**

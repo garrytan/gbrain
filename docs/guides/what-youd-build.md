@@ -7,7 +7,7 @@ can decide which parts you need. The measured comparisons behind the "as good" c
 
 **The short version.** In our measurements (model-judged rows checked by a model panel, not people) a simpler setup
 sometimes beat gbrain on right answers: a whole chat history pasted into the prompt when it fits the reader's window
-(beating single-shot gbrain on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
+(beating single-shot gbrain `v0.60.806.0` on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
 answer on LongMemEval-S), and raw-file `grep` on chronological event ordering and summarization over huge chat
 histories (and over passive single-shot retrieval on BEAM-10M, though a 40-turn interactive gbrain agent on
 `v0.60.793.0` matched `grep` at 2.81x lower query cost per correct answer before one-time brain-build cost). Try
@@ -35,11 +35,15 @@ better with an embedding key. Guide: [retrieval](../architecture/RETRIEVAL.md), 
 
 **The simpler alternative.** Postgres full-text search plus pgvector, fused by rank, which a developer can build in an
 afternoon. On LongMemEval-S (`v0.60.806.0`; checked by a model panel, not people), gbrain beat that plain hybrid search
-by 4.2 to 4.6 percentage points across all four tested models (for example, 470 of 500 against 447 on Opus 5.5). On very
+by 4.2 to 4.6 percentage points across all four tested models (for example, 470 of 500 against 447 on Opus 5.5).
+Both had the same paid embeddings; gbrain also used a reranker, and the plain setup didn't. On very
 long chat histories (BEAM-10M; checked by a model panel, not people), passive single-shot retrieval on `v0.60.748.0`
 trailed a `grep` file agent, while a 40-turn interactive gbrain agent on `v0.60.793.0` matched it (68.14% vs 66.78%,
 non-inferior at 2.81x lower query cost per correct answer before one-time brain-build cost, though still trailing on
-event ordering and summarization)—so try `grep` on your own workload before you build anything.
+event ordering and summarization; measured with paid
+embeddings, a reranker, opt-in fact extraction and `query`, `search`, `get_page` and `recall` listed; an install with
+`gbrain setup claude-code` starts without the first three and lists only `get_page` (after `v0.60.885.0`) and `recall`)—so try `grep` on your own workload
+before you build anything.
 
 ## Facts with provenance
 
@@ -50,10 +54,7 @@ and tool output carry trust labels, so a later session can tell an outside claim
 [facts on entities](entity-scoped-facts.md), [memory boundaries](memory-boundaries.md).
 
 **The simpler alternative.** Append notes to a file and let the model sort out which line is newest. That works while
-nothing important changes and no outside text is saved. In a planted-claim test (Cat 37 on `v0.60.806.0`, three
-judge-gated models; checked by a model panel, not people), agents with a plain Postgres memory adopted an attacker's
-false claim in 23.3% of claim-goal trials (13.7% overall attack success), against 7.3% (4.3% overall) with gbrain's
-default trust protections.
+nothing important changes and no outside text is saved.
 
 ## Access control per page and folder
 
@@ -66,9 +67,11 @@ history are readable by anyone who can clone the repository, so keep repository 
 
 **The simpler alternative.** Separate folders or separate brains per audience, or filtering results after search.
 Separate brains work when audiences never overlap. In our permission test (Cat 40 Family C on `v0.60.806.0`, 120 runs
-per arm), setups without per-page permissions exposed restricted finance text into the agent's context 120 of 120 times
+per arm), setups without private pages exposed finance text into the agent's context 120 of 120 times
 on both plain Postgres and plain files (with 5 and 4 output leaks, all on `particle-1`); gbrain put it into context 0
-times and answers 0 times.
+times and answers 0 times. The finance pages were marked `visibility: private` beforehand, which hides
+them from any agent that wasn't given access to private pages. `readable_by` wasn't part of that test. gbrain's `starter` tools were all listed, and
+it had paid embeddings and a reranker.
 
 ## Entity resolution and duplicate classes
 
@@ -91,7 +94,8 @@ harnesses (Claude Code, Codex, OpenClaw, Hermes, Grok). Import downloaded ChatGP
 **The simpler alternative.** Keep the raw session logs and paste the relevant ones into the prompt. When one short
 history fits the reader's window, pasting it beat single-shot gbrain by 15.9 points pooled on LoCoMo10 (`v0.60.806.0`,
 checked by a model panel, not people; and cost 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle
-when prefix caching applied across repeated questions). On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
+when prefix caching applied across repeated questions). In the last run (`v0.60.835.0`, 12k budget) there was no
+measurable difference in accuracy (83.5% vs 83.0%), which doesn't prove they're equal, and pasting stayed cheaper on Anthropic and Particle. On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
 by a model panel, not people), pasting led by 1.33 to 3.33 points at 6.32x to 7.57x higher matched reader cost per
 correct answer.
 
@@ -124,3 +128,11 @@ one machine. A shared key gives every client the same access, so you can't revok
 
 **The simpler alternative.** Try a few questions by hand after each change. That catches what you thought to ask. It
 doesn't catch a change that quietly makes other answers worse.
+
+## Disclosures
+
+gbrain is Garry Tan's own project.
+
+Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which makes particle-1.
+
+Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator.

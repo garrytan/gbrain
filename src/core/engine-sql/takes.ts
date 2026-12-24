@@ -672,7 +672,7 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
    * `${bucketSize}` arrives as the string `'0.1'`. Without explicit `::float`
    * casts the FLOOR/LEAST/multiplication contexts try to coerce text to int
    * and bomb with `invalid input syntax for type integer: "0.1"`. PGLite is
-   * more permissive — caught at e2e parity by takes-scorecard-parity.test.ts.
+   * more permissive — caught by test/engine-parity/takes.test.ts.
    */
 export async function getCalibrationCurve(exec: LegacyUnscopedRead, opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
     const bucketSize = opts.bucketSize && opts.bucketSize > 0 && opts.bucketSize <= 1 ? opts.bucketSize : 0.1;
