@@ -13,6 +13,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
 import { contentSetupKey, isNewContentDatabase, setupSharedBrainContent } from '../src/core/shared-skills/setup.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { encodedPostgres } from './helpers/persistence-postgres.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -30,6 +31,7 @@ async function fixture(kind: TestBackend): Promise<Fixture> {
   writeFileSync(join(notes, 'kites.md'), '# Kites\n');
   let url: string | undefined;
   if (kind === 'postgres') {
+    assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
     const empty = await encodedPostgres(process.env.DATABASE_URL!, 'UTF8');
     cleanups.push(empty.close);
     const [{ name }] = await empty.engine.executeRaw<{ name: string }>('SELECT current_database() AS name');

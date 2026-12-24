@@ -57,7 +57,7 @@ export async function contentSetupSourceId(engine: BrainEngine, fresh: boolean):
 
 /** Said on every init of a brain that is not new and never got managed writes, for example because its first init was stopped (#13995). */
 function managedWritesOff(brain: { enabled: boolean }): string[] {
-  return brain.enabled ? [] : ["Managed writes are off on this brain, so an agent may not be able to save pages. To turn them on, ask the user and stop other gbrain processes, then run gbrain sources writer status --json, note admin_state, and run "
+  return brain.enabled ? [] : ["Managed writes are off on this brain, so an agent may not be able to save pages. To turn them on, ask the user, stop every other process that uses this brain, then run gbrain sources writer status --json, note admin_state, and run "
     + 'gbrain sources writer activate --confirm-quiesced --admin-intent writer_activate --expected-state <admin_state>. If it names a source without an owner, follow its instructions for that source first.'];
 }
 
