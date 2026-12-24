@@ -369,11 +369,12 @@ gbrain init --pglite \
 `voyage-code-3` is Voyage's code-specialized embedding model with
 head-to-head numbers above their general flagships on code retrieval
 ([voyageai.com/blog](https://voyageai.com/blog)). For already-initialized
-brains, switch with the one-command wipe-and-reinit (preserves every
-other config field):
+brains, migrate in place (keeps every page, fact and setting; the first
+command shows the cost):
 
 ```bash
-gbrain reinit-pglite --embedding-model voyage:voyage-code-3 --embedding-dimensions 1024
+gbrain migrate embeddings --to voyage:voyage-code-3 --dim 1024 --dry-run
+gbrain migrate embeddings --to voyage:voyage-code-3 --dim 1024 --yes --max-cost-usd <amount>
 gbrain reindex-code --yes
 ```
 
@@ -839,9 +840,29 @@ is classic. Reactivation is the normal claim and activate runbook above.
 **Say to your agent:** *"Switch this brain back to classic mode, but show me the
 dry run first."*
 
-<a id="pre-activation-claims"></a>**A source claimed before activation.** Claiming a source fences classic
-`gbrain sync` of it even while managed persistence was never activated, so sync
-refuses `writer_coordinator_required` (#6122). On such a brain, the dry run
+<a id="pre-activation-claims"></a>**A source claimed before activation.** On PGLite the first save into a
+folder claims it by itself. That claim does not stop `gbrain sync`: on a brain
+whose managed persistence was never activated, sync runs in classic mode while
+it holds the folder's writer lock, so a save waits for a running sync and a
+sync waits for a running save (#13375). There is nothing to run or switch on.
+A sync that finds the folder still busy after 10 seconds stops without
+importing anything; run it again. The very first save into a folder waits the
+same 10 seconds for a running sync, then refuses `writer_lock_unavailable`
+without saving; send it again. If a crash cut a save in half and its file was
+changed afterwards, sync stops with `recovery_required` until you chose a
+version with `gbrain repair stuck-recovery`.
+
+A claim someone made with `gbrain sources writer claim` is different: it fences
+classic `gbrain sync` of the source until activation, so sync refuses
+`writer_coordinator_required` (#6122). So does any claim on Postgres, a folder
+owned by another host, a different folder now standing at the claimed path, and
+a claim made by an older gbrain when nothing shows that a save made it, which
+includes a second source inside a folder that was already claimed. `gbrain doctor`
+names each such folder and its reason as `claimed_folder_sync`. An older gbrain
+kept no trace of a `writer claim` on a folder a save had already claimed, so
+sync runs there after the upgrade; claim it again to keep sync out. Pages that
+sync deletes under any claim made before the upgrade stay restorable: the
+automatic purge keeps them until someone runs `gbrain pages purge-deleted`. On such a brain, the dry run
 reports the claims as `pre_activation_claims` (with `source_bindings` counting
 them) and, when nothing blocks, an `apply_command`; running it releases every
 claim: the claimed worktrees are retired, source and host bindings are removed
@@ -849,7 +870,8 @@ and a committed `writer_deactivate` receipt (`outcome.pre_activation: true`) is
 recorded. The brain stays classic and its mode epoch does not change; the next
 `gbrain sync` runs in classic mode, and the source can be claimed again later.
 The CLI writer registration that receipt needs is created if the brain has none
-yet, as activation would. The other choice is to finish the claim and activate
+yet, as activation would. Work a save left queued (its Git commit, its
+embedding) is finished first, for up to 30 seconds. The other choice is to finish the claim and activate
 runbook above.
 
 1. Quiesce every writer on every host, as for activation: stop `gbrain serve`,
@@ -965,6 +987,15 @@ the host that owns the binding can change it (`writer_registration_required`
 elsewhere), and never during a pending recovery or transfer
 (`recovery_required`). The setting is not a backup: the owner still never pulls
 or rebases the checkout.
+
+No `gbrain serve` has to run for this. A command that writes pages commits and
+pushes the Git effects still queued on its host before it exits, for at most 10
+seconds, unless a running `serve`, `jobs` or `autopilot` does it. It names what
+is left on stderr, and the next command tries again. Embeddings and other work
+that calls a provider stay in the queue. `gbrain hook` commands don't wait for
+Git. `--disable`, and `sources mirror-readonly`, also stop commits and pushes that
+are already queued, and return once a push that had begun has ended, or say that
+it is still running (#13794).
 
 <a id="files-that-are-not-pages"></a>**Files that are not pages.** The owner's
 Git effect commits only the page paths it wrote (a `commit-tree` of them) and then

@@ -59,6 +59,7 @@ import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
 import { clearReasonScanCache } from '../reason-trailers.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
+import { discardAnswersOfClaim } from '../ai/batch/ledger.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
@@ -546,6 +547,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     `Run the dry run first (gbrain forget ${p.rawId} --purge --dry-run), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
     { fix: { argv: ['gbrain', 'forget', p.rawId, '--purge', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Prints what the purge would remove and the confirmation token, without changing anything.' } });
+  if (!dryRun) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, p.id);
   // GBRA-217 (A7) / #8634: run checkout/history trailer scan before issuing a dry-run confirmation receipt.
   const trailers = await scanPurgeTrailers(ctx.engine, { sourceId: p.sourceId, claim: target.fact, rawId: p.rawId, ...(p.reasonScanLimit ? { limit: p.reasonScanLimit } : {}) });
   if (dryRun) {
@@ -577,6 +579,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     }
     const current = await loadTarget(tx, p.id, p.sourceId);
     if (!current) throw notFound(p.rawId);
+    await (await import('../policy/saved-rules.ts')).assertNoSavedRuleReached(tx, p.id);
     committedPlan = await planFactPurge(tx, current, p.allSubjects);
     if (typeof params.expected_revision === 'string' && params.expected_revision !== committedPlan.revision) {
       throw opError('revision_conflict', 'What this purge would remove changed since its dry run.',
@@ -649,6 +652,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         unsealed AS (UPDATE pages SET text_projection_revision=NULL WHERE id IN (SELECT page_id FROM gone) AND text_projection_revision IS NOT NULL)
         SELECT 1 FROM gone`, [inline])).length : 0;
       const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);
+      const answers = await discardAnswersOfClaim(tx, p.sourceId, current.fact, pageIds);
       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
       prose = versions.prose;
       const segments = await purgeSegmentStorage(tx, p.sourceId, current.fact, plan, [...new Set([...bodies.segmented, ...versions.segmentedPages])],
@@ -665,7 +669,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) })]);
       counts = { facts, takes, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
         reason_purge_tombstones: reasonTombstones,
-        query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, ...ledger,
+        query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, model_batch_items: answers, ...ledger,
         write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
         page_body_stagings: segments.stagings, page_body_staging_parts: segments.parts, persistence_requests_cancelled: segments.cancelled,
         derived_hidden: Object.values(derived.hidden).reduce((a, b) => a + b, 0) };

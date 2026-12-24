@@ -20,7 +20,7 @@ import { authorizeStoredRequest, authorizeWrite, sharedWriterRow } from './autho
 import { MIRROR_READ_ONLY_SQL } from './mirror-read-only.ts';
 import { registerEngineView } from './switches.ts';
 import { SLUG_ROOT_MODE_SQL } from '../sync-anchor.ts';
-import { materializeTimeline, prepareCanonicalProjections } from './canonical-projections.ts';
+import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
 import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor } from './journal.ts';
 import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, type WorktreeBinding } from './ownership.ts';
@@ -34,7 +34,7 @@ import { persistenceFileHash, type PreparedMutation } from './coordinator.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
-import { sourceCanonicalGit } from './git-door.ts';
+import { withholdsPrivatePages } from './git-declared.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -319,7 +319,7 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
 async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
   const frontmatter = snapshot?.page.frontmatter.visibility === 'private' ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
-  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
+  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await withholdsPrivatePages(engine, sourceId);
 }
 
 /**
@@ -1455,7 +1455,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (file && (file.path !== p.filePath || file.expectedBeforeHash !== p.fileBeforeHash)) throw connectorPublicationRefusal('source_changed', 'The connector canonical file changed during preparation.', row,
     `The canonical file of ${row.slug} in ${row.source_id} changed on disk while this connector write was being prepared.`);
   return { observedRevision: ready.observedRevision, sourceExclusive: true,
-    validate: async tx => { await validate(tx); await ready.validate(tx); },
+    validate: async tx => { await validate(tx); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows); },
     file, ...databaseOnlyPublication(row, file), noop: ready.noop, deferEmbedding: p.noEmbed,
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);

@@ -294,9 +294,11 @@ the pooler automatically (one stderr warning, then single-pool mode for the
 rest of the process) — but the pooler's ~2-min statement timeout can truncate
 very long migrations or bulk imports.
 
-Fix: make the direct connection reachable over IPv4. Either set
+Fix: make the direct connection reachable over IPv4. For the host brain, set
 `GBRAIN_DIRECT_DATABASE_URL` to the **Session pooler** string (port 5432 on the
-`pooler.supabase.com` host, IPv4), or enable Supabase's IPv4 add-on.
+`pooler.supabase.com` host, IPv4), or enable Supabase's IPv4 add-on. Mounted
+brains ignore that variable: use the mount's own reachable session URL, or
+enable the add-on.
 `GBRAIN_DISABLE_DIRECT_POOL=1` skips the direct pool (and the fallback warning)
 entirely. Verify by running `gbrain sync` and checking that the page count in
 `gbrain stats` matches the syncable file count in the repo.
@@ -326,8 +328,9 @@ gbrain sync --source <id> && gbrain embed --stale
 Run every 5-30 minutes: `gbrain sync --source <id> && gbrain embed --stale`.
 
 **OpenClaw:** schedule `*/15 * * * *` with `gbrain sync --source <id> && gbrain embed --stale`;
-if sync reports an unreachable host or timeout, set `GBRAIN_DIRECT_DATABASE_URL` to the
-Session pooler (or enable the IPv4 add-on).
+if sync reports an unreachable host or timeout, follow
+[the direct connection prerequisites](#prerequisite-a-reachable-direct-connection)
+for the selected brain.
 
 **Hermes:**
 ```
@@ -377,6 +380,13 @@ tree once; it deletes or rewrites nothing else. A meta file whose frontmatter
 `slug: acme-example`, in `projects/acme-example/index.md`) stays skipped, since the slug conflicts with
 its path; remove the `slug:` line to make it a page (#7341).
 
+To keep folders out on every sync, set `sync.exclude` to one value, a list
+separated by commas: `gbrain config set sync.exclude 'private/,drafts/**'`.
+Paths start at the source's root, so `private/`, `/private/` and `./private/**`
+mean the same folder, and a JSON list (`["private/","drafts/"]`) works too. Pages
+imported before you excluded their folder stay in the brain and are no longer
+updated; delete the ones you don't want with `gbrain delete <slug>`.
+
 A dot-directory you deliberately keep content in (say `.decisions/`) or a
 retired/staging path under `atoms/` (say `atoms/_culled/**`) can be
 waived back in with `--include-hidden '<glob>'` on `gbrain sync` — the glob
@@ -385,7 +395,7 @@ names exactly which hidden paths to admit
 stays pruned, and vendored/generated exclusions are never waived. The flag
 scopes a single sync invocation and cannot combine with `--all`; to make the
 waiver hold on every path — `sync --all`, autopilot, the dream cycle — persist
-it as the `sync.include_hidden` config key (same dialect as `sync.exclude`; a
+it as the `sync.include_hidden` config key (globs separated by commas; a
 trailing `/` means the whole subtree). Unset admits nothing, and a per-call
 flag unions with the persisted list rather than replacing it. One remaining
 bound: for dot-directories, neither form reaches a non-git directory's
@@ -670,11 +680,14 @@ vars — incident-time escape hatches, not everyday knobs.
    `sources.refresh_sync_budget_ms` (default 300000; `GBRAIN_REFRESH_SYNC_BUDGET_MS`),
    and each member gets an equal share of what is left, so a scheduled run
    never holds the refresh lock much longer than that and one stalled source
-   cannot starve the others. A member that ran out of time is `deferred`:
-   the run reports `sync_deferred`, the refresh still completes (writes to
-   the checkout are admitted again) and the next
+   cannot starve the others. A member that ran out of time, or that another
+   sync is importing at that moment, is `deferred`: the run reports
+   `sync_deferred`, the refresh still completes (writes to the checkout are
+   admitted again) and the next
    `gbrain sources refresh <source-id>` or sync continues from the member's
-   last commit. A member whose sync committed nothing in its share (a write no
+   last commit. When a refresh was abandoned or rolled back first and a member
+   then stays behind, `refresh_status` still says how the refresh itself ended.
+   A member whose sync committed nothing in its share (a write no
    consumer claims) is reported in `sync_blocked` as
    [`refresh_sync_timeout`](write-refusals.md#refresh_sync_timeout) and
    catches up on its next sync.
@@ -818,6 +831,14 @@ whose program or log files are on that volume (it exits 78, `EX_CONFIG`). For
 such a brain the job starts the wrapper through `/bin/bash` and logs to
 `~/Library/Logs/gbrain/<label>.log` and `.err`. Re-run `--install` to move
 an existing job onto this layout.
+
+When the cycle runs in autopilot's own process (a PGLite brain, or `--inline`),
+that log gets a line about once a minute: the step, how many files or pages are
+done, and how long the run has taken. If a step finishes nothing for five
+minutes, the line says so. If it says that the process has not answered, and
+the line repeats, the process is frozen and ignores a normal stop. End it with
+the `kill -9` the line names; the next start continues from the files already
+finished. Each single progress event still goes to stderr (`autopilot.err`).
 
 `gbrain autopilot --status [--json]` prints the brain's job name, suffix,
 install-id path, wrapper path and log path (`job` in `--json`). `--status`

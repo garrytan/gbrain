@@ -13,7 +13,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -65,6 +66,30 @@ describe('#12630 positive-proof migration gate (filesystem unit)', () => {
     expect(a.status).toBe('warn');
     expect(a.migration_proven).toBe(true);
     expect(a.message).toContain(`rm -rf ${store}`);
+  });
+
+  test("the printed rm -rf removes the store and nothing else, with a space or an apostrophe in the path (#13611)", () => {
+    for (const name of ['Brain backup', "Alice's brain"]) {
+      const { home, store } = makeStore(join(name, '.gbrain'));
+      // What an unquoted path would remove: the folder named by the first word.
+      const bystander = join(root, name.split(' ')[0]!.replace("'", ''));
+      mkdirSync(bystander, { recursive: true });
+      expect(writeLegacyMigrationReceipt(store)).toBe(true);
+      const message = assessPgliteLeftovers('postgres', home).message;
+      const run = (command: string) => spawnSync('sh', ['-c', command], { cwd: root, encoding: 'utf8' });
+      const preview = run(/Preview: (du -sh .+?); then,/.exec(message)![1]!);
+      const removal = run(/user agrees: (rm -rf .+)\.$/.exec(message)![1]!);
+      expect({ previewed: preview.stdout.trimEnd().split('\t')[1], removal: removal.status, store: existsSync(store), bystander: existsSync(bystander) })
+        .toEqual({ previewed: store, removal: 0, store: false, bystander: true });
+    }
+  });
+
+  test('the printed config set and du name a path with a space as one word (#13611)', () => {
+    const { home, store } = makeStore(join('Bare backup', '.gbrain'));
+    const { message } = assessPgliteLeftovers('postgres', home);
+    const words = (command: string) => spawnSync('sh', ['-c', `for w in ${command}; do echo "$w"; done`], { encoding: 'utf8' }).stdout.trimEnd().split('\n');
+    expect(words(/\((gbrain config set database_path .+?)\), check/.exec(message)![1]!)).toEqual(['gbrain', 'config', 'set', 'database_path', store]);
+    expect(words(/Preview: (du -sh .+)\.$/.exec(message)![1]!)).toEqual(['du', '-sh', store]);
   });
 
   test('corrupt, symlinked, wrong-path, or stale legacy migration receipts fail closed', () => {

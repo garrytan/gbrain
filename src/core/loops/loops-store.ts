@@ -32,6 +32,32 @@ export interface LoopEvidence {
   message_id?: string;
   page_slug?: string;
   quote?: string;
+  /** Its own last element, set by `setLoopOwnerOnly`: remote readers don't get the loop. A new extraction writes the evidence anew and keeps this element. */
+  owner_only?: true;
+}
+
+const OWNER_ONLY_EVIDENCE = JSON.stringify([{ owner_only: true } satisfies LoopEvidence]);
+
+/** Loop `alias` is shown to the owner only. */
+export const ownerOnlyLoopSql = (alias: string): string => `COALESCE(${alias}.evidence @> '${OWNER_ONLY_EVIDENCE}'::jsonb, false)`;
+
+export const isOwnerOnlyLoop = (loop: Pick<OpenLoopRow, 'evidence'>): boolean => loop.evidence.some(entry => entry.owner_only === true);
+
+/** What loop `alias` says and rests on; another extraction or a hide changes it. */
+export const loopRevisionSql = (alias: string): string => `md5(${alias}.summary||${alias}.evidence::text)`;
+
+/** Hides a loop from remote readers, or shows it to them again; null when there is no such loop (at `revision`, when given), else whether it changed. */
+export async function setLoopOwnerOnly(engine: BrainEngine, id: number, ownerOnly: boolean, revision: string | null = null): Promise<boolean | null> {
+  const [row] = await engine.executeRaw<{ changed: boolean }>(
+    `WITH prior AS (SELECT id, ${ownerOnlyLoopSql('l')} AS hidden FROM open_loops l WHERE id = $1 AND ($4::text IS NULL OR ${loopRevisionSql('l')} = $4) FOR UPDATE)
+     UPDATE open_loops l SET evidence = CASE
+         WHEN prior.hidden = $2 THEN l.evidence
+         WHEN $2 THEN (CASE WHEN jsonb_typeof(l.evidence) = 'array' THEN l.evidence ELSE '[]'::jsonb END) || $3::text::jsonb
+         ELSE (SELECT COALESCE(jsonb_agg(e.entry ORDER BY e.n), '[]'::jsonb) FROM jsonb_array_elements(l.evidence) WITH ORDINALITY AS e(entry, n)
+                WHERE NOT e.entry @> '{"owner_only": true}'::jsonb) END,
+       updated_at = now()
+      FROM prior WHERE l.id = prior.id RETURNING prior.hidden <> $2 AS changed`, [id, ownerOnly, OWNER_ONLY_EVIDENCE, revision]);
+  return row ? row.changed : null;
 }
 
 export interface OpenLoopUpsert {

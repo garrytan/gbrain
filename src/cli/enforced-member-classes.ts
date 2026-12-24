@@ -112,7 +112,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   doctor: 'allowed',
   ...Object.fromEntries([
     'schema', 'bundled-skill', 'skill-resolver', 'skills-loop', 'notices', 'init', 'bench', 'reinit-pglite', 'embeddings', 'pglite-repair',
-    'engine', 'db-repair', 'auth', 'google', 'creds', 'remote', 'connect', 'setup', 'bootstrap', 'backup', 'upgrade',
+    'engine', 'db-repair', 'auth', 'google', 'creds', 'custody', 'remote', 'connect', 'setup', 'bootstrap', 'backup', 'upgrade',
     'post-upgrade', 'check-update', 'self-upgrade', 'integrations', 'providers', 'resolvers', 'integrity', 'publish',
     'check-backlinks', 'frontmatter', 'lint', 'check-resolvable', 'mounts', 'cache', 'routing-eval', 'skillify', 'skillpack',
     'friction', 'claw-test', 'report', 'apply-migrations', 'repair-jsonb', 'skillpack-check', 'compile-context',
@@ -124,7 +124,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
     'transcripts', 'models', 'takes', 'onboard', 'founder', 'profile', 'think', 'notability-eval', 'waiting', 'loops', 'household',
     'questions', 'edge-proposals', 'memory-proposals', 'core', 'connectors', 'wakeshift', 'pages', 'quarantine', 'beliefs',
     'trust', 'guests', 'people', 'dedupe', 'watch', 'storage', 'batch', 'code-def', 'code-refs', 'reindex-code', 'reindex-search-vector', 'reindex-frontmatter',
-    'backfill', 'code-callers', 'code-callees', 'repos', 'secrets', 'apple-contacts', 'policy', 'claims', 'ledger', 'onboarding', 'value', 'correct', 'rules', 'propose', 'telemetry', 'relay', 'usage',
+    'backfill', 'code-callers', 'code-callees', 'repos', 'secrets', 'apple-contacts', 'imessage-attachment', 'policy', 'claims', 'ledger', 'onboarding', 'value', 'correct', 'rules', 'propose', 'telemetry', 'relay', 'usage',
   ].map(n => [n, 'refused' as const])),
 };
 

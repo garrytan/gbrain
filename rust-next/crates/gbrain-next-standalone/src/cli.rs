@@ -157,7 +157,6 @@ impl Cli {
                         "boolean flag does not take a value",
                     ));
                 } else {
-                    // Strip =value so secrets like --key=<secret> NEVER echo in errors!
                     return Err(Error::invalid_argument(
                         "flag",
                         format!("unknown flag '{k}'"),

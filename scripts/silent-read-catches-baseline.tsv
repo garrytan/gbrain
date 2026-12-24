@@ -387,7 +387,6 @@ src/commands/hook.ts#statusFileNotice	catch_empty	1
 src/commands/hook.ts#stopPushDebounceMs	catch_empty	1
 src/commands/hook.ts#stopPushIfDue	catch_empty	1
 src/commands/import-calls.ts#callScopeStdio	catch_empty	1
-src/commands/import-calls.ts#listCallFiles>walk	catch_empty	1
 src/commands/import.ts#resealEmbeddingUsd	catch_empty	1
 src/commands/import.ts#runImport	catch_empty	4
 src/commands/import.ts#runImport	promise_catch_empty	1
@@ -402,14 +401,13 @@ src/commands/init.ts#countMarkdownFiles	catch_empty	1
 src/commands/init.ts#reportModStatus	catch_empty	1
 src/commands/init.ts#resolveAIOptions	catch_empty	1
 src/commands/init.ts#writeNewInstallRerankerDefault	catch_empty	1
-src/commands/integrations.ts#classifyForRefresh	catch_empty	1
 src/commands/integrations.ts#readHeartbeat	catch_empty	2
 src/commands/integrations.ts#secretEnv	catch_empty	1
 src/commands/jobs-watch.ts#readSnapshot	capability_refusal_swallowed	2
 src/commands/jobs-watch.ts#readSnapshot	catch_empty	3
 src/commands/jobs/stats.ts#runJobsStats	capability_refusal_swallowed	5
 src/commands/jobs/stats.ts#runJobsStats	catch_empty	4
-src/commands/lint.ts#resolveLintContentSanity	catch_empty	3
+src/commands/lint.ts#resolveLintContentSanity	catch_empty	2
 src/commands/lint.ts#runLintCore	promise_catch_empty	1
 src/commands/mcp-expose.ts#runPublish	catch_empty	1
 src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swallowed	1
@@ -455,7 +453,6 @@ src/commands/reindex-multimodal.ts#runReindexMultimodal	promise_catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis	catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis<anon@7>	capability_refusal_swallowed	1
 src/commands/schema.ts#readDbSchemaPackConfig	catch_empty	1
-src/commands/schema.ts#runLintCmd>lint	catch_empty	1
 src/commands/search-diagnose.ts#runSearchDiagnose	catch_empty	1
 src/commands/self-upgrade.ts#runSelfUpgrade	catch_empty	1
 src/commands/serve-health.ts#readSelfExits	catch_empty	1
@@ -581,7 +578,6 @@ src/core/access/caller.ts#appliedAccessSummary	catch_empty	1
 src/core/access/caller.ts#resolveAudienceIdentities	catch_empty	1
 src/core/access/handover.ts#previewHandover	capability_refusal_swallowed	2
 src/core/access/lineage.ts#membersReadLineageOn	catch_empty	1
-src/core/access/member-sources.ts#hiddenPersonalSources	capability_refusal_swallowed	1
 src/core/access/members.ts#addMember	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/access/members.ts#audienceMemberIds	capability_refusal_swallowed	1
 src/core/access/members.ts#audienceMemberIds	catch_empty	1
@@ -616,6 +612,7 @@ src/core/ai/base-url-probe.ts#maybeAttachVersionSuffixHint	catch_empty	1
 src/core/ai/build-gateway-config.ts#buildGatewayConfig	catch_empty	1
 src/core/ai/chat-fallback-planes.ts#readChatFallbackPlanes	catch_empty	3
 src/core/ai/decide/index.ts#runLlm	catch_empty	1
+src/core/ai/gateway-model-sources.ts#gatewaySettings>file	catch_empty	1	moved from src/core/ai/gateway.ts#resolveGatewayModels
 src/core/ai/gateway.ts#<module><anon@6>	catch_empty	1
 src/core/ai/gateway.ts#<module><anon@7>	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
@@ -623,7 +620,6 @@ src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
 src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
-src/core/ai/gateway.ts#resolveGatewayModels	catch_empty	1
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1
@@ -691,7 +687,7 @@ src/core/bootstrap/format.ts#readReceipt	catch_empty	1
 src/core/bootstrap/harness-cleanup.ts#lookupStates	promise_catch_empty	1
 src/core/bootstrap/harness-skills.ts#localEnrollment	catch_empty	1
 src/core/bootstrap/harness.ts#applyHarness	catch_empty	1
-src/core/bootstrap/harness.ts#applyHarness<anon@19>	catch_empty	1
+src/core/bootstrap/harness.ts#applyHarness<anon@17>	catch_empty	1
 src/core/bootstrap/harness.ts#codexBlockOwnsName	catch_empty	1
 src/core/bootstrap/harness.ts#statusHarness	catch_empty	1
 src/core/bootstrap/hooks.ts#committedHookEvents	catch_empty	1
@@ -807,7 +803,7 @@ src/core/context/checkpoint-harvest.ts#readReceipt	catch_empty	1
 src/core/context/checkpoint-harvest.ts#runOne	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusArtifacts	catch_empty	2
 src/core/context/corpus-segments.ts#gcCorpusArtifacts<anon@1>	catch_empty	1
-src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	2
+src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	1
 src/core/context/corpus-segments.ts#listCorpusFailures	catch_empty	1
 src/core/context/corpus-segments.ts#readCorpusFailure	catch_empty	1
 src/core/context/corpus-segments.ts#readOpenclawBoundaryTail	catch_empty	1
@@ -1130,8 +1126,8 @@ src/core/imessage/imessage-source.ts#runIMessageSyncInner	capability_refusal_swa
 src/core/imessage/imessage-source.ts#runIMessageSyncInner	promise_catch_empty	1
 src/core/import-checkpoint.ts#clearCheckpoint	catch_empty	1
 src/core/import-checkpoint.ts#loadCheckpoint	catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened	promise_catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened<anon@4><anon@2>	catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened>readSettings	promise_catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened<anon@5><anon@2>	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened>applyPrepared	promise_catch_empty	1
 src/core/import-file.ts#importImageFile>spec.after	catch_empty	1
 src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
@@ -1354,6 +1350,7 @@ src/core/persistence/bounded-reads.ts#BoundedReadSession.run	capability_refusal_
 src/core/persistence/bounded-reads.ts#BoundedReadSession.run	promise_catch_empty	1
 src/core/persistence/bounded-reads.ts#boundedReads>get<anon@1>	capability_refusal_swallowed	1
 src/core/persistence/capacity-view.ts#readCapacityView	promise_catch_empty	1
+src/core/persistence/checkout-local-work.ts#otherWorkingCopies<anon@1>	catch_empty	1	#13737: a damaged worktree record is still named by Git's own folder, and the caller refuses
 src/core/persistence/checkpoint-validation.ts#findIncompleteSyncReceipt	capability_refusal_swallowed	1
 src/core/persistence/checkpoint-validation.ts#findOpenPassWork	capability_refusal_swallowed	1
 src/core/persistence/claim-phase.ts#readMaxClaimMs	promise_catch_empty	1
@@ -1376,7 +1373,6 @@ src/core/persistence/drift-conflicts.ts#readDriftSkips	catch_empty	1
 src/core/persistence/drift-conflicts.ts#recordDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#releaseDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#twinReading	capability_refusal_swallowed	1
-src/core/persistence/effect-git.ts#restoreIndex	catch_empty	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	capability_refusal_swallowed	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	catch_empty	1
 src/core/persistence/effects.ts#claimAndRecoverEffect	capability_refusal_swallowed	1
@@ -1530,8 +1526,7 @@ src/core/persistence/sync-status.ts#recoveryProbe	capability_refusal_swallowed	1
 src/core/persistence/sync-status.ts#unblockSync	promise_catch_empty	1
 src/core/persistence/sync-status.ts#workingHashOf	catch_empty	1
 src/core/persistence/sync-stop-class.ts#fileUnchangedSinceFreeze	catch_empty	1
-src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	2
-src/core/persistence/sync-tail.ts#runSyncTail	promise_catch_empty	1
+src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	1
 src/core/persistence/sync-waivers.ts#unchangedSyncImport	catch_empty	1
 src/core/persistence/sync-waivers.ts#waiveNoopRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-waivers.ts#waivePrescreenedRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1900,7 +1895,6 @@ src/core/sync-metafile-pages.ts#metafileBackfillDue	catch_empty	1
 src/core/sync-pending.ts#readFirstDue	capability_refusal_swallowed	1
 src/core/sync-pending.ts#readPendingCommits<anon@2>	promise_catch_empty	1
 src/core/sync-pending.ts#readTail	catch_empty	1
-src/core/sync-policy.ts#loadActivationPendingSourceIds	capability_refusal_swallowed	1
 src/core/sync-policy.ts#loadActivationPendingSourceIds	catch_empty	1
 src/core/sync-rename-identity.ts#redecideHeldRename	capability_refusal_swallowed	1
 src/core/sync-rename-identity.ts#workingTreeHead	catch_empty	1

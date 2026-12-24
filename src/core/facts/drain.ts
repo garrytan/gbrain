@@ -27,6 +27,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
+import { OwnerShutdown } from '../abort-signals.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
 
@@ -470,6 +471,12 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       const lockToken = randomUUID();
       const job: MinionJob | null = await queue.claim(lockToken, lockMs, FACTS_DRAIN_QUEUE, [FACTS_DRAIN_JOB]);
       if (!job) { outcome = 'drained'; break; }
+      if (opts.signal?.aborted) {
+        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped before the job started', 0);
+        result.deferred++;
+        outcome = 'aborted';
+        break;
+      }
 
       const abort = new AbortController();
       const onShutdown = () => { if (!abort.signal.aborted) abort.abort(new Error('shutdown')); };
@@ -486,7 +493,8 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       let thrown: unknown = null;
       try {
         const authority = await authorizeJobExecution(engine, job);
-        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? abort.signal);
+        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? new AbortController().signal);
+        ctx.workerStopping = () => opts.signal?.reason instanceof OwnerShutdown;
         value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => handler(ctx)), abort.signal));
       } catch (e) {
         thrown = e ?? new Error('facts-absorb failed');
@@ -588,7 +596,7 @@ export async function readFactsDrainStatus(engine: BrainEngine, now = Date.now()
   const lastText = last ? `last run ${last.finished_at ?? last.started_at} by ${last.owner}: ${last.outcome}, ${last.completed} extracted, ${fmtUsd(last.spent_usd)}` : 'no run recorded yet';
   if (!settings.enabled) {
     return { ...base, health: 'disabled', message: `Facts extraction is off (facts.extraction_enabled false); ${queued} facts-absorb job(s) are queued and are skipped when they run.`,
-      fix: { argv: ['gbrain', 'config', 'set', 'facts.extraction_enabled', 'true'], consent: ['paid', 'egress'], actor: 'agent', requires_exclusive: false,
+      fix: { argv: ['gbrain', 'config', 'set', 'facts.extraction_enabled', 'true'], consent: ['paid'], actor: 'agent', requires_exclusive: false,
         why: 'Turns automatic fact extraction back on: one paid chat call per eligible page write, bounded per run and per day.' } };
   }
   if (queued === 0) return { ...base, health: 'idle', message: `No facts-absorb jobs are queued (${lastText}).` };

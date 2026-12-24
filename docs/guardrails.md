@@ -92,6 +92,10 @@ The module may export any of: a default-exported provider, a default-exported
 provider array, a named `guardrailProviders` array, or a
 `register(registerGuardrailProvider)` function (sync or async).
 
+The module's own imports are relative paths, installed packages or an `imports`
+entry in its `package.json` (`#app/*`). gbrain reads no `tsconfig.json`, so a
+path alias from there does not resolve.
+
 **Where the variable may come from.** The spec must be an **absolute path**
 or a **`~/` path**. Cwd-relative specs (`./x`, `../x`) are refused: they would
 resolve against whatever directory gbrain happens to run in. Bare package

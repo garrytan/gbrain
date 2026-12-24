@@ -37,7 +37,9 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { custodyEntry } from './checks/custody.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
+import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -200,6 +202,7 @@ import { renameIdentityDowngradesEntry } from './checks/rename-identity-downgrad
 import { legacySlugSpellingsEntry } from './checks/legacy-slug-spellings.ts';
 import { unindexedFilesEntry } from './checks/unindexed-files.ts';
 import { syncLandingGapsEntry } from './checks/landing-gaps.ts';
+import { claimedFolderSyncEntry } from './checks/claimed-folder-sync.ts';
 import { derivedOriginParkedEntry, purgeParkedPagesEntry } from './checks/purge-parks.ts';
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
@@ -253,7 +256,10 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   stubGuardEntry,
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
+  // Local owner only; nothing for a remote caller or a restricted member, and never recorded in the brain.
+  custodyEntry,
   mountPathBoundaryEntry,
+  relayParentCardsEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
   providerConsentEntry,
@@ -415,6 +421,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   legacySlugSpellingsEntry,
   purgeParkedPagesEntry,
   derivedOriginParkedEntry,
+  claimedFolderSyncEntry,
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,
@@ -479,6 +486,11 @@ const CONNECTION_LANE: ReadonlySet<DoctorEntry> = new Set([offlineConnectionEntr
 /** Every check name the registry can emit (the `--only` vocabulary). */
 export function doctorCheckNames(): Set<string> {
   return new Set(DOCTOR_CHECK_REGISTRY.flatMap((e) => e.emits));
+}
+
+/** What a remote caller may ask for and be told about: not the checks that only the owner of this machine ever gets. */
+export function remoteCheckNames(): Set<string> {
+  return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => !e.ownerOnly).flatMap((e) => e.emits));
 }
 
 /** #6696 B1: every check an ops-tier entry can emit (what `--tier ops` and `run_doctor` `tier: ops` report). */

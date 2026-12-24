@@ -20,7 +20,8 @@ export const isPlainLabelValue = (value: unknown): value is string => typeof val
 
 /** GST-2476: the readers key, written as `readable_by: [alice-example, group:team-a]` (repair/readers.ts). */
 export const READERS_KEY = 'readable_by';
-const EDIT_KEYS: readonly string[] = [...LABEL_KEYS, READERS_KEY];
+/** Every key a label edit may touch. */
+export const EDIT_KEYS: readonly string[] = [...LABEL_KEYS, READERS_KEY];
 const READER = new RegExp(`^(?:group:|member:)?${ACCESS_ID_RE.source.slice(1, -1)}$`);
 /** Readers a label edit can write as one flow-list line: 1-256 member ids or group:<id>, each in its canonical spelling. */
 export const isPlainReaders = (value: unknown): value is string[] => Array.isArray(value) && value.length >= 1 && value.length <= 256
@@ -122,4 +123,22 @@ export function spliceLabelLines(text: string, edit: LabelEdit): { text: string;
   }
   const head = bom + lines[0] + kept.join('') + lines[close];
   return { text: head + lines.slice(close + 1).join(''), head };
+}
+
+/**
+ * GST-2603: a label write's refusal when the page's file holds the page but cannot take `edit` line by line (`keys`: what
+ * still differs, empty when the label line itself cannot be edited). Repairs count `label_edit_refused` as the page declining
+ * the write, never toward the run's systemic-failure stop (repair/core.ts), whether the preview's check, the apply's check or
+ * the managed publish (labelEditFile) refuses.
+ */
+export function labelEditRefused(page: { source_id: string; slug: string }, keys: string[], edit: LabelEdit): ReturnType<typeof opError> {
+  const ref = `${page.source_id}:${page.slug}`;
+  const labels = [...Object.keys(edit.set), ...edit.remove].join(', ') || 'the label';
+  return keys.length
+    ? opError('label_edit_refused', `${ref} was not written: with only its label lines edited, its file still differs from the page in ${keys.join(', ')}.`,
+      `In the page's file, make ${keys.join(', ')} match the page (gbrain get --source ${page.source_id} -- ${page.slug} prints it), commit it, run gbrain sync --source ${page.source_id}, then preview the repair again.`,
+      { reason: 'file_differs', detail: keys.join(',') })
+    : opError('label_edit_refused', `${ref} was not written: its file's ${labels} line cannot be edited as one line.`,
+      `In the page's file, write ${labels} as one plain line in the frontmatter block (no block or multi-line value, no duplicate key; add a frontmatter block if the file has none), commit it, run gbrain sync --source ${page.source_id}, then preview the repair again.`,
+      { reason: 'label_line', detail: labels });
 }

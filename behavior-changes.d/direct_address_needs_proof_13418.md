@@ -1,0 +1,5 @@
+---
+kind: breaking
+exception: data-loss
+---
+On a Postgres brain, gbrain now refuses a separate direct database address when nothing shows that it reaches the same database as the brain's own address. Until now gbrain didn't check this, so a save could go to another server. This applies to GBRAIN_DIRECT_DATABASE_URL and to the direct address gbrain works out from a connection pooler's address. You see it only if the database role may not run the checks, for example because your administrator blocked it from reading both pg_locks and pg_control_system(). gbrain then stops with direct_database_mismatch and writes nothing over that connection. There are two ways out. The better one: have your administrator run GRANT SELECT ON pg_locks TO <role> in that database; without it, gbrain's schema upgrades can fail for such a role too. Or set GBRAIN_DISABLE_DIRECT_POOL=1 to use only the brain's own address. Then restart gbrain serve and gbrain autopilot. The usual roles aren't affected, including the default role of a Supabase database.
