@@ -36,7 +36,10 @@ function chatRow(queue: MessageQueue, outbox: Outbox, chat: string, last: ChatMe
     last: last && { at: last.sentAt, direction: last.direction, sender_name: last.senderName, text: last.text, attachments: last.attachments } };
 }
 
-export const draftRow = (queue: MessageQueue, { at, ...draft }: Draft): DraftRow => ({ ...draft, at: new Date(at).toISOString(), ...named(queue, queue.resolve(draft.chat)) });
+export function draftRow(queue: MessageQueue, { at, ...draft }: Draft): DraftRow {
+  const chat = queue.resolve(draft.chat);
+  return { ...draft, chat, at: new Date(at).toISOString(), ...named(queue, chat) };
+}
 
 /** The chats with the newest message first, and every open draft. */
 export const listChats = (queue: MessageQueue, limit: number): ChatList => queue.tx(() => chatsNow(queue, limit));
@@ -61,7 +64,7 @@ function stored(queue: MessageQueue, ids: readonly string[], before: { at: strin
 /** WhatsApp's own ID of a message, the last part of its key here. The line for a message that never could be decrypted has a "?" after its key. */
 const wireIdOf = (key: string): string | undefined => (JSON.parse(key.replace(/\?$/, '')) as string[]).at(-1);
 
-/** One page of a chat, newest message first, with what was sent there and the drafts for it. `before`: where the page before this one ends. */
+/** One page of a chat, newest message first, with what was sent there and the drafts for it. Each of them names the chat by `id`, as the caller does, whatever other ID it has by now. `before`: where the page before this one ends. */
 export const readChat = (queue: MessageQueue, id: string, before: string | null, limit: number, now: number = Date.now()): ChatPage => queue.tx(() => pageNow(queue, id, before, limit, now));
 
 function pageNow(queue: MessageQueue, id: string, before: string | null, limit: number, now: number): ChatPage {
@@ -78,13 +81,13 @@ function pageNow(queue: MessageQueue, id: string, before: string | null, limit: 
   const end = page.at(-1);
   return {
     connection: connectionOf(queue),
-    chat: chatRow(queue, outbox, chat, newest ? JSON.parse(newest.body) as ChatMessage : null),
+    chat: { ...chatRow(queue, outbox, chat, newest ? JSON.parse(newest.body) as ChatMessage : null), chat: id },
     messages: page.map(({ key, body }) => {
       const { sentAt, direction, senderName, text, attachments, change } = JSON.parse(body) as ChatMessage;
       return { key, at: sentAt, direction, sender_name: senderName, text, attachments, change: change ?? null, send: direction === 'out' ? sentAs.get(wireIdOf(key) ?? '') ?? null : null };
     }),
-    sends,
-    drafts: outbox.openDrafts(now).filter(draft => queue.resolve(draft.chat) === chat).map(draft => draftRow(queue, draft)),
+    sends: sends.map(row => ({ ...row, chat: id })),
+    drafts: outbox.openDrafts(now).filter(draft => queue.resolve(draft.chat) === chat).map(draft => ({ ...draftRow(queue, draft), chat: id })),
     before: rows.length > limit && end ? `${end.sent_at}_${end.id}` : null,
   };
 }

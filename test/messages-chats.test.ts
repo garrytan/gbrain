@@ -51,7 +51,7 @@ const draft = (id: string, to: string, ...more: string[]) => ['draft', '--to', t
 
 describe('the chats', () => {
   test('come newest first, one for each person however he is named, with what may be written to', async () => {
-    const { queue, run } = setUp();
+    const { queue, outbox, run } = setUp();
     const directory = makeDirectory(queue);
     queue.receive([message(HIDDEN, 'old', 1), message(EVE, 'hi', 5, { senderName: null }), message(TRIP, 'where?', 3), message(LUNCH, 'noon', 2), message(LUNCH, 'ok', 4, { direction: 'out' })]);
     queue.db.query("UPDATE messages SET batch='b', saved_at=? WHERE chat=?").run(Date.now(), HIDDEN);
@@ -69,6 +69,14 @@ describe('the chats', () => {
     ]);
     expect((await run(['chats', '--limit', '1'])).chats).toHaveLength(1);
     expect((await run(['read', '--chat', HIDDEN])).messages.map((m: any) => m.text)).toEqual(['new', 'old']);
+    outbox.leaveDraft({ id: 'd1', chat: HIDDEN, text: 'Hello', by: null });
+    outbox.send('s1', HIDDEN, 'Hi');
+    for (const chat of [HIDDEN, DANA]) {
+      const page = await run(['read', '--chat', chat]);
+      expect([page.chat.chat, page.drafts.map((d: any) => d.chat), page.sends.map((s: any) => s.chat)]).toEqual([chat, [chat], [chat]]);
+      expect(page.chat.number).toBe('+15550001111');
+    }
+    expect((await run(['chats'])).drafts).toMatchObject([{ chat: DANA, number: '+15550001111' }]);
     expect((await run(['read', '--chat', '+1 555 000 1111'])).chat.chat).toBe(DANA);
   });
 
