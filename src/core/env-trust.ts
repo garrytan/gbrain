@@ -222,6 +222,7 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_DB_PATH',            // standalone relay SQLite store path (relay/store-sqlite.ts): a cwd .env would redirect tokens/audit/canary state
   'GBRAIN_RELAY_POSTGRES_URL',       // optional standalone relay Postgres DSN (relay/store.ts): a cwd .env would redirect relay traffic
   'GBRAIN_RELAY_SOCKET_PATH',        // mode-0600 Unix-domain upstream IPC socket path (commands/relay.ts)
+  'GBRAIN_RUST_NEXT_BIN',            // gbrain-engine program that a rust-next brain starts (cli/rust-next/client.ts)
   'GBRAIN_RELAY_SIGNING_KEY_PATH',   // Ed25519 catalog signing private key path (commands/relay.ts)
   'GBRAIN_RELAY_GHOME_PATH',         // GHome triage inbox & resolved.json directory path (commands/relay.ts)
   'GBRAIN_RELAY_OPENCLAW_BIN',       // optional trusted local harness binary (commands/relay.ts)

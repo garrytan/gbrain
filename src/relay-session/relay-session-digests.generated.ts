@@ -12,7 +12,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/commands/relay-v2.ts", "9e534c1b84b7821937f93a697b36c75577cf2e41bbddc8a4e7162c4683812205"],
   ["src/commands/relay.ts", "a386979cff6a3a3de8cd7dfd1d64a2c8d9334adf741d5e8a007fd0a89e31ec3c"],
   ["src/core/bun-start-flags.ts", "245dc14ecd8387e93688f4537aa9b6d9e2bb08e8e57ba08a6d69f1a07c929b62"],
-  ["src/core/env-trust.ts", "0bc314c861d257d4025dfb049dde183edf131eca2ac75fee56d0ce9e781b349a"],
+  ["src/core/env-trust.ts", "fddd8f716f21126a2a9343cc72c61ef8dd11b10f648c753977f7e28ec63f37b2"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
   ["src/core/net-guard.ts", "fd1f850eff26b149add042910f7137f98e9db86110ed48b618fe386c4efd0aad"],
   ["src/core/page-size-policy.ts", "a54d6d5ad613bb0a93fa038ccdc2e484f5fffa311f6e5ef3b70cb61301f4638d"],

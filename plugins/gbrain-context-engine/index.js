@@ -379,6 +379,7 @@ var init_env_trust = __esm(() => {
     "GBRAIN_RELAY_DB_PATH",
     "GBRAIN_RELAY_POSTGRES_URL",
     "GBRAIN_RELAY_SOCKET_PATH",
+    "GBRAIN_RUST_NEXT_BIN",
     "GBRAIN_RELAY_SIGNING_KEY_PATH",
     "GBRAIN_RELAY_GHOME_PATH",
     "GBRAIN_RELAY_OPENCLAW_BIN",
@@ -940,6 +941,11 @@ var init_pglite_path_inspect = __esm(() => {
   init_url_redact();
   URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 });
+
+// src/core/rust-next/kind.ts
+function isRustNext(config) {
+  return config?.engine === "rust-next";
+}
 
 // src/core/degraded-marker.ts
 var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR;
@@ -7116,7 +7122,7 @@ function loadConfig() {
   loadGbrainEnvFile(getConfigDir);
   const parsed = readConfigFileStrict(getConfigPath);
   const fileConfig = parsed ? migrateLegacyEmbeddingConfig(parsed) : null;
-  const dbUrl = effectiveEnvDatabaseUrl();
+  const dbUrl = isRustNext(fileConfig) ? undefined : effectiveEnvDatabaseUrl();
   if (!fileConfig && !dbUrl)
     return null;
   if (!dbUrl && fileConfig && Object.keys(fileConfig).every((k) => k === "skills" || k === "secrets"))
