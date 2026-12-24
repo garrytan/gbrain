@@ -25,7 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import type { LocalGrant } from '../engine-sql/persistence-state.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { federatedSearchScope } from '../ops/context.ts';
+import { federatedSearchScope, remoteReadableSourceIds } from '../ops/context.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { currentCallerAccess, isPrivatePageForCaller, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
@@ -152,7 +152,8 @@ function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target
 async function privateForkSource(ctx: OperationContext, target: string, slug: string, targetHasPage: boolean | undefined): Promise<{ source: string; slug: string } | null> {
   if (targetHasPage ?? Boolean(await ctx.engine.readPageSnapshot(slug, { sourceId: target }))) return null;
   const reader = await resolveAdvisoryReadContext(ctx, currentCallerAccess());
-  if (!reader) return null;
+  // Most connections read one source, so they have nothing to look up.
+  if (!reader || !remoteReadableSourceIds(reader.readCtx).some(id => id !== target)) return null;
   return withCallerAccess(reader.readAccess, async () => {
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     for (const source of await ctx.engine.listAllSources()) {
