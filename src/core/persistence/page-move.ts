@@ -79,6 +79,8 @@ export interface MovePlanPage {
   new_path: string | null;
   /** The page is made from this one, which is why it moves along. */
   made_from: string | null;
+  /** Pages of this run it is made from. It moves before them: a life event whose origin is gone from its source counts as private. */
+  origins: string[];
   private: boolean;
   marks_private: MarkReason | null;
   counts: MoveCounts;
@@ -119,7 +121,7 @@ function assertMovable(source: MoveSource, side: 'from' | 'to'): void {
 
 const DERIVED_SQL = `SELECT p.slug, 'x' AS origin FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.slug<>$2 AND (
   (p.type='atom' AND p.frontmatter->>'source_slug'=$2 AND COALESCE(p.frontmatter->'derived_from', jsonb_build_array($2::text)) IN (jsonb_build_array($2::text), to_jsonb($2::text)))
-  OR (p.type='event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' AND p.frontmatter->'derived_from' IN (jsonb_build_array($2::text), to_jsonb($2::text)))) ORDER BY p.slug`;
+  OR (p.type='event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' AND (p.frontmatter->'event'->>'depth'=$2 OR p.frontmatter->'derived_from' IN (jsonb_build_array($2::text), to_jsonb($2::text))))) ORDER BY p.slug`;
 
 /** Atoms and life events GBrain made from this page alone; they follow it. */
 async function madeOnlyFrom(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
@@ -145,6 +147,25 @@ function targetPath(slug: string, old: OldFile | null): string {
 
 /** Is page `p` limited to some readers: by its own label, by the label of a page it was made from, or by a rule of its source, also one still being applied? */
 const RULED_SQL = "(p.frontmatter ? 'readable_by' OR gbrain_access_origin_restricted(p.id::int, p.source_id, p.type, p.frontmatter) OR p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))";
+
+/** The pages this one says it was made from. */
+function originsOf(frontmatter: Record<string, unknown> | null | undefined): string[] {
+  const { derived_from: from, source_slug: atom, event } = frontmatter ?? {};
+  return [...new Set([...(Array.isArray(from) ? from : [from]), atom, (event as { depth?: unknown } | null | undefined)?.depth])].filter((slug): slug is string => typeof slug === 'string');
+}
+
+/** `pages` with each page before the ones it is made from. */
+function madePagesFirst(pages: readonly MovePlanPage[]): MovePlanPage[] {
+  const ordered = new Set<MovePlanPage>(), seen = new Set<MovePlanPage>();
+  const add = (page: MovePlanPage) => {
+    if (seen.has(page)) return;
+    seen.add(page);
+    for (const made of pages) if (made.origins.includes(page.slug)) add(made);
+    ordered.add(page);
+  };
+  pages.forEach(add);
+  return [...ordered];
+}
 
 async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string, madeFrom: string | null, open: boolean): Promise<MovePlanPage | MoveBlock | 'already_moved'> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: from.id });
@@ -186,7 +207,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     if (existsSync(join(to.root!, newPath))) return block(slug, 'file_exists', `${to.id} already has a file ${newPath}.`, `Import it (gbrain sync --source ${to.id}) or remove it, then try again.`);
     if (await ignoredTarget(to.root!, join(to.root!, newPath))) return block(slug, 'git_ignored', `The .gitignore of ${to.id} leaves ${newPath} out, so it would never be committed.`, 'Change that .gitignore, then try again.');
   }
-  return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, private: willBePrivate,
+  return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, origins: originsOf(page.frontmatter), private: willBePrivate,
     // Private only through the page it was made from, which the target doesn't have.
     marks_private: markedPrivate === 'lineage_private' ? 'origin_stays' : leaving && !open && markedPrivate !== 'private' ? 'leaves_private_source' : null, counts: await moveCounts(engine, keys) };
 }
@@ -214,6 +235,8 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     if (!await add(slug, null) && !plan.already_moved.includes(slug)) continue;
     for (const child of await madeOnlyFrom(engine, from.id, slug)) if (!slugs.includes(child)) await add(child, slug);
   }
+  const moving = new Set(plan.pages.map(page => page.slug));
+  for (const page of plan.pages) page.origins = page.origins.filter(slug => slug !== page.slug && moving.has(slug));
   return { ...plan, hash: digest(['page-move-v1', from.incarnation, to.incarnation, plan]) };
 }
 
@@ -239,11 +262,11 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
   }
   const batch = `page-move:${plan.hash.slice(0, 16)}`;
   const lost = new Set<string>();
-  for (const page of plan.pages) {
-    // What was made from a page that hasn't moved yet stays with it; the next run finds it.
-    if (page.made_from && lost.has(page.made_from)) continue;
+  for (const page of madePagesFirst(plan.pages)) {
     const requestId = randomUUID();
     try {
+      const behind = plan.pages.find(made => lost.has(made.slug) && made.origins.includes(page.slug));
+      if (behind) throw opError('source_changed', `${behind.slug}, which was made from it, hasn't moved.`, 'The two stay together. Look at a new preview and apply that one.');
       const held = (await carryPrivate(engine, [{ id: page.page_id, source_id: plan.from, slug: page.slug }], batch)).get(page.page_id);
       if (held) throw opError('visibility_not_applied', `${held.slug ?? 'A page made from it'} is private only through this page and couldn't be marked private: ${held.reason}`, 'Mark that page private yourself, then try again.');
       if (page.marks_private) await currentPin(engine, plan.from, page);

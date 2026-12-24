@@ -10,6 +10,8 @@ import { dirname, join } from 'node:path';
 import { runPages } from '../src/commands/pages.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
+import { retireOrphanedChronicleEvents } from '../src/core/chronicle/publish.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -261,6 +263,32 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect([applied, turned > 0]).toMatchObject([{ verdict: 1, doc: { pages: [{ slug: 'notes/made', status: 'failed' }] } }, true]);
     expect([await where(engine, 'notes/made').then(rows => rows.map(row => row.source_id)), await reads()]).toEqual([['default'], false]);
   }, { private: { private_to: null } }), 240_000);
+
+  test('the life events GBrain wrote from a page move with it, also when they are named, and are read by whoever reads the page', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
+    await setOwner(engine, 'owner-example');
+    const colleague = await mintMemberToken(engine, 'colleague', 'alice-example', ['default', 'private']);
+    const reads = async (slug: string) => !(await callWithToken(engine, colleague, 'get_page', { slug })).isError;
+    const slugs: string[] = [];
+    for (const [name, extra] of [['one', ''], ['two', ''], ['hidden', PRIVATE]] as const) {
+      await put('default', `meetings/${name}`, `---\ntype: meeting\ntitle: Meeting ${name}\ndate: 2026-01-05\n${extra}---\n\nWhat meeting ${name} was about.\n`);
+      expect(await runChronicleExtract(engine, { slug: `meetings/${name}`, judge: async () => ({ events: [{ when: '2026-01-05', who: ['alice-example'], what: `Alice Example signed plan ${name}.`, kind: 'meeting' }] }) as never })).toMatchObject({ events_written: 1 });
+      const [event] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE frontmatter->'event'->>'depth'=$1", [`meetings/${name}`]);
+      slugs.push(`meetings/${name}`, event!.slug);
+    }
+    await settleManagedGitEffects(engine);
+    const seen = () => Promise.all(slugs.map(reads)), open = [true, true, true, true, false, false];
+    const homes = async () => (await Promise.all(slugs.map(slug => where(engine, slug)))).map(rows => rows.map(row => row.source_id));
+    expect(await seen()).toEqual(open);
+    await move(engine, ['meetings/one'], 'default', 'private');
+    await move(engine, ['meetings/two', slugs[3]!, 'meetings/hidden'], 'default', 'private');
+    expect([await homes(), await seen()]).toEqual([slugs.map(() => ['private']), open]);
+    const { doc } = await cli(engine, 'meetings/one', '--from', 'default', '--to', 'private');
+    expect(doc).toMatchObject({ pages: [], already_moved: ['meetings/one'], old_files: [] });
+    await retireOrphanedChronicleEvents(engine, 'default');
+    await move(engine, ['meetings/one', 'meetings/two', 'meetings/hidden'], 'private', 'default');
+    expect([await homes(), await seen()]).toEqual([slugs.map(() => ['default']), open]);
+  }, { private: { private_to: null } }), 300_000);
 
   test('facts about the page that stay behind don\'t open, and facts the private source remembered on its own don\'t leave with it', () => twoSources(databaseUrl, async ({ engine, put }) => {
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
