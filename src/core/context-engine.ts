@@ -42,7 +42,7 @@ import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './co
 import { assembleTurn, resolveContextEngineBoundedMemory, type AssembleTurnParams, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts'; import { readTurn1ContinuityBlockFromFs, resolveDotfileSourceIdFromFs } from './continuity/turn1-reader.ts';
 import { loadContextModule } from './context/load-warning.ts';
-import { sendsReturnedMessagesToClaude, type KeptTurnStore } from './context/kept-turns.ts';
+import { sendsReturnedMessagesToClaude, type KeptTurnStore } from './context/kept-turns.ts'; import type { LocalReader } from './context/local-reader.ts';
 import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 // Types inlined from openclaw/plugin-sdk to avoid hard dependency during development.
@@ -1004,7 +1004,7 @@ export function createGBrainContextEngine(ctx: {
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
-  keptTurns?: KeptTurnStore;
+  keptTurns?: KeptTurnStore; localReader?: LocalReader;
   boundedMemory?: AssembleTurnParams['boundedMemory'];
   removeLostLibraryText?: AssembleTurnParams['removeLostLibraryText'];
   logger?: OpenClawCoreLogger;
@@ -1415,7 +1415,7 @@ export function createGBrainContextEngine(ctx: {
         buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync, readFileSync }) ?? undefined; const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: effSrc }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,
         buildMemoryAddition: () => { try { return _buildMemorySystemPromptAddition?.({ availableTools: normalizedTools ?? new Set(), citationsMode }); } catch { return undefined; } }, // silent-read-ok: SDK memory addition failure must not abort assemble()
-        keptTurns: ctx.keptTurns, keepTurns: sendsReturnedMessagesToClaude(scopeParams),
+        localReader: ctx.localReader, keptTurns: ctx.keptTurns, keepTurns: sendsReturnedMessagesToClaude(scopeParams),
         pagesStillShown: (pages) => pagesStillShown({ workspaceDir, resolveEntities: ctx.resolveEntities }, pages),
         warn: (message) => ctx.logger?.warn(message),
         buildReflex: (eff, shownSlugs = []) => buildReflexAdditionWithMeta({

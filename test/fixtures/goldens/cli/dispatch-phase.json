@@ -525,6 +525,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "context-reader": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'context-reader'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "context-reader"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "conversation-parser": {
         "hasSwitchCase": true,
         "phase": "post-connect",

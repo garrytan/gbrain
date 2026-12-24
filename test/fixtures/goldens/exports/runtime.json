@@ -2955,6 +2955,7 @@
         "legacyOwnerUnverified",
         "liveHolderToken",
         "msSinceLastReap",
+        "noteWaiting",
         "peekLock",
         "pgliteLockDirFor",
         "processStartTime",

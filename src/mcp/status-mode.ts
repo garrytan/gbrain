@@ -21,7 +21,7 @@ import { isEngineDegraded, reopenUnasked } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { installPgliteCreateGuard } from '../core/pglite-create-guard.ts';
-import { brainFolder, inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
+import { brainFolder, inspectLockHolder, noteWaiting, peekLock } from '../core/pglite-lock.ts';
 import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
 import { engineGraduatedFor, graduationHandoffRequested, graduationStatusReason, hostPgliteDataDir } from '../core/persistence/graduation-serve-guard.ts';
@@ -109,6 +109,7 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
   if (marker) return { reason: 'repair_failed', config_path: cfgPath, brain_path: trimmedDir, checked_at: now, repair_failed: marker };
   const holder = inspectLockHolder(trimmedDir);
   if (!holder.held || holder.pid === process.pid) return null;
+  noteWaiting(trimmedDir);
   const peek = peekLock(trimmedDir);
   return {
     reason: 'lock_held', config_path: cfgPath, brain_path: trimmedDir, brain_folder: brainFolder(trimmedDir), checked_at: now,

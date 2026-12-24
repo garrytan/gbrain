@@ -45,6 +45,7 @@
     "gbrain connect",
     "gbrain connectors",
     "gbrain context-pack",
+    "gbrain context-reader",
     "gbrain conversation-parser",
     "gbrain core",
     "gbrain correct",

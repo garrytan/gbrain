@@ -12276,6 +12276,13 @@
       },
       {
         "kind": "function",
+        "name": "noteWaiting",
+        "signature": [
+          "(dataDir: string) => void"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "peekLock",
         "signature": [
           "(dataDir: string | undefined) => LockPeekResult"

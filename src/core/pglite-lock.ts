@@ -11,6 +11,7 @@ import { runPgliteCreateGuard } from './pglite-create-guard.ts';
 import { getPgliteClosingWaitCapMs, registerPgliteClosingMarker } from './pglite-lifecycle.ts';
 import type { Action } from './agent-output.ts';
 import { inspectPgliteDatabasePath } from './pglite-path-inspect.ts';
+import { stopWaiting, isReaderProcess, READER_COMMAND, READER_WAIT_MS, wantBrain } from './pglite-reader-turn.ts';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 /** How long an unverifiable legacy owner may stay unverifiable before the typed refusal (covers a legacy writer between mkdir and its metadata write). */
@@ -254,7 +255,21 @@ function isKernelLockHeldSync(dataDir: string | undefined, metadata: LockMetadat
   }
 }
 
-function inspectHolderMetadata(dataDir: string | undefined): { holder: LockHolderInfo; metadata: LockMetadata | null } {
+type InspectedHolder = { holder: LockHolderInfo; metadata: LockMetadata | null };
+/** A context reader is never reported as the holder: it is asked to leave, and gone when this returns. */
+function inspectHolderMetadata(dataDir: string | undefined): InspectedHolder {
+  let found = readHolder(dataDir);
+  if (found.holder.subcommand !== READER_COMMAND || found.holder.pid === process.pid || isReaderProcess()) return found;
+  const canonical = canonicalPath(dataDir!.trim()), deadline = performance.now() + READER_WAIT_MS;
+  while (found.holder.subcommand === READER_COMMAND && performance.now() < deadline) {
+    wantBrain(canonical, tokenOf(found.metadata!));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    found = readHolder(dataDir);
+  }
+  stopWaiting(canonical);
+  return found;
+}
+function readHolder(dataDir: string | undefined): InspectedHolder {
   const lockDir = getLockDir(dataDir);
   if (!lockDir || !existsSync(lockDir)) return { holder: { held: false }, metadata: null };
   const metadata = readMetadata(lockDir);
@@ -278,6 +293,11 @@ function inspectHolderMetadata(dataDir: string | undefined): { holder: LockHolde
 export function liveHolderToken(dataDir: string | undefined): string | null {
   const { holder, metadata } = inspectHolderMetadata(dataDir);
   return holder.held && metadata && holder.pid !== undefined ? tokenOf(metadata) : null;
+}
+/** This process will look again soon: a context reader leaves the brain to it (pglite-reader-turn.ts). */
+export function noteWaiting(dataDir: string): void {
+  const { holder, metadata } = inspectHolderMetadata(dataDir);
+  if (holder.held && metadata) wantBrain(canonicalPath(dataDir), tokenOf(metadata));
 }
 export interface LockPeekResult {
   held: boolean; isServe?: boolean; pid?: number;
@@ -403,6 +423,23 @@ export const LEGACY_UNVERIFIED_WHY: Readonly<Record<LegacyUnverifiedReason, stri
   no_pid: 'its lock metadata records no process id',
   namespace_unverified: 'its lock metadata does not prove the process ran in this PID namespace since the last boot',
 };
+/**
+ * One process's wait for the brain. `leaving` says that a context reader holds it (or has just opened or let go of it,
+ * which leaves no record for a moment) and is on its way out: the caller tries again, whatever its own timeout.
+ */
+function readerWait(canonical: string, lockDir: string): { leaving(): boolean } {
+  if (isReaderProcess()) return { leaving: () => false };
+  let since: number | undefined, unrecorded: number | undefined, asked = false;
+  return {
+    leaving() {
+      const metadata = readMetadata(lockDir), now = performance.now();
+      if (metadata) wantBrain(canonical, tokenOf(metadata));
+      asked ||= metadata?.subcommand === READER_COMMAND;
+      if (metadata ? metadata.subcommand === READER_COMMAND : asked) return now - (since ??= now) < READER_WAIT_MS;
+      return !metadata && now - (unrecorded ??= now) < 250;
+    },
+  };
+}
 
 /**
  * First kernel acquisition also claims the legacy mkdir lock. A live or
@@ -412,9 +449,12 @@ export const LEGACY_UNVERIFIED_WHY: Readonly<Record<LegacyUnverifiedReason, stri
  */
 export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<LockHandle> {
   if (!dataDir) return { lockDir: '', acquired: true };
+  const canonical = canonicalPath(dataDir);
+  try { return await takeLock(canonical, opts); } finally { stopWaiting(canonical); }
+}
+async function takeLock(canonical: string, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<LockHandle> {
   const timeoutMs = opts.timeoutMs ?? 30_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2 ** 31 - 1) throw new RangeError('Invalid PGLite lock timeout');
-  const canonical = canonicalPath(dataDir);
   const kernelPath = getPgliteKernelLockPath(canonical)!;
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
@@ -422,6 +462,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const deadline = startedAt + timeoutMs;
   const closingCap = getPgliteClosingWaitCapMs(opts);
   const closingDeadline = Math.min(deadline, startedAt + (closingCap ?? DEFAULT_CLOSING_SERVE_WAIT_CAP_MS));
+  const reader = readerWait(canonical, lockDir);
   let refusal: PgliteBusyError = busy(lockDir), unverifiedSince: number | undefined, liveServeMisses = 0, closingWaitMs = 0;
   for (;;) {
     opts.signal?.throwIfAborted();
@@ -467,6 +508,9 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         if (error instanceof LegacyOwnerUnverifiedError && performance.now() - (unverifiedSince ??= performance.now()) >= LEGACY_UNVERIFIED_GRACE_MS) throw error;
         refusal = error;
       } finally { if (!accepted) await nativeLock.release(); }
+    } else if (reader.leaving()) {
+      await delay(25, undefined, { signal: opts.signal });
+      continue;
     } else {
       const error = busy(lockDir);
       if (error instanceof LiveServeLockError) {
@@ -500,10 +544,15 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
  * lives so release and a later move retarget it correctly.
  */
 export async function acquireKernelLockOnly(dataDir: string, opts: { lockDir: string; timeoutMs?: number; signal?: AbortSignal }): Promise<LockHandle> {
+  const canonical = canonicalPath(dataDir);
+  try { return await takeKernelLockOnly(canonical, opts); } finally { stopWaiting(canonical); }
+}
+async function takeKernelLockOnly(canonical: string, opts: { lockDir: string; timeoutMs?: number; signal?: AbortSignal }): Promise<LockHandle> {
   const timeoutMs = opts.timeoutMs ?? 30_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2 ** 31 - 1) throw new RangeError('Invalid PGLite lock timeout');
-  const kernelPath = getPgliteKernelLockPath(dataDir)!;
+  const kernelPath = getPgliteKernelLockPath(canonical)!;
   const deadline = performance.now() + timeoutMs;
+  const reader = readerWait(canonical, getLockDir(canonical));
   for (;;) {
     opts.signal?.throwIfAborted();
     const nativeLock = await tryAcquireNativeLock(kernelPath);
@@ -512,7 +561,8 @@ export async function acquireKernelLockOnly(dataDir: string, opts: { lockDir: st
       retainedOwners.add(result);
       return result;
     }
-    if (performance.now() >= deadline) throw busy(getLockDir(canonicalPath(dataDir)));
+    if (reader.leaving()) { await delay(25, undefined, { signal: opts.signal }); continue; }
+    if (performance.now() >= deadline) throw busy(getLockDir(canonical));
     await delay(Math.min(25, deadline - performance.now()), undefined, { signal: opts.signal });
   }
 }

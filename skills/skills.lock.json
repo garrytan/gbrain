@@ -49,11 +49,7 @@
   "concept-synthesis/routing-eval.jsonl": "96dbd7d9c1b606e9e06262d0c06282399741e2bccb8eeb7b9ca88c20f44cda0e",
   "context-audit/SKILL.md": "90d4436b8e6fb1bf08c1d3cb96eb240ea80542700cd71bc6d217843bd30420c4",
   "context-audit/routing-eval.jsonl": "fb1832e24cc1b04163a74c5cde72bca53050a66246ca902e1a5f40303f52b5ab",
-<<<<<<< HEAD
-  "conventions/agent-operator-protocol.md": "c5cf756f4d83992a678b772a0db48f73c536657a5f3e2734e227a9572d3cacb4",
-=======
-  "conventions/agent-operator-protocol.md": "4faf406694a3f14ee9bb764254825eee9680bf006b08cad9f02b871b05cefb24",
->>>>>>> refs/pr/14305
+  "conventions/agent-operator-protocol.md": "918c23b24f10df02549914da3fbefa5e861a5e47636d6ab6f948eefe1d4fea85",
   "conventions/brain-first.md": "82fdb8b48fd37fb527fae8cddca5d54663fb8a6d429f5f3262d50ab29dcd8a1d",
   "conventions/brain-routing.md": "62146c9302387ae7c48e114d843920bfed2055ad7de216ddda062bdbf16525cc",
   "conventions/calibration.md": "500dc26bd7c8400f50dc4c16fd83f1a588f3e7e68c59050a21fd8a0f69e4d198",
@@ -243,11 +239,7 @@
   "skillpack-check/SKILL.md": "0d2d2d201ed72e19b47d7e3743b5bbdfb5c2655d1f34d29447c601fca3908f9e",
   "skillpack-harvest/SKILL.md": "787cabe94aa40e693c700b38190072f97a33a28f55283963deed0391d717a25b",
   "skillpack-harvest/routing-eval.jsonl": "cb4783288e95af3132b32ecb40a54cffc095f57b36240f96a25c2d2adf5e68c6",
-<<<<<<< HEAD
-  "skills.lock.history.json": "d1c2e358b5a1c67558eb181930bbed49aaf2d6435b6889532fddee6cfa1e8a84",
-=======
-  "skills.lock.history.json": "3244145b41eb9d4514a27aadb22fb4c5d5a373b3ff3b3aa47ae6d26fb3638709",
->>>>>>> refs/pr/14305
+  "skills.lock.history.json": "58d6a2dbbc730e219642cce3e169265bf6737bbb74f0cf6b03a3fb49dc202e09",
   "smoke-test/SKILL.md": "f5099e1d2ab9dc6827096249e68414f7ae357c29b39fb069a54bb7fb74f414a5",
   "soul-audit/SKILL.md": "7a48e180849f7502d332878c443397f90a3756f45caa94f76bcfcc7c997469c8",
   "storage-manifest/SKILL.md": "1debbefba61007a17cda1525496875d1edfde90642adf3ec031f25a71724807e",

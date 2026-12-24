@@ -6,6 +6,7 @@
 
 import { isConfigTruthy, isEnvDisabled, loadConfigFileOnly } from '../config.ts';
 import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
+import type { LocalReader } from './local-reader.ts';
 import { shownPageKey, type ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
 import {
@@ -87,6 +88,8 @@ export interface AssembleTurnParams {
   buildMemoryAddition: () => string | undefined;
   buildReflex: (effectiveMessages: AssembleAgentMessage[], shownSlugs?: readonly string[]) => Promise<ReflexBuildResult>;
   buildCoreParts: (messages: AssembleAgentMessage[], tokenBudget?: number, recheckAtRisk?: boolean) => Promise<OpenClawCoreParts>;
+  /** Makes sure something can answer for a PGLite brain before the question reads it. */
+  localReader?: LocalReader;
   keptTurns?: KeptTurnStore;
   /** The host sends the returned messages to Claude: each turn's context then stays in its place (kept-turns.ts). */
   keepTurns?: boolean;
@@ -885,6 +888,7 @@ export async function assembleTurn(input: AssembleTurnParams): Promise<AssembleT
     };
   }
 
+  if (!params.hasHostResolver) await params.localReader?.ensure();
   const mode: PromptCacheMode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
   // Bounded memory cannot be checked again later, so chats that use it keep the older delivery.
   if (mode === 'tail_ephemeral' && params.keptTurns && params.keepTurns && params.boundedMemory?.enabled !== true) return assembleKept(params, handedBack);

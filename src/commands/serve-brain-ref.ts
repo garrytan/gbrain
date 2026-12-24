@@ -6,6 +6,9 @@
  * `brain_ref` and a digest of the owner token its lock recorded. The identity itself is never written. The status
  * probe trusts the file only while the lock's live holder recorded that same token, so a file an earlier serve left,
  * or one written for a data directory that was replaced since, is never read as current.
+ *
+ * It also says which folder the serve opened and the schema version it found or left there. `gbrain context-reader`, which opens
+ * the brain without being asked, opens only a folder this file vouches for.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
@@ -14,7 +17,9 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { openedPgliteDatastore, registerPgliteReopen } from '../core/pglite-lifecycle.ts';
-import { getPgliteKernelLockPath, heldLockFor, liveHolderToken } from '../core/pglite-lock.ts';
+import { brainFolder, getPgliteKernelLockPath, heldLockFor, liveHolderToken } from '../core/pglite-lock.ts';
+import { schemaVersionSeen } from '../core/migrate-pending.ts';
+import { LATEST_SCHEMA_VERSION } from '../core/schema-migrations/latest.generated.ts';
 
 const BRAIN_REF = /^[0-9a-f]{16}$/;
 
@@ -47,7 +52,7 @@ export async function recordServeBrainRef(
   try {
     const fd = openSync(tmp, 'w', 0o600);
     try {
-      writeSync(fd, `${JSON.stringify({ version: 1, brain_ref: brainRef, holder: holderDigest(token) })}\n`);
+      writeSync(fd, `${JSON.stringify({ version: 1, brain_ref: brainRef, holder: holderDigest(token), folder: brainFolder(dataDir), schema: schemaVersionSeen(engine) })}\n`);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -78,6 +83,16 @@ export function readServeBrainRef(dataDir: string): ServeBrainRef {
     return { brain_ref: null, note: 'serve_brain_ref_stale' };
   }
   return { brain_ref: doc.brain_ref };
+}
+
+/** The folder at `dataDir` is the one a serve opened last, and its schema is the one this gbrain needs. Reads files only. */
+export function servedBrainUnchanged(dataDir: string): boolean {
+  try {
+    const doc = JSON.parse(readFileSync(brainRefSidecarPath(dataDir), 'utf8')) as { folder?: unknown; schema?: unknown };
+    return typeof doc.folder === 'string' && doc.folder === brainFolder(dataDir) && doc.schema === LATEST_SCHEMA_VERSION;
+  } catch { // silent-read-ok: no serve has opened this brain yet, so nothing vouches for it
+    return false;
+  }
 }
 
 /**

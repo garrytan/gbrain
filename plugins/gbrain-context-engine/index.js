@@ -27527,8 +27527,8 @@ var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_I
 
 // src/openclaw-context-engine.ts
 import { lstatSync as lstatSync8 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
+import { homedir as homedir8 } from "node:os";
+import { isAbsolute as isAbsolute10, join as join27 } from "node:path";
 
 // src/core/context-engine.ts
 import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
@@ -33415,6 +33415,8 @@ async function assembleTurn(input) {
       ...opaqueField
     };
   }
+  if (!params.hasHostResolver)
+    await params.localReader?.ensure();
   const mode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
   if (mode === "tail_ephemeral" && params.keptTurns && params.keepTurns && params.boundedMemory?.enabled !== true)
     return assembleKept(params, handedBack);
@@ -34499,6 +34501,7 @@ ${c}` : base;
             return;
           }
         },
+        localReader: ctx.localReader,
         keptTurns: ctx.keptTurns,
         keepTurns: sendsReturnedMessagesToClaude(scopeParams),
         pagesStillShown: (pages) => pagesStillShown({ workspaceDir, resolveEntities: ctx.resolveEntities }, pages),
@@ -34594,6 +34597,94 @@ ${c}` : base;
   return engine;
 }
 
+// src/core/context/local-reader.ts
+init_config();
+init_spawn();
+init_reflex();
+init_resolve_ipc();
+import { homedir as homedir7 } from "node:os";
+import { delimiter as delimiter2, join as join26 } from "node:path";
+var START_WAIT_MS = 5000;
+var RETRY_BUSY_MS = 1e4;
+var RETRY_CLOSED_MS = 120000;
+function readerCommand(entry, base = process.env) {
+  const args = Array.isArray(entry?.args) ? entry.args.filter((a) => typeof a === "string") : [];
+  const serve = args.indexOf("serve");
+  const known = typeof entry?.command === "string" && entry.command.trim() !== "" && serve >= 0;
+  const own = known && entry.env && typeof entry.env === "object" ? Object.entries(entry.env).filter((e) => typeof e[1] === "string") : [];
+  const env = { ...base, ...Object.fromEntries(own), GBRAIN_HOME: base.GBRAIN_HOME };
+  if (base.GBRAIN_HOME === undefined)
+    delete env.GBRAIN_HOME;
+  env.PATH = [env.PATH, join26(homedir7(), ".bun", "bin")].filter(Boolean).join(delimiter2);
+  return known ? { file: entry.command, args: [...args.slice(0, serve), "context-reader"], env } : { file: "gbrain", args: ["context-reader"], env };
+}
+function createLocalReader(opts) {
+  let starting = null;
+  let retryAt = 0;
+  const warned = new Set;
+  const waitMs = opts.startWaitMs ?? START_WAIT_MS;
+  const refused = (word, why) => {
+    retryAt = Date.now() + (word === "busy" ? RETRY_BUSY_MS : RETRY_CLOSED_MS);
+    if (word === "busy" || warned.has(why))
+      return;
+    warned.add(why);
+    opts.warn?.(`GBrain page pointers are off until a gbrain server runs: ${why}`);
+  };
+  const start = () => new Promise((resolve) => {
+    const { file, args, env } = readerCommand(opts.entry);
+    const child = spawn2(file, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let said = "", why = "", settled = false;
+    const settle = (word) => {
+      if (settled)
+        return;
+      settled = true;
+      if (word !== "ready")
+        refused(word, why.trim().split(`
+`).at(-1) || `${file} context-reader ended without an answer`);
+      resolve();
+    };
+    child.stdout.on("data", (chunk) => {
+      said += chunk.toString();
+      if (said.includes(`
+`))
+        settle(said.trim());
+    });
+    child.stderr.on("data", (chunk) => {
+      if (!settled)
+        why = (why + chunk.toString()).slice(-2000);
+    });
+    child.stdin.on("error", () => {});
+    child.on("error", (error) => {
+      why = error.message;
+      settle("closed");
+    });
+    child.on("close", () => settle(said.trim() || "closed"));
+    child.unref();
+    for (const stream of [child.stdin, child.stdout, child.stderr])
+      stream.unref?.();
+  });
+  return {
+    async ensure() {
+      try {
+        const cfg = loadConfig();
+        if (cfg?.engine !== "pglite" || !cfg.database_path || !reflexEnabled(cfg))
+          return;
+        const socket = resolveSocketPathForConfig(cfg);
+        if (!socket || await socketHasLiveListener(socket) || !starting && Date.now() < retryAt)
+          return;
+        starting ??= start().finally(() => {
+          starting = null;
+        });
+        let timer;
+        await Promise.race([starting, new Promise((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+        })]);
+        clearTimeout(timer);
+      } catch {}
+    }
+  };
+}
+
 // src/openclaw-context-engine.ts
 var CONTEXT_DISABLED_SENTINEL = ".gbrain-context-disabled";
 var MAX_SENTINEL_CACHE_ENTRIES = 256;
@@ -34631,7 +34722,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync8(join27(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;
@@ -34880,6 +34971,7 @@ function register(api) {
     registerTailEphemeralHooks(api, tailCoordinator, hookCaps, sessionScopePolicy, isExcluded);
   }
   const keptTurns = new KeptTurnStore;
+  const localReader = createLocalReader({ entry: api.config?.mcp?.servers?.gbrain, warn: (message) => api.logger?.warn(message) });
   const factory = (ctx = {}) => {
     const workspaceDir = ctx.workspaceDir ?? configuredWorkspace;
     if (isExcluded([ctx], workspaceDir)) {
@@ -34923,7 +35015,7 @@ function register(api) {
     const hostResolver = typeof ctx.resolveEntities === "function" ? ctx.resolveEntities : typeof ctx.brainQuery === "function" ? ctx.brainQuery : undefined;
     return createGBrainContextEngine({
       workspaceDir,
-      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join26(process.env.GBRAIN_HOME.trim(), ".gbrain") : join26(homedir7(), ".gbrain"),
+      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join27(process.env.GBRAIN_HOME.trim(), ".gbrain") : join27(homedir8(), ".gbrain"),
       sourceId: typeof process !== "undefined" && process.env.GBRAIN_SOURCE?.trim() ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
@@ -34934,6 +35026,7 @@ function register(api) {
       defaultSessionKey: typeof ctx.sessionKey === "string" && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
       keptTurns,
+      localReader,
       logger: api.logger
     });
   };

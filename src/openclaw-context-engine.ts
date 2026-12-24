@@ -30,6 +30,7 @@ import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, 
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
 import { KeptTurnStore } from './core/context/kept-turns.ts';
+import { createLocalReader, type McpServerEntry } from './core/context/local-reader.ts';
 import { injectDynamicTailIntoModelRequest } from './core/context/model-request-tail.ts';
 import { classifySessionOwnerScope, readScopeContextFromRecords, sessionScopePolicyFromPluginConfig, type PluginSessionScopeConfigInput, type SessionScopePolicy } from './core/context/session-scope.ts';
 import { extractExplicitTurnId, resolvePromptCacheModeWithSource, TurnTailCoordinator, type EphemeralDeliveryMode, type PromptCacheMode } from './core/context/turn-tail.ts';
@@ -115,6 +116,7 @@ interface PluginApi {
   config?: {
     agents?: { defaults?: { workspace?: string }; list?: unknown[]; entries?: Record<string, unknown> };
     plugins?: { entries?: Record<string, PluginEntryConfig | undefined> };
+    mcp?: { servers?: Record<string, McpServerEntry | undefined> };
   };
   logger?: { warn(message: string): void };
 }
@@ -470,6 +472,7 @@ export function register(api: PluginApi) {
   }
 
   const keptTurns = new KeptTurnStore();
+  const localReader = createLocalReader({ entry: api.config?.mcp?.servers?.gbrain, warn: (message) => api.logger?.warn(message) });
   const factory = (ctx: PluginCtx = {}): ContextEngine => {
     const workspaceDir = ctx.workspaceDir ?? configuredWorkspace;
     if (isExcluded([ctx], workspaceDir)) {
@@ -528,6 +531,7 @@ export function register(api: PluginApi) {
       defaultSessionKey: typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
       keptTurns,
+      localReader,
       logger: api.logger,
     });
   };
