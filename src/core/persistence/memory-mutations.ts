@@ -2,13 +2,13 @@ import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { saveKeepsFact, storedTrustTier } from '../trust/tier.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
+import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, slugOutsideCallerFence, validatePageSlug } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
@@ -43,7 +43,10 @@ import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { startClaimPhase } from './claim-phase.ts';
 
@@ -176,7 +179,9 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   // An inferred link is optional: a canonical file it could not publish (missing,
   // or carrying an uncoordinated edit) falls back to the unattributed save
   // instead of failing the whole remember at preparation.
-  if (inferred && binding && snapshot) {
+  // A fact about a page a connector writes puts no row into its file, so an edit waiting there does not matter to it.
+  const connectorPage = snapshot !== null && !held && await isConnectorPage(ctx.engine, sourceId, slug);
+  if (inferred && binding && snapshot && !connectorPage) {
     const { prepareFileTarget } = await import('./page-prepare.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
     try {
@@ -186,8 +191,8 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
       throw new InferredTargetRejected('ENTITY_LINK_FAILED');
     }
   }
-  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, heldFor: entitySlug }
-    : { slug, authority, snapshot, fence, binding, writeThrough, heldFor: null };
+  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, connectorPage, heldFor: entitySlug }
+    : { slug, authority, snapshot, fence, binding, writeThrough, connectorPage, heldFor: null };
 }
 
 /** The caller's remember parameters and whether it named a visibility (the verb fills the v1 default otherwise). */
@@ -271,9 +276,9 @@ async function resolveRememberCompanionBinding(
   }
   if (!candidate || !isHoldingSlug(candidate.source_markdown_slug) || slug === candidate.source_markdown_slug || candidate.row_num == null) return binding;
   const writerTier = requestChannelTrust({ id: '', operation: 'remember', authority, intent: p })?.tier ?? 'unknown';
-  const keepsUserSaid = p.content_origin === 'inferred'
-    && (candidate.write_origin as { content_origin?: unknown } | null | undefined)?.content_origin === 'user_said';
-  if (supersessionGuarded(writerTier, candidate.trust_tier) || keepsUserSaid) return binding;
+  const { sameClaimText } = await import('../facts/single-prepare.ts');
+  if (supersessionGuarded(writerTier, candidate.trust_tier)
+    || saveKeepsFact({ origin: p.content_origin, named: p.replaces != null, sameClaim: sameClaimText(candidate.fact, factIntent.fact) }, candidate.write_origin)) return binding;
   const companionSnapshot = await ctx.engine.readPageSnapshot(candidate.source_markdown_slug!, { sourceId, includeDeleted: true });
   const companionFileBacked = Boolean(companionSnapshot && !companionSnapshot.page.deleted_at && companionSnapshot.page.source_path?.trim());
   if (!companionFileBacked) return binding;
@@ -372,7 +377,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
+        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said' });
       if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
         replacedCandidate = replaced.candidate;
       }
@@ -389,8 +394,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
     }
   }
-  const { slug, authority, snapshot, fence, binding, writeThrough } = plan;
-  if (writeThrough && binding && snapshot && fence) {
+  const { slug, authority, snapshot, fence, binding, writeThrough, connectorPage } = plan;
+  if (writeThrough && binding && snapshot && fence && !connectorPage) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {
       operation: 'remember',
@@ -446,20 +451,30 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
   }
 }
 
+/** #13121: the one page this caller may read that had the bare name `key` before it was renamed, for the notice; the name is never resolved to it. */
+async function pageRenamedFromName(ctx: OperationContext, sourceId: string, key: string): Promise<string | null> {
+  if (!ctx.emitNotice || key.includes('/') || !callerCanReadWriteSource(ctx, sourceId)) return null;
+  const [page, ...others] = await readSlugRedirect(ctx.engine, sourceId, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${key}`));
+  if (!page || others.length || slugOutsideCallerFence(ctx, page)) return null;
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const found = await resolveEntitySlugWithSource(ctx.engine, sourceId, page, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), forCaller: true });
+  return found?.source === 'exact_page' && found.slug === page ? page : null;
+}
+
 const DUPLICATE_LOOKUP_MS = 2_000;
 const CANCEL_GRACE_MS = 250;
 
 async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T, opts: { replay?: boolean } = {}): Promise<T> {
   const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown; fact?: unknown; member_page?: unknown } | null;
   if (row.authority.heldFor) ctx.emitNotice?.(entityPageMissingNotice(row.source_id, row.authority.heldFor,
-    { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }));
+    { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }, await pageRenamedFromName(ctx, row.source_id, row.authority.heldFor)));
   if ((response.write_through as { skipped?: unknown } | undefined)?.skipped === 'entity_page_missing' && typeof intent?.entity_slug === 'string') {
     const binding = await getWorktreeBinding(ctx.engine, row.source_id);
     const root = binding?.local_path || await ctx.engine.readSourceLocalPath(row.source_id)
       || (row.source_id === 'default' ? await ctx.engine.getConfig('sync.repo_path') : null);
     // The checkout itself must be the repository: a folder that merely sits under one (a home directory kept in Git) is not.
     if (binding?.canonical_git === true || binding?.git_durability === 'enabled' || root && isGitCheckoutRoot(root)) {
-      ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug));
+      ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug, undefined, await pageRenamedFromName(ctx, row.source_id, intent.entity_slug)));
     }
   }
   const savedStatus = response.status;
@@ -493,7 +508,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       }));
     }
   }
-  return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
+  return { ...response, ...(intent?.fence === true && response.database_only !== true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
 }
 
 /**
@@ -513,8 +528,10 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
 
 /**
  * #7248: an explicit entity names its page. A reference with a folder keeps
- * the lenient resolution (an existing page, else that exact slug for a page
- * not written yet); a folder-less one must resolve to exactly one readable
+ * the lenient resolution (an existing page, the page renamed away from that
+ * slug, else that exact slug for a page not written yet), and a page this
+ * caller may not read, or a new slug outside its write prefixes, is never
+ * named: its fact keeps the slug it was given (#13121); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
  * `./notes.md` has no folder either. A name no page resembles keeps its
@@ -522,9 +539,9 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  */
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
   const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
-  const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
+  const { entityReferenceCandidates, resolveEntityForCaller, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  if (entity.includes('/')) return (await resolveEntityForCaller(ctx.engine, sourceId, entity, { excludePrivate, acceptRename: slug => !slugOutsideCallerFence(ctx, slug) }))!;
   const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
   const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });

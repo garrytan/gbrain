@@ -1450,7 +1450,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+          "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
           "name": "schema_pack_active",
           "priority": "hygiene",
           "status": "ok"
@@ -3473,8 +3473,7 @@
                     "true"
                   ],
                   "consent": [
-                    "paid",
-                    "egress"
+                    "paid"
                   ],
                   "requires_exclusive": false,
                   "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3538,8 +3537,7 @@
                 "true"
               ],
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "requires_exclusive": false,
               "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3570,8 +3568,7 @@
             ],
             "command": "gbrain config set auto_chronicle true --brain host",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "next": "ask_user",
             "requires_exclusive": false,
@@ -4611,6 +4608,11 @@
               "total": 0
             },
             "uncommitted_repairs": 0,
+            "unfiled_facts": {
+              "complete": true,
+              "sources": [],
+              "total": 0
+            },
             "unrenderable_legacy_facts": {
               "complete": true,
               "pages": [],
@@ -4967,7 +4969,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "priority": "hygiene",
           "status": "ok"

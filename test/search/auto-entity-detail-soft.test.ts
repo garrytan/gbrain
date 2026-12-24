@@ -74,6 +74,7 @@ describe('auto entity intent: detail=low is a soft preference', () => {
     expect(compiledTruthFusionBoost('medium', undefined)).toBe(false);
     expect(compiledTruthFusionBoost(undefined, undefined)).toBe(false);
     expect(compiledTruthFusionBoost('high', 'high')).toBe(false);
+    for (const other of [null, '', 'LOW', 'detailed']) expect(compiledTruthFusionBoost(other, undefined)).toBe(false);
   });
 
   test('the soft tilt multiplies compiled_truth rows by the tilt, not 2x', () => {

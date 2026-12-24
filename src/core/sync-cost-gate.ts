@@ -472,7 +472,9 @@ export async function runInlineCostGate(
     // D9: signature is null when the gateway is unconfigured — fall back to
     // NULL-embedding-only staleness rather than filtering on a bogus stamp.
     const staleSig = currentEmbeddingSignature();
-    staleChars = await engine.sumStaleChunkChars(staleSig ? { signature: staleSig } : {});
+    // A sync of one source embeds that source's backlog at most; for several this is the whole brain's, an upper bound.
+    const only = sources.length === 1 ? sources[0]!.sourceId : undefined;
+    staleChars = await engine.sumStaleChunkChars({ ...(staleSig ? { signature: staleSig } : {}), ...(only ? { sourceId: only } : {}) });
   } catch {
     staleChars = 0;
   }

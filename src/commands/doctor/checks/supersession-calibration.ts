@@ -27,7 +27,7 @@ function calibrationFix(model: string, dims: number, key: string, overrides: Rec
   const register = JSON.stringify({ ...overrides, [key]: '<THRESHOLD>' }).replace('"<THRESHOLD>"', 'THRESHOLD');
   return {
     argv: ['bun', SCRIPT, 'calibrate', model, String(dims), out],
-    consent: ['paid', 'egress'],
+    consent: ['paid'],
     actor: 'agent',
     why: `Supersession by similarity is off for ${key} until a threshold is measured for it. This embeds the synthetic C2 fixture (1,506 test sentences, about 23K tokens) with ${model}, then replays it at thresholds 0.80 to 0.97 on a throwaway in-memory brain (several minutes, no further provider calls) and prints threshold_pick.guarded. No brain content is sent.`,
     user_message: `Facts saved on this brain never replace a similar older fact automatically, because its embedding model (${key}) has no measured threshold. Measuring one sends about 23K tokens of synthetic test sentences to the embedding provider (about a cent). OK to run it?`,

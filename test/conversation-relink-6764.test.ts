@@ -196,7 +196,7 @@ describe('#6764 doctor: free relink first, paid re-extraction only for rows it t
     expect((await cli(engine, fix.argv!.slice(2))).code).toBe(0);
     const after = unlinkedFactsVerdict(await unlinkedFactsStats(engine, ['default']));
     expect(after.details).toMatchObject({ window: { conversation: 1 }, conversation: { fix: 'reextract', pages: 1, slugs: [MEETING] } });
-    expect(after.fix).toMatchObject({ consent: ['paid', 'egress'], ask_user: true });
+    expect(after.fix).toMatchObject({ consent: ['paid'], ask_user: true });
     expect(after.fix!.argv).toEqual(['gbrain', 'extract-conversation-facts', '--source-id', 'default', '--slugs', MEETING, '--force', '--max-cost-usd', '<N>']);
     expect(after.message).not.toContain('gbrain facts relink --conversation');
   });

@@ -42,7 +42,8 @@ async function runLinkRead(exec: ScopedRead, opts: LinkReadScope | undefined, st
 
 /** WHERE fragment that keeps only edges matching the caller's temporal policy (walks and fanout). */
 function temporalWalkFilter(alias: string, opts?: LinkReadScope) {
-  return opts?.temporal ? trustedSql(`AND ${relationshipFilterSql(alias, { ...opts.temporal, excludePrivate: opts.excludePrivate })}`) : sqlFragment``;
+  const dates: unknown[] = [];
+  return opts?.temporal ? trustedSql(`AND ${relationshipFilterSql(alias, { ...opts.temporal, excludePrivate: opts.excludePrivate }, dates)}`, dates) : sqlFragment``;
 }
 
 const liveLinkEndpoints = sqlFragment`f.deleted_at IS NULL AND t.deleted_at IS NULL
@@ -77,11 +78,12 @@ function linkPageSql(opts: LinkReadScope | undefined, near: 'from' | 'to') {
     ? sqlFragment`l.context`
     : sqlFragment`CASE WHEN char_length(l.context) > ${chars} THEN left(l.context, ${chars - 1}) || '…' ELSE l.context END AS context`;
   const rel = page.relationship;
+  const dates: unknown[] = [];
   const relationship = !rel
     ? sqlFragment``
     : rel.keep === 'match'
       ? sqlFragment` ${temporalWalkFilter('l', { temporal: rel.policy, excludePrivate: opts?.excludePrivate })}`
-      : sqlFragment` ${trustedSql(`AND NOT (${relationshipFilterSql('l', { ...rel.policy, excludePrivate: opts?.excludePrivate })})`)}`;
+      : sqlFragment` ${trustedSql(`AND NOT (${relationshipFilterSql('l', { ...rel.policy, excludePrivate: opts?.excludePrivate }, dates)})`, dates)}`;
   const linkType = page.linkType !== undefined ? sqlFragment` AND l.link_type = ${page.linkType}` : sqlFragment``;
   const ft = page.fromType;
   const fromType = !ft

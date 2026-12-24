@@ -38,7 +38,7 @@ import { isPathContained } from '../path-confine.ts';
 import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from './claude-code-jsonl.ts';
 import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
-import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
+import { isRepeatedCodexUserTurn, mapCodexLine, type CodexUserLine } from './codex.ts';
 import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
@@ -175,11 +175,14 @@ export function parseCodexHookTranscript(
   let parsedLines = 0;
   let skippedLines = 0;
   let headerLines = 0;
+  let previousUser: CodexUserLine | null = null;
 
   for (const [i, line] of raw.split('\n').entries()) {
     if (i === headLines && opts.checkSkippedForLibraries === true) observeSkippedRange(path, skippedFrom, skippedTo, library);
     const t = line.trim();
     if (!t) continue;
+    const lineBefore = previousUser;
+    previousUser = null;
     let entry: unknown;
     try {
       entry = JSON.parse(t);
@@ -199,7 +202,8 @@ export function parseCodexHookTranscript(
         if (!cwd && mapped.cwd) cwd = mapped.cwd;
         break;
       case 'user':
-        if (isRepeatedCodexUserTurn(turns.at(-1), mapped.message.text)) break;
+        if (isRepeatedCodexUserTurn(lineBefore, mapped)) break;
+        previousUser = mapped;
         genuineUserTurnIndexes.push(turns.length);
         turns.push({ role: mapped.message.role, text: mapped.message.text });
         break;
