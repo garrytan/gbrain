@@ -1666,8 +1666,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // The source a chat app's new pages go into (unset, each app has its own), the groups it saves (joined | all), and the brain's name for their folder.
   'messages.brain',
   'messages.whatsapp.source', 'messages.whatsapp.groups',
-  'messages.signal.source', 'messages.signal.groups',
-  'messages.imessage.source', 'messages.imessage.groups',
+  'messages.signal.source', 'messages.signal.groups', 'messages.imessage.source', 'messages.imessage.groups',
   'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
   'context.at_risk', // three-features PR 1: the at_risk session-start block, on unless off (household/at-risk.ts)
   // A12 (opt-in, default off): undated new pages in git-backed sources take the

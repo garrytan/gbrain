@@ -1659,7 +1659,4 @@ The Docker gate sets `GBRAIN_CI_DISABLE_TEST_ENV_FILE=1` so a bind-mounted
 developer `.env.testing` cannot add credentials or change the isolated test
 database. Explicit local provider E2E runs can continue using that file.
 
-## WhatsApp collector
-
-`test/messages-whatsapp-collector.test.ts` is skipped unless `GBRAIN_TEST_WHATSAPP_PACKAGES` is set; see
-[message apps](architecture/key-files/message-apps.md#tests). Run it before `package-list.ts` changes.
+The WhatsApp collector's test: [message apps](architecture/key-files/message-apps.md#tests).
