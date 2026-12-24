@@ -25,7 +25,7 @@ import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-import { dropRestoredPointer, existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, readRedirectPointer, removeCheckedPointer, replaceWithPointer, restoreCheck, validateRestoreStoragePath, writeNewFile } from './files-redirect-checks.ts';
+import { dropRestoredPointer, existingPointer, isRedirectBreadcrumb, isTheStoredFile, parseRecordedSha256, pointerCheck, pointerOverwriteRefusal, readRedirectPointer, removeCheckedPointer, replaceWithPointer, restoreCheck, validateRestoreStoragePath, writeNewFile } from './files-redirect-checks.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -562,6 +562,9 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   const bucket = (config.storage as any).bucket || 'brain-files';
   const backend = (config.storage as StorageConfig).backend;
   const reference = `${backend}://${bucket}/${storagePath}`;
+  const expectedPointer = { target: reference, storage_path: storagePath, hash: `sha256:${hash}` };
+  const pointerRefusal = !noPointer && pageSlug ? pointerOverwriteRefusal(filePath + '.redirect.yaml', expectedPointer) : null;
+  if (pointerRefusal) throw pointerRefusal;
 
   const sourceId = await resolveUploadSourceId(engine, args);
   const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
@@ -602,6 +605,8 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     });
     // Write pointer next to the original file
     pointerPath = filePath + '.redirect.yaml';
+    const lateRefusal = pointerOverwriteRefusal(pointerPath, expectedPointer, true);
+    if (lateRefusal) throw lateRefusal;
     atomicWriteFileSync(pointerPath, pointer);
     console.error(`Pointer written: ${pointerPath}`);
   }

@@ -2,6 +2,7 @@
 import { randomBytes } from 'crypto';
 import { linkSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
+import { opError, type OperationError } from '../core/ops/contract.ts';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
 import { hashStoredObject, StorageAlreadyExistsError } from '../core/storage.ts';
 import { atomicStagingPath, atomicWriteFileSync, copyStagedExclusiveFallback, isHardlinkUnsupportedCode } from '../core/atomic-write.ts';
@@ -272,4 +273,12 @@ export function existingPointer(pointerPath: string, expected: { target: string;
   }
   const fields = parseYaml(readFileSync(pointerPath, 'utf-8'));
   return fields.target === expected.target && fields.storage_path === expected.storage_path && fields.hash === expected.hash ? 'same' : 'other';
+}
+
+/** #13692: upload-raw refuses to write its pointer over a file that is not already its pointer to this very upload. */
+export function pointerOverwriteRefusal(pointerPath: string, expected: { target: string; storage_path: string; hash: string }, uploaded = false): OperationError | null {
+  if (existingPointer(pointerPath, expected) !== 'other') return null;
+  const outcome = uploaded ? `the file is stored at ${expected.target} but no pointer was written` : 'nothing was uploaded';
+  return opError('invalid_params', `${pointerPath} already exists and is not gbrain's pointer to this upload, so ${outcome}.`,
+    'Move or rename that file, or run the command again with --no-pointer.');
 }
