@@ -188,7 +188,7 @@ async function served(publishSkills: boolean): Promise<Operation[]> {
 }
 
 const SERVED_CORE_MAX_MODEL_CHARS = 16_840; // GBRA-2101: +40 for visibility on remember, beside content_origin (prev 16,800); GBRA-2134: +content_origin on remember (prev 16,500)
-const SERVED_CORE_MAX_JSON_CHARS = 18_370; // GBRA-2134: +content_origin on remember (prev 18,000)
+const SERVED_CORE_MAX_JSON_CHARS = 18_410; // GBRA-2101: +40 for visibility on remember, beside content_origin (prev 18,370); GBRA-2134: +content_origin on remember (prev 18,000)
 const SERVED_CORE_MAX_TOKENS = 5_000;
 
 describe('served core tool list (<5K token profile for non-reloading hosts)', () => {
