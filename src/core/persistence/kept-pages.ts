@@ -87,8 +87,11 @@ export async function keepPages(tx: BrainEngine, ids: readonly number[]): Promis
 /** The copy of a page that moved on is the other page's too. Where that one was purged by order since, there is nothing left to keep: neither it nor a copy of it is there. */
 async function copyMovedPages(tx: BrainEngine, ids: readonly number[], moved: ReadonlyMap<number, number>): Promise<void> {
   if (!moved.size) return await copyPages(tx, ids);
-  const to = new Map((await tx.executeRaw<{ id: number; slug: string }>(`SELECT t.id, COALESCE((SELECT p.slug FROM pages p WHERE p.id = t.id), (SELECT k.slug FROM kept_pages k WHERE ${keptOfPagesSql('k', "'{}'::text[]", 'ARRAY[t.id]')} ORDER BY k.id DESC LIMIT 1)) AS slug
-    FROM unnest($1::bigint[]) AS t(id)`, [[...new Set(moved.values())]])).filter(row => row.slug !== null).map(row => [Number(row.id), row.slug]));
+  const others = [...new Set(moved.values())];
+  // Waits for a purge of the other page that is under way, and holds a later one back until the copy is there for it to find.
+  const to = new Map((await tx.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE id = ANY($1::int[]) ORDER BY id FOR KEY SHARE', [others])).map(row => [Number(row.id), row.slug]));
+  for (const row of await tx.executeRaw<{ id: number; slug: string | null }>(`SELECT t.id, (SELECT k.slug FROM kept_pages k WHERE ${keptOfPagesSql('k', "'{}'::text[]", 'ARRAY[t.id]')} ORDER BY k.id DESC LIMIT 1) AS slug FROM unnest($1::bigint[]) AS t(id)`,
+    [others.filter(id => !to.has(id))])) if (row.slug !== null) to.set(Number(row.id), row.slug);
   const kept = ids.filter(id => !moved.has(Number(id)) || to.has(moved.get(Number(id))!));
   await copyPages(tx, kept);
   const now = kept.filter(id => moved.has(Number(id))).map(id => ({ id: Number(id), page: moved.get(Number(id))!, slug: to.get(moved.get(Number(id))!)! }));

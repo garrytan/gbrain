@@ -212,6 +212,15 @@ for (const backend of testBackends()) {
     expect(await names(at)).toEqual([]);
   }), 240_000);
 
+  test(`${backend}: a purge of a new page at the name of the one that stayed leaves the copy of the moved page`, () => plainBrain(backend, async at => {
+    await renameOntoAnother(at);
+    await at.remove(NEW);
+    await later(at, OLD);
+    await at.put(NEW, note('A new page at the name.'));
+    await purge(at, NEW);
+    expect(await names(at)).toEqual([OLD]);
+  }), 240_000);
+
   test(`${backend}: the page that stays gets another name before the night`, () => plainBrain(backend, async at => {
     await renameOntoAnother(at);
     await at.raw(() => at.engine.updateSlug(NEW, 'people/carol', { sourceId: 'default' }));

@@ -20,9 +20,13 @@ export const OTHER_PAGES: Readonly<Record<string, readonly string[]>> = {
   erased_claims: ['page'],
 };
 
-/** SQL: the copy `k` is of a page with one of those names (a text[]) or numbers (a bigint[]), or one of those pages has its text now. */
+/**
+ * SQL: the copy `k` is of a page with one of those names (a text[]) or numbers (a bigint[]), or one of those pages has its
+ * text now. That goes by the page's number, so that a new page at its name isn't taken for it; by name only after a move to
+ * another engine, which leaves no number.
+ */
 export const keptOfPagesSql = (k: string, slugs: string, ids: string) => `(${k}.slug = ANY(${slugs}) OR ${k}.page_id = ANY(${ids})
-  OR ${k}.id IN (SELECT n.kept_id FROM kept_page_rows n WHERE n.tbl = 'now_at' AND (n.data->>'slug' = ANY(${slugs}) OR (n.data->>'page')::bigint = ANY(${ids}))))`;
+  OR ${k}.id IN (SELECT n.kept_id FROM kept_page_rows n WHERE n.tbl = 'now_at' AND ((n.data->>'page' IS NULL AND n.data->>'slug' = ANY(${slugs})) OR (n.data->>'page')::bigint = ANY(${ids}))))`;
 
 /**
  * GBrain has moved the records of page `from` to page `to` and soft-deleted `from` in this transaction. Older copies of
@@ -47,10 +51,15 @@ export async function followRename(tx: Raw, id: number): Promise<void> {
 }
 
 async function renameInCopies(tx: Raw, from: number, to: number): Promise<void> {
-  await tx.executeRaw(`UPDATE kept_page_rows n SET data = n.data || jsonb_build_object('slug', p.slug) FROM pages p WHERE p.id = $1::bigint AND n.tbl = 'now_at' AND (n.data->>'page')::bigint = p.id`, [to]);
-  for (const [tbl, columns] of Object.entries(OTHER_PAGES)) await tx.executeRaw(`UPDATE kept_page_rows r SET data = r.data || o.ids || jsonb_build_object('named', COALESCE(r.data->'named', '{}'::jsonb) || o.names)
-    FROM kept_page_rows q JOIN pages p ON p.id = $2::bigint CROSS JOIN LATERAL (SELECT jsonb_object_agg(c, p.id) AS ids, jsonb_object_agg(c, p.source_id || '/' || p.slug) AS names FROM unnest($3::text[]) c WHERE q.data->>c = $1::bigint::text) o
-    WHERE r.id = q.id AND q.tbl = '${tbl}' AND o.ids IS NOT NULL`, [from, to, [...columns]]);
+  const names = (tbl: string) => (OTHER_PAGES[tbl] ?? ['page']).map(column => `r.data->>'${column}' = ANY($1::text[])`).join(' OR ');
+  // One pass over the rows finds the tables to change; most renames change none.
+  const found = await tx.executeRaw<{ tbl: string }>(`SELECT DISTINCT r.tbl FROM kept_page_rows r WHERE ${['now_at', ...Object.keys(OTHER_PAGES)].map(tbl => `(r.tbl = '${tbl}' AND (${names(tbl)}))`).join(' OR ')}`, [[String(from), String(to)]]);
+  for (const { tbl } of found) {
+    if (tbl === 'now_at') await tx.executeRaw(`UPDATE kept_page_rows n SET data = n.data || jsonb_build_object('slug', p.slug) FROM pages p WHERE p.id = $1::bigint AND n.tbl = 'now_at' AND (n.data->>'page')::bigint = p.id`, [to]);
+    else await tx.executeRaw(`UPDATE kept_page_rows r SET data = r.data || o.ids || jsonb_build_object('named', COALESCE(r.data->'named', '{}'::jsonb) || o.names)
+      FROM kept_page_rows q JOIN pages p ON p.id = $2::bigint CROSS JOIN LATERAL (SELECT jsonb_object_agg(c, p.id) AS ids, jsonb_object_agg(c, p.source_id || '/' || p.slug) AS names FROM unnest($3::text[]) c WHERE q.data->>c = $1::bigint::text) o
+      WHERE r.id = q.id AND q.tbl = $4 AND o.ids IS NOT NULL`, [from, to, [...OTHER_PAGES[tbl]!], tbl]);
+  }
 }
 
 async function anyKept(tx: Raw): Promise<boolean> {
