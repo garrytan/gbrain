@@ -9,16 +9,17 @@
  */
 
 import { existsSync, lstatSync } from 'node:fs';
+import { basename } from 'node:path';
 import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { codexArchivedSibling, discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
 import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
-import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
+import { effectiveArchiveMaxBytes, isReadInPieces, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
 import { unreadBySize, type UnreadKind } from './archive-unread.ts';
-import { filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { TRANSCRIPT_JSONL_HARD_CAP, filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
@@ -29,11 +30,16 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     harness: root.format,
     name: root.format + '-files',
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
-    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian, onUnread }) {
+    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian, onUnread, longFilesOnly }) {
       const floor = minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
-      for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
+      if (longFilesOnly && !isReadInPieces(root.format)) return;
+      const files = discoverTranscriptFiles([root], { includeArchived: true, onUnreadable: () => onUnread?.('skipped'), ...(includeGuardian ? { includeGuardian: true } : {}) });
+      // A session moved between folders keeps its file name, so a shorter file of the same name can hold more of it.
+      const long = new Set(files.filter(f => f.bytes > TRANSCRIPT_JSONL_HARD_CAP).map(f => basename(f.path)));
+      for (const file of files) {
+        if (longFilesOnly && !long.has(basename(file.path))) continue;
         if (floor !== undefined) {
           try {
             if (lstatSync(file.path).mtimeMs < floor) {

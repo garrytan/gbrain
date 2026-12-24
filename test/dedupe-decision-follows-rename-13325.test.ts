@@ -31,6 +31,7 @@ import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/aut
 import { recordContactMove } from '../src/core/contact-page-apply.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 
@@ -117,6 +118,23 @@ describe('without a repository', () => {
     await cli(['auto', '--apply']);
     expect((await engine.getPage('people/lee-sample-2', { sourceId: 'default' }))!.frontmatter.merged_into).toBe('people/lee-sample');
     expect((await engine.getPage(junior, { sourceId: 'default' }))!.frontmatter.merged_into).toBeUndefined();
+  });
+
+  test('a confirmed page keeps its decision when a second page at its old name is deleted for good and a third takes the name', async () => {
+    await twins('people/alice-example', 'Alice Example', 'alice@example.invalid');
+    await cli(['confirm', (await groupOf('people/alice-example', 'people/alice-example'))!]);
+    await rename('people/alice-example', 'people/zoe-example');
+    await page('people/alice-example', 'Second Alice', { email: 'second@example.invalid' });
+    await engine.softDeletePage('people/alice-example', { sourceId: 'default' });
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '73 hours' WHERE deleted_at IS NOT NULL");
+    expect((await purgeDeletedPagesForCycle(engine, 72)).count).toBe(1);
+    const history = () => engine.executeRaw<{ new_slug: string }>("SELECT new_slug FROM slug_rename_history WHERE source_id = 'default' AND old_slug = 'people/alice-example' ORDER BY 1");
+    expect((await history()).map(h => h.new_slug)).toEqual(['people/alice-example', 'people/zoe-example']);
+    await engine.executeRaw("UPDATE slug_rename_history SET created_at = (SELECT max(created_at) FROM slug_rename_history)");
+    await page('people/alice-example', 'Third Alice', { email: 'third@example.invalid' });
+    await engine.executeRaw('DELETE FROM entity_identities');
+    await engine.applyIdentityDecisions({});
+    expect(await linked()).toEqual(['default:people/zoe-example', 'source-b:people/alice-example']);
   });
 
   test('a confirmed page stays in its group through two renames; a newcomer at the freed name does not join; undo still works', async () => {

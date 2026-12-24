@@ -126,7 +126,7 @@ export interface ParsedSession {
   meta: TranscriptSessionMeta;
   /** Oldest → newest. Empty-message sessions are skipped by the caller. */
   messages: TranscriptMessage[];
-  /** Archive message IDs of recognized synthetic notices still present in the source store that the adapter filtered out. */
+  /** Archive message IDs of recognized synthetic notices, and of second copies of a kept message, still present in the source store that the adapter filtered out. */
   filteredMessageIds?: string[];
 }
 
@@ -171,8 +171,8 @@ export interface FileDiagnostics {
 
 export interface ParseSessionsOpts {
   /**
-   * Per-format byte budget. Most adapters REJECT a monolithic file over budget
-   * rather than truncating it; codex instead degrades to a bounded head+tail
+   * Per-format byte budget; claude-code and codex have none unless it is given.
+   * Most adapters REJECT a monolithic file over budget rather than truncating it; codex instead degrades to a bounded head+tail
    * read, so an over-budget rollout still imports.
    */
   maxBytes?: number;
@@ -213,7 +213,7 @@ export const unclearRemovalsNote = (chats: number) =>
 
 // ── Byte caps (format-specific; see adapter headers) ────────────────────────
 
-/** Hard cap for any single session-log file. */
+/** Hard cap for a session-log file that is read whole into memory. */
 export const TRANSCRIPT_JSONL_HARD_CAP = 50 * 1024 * 1024;
 /**
  * Monolithic consumer-export JSON cannot be partially parsed — over this the
