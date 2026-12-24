@@ -19,9 +19,12 @@ export async function markMovedOn(tx: Pick<BrainEngine, 'executeRaw'>, pageId: n
     ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`, [pageId]);
 }
 
-/** SQL: the deleted page `p` has exactly the deletion that a mark names. */
-export const movedOnSql = (p: string) => `EXISTS (SELECT 1 FROM op_checkpoints mo WHERE mo.op = '${PAGE_MOVED_ON_OP}' AND mo.fingerprint = ${p}.id::text
-  AND mo.completed_keys->0->>'source_id' = ${p}.source_id AND mo.completed_keys->0->>'slug' = ${p}.slug AND (mo.completed_keys->0->>'deleted_at')::timestamptz = ${p}.deleted_at)`;
+/** Those of the deleted pages `ids` that no mark names. */
+export async function withoutMovedOn(tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]): Promise<number[]> {
+  const marked = new Set((await tx.executeRaw<{ id: number }>(`SELECT p.id FROM pages p JOIN op_checkpoints o ON o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = p.id::text WHERE p.id = ANY($1::int[])
+    AND o.completed_keys->0->>'source_id' = p.source_id AND o.completed_keys->0->>'slug' = p.slug AND (o.completed_keys->0->>'deleted_at')::timestamptz = p.deleted_at`, [[...ids]])).map(row => Number(row.id)));
+  return ids.filter(id => !marked.has(Number(id)));
+}
 
 /** Columns of copied rows that name another page. A purge of that page removes the row, as it does live. */
 export const OTHER_PAGES: Readonly<Record<string, readonly string[]>> = {
