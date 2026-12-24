@@ -24245,7 +24245,7 @@ function replaceFile(path, text, lastLook) {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
   writeFileSync7(staged, text, { mode: 384, flag: "wx" });
   try {
-    lastLook?.();
+    lastLook?.(staged);
     renameSync5(staged, path);
   } catch (e) {
     rmSync4(staged, { force: true });
@@ -24269,9 +24269,9 @@ function corpusTextKeeper(file) {
     keep();
   return keep;
 }
-function linkToFreeName(file, copy) {
+function linkToFreeName(from, copy) {
   try {
-    linkSync(file, copy);
+    linkSync(from, copy);
     return true;
   } catch (e) {
     return e.code === "EEXIST" ? false : null;
@@ -24296,14 +24296,27 @@ function writeToFreeName(bytes, copy) {
   }
   return true;
 }
-function keepCopy(file, label, link = false) {
-  const bytes = readFileSync16(file);
+function holds(file, bytes) {
+  try {
+    return lstatSync6(file).isFile() && readFileSync16(file).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+function keepCopy(file, label, link = false, staged) {
+  const bytes = readFileSync16(staged ?? file);
   const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    if ((link ? linkToFreeName(file, copy) : null) ?? writeToFreeName(bytes, copy))
-      return;
-    if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
+    try {
+      if ((link ? linkToFreeName(staged ?? file, copy) : null) ?? writeToFreeName(bytes, copy))
+        return;
+    } catch (e) {
+      if (staged)
+        renameSync5(staged, copy);
+      throw e;
+    }
+    if (holds(copy, bytes))
       return;
   }
 }

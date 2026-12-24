@@ -53,12 +53,12 @@ export function corpusMarksAreOwn(full: string): boolean {
     .every(suffix => isOwnMark(full + suffix));
 }
 
-/** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. `lastLook` runs when only the rename is left. */
-export function replaceFile(path: string, text: string, lastLook?: () => void): void {
+/** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. `lastLook` runs when only the rename is left, with the new text's own file. */
+export function replaceFile(path: string, text: string, lastLook?: (staged: string) => void): void {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 1e10)}`;
   writeFileSync(staged, text, { mode: 0o600, flag: 'wx' });
   try {
-    lastLook?.();
+    lastLook?.(staged);
     renameSync(staged, path);
   } catch (e) {
     rmSync(staged, { force: true });
@@ -94,7 +94,7 @@ export function keepReplacedText(file: string, next: string): void {
  * #13259: for a read of the transcript `file`: what to call when it leaves a purged claim out, before its batch is stored.
  * The part then counts as read. Whether the read found every fact an earlier one failed to save cannot be known, so the
  * text stays beside it under a name no sweep and no version's retention touches. A transcript with such a copy may have
- * grown since, so it is copied again before the read, and when a resumed session rewrites it.
+ * grown since, so it is copied again before the read, and when a resumed session rewrites it (replaceTranscript).
  */
 export function corpusTextKeeper(file: string): () => void {
   const keep = () => { if (existsSync(file)) keepCopy(file, 'kept', lstatSync(file).isFile()); };
@@ -102,12 +102,23 @@ export function corpusTextKeeper(file: string): () => void {
   return keep;
 }
 
+/**
+ * #13259: replaces the transcript `file`. Once it has a copy, the new text gets one before any version can read the
+ * transcript and delete it. Where no copy can be made, the new text stays under a copy's name alone, and the old transcript stays as it is.
+ */
+export function replaceTranscript(file: string, text: string, lastLook: () => void): void {
+  replaceFile(file, text, staged => {
+    lastLook();
+    if (hasKeptText(file)) keepCopy(file, 'kept', true, staged);
+  });
+}
+
 /** #13259: whether a read left a purged claim out of the transcript `file` before (corpusTextKeeper). Retention then keeps the transcript itself too: a later part may not be copied yet. `names`: what its folder holds. */
 export const hasKeptText = (file: string, names: readonly string[] = readdirSync(dirname(file))): boolean => names.some(name => name.startsWith(`${basename(file)}.kept-`));
 
-/** Gives `file` the second name `copy`, which works on a full disk too; false when something has that name already, null where there are no such links. */
-function linkToFreeName(file: string, copy: string): boolean | null {
-  try { linkSync(file, copy); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EEXIST' ? false : null; }
+/** Gives `from` the second name `copy`, which works on a full disk too; false when something has that name already, null where there are no such links. */
+function linkToFreeName(from: string, copy: string): boolean | null {
+  try { linkSync(from, copy); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EEXIST' ? false : null; }
 }
 
 /** Writes `bytes` to `copy` for its owner alone; false when something has that name already. A copy that fails halfway is removed. */
@@ -124,16 +135,27 @@ function writeToFreeName(bytes: Buffer, copy: string): boolean {
   return true;
 }
 
+/** Whether `file` can be read and is exactly `bytes`. */
+function holds(file: string, bytes: Buffer): boolean {
+  try { return lstatSync(file).isFile() && readFileSync(file).equals(bytes); } catch { return false; } // silent-read-ok: the caller takes the next free name
+}
+
 /**
  * Copies `file` to a free name beside it, unless a copy with exactly these bytes is there already. No file is overwritten.
+ * `staged`: copies the text that is about to replace `file` instead. Where that fails, the staged file itself takes the name.
  * `link`: a second name for the same file will do, because gbrain only ever replaces `file` (replaceFile), never writes into it.
  */
-export function keepCopy(file: string, label: string, link = false): void {
-  const bytes = readFileSync(file);
+export function keepCopy(file: string, label: string, link = false, staged?: string): void {
+  const bytes = readFileSync(staged ?? file);
   const stem = `${file}.${label}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
   for (let n = 1; ; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    if ((link ? linkToFreeName(file, copy) : null) ?? writeToFreeName(bytes, copy)) return;
-    if (lstatSync(copy).isFile() && readFileSync(copy).equals(bytes)) return; // a copy may have been edited or replaced since
+    try {
+      if ((link ? linkToFreeName(staged ?? file, copy) : null) ?? writeToFreeName(bytes, copy)) return;
+    } catch (e) {
+      if (staged) renameSync(staged, copy);
+      throw e;
+    }
+    if (holds(copy, bytes)) return; // a copy may have been edited or replaced since
   }
 }
