@@ -42,6 +42,7 @@ import { corpusFileStat, readCorpusProgress, runCorpusTurn, runCorpusWindows } f
 import { isClaudeCliSelfSessionId } from '../ai/providers/claude-cli-scratch.ts';
 import { writeHeartbeat } from './hook-heartbeat.ts';
 import { speakerOf } from './session-speaker.ts';
+import { corpusTextKeeper } from './corpus-marks.ts';
 import { resolveNoiseScrubberConfig } from '../facts/noise-scrubber-config.ts';
 import { OperationError } from '../ops/contract.ts';
 
@@ -445,6 +446,7 @@ async function runOne(job: HarvestJob): Promise<{
             sessionId: job.sessionId,
             source: 'hook:compact',
             ...speakerOf(full),
+            onPurgedClaim: corpusTextKeeper(full),
             mode: 'inline',
             remote: false,
             abortSignal: abort.signal,
@@ -624,6 +626,7 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
         sessionId: job.sessionId,
         source: 'hook:writeback',
         ...speakerOf(full),
+        onPurgedClaim: corpusTextKeeper(full),
         mode: 'inline',
         remote: false,
         abortSignal: abort.signal,
