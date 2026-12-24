@@ -219,14 +219,14 @@ export interface GetBrainHotMemoryOpts {
   keepOwnPreferences?: boolean;
 }
 
-const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['marked', 'unmarked_before_marks'];
+const OWN_PREFERENCE_READS: readonly OwnPreferenceRead[] = ['confirmed', 'said'];
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
 type RankedHotRow = CollapsedHotFact<FactRow> & {
   collapsed_ids: number[];
   _lane: HotMemoryLane;
   _reinforcedDays: number;
-  _ownPreference?: number;
+  _ownPreference: boolean;
   _unconfirmed: boolean;
   _quotedProvenance: boolean;
   quoted?: 'fact' | 'transcript';
@@ -575,13 +575,13 @@ async function selectRankedHotFacts(
     if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
 
-  const ownById = new Map(candidates.map((c) => [c.fact.id, c.ownPreference]));
+  const ownById = new Map(candidates.map((c) => [c.fact.id, c]));
   const selected = selectHotMemoryFacts(candidates, { topK, asOf: now, tailScoring, ownPreferencePlaces: keepOwnPreferences ? OWN_PREFERENCE_PLACES : 0 });
   const rows: RankedHotRow[] = selected.map((s) => ({
     ...s.fact,
     _lane: s.lane,
     _reinforcedDays: s.reinforcedDays,
-    _ownPreference: ownById.get(s.fact.id),
+    _ownPreference: ownById.get(s.fact.id)?.ownPreference !== undefined,
   }));
   return { rows, suppressed, alreadyQuoted, degradedBackfill };
 }
@@ -778,7 +778,7 @@ export async function getBrainHotMemoryMeta(
               ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
               ...(r.quoted ? { quoted: r.quoted } : {}),
               lane: r._lane,
-              ...(r._ownPreference !== undefined ? { own_preference: true as const } : {}),
+              ...(r._ownPreference ? { own_preference: true as const } : {}),
               ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
             };
             if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');

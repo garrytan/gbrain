@@ -300,19 +300,19 @@ describe('trust gates & selectHotMemoryFacts', () => {
     selectHotMemoryFacts(candidates, { topK, asOf: AS_OF, ownPreferencePlaces }).map((s) => `${s.fact.id}:${s.lane}`);
   const newer = Array.from({ length: 9 }, (_, i) => candidate(i + 1, i * 0.1 + 0.1));
 
-  test('own preferences: two places after the head, marked ones first and never crowded out, then the empty places', () => {
+  test('own preferences: two places after the head, the surest first and never crowded out, then the empty places', () => {
     const own = [candidate(20, 40, { ownPreference: 1 }), candidate(21, 300, { ownPreference: 0, ownPreferenceOnly: true }), candidate(22, 200, { ownPreference: 0, ownPreferenceOnly: true }), candidate(23, 400, { ownPreference: 0, ownPreferenceOnly: true })];
-    expect(placed([...newer, ...own], 8).slice(0, 4)).toEqual(['1:recent_head', '2:recent_head', '22:own_preference', '21:own_preference']);
+    expect(placed([...newer, ...own], 8).slice(0, 4)).toEqual(['1:recent_head', '2:recent_head', '22:kept_preference', '21:kept_preference']);
     expect(placed([...newer, ...own], 8)).toHaveLength(8);
     // Without places the ones read only for a place are not on the list at all.
     expect(placed([...newer.slice(0, 2), ...own], 8, 0)).toEqual(['1:recent_head', '2:recent_head', '20:reinforced']);
     // An empty list fills in the same order, after what ranks.
-    expect(placed([...newer.slice(0, 2), ...own], 8)).toEqual(['1:recent_head', '2:recent_head', '22:own_preference', '21:own_preference', '20:reinforced', '23:own_preference']);
-    // Two unmarked ones already among the newest leave the marked ones their places.
-    const unmarkedNewest = [candidate(30, 0.01, { ownPreference: 1 }), candidate(31, 0.02, { ownPreference: 1 })];
-    expect(placed([...newer, ...own, ...unmarkedNewest], 8).slice(0, 4)).toEqual(['30:recent_head', '31:recent_head', '22:own_preference', '21:own_preference']);
-    // Marked ones among the newest use up the places.
-    expect(placed([...newer, ...own, candidate(32, 0.01, { ownPreference: 0 }), candidate(33, 0.02, { ownPreference: 0 })], 8).filter((l) => l.endsWith('own_preference'))).toEqual([]);
+    expect(placed([...newer.slice(0, 2), ...own], 8)).toEqual(['1:recent_head', '2:recent_head', '22:kept_preference', '21:kept_preference', '20:reinforced', '23:kept_preference']);
+    // Two less sure ones already among the newest leave the surer ones their places.
+    const lessSureNewest = [candidate(30, 0.01, { ownPreference: 1 }), candidate(31, 0.02, { ownPreference: 1 })];
+    expect(placed([...newer, ...own, ...lessSureNewest], 8).slice(0, 4)).toEqual(['30:recent_head', '31:recent_head', '22:kept_preference', '21:kept_preference']);
+    // As sure ones among the newest use up the places.
+    expect(placed([...newer, ...own, candidate(32, 0.01, { ownPreference: 0 }), candidate(33, 0.02, { ownPreference: 0 })], 8).filter((l) => l.endsWith('kept_preference'))).toEqual([]);
   });
 
   test('own preferences: flagged, quoted and untrusted ones get no place, and session facts come first', () => {

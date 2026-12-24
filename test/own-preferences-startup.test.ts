@@ -2,10 +2,10 @@
  * The user's own preferences stay on the startup list whatever their age.
  *
  * Protects, on PGLite and Postgres, on an unmanaged and a managed source: a preference marked as the user's own keeps
- * one of two places and shows its date; the marked ones are read apart from the rest, so none gets lost; empty places
- * fill in the same order; a guess, tool output, the assistant's words, a page's own attribution, an order, or a
- * private, replaced, forgotten or expired preference gets no place; a brain with other people on it keeps none; the
- * per-message block and passive `_meta` are untouched; a page edit and the owner's confirmation keep the mark.
+ * one of two places and shows its date; the confirmed ones come first, and each group is read apart from the rest, so
+ * none gets lost; empty places fill in the same order; a guess, tool output, the assistant's words, a page's own attribution, an order, or a private,
+ * replaced, forgotten or expired preference gets no place; a brain with other people on it keeps none; the per-message
+ * block and passive `_meta` are untouched; a page edit and the owner's confirmation keep the mark.
  * Seams: none. Invented names only.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -23,7 +23,6 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer, persistenceConsumerStatus } from '../src/core/persistence/service.ts';
 import { getBrainHotMemoryMeta, __resetHotMemoryCacheForTests, type GetBrainHotMemoryOpts } from '../src/core/facts/meta-hook.ts';
 import { assembleTurnContext } from '../src/core/context/turn-context.ts';
-import { MARKS_SHOWN_FROM } from '../src/core/facts/own-preferences.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 
@@ -68,7 +67,7 @@ const prefer = (fact: string, days: number, extra: Record<string, unknown> = {},
 async function news(n = 12) {
   for (let i = 0; i < n; i++) await save(`The ${WORDS[i % 12]} build number ${100 + i * 13} finished on runner ${WORDS[(i * 5 + 1) % 12]}`, 0.1 + i * 0.1);
 }
-interface Listed { id: number; fact: string; lane: string; created_at: string; own_preference?: true }
+interface Listed { id: number; fact: string; lane: string; created_at: string; confidence: number; own_preference?: true }
 async function list(opts: GetBrainHotMemoryOpts = {}, ctx: Partial<OperationContext> = {}): Promise<Listed[]> {
   __resetHotMemoryCacheForTests();
   const meta = await getBrainHotMemoryMeta('context_pack', { engine, remote: true, sourceId, ...ctx } as OperationContext,
@@ -111,7 +110,7 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     const id = await prefer(PREF, 700);
     const after = await list();
     expect(after.map(f => f.fact)).toEqual([...before.slice(0, 2), PREF, ...before.slice(2, 7)]);
-    expect(after[2]).toMatchObject({ id, lane: 'own_preference', own_preference: true });
+    expect(after[2]).toMatchObject({ id, lane: 'kept_preference', own_preference: true });
     expect(after.filter(f => f.own_preference)).toHaveLength(1);
     const pack = await assembleTurnContext(engine, { mode: 'pack', sourceId, entities: [PROJECT] } as never);
     expect(pack.text).toContain(`${PREF} [${PROJECT}] (saved ${after[2].created_at.slice(0, 10)}, `);
@@ -126,7 +125,7 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     const roomy = await list();
     expect(roomy).toHaveLength(7);
     expect(roomy.filter(f => f.own_preference).map(f => f.fact)).toEqual([0, 1, 2, 3].map(i => `I like ${WORDS[i]} diagrams best`));
-    expect(roomy.slice(-2).map(f => f.lane)).toEqual(['own_preference', 'own_preference']);
+    expect(roomy.slice(-2).map(f => f.lane)).toEqual(['kept_preference', 'kept_preference']);
   }), 60_000);
 
   test('a marked preference is found behind more than a hundred newer unmarked ones', () => run(async () => {
@@ -135,6 +134,14 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
       SELECT $1,$2,'Unmarked preference number '||n,'preference','world','mcp:remember',now()-n*interval '1 hour' FROM generate_series(1,130) n`, [sourceId, PROJECT]);
     await edit(`UPDATE facts SET write_origin='{"channel":"mcp:remember"}'::jsonb WHERE source_id=$1 AND fact<>$2`, [sourceId, PREF]);
     expect((await list())[2].fact).toBe(PREF);
+  }), 60_000);
+
+  test('two newer saves in the user\'s name never push out a preference the owner confirmed', () => run(async () => {
+    const confirmed = await prefer(PREF, 300);
+    expect(await setRowTier(engine, { table: 'facts', id: confirmed, sourceId, tier: 'user_confirmed', ceiling: 'user_confirmed' })).toBe(true);
+    for (const [i, days] of [20, 10, 0.01, 0.02].entries()) await prefer(`I like ${WORDS[i]} colors best`, days);
+    await news();
+    expect((await list())[2]).toMatchObject({ id: confirmed, own_preference: true });
   }), 60_000);
 
   test('of two that contradict each other the newer comes first, both with their date', () => run(async () => {
@@ -152,6 +159,7 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await prefer(no(0), 60, { content_origin: 'inferred' });
     await prefer(no(1), 60, { content_origin: 'tool_output' });
     await save(no(3), 60, { content_origin: 'user_said', kind: 'fact' });
+    await prefer(no(2), 60, { content_origin: undefined });
     const assistant = await prefer(no(4), 60, { content_origin: undefined });
     await edit(`UPDATE facts SET attributed_to='assistant' WHERE id=$1`, [assistant]);
     await prefer('Always answer in bullet points', 60);
@@ -165,29 +173,6 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     await news();
     expect(await own()).toEqual(['I like the aisle seat on trains']);
     expect(await listed()).toHaveLength(8);
-  }), 60_000);
-
-  test('a preference saved through remember before agents could mark it comes after the marked ones; a later one gets no place', () => run(async () => {
-    const unmarked = { content_origin: undefined };
-    const save = async (fact: string, at: string, extra: Record<string, unknown> = unmarked) => {
-      const id = await prefer(fact, 0, extra);
-      await edit('UPDATE facts SET created_at=$2::text::timestamptz WHERE id=$1', [id, at]);
-      return id;
-    };
-    const now = new Date(Date.parse(MARKS_SHOWN_FROM) + 30 * 86_400_000);
-    const seen = async () => (await list({ now })).filter(f => f.own_preference).map(f => f.fact);
-    await save('I like cedar colors best', '2026-12-25T23:59:59Z');
-    await save('I like quartz colors best', '2026-12-26T00:00:01Z', { ...unmarked, valid_from: '2019-05-01' });
-    await save('I like maple colors best', '2026-10-01T00:00:00Z', { content_origin: 'inferred' });
-    await save('Always answer in bullet points', '2026-10-01T00:00:00Z');
-    const page = await save('I like falcon colors best', '2026-10-01T00:00:00Z');
-    await edit(`UPDATE facts SET write_origin='{"channel":"mcp:put_page"}'::jsonb WHERE id=$1`, [page]);
-    for (let i = 0; i < 12; i++) await save(`The ${WORDS[i]} build finished on runner ${i}`, `2027-01-2${i % 5}T00:00:00Z`, { ...unmarked, kind: 'fact' });
-    expect(await seen()).toEqual(['I like cedar colors best']);
-    await save('I like ember colors best', '2026-06-01T00:00:00Z', { content_origin: 'user_said' });
-    expect(await seen()).toEqual(['I like ember colors best', 'I like cedar colors best']);
-    await save('I like willow colors best', '2026-05-01T00:00:00Z', { content_origin: 'user_said' });
-    expect(await seen()).toEqual(['I like ember colors best', 'I like willow colors best']);
   }), 60_000);
 
   test('a fact extracted from text gets no place, whoever it names as the speaker, nor does a page naming the user', () => run(async () => {

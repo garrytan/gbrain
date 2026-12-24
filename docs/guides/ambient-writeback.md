@@ -522,13 +522,13 @@ With default `recency_head` on `turn_context` and `context_pack`:
 - **Your own preferences (`context_pack` only):** The list an agent gets at
   session start keeps two places, right after the newest and current-session
   facts, for preferences you stated yourself, whatever their age. If the list
-  still has room, your other preferences fill it, newest first. Each shows the
-  day it was saved. A preference counts when it was saved with `remember` and
-  `content_origin: user_said`, or when you confirmed it (`gbrain trust confirm`). Preferences agents saved with
-  `remember` before December 26, 2026 count after those, because default setups
-  didn't show agents that field until then. Guesses, tool output, private
+  still has room, your other preferences fill it. Preferences you confirmed
+  (`gbrain trust confirm`) come first, then those saved with `remember` and
+  `content_origin: user_said`, each newest first and with the day it was saved.
+  Guesses, tool output, private
   facts for a remote agent, and text worded like an order get no place, and a
-  brain set up for other people too, now or earlier, keeps none. The per-message block doesn't change.
+  brain set up for other people too, now or earlier, keeps none. The per-message
+  block doesn't change.
 - **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
   activation and trust/confidence decay, rewarding trusted facts corroborated
   across distinct UTC days in the same visibility and member-page domain.
