@@ -34,7 +34,6 @@ import { withNewerValuesFirst } from './newer-value.ts';
 import { readRecallSwitches } from './recall-config.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
 import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
-import type { SearchResult } from '../types.ts';
 
 export const QUESTION_MAX_CHARS = 2000;
 /** Candidates per arm, separate from the output `limit`. */
@@ -152,19 +151,13 @@ export function parseQuestionParam(p: Record<string, unknown>): string | null {
 
 /** `since` alone limits the facts, as MEMORY_VERBS v1 freezes it. With `until` the period orders the pages instead: a fact from before it can still hold in it. */
 export function recallPeriod(since: Date | null, until: unknown): { since: Date | null; pageDates: DateBounds } {
-  if (until === undefined || until === null) return { since, pageDates: {} };
-  return { since: null, pageDates: resolveOpDateBounds({ ...(since ? { since: since.toISOString() } : {}), until }).dateBounds };
-}
-
-/** The pages dated in the period first, then the normal results: what held in the period can stand on a page dated outside it, such as a person's page. */
-export function periodFirst(inPeriod: SearchResult[], normal: SearchResult[], limit: number): SearchResult[] {
-  const seen = new Set(inPeriod.map(r => r.chunk_id));
-  return [...inPeriod, ...normal.filter(r => !seen.has(r.chunk_id))].slice(0, limit);
+  const { dateBounds } = resolveOpDateBounds({ ...(since ? { since: since.toISOString() } : {}), until });
+  return dateBounds.beforeDate ? { since: null, pageDates: dateBounds } : { since, pageDates: {} };
 }
 
 /** `until` orders the pages `query` or `question` finds. Without them it would be ignored in silence, so the call is refused with one that keeps the period. */
 export function requirePagesForUntil(p: Record<string, unknown>, searchesPages: boolean): void {
-  if (p.until === undefined || p.until === null || (searchesPages && p.supersessions !== true)) return;
+  if (p.until === undefined || p.until === null || !String(p.until).trim() || (searchesPages && p.supersessions !== true)) return;
   const { until: _u, ...rest } = callArgs(p);
   throw invalidQuestionCall(p.supersessions === true ? 'until cannot be combined with supersessions.' : 'until orders the pages a query finds, and this call searches no pages.',
     'Pass query with until, or read the dated facts of one entity up to a day with entity_timeline {slug, before}.', rest, 'The same recall without until.');

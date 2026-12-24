@@ -303,6 +303,12 @@ function recallRowKey(r: Pick<SearchResult, 'chunk_id' | 'page_id' | 'slug' | 's
   return r.chunk_id > 0 ? `c:${r.chunk_id}` : `p:${r.page_id || `${r.source_id ?? ''}\0${r.slug}`}`;
 }
 
+/** The pages dated in the period first, then the normal results: what held in the period can stand on a page dated outside it, such as a person's page. */
+export function periodFirst(inPeriod: SearchResult[], normal: SearchResult[], limit: number): SearchResult[] {
+  const seen = new Set(inPeriod.map(recallRowKey));
+  return [...inPeriod, ...normal.filter(r => !seen.has(recallRowKey(r)))].slice(0, limit);
+}
+
 async function resolveCanonicalSuperseder(
   ctx: OperationContext,
   row: SearchResult,

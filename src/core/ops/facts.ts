@@ -69,7 +69,7 @@ import type { DateBounds } from '../search/date-bounds.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, periodFirst, recallPeriod, requirePagesForUntil, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
+import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, recallPeriod, requirePagesForUntil, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
 // v0.31 — Hot memory ops: extract_facts / recall / forget_fact
@@ -1503,7 +1503,7 @@ async function recallPageRows(
   if (searched && rows.some(r => r.superseded && r.superseded_by)) {
     rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
   }
-  if (dates.beforeDate) rows = periodFirst(await search(dates), rows, limit);
+  if (dates.beforeDate) rows = (await import('./recall-collapse.ts')).periodFirst(await search(dates), rows, limit);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };

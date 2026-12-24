@@ -13,6 +13,8 @@ import type { OperationError } from '../src/core/ops/contract.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+import { periodFirst } from '../src/core/ops/recall-collapse.ts';
+import type { SearchResult } from '../src/core/types.ts';
 import { runRecall } from '../src/commands/recall.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -23,6 +25,12 @@ const ENTITY = 'companies/acme-example';
 const QUESTION = 'what happened with Acme Example from May to August 2025';
 const PAGES: Array<[string, string]> = [['meetings/acme-march', '2025-03-10'], ['meetings/acme-may', '2025-05-01'], ['meetings/acme-august', '2025-08-31'], ['meetings/acme-november', '2025-11-20']];
 const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+test('pages found by redirect or alias, which carry no chunk id, stay apart', () => {
+  const row = (slug: string, chunk_id: number) => ({ slug, chunk_id, source_id: 'default' }) as SearchResult;
+  const merged = periodFirst([row('meetings/a', 0), row('meetings/b', 7)], [row('people/c', 0), row('meetings/b', 7), row('meetings/a', 0), row('people/d', 0)], 10);
+  expect(merged.map(r => r.slug)).toEqual(['meetings/a', 'meetings/b', 'people/c', 'people/d']);
+});
 
 for (const kind of testBackends()) {
   describe(`recall over a period (${kind})`, () => {
@@ -88,6 +96,14 @@ for (const kind of testBackends()) {
       for (const remote of [true, false]) {
         expect(factsOf(await recall({ query: 'Acme Example office', since: '2025-05-01', until: '2025-08-31' }, remote))).toEqual(['Lisbon', 'Oslo', 'Porto']);
         expect(factsOf(await recall({ query: 'Acme Example office', since: '2025-05-01' }, remote))).toEqual(['Lisbon', 'Porto']);
+      }
+    });
+
+    test('a blank until counts as not given', async () => {
+      setKey(true);
+      for (const until of ['', '  ']) {
+        expect(factsOf(await recall({ query: 'Acme Example office', since: '2025-05-01', until }))).toEqual(['Lisbon', 'Porto']);
+        expect(factsOf(await recall({ entity: ENTITY, since: '2025-05-01', until }))).toEqual(['Lisbon', 'Porto']);
       }
     });
 
