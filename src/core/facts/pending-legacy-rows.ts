@@ -3,6 +3,7 @@ import { factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { BrainEngine } from '../engine.ts';
 import { withEngineScope } from '../engine-scope.ts';
+import { connectorPages } from './connector-pages.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
@@ -24,8 +25,8 @@ import { withoutCallerAccess } from '../search/private-visibility.ts';
 export async function pendingLegacyRows(engine: BrainEngine, sourceId: string, undecided: number[]): Promise<Map<string, number>> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const managed = await managedPersistenceEnabled(engine);
-  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
-    `SELECT f.entity_slug, COUNT(*) AS n
+  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string; on_page: boolean }>(
+    `SELECT f.entity_slug, COUNT(*) AS n, bool_or(f.source_markdown_slug IS NOT NULL) AS on_page
        FROM facts f
        JOIN pages p
          ON p.source_id = f.source_id
@@ -47,5 +48,8 @@ export async function pendingLegacyRows(engine: BrainEngine, sourceId: string, u
       GROUP BY f.entity_slug`,
     [sourceId, undecided],
   )));
-  return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
+  // A fact about a page a connector writes stays unfenced for good. A row with no page coordinate is out of the
+  // reconciler's reach, so those pages reconcile like any other.
+  const connector = await connectorPages(engine, sourceId, legacy.filter(row => !row.on_page).map(row => row.entity_slug));
+  return new Map(legacy.filter(row => !connector.has(row.entity_slug)).map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
 }

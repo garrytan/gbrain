@@ -116,8 +116,10 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     }
     // G8: an unpinned read from the trusted local CLI spans the source's federated set, as the same read does with no serve.
     const federated = unrestricted && unsourcedLocal && verified.principal.kind === 'local_cli' ? await localFederatedSourceIds(engine, sourceId, 'local_path') : undefined;
-    // G8: the trusted local CLI's read comes back as a cold CLI run prints it: a fresh notice ledger per call, as per process.
-    const withMeta = request.with_meta === true && !verified.remote && verified.principal.kind === 'local_cli';
+    // G8, #12387: the trusted local CLI's call comes back as a cold CLI run prints it: a fresh notice ledger per call, as per process.
+    const trustedCli = !verified.remote && verified.principal.kind === 'local_cli';
+    const withMeta = request.with_meta === true && trustedCli;
+    const withRoom = request.room !== undefined && trustedCli;
     // Host-level personal-default episode capture requires an unrestricted owner-ceiling local_cli grant
     // (all sources, unrestricted operations and slug prefixes, read+write scopes, non-remote).
     const isOwnerLocalCli = !verified.remote
@@ -136,7 +138,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
         admissionOrigin: 'interactive', pendingAsError: true,
         config, remote: verified.remote, transport: verified.remote || localSkillAdministration || localCliLocalOnly ? 'stdio' : undefined, sourceId, auth,
         ...(writeWaitMs !== undefined ? { writeWaitMs } : {}),
-        ...(withMeta ? { noticeLedger: new NoticeLedger() } : {}),
+        ...(withMeta || withRoom ? { noticeLedger: new NoticeLedger() } : {}),
         ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
         ...(unsourcedLocal ? { localSourceImplicit: true } : {}),
         ...(fromCheckout ? { localSourceFromCheckout: true } : {}),
@@ -178,12 +180,12 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     // unmarked and the CLI marks every item unknown.
     const answer = async (): Promise<unknown> => {
       if (withMeta) return { [PERSISTENCE_META_KEY]: { result: body, meta: { degraded: result._meta?.degraded, gbrain_notices: result._meta?.gbrain_notices, retrieval: result._meta?.retrieval } } };
-      if (request.room === undefined || verified.remote || verified.principal.kind !== 'local_cli') return body;
+      if (!withRoom) return body;
       const { assessRoom, readRoomDeclaration } = await import('../access/room.ts');
       const room = await assessRoom(engine, { op: request.operation, result: body, sourceId,
         declaration: readRoomDeclaration({ requestMeta: { room: request.room } }, undefined).declaration!,
         caller: { access: currentCallerAccess(), transport: 'cli', local: true } });
-      return { [PERSISTENCE_ROOM_MARKED_KEY]: { result: room.result, meta: room.meta, notices: room.stamped } };
+      return { [PERSISTENCE_ROOM_MARKED_KEY]: { result: room.result, meta: room.meta, notices: room.stamped, call_notices: result._meta?.gbrain_notices } };
     };
     if (!result.isError) return answer();
     // GST-1387: a remember batch with a failed item keeps every item's receipt; the CLI exits 1 on its status.

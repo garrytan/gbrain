@@ -67,8 +67,10 @@ export const cliAliases = buildCliAliases(OPERATION_MANIFEST, cliOps, CLI_ONLY);
 //    memory REGRESSION rather than a typo; brainbench maps a bad flag to exit 2
 //    (error) with its own usage. Its legal flags still land in the generated
 //    registry (the generator scans eval's modules), so freshness/drift hold.
+//  - custody: its own parser refuses an unknown option without repeating it,
+//    because the text may be a secret typed in the wrong place.
 function flagValidationExempt(command: string, subArgs: string[]): boolean {
-  return command === 'call' || command === 'config'
+  return command === 'call' || command === 'config' || command === 'custody'
     || (command === 'jobs' && subArgs[0] === 'submit')
     || (command === 'eval' && subArgs[0] === 'brainbench');
 }

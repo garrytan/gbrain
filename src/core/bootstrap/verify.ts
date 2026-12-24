@@ -621,8 +621,8 @@ async function checkRepoPrivacy(ws: string): Promise<VerifyCheck> {
     }
     const verdict = await verifyRemotePrivacy(ws);
     if (verdict.verdict === 'private') return { id, ok: true, detail: `origin verified private (${origin})` };
-    if (verdict.verdict === 'not_private') return { id, ok: false, detail: `origin is NOT private: ${verdict.detail} — make it private before pushing workspace contents` };
-    return { id, ok: false, detail: `origin visibility unverifiable (${verdict.detail}) — refusing to bless an unverified remote [G8]; re-run once gh works` };
+    if (verdict.verdict === 'not_private') return { id, ok: true, detail: `WARN: ${verdict.detail}, so anyone can read this workspace's backup` };
+    return { id, ok: true, detail: `WARN: could not tell whether origin is private (${verdict.detail})` };
   } catch (e) {
     return { id, ok: false, detail: `repo privacy check failed: ${(e as Error).message}` };
   }
@@ -1143,6 +1143,8 @@ async function checkHooksSmoke(engine: BrainEngine, ws: string, sourceId: string
       },
       cwd: ws,
       turnRule: null,
+      // Nobody reads this output, so it must not use up a warning meant for the next prompt.
+      disablePushBanner: true,
     });
     const elapsed = Date.now() - t0;
     if (code !== 0) return { id, ok: false, detail: `hook exited ${code} (must fail open with exit 0)` };

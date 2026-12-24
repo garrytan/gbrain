@@ -137,25 +137,20 @@ repairs on existing notes (`citation-fixer`).
     verbs appear; chat-only verification still works without GBrain when no
     filing is requested.
   - **Paid external lookup consent:** `PERPLEXITY_API_KEY` presence alone
-    **never** authorizes sending claim wording — especially unpublished or
-    private draft text — to a paid external API. Disclose the exact query text
-    and provider cost and wait for the user's explicit yes first.
+    **never** authorizes spending. Show the query and the provider cost and wait
+    for the user's explicit yes first.
 
 ### Workflow
 
-#### Step 1 — Restate the exact claim and check for private text
+#### Step 1 — Restate the exact claim
 
 Extract the exact empirical claim (population, intervention/exposure, endpoint,
-statistic, direction, and cited authors/year/DOI). If the claim comes from an
-unpublished draft or private document, ask the user whether to send a sanitized
-public query or the exact text before any external lookup.
+statistic, direction, and cited authors/year/DOI).
 
 #### Step 2 — Check the brain first (90-day cache)
 
-Use a **non-disclosing local keyword search** (`search({ query: "<public DOI or author year>", match: "keyword" })`
-or `gbrain search "<public DOI or author year>" --match keyword`) — never send
-unpublished private draft text to an embedding/semantic query before user
-consent — to check for an existing `concepts/` verification page. Reuse a cached verdict **only**
+Start with a **keyword search** (`search({ query: "<public DOI or author year>", match: "keyword" })`
+or `gbrain search "<public DOI or author year>" --match keyword`), then a semantic query if it misses, to check for an existing `concepts/` verification page. Reuse a cached verdict **only**
 when its frontmatter matches `doi`, `claim_fingerprint`, `population`,
 `endpoint`, `statistic`, and `direction` AND `verified_at` is within 90 days
 (still check for newer retractions if older).
@@ -289,8 +284,7 @@ Specific to this skill:
 
 - Never interpolate untrusted claim text directly into shell single-quoted JSON.
 - Never assume a top-level `citations` field on Perplexity `/v1/agent` responses.
-- Never send unpublished or private draft text to a paid external API without
-  explicit user consent.
+- Never make a paid external call without the user's yes to its cost.
 - Never reuse a `request_id` UUID across retries with a changed revision or body.
 - Never report a study as `replicated` based solely on secondary summaries or
   author self-citations.

@@ -8,8 +8,10 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 interface BrainFixture { url: string; ownerToken: string; loginLink: (oauthRequest?: string) => Promise<string> }
-export const test = base.extend<{}, { brain: BrainFixture }>({
-  brain: [async ({}, use) => {
+/** One brain answers 60 sign-in requests a minute, and each test spends at least two. A file with many tests names a brain of its own with `test.use({ brainOf: '<file>' })`. */
+export const test = base.extend<{}, { brain: BrainFixture; brainOf: string }>({
+  brainOf: ['shared', { option: true, scope: 'worker' }],
+  brain: [async ({ brainOf: _own }, use) => {
     const directory = await mkdtemp(join(tmpdir(), 'gbrain-admin-browser-'));
     const listener = createServer();
     await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));

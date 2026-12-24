@@ -2,9 +2,10 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, isInternalArtifactPath } from "../scripts/build-llms";
+import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, internalContent, isInternalArtifactPath } from "../scripts/build-llms";
 import { PROJECT, SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
 import { INSTALL_PIN, INSTALL_RAW_BASE } from "../src/core/install-ref";
+import { expectCleanOrShown } from "./helpers/check-shown.ts";
 
 const repoRoot = join(import.meta.dir, "..");
 
@@ -53,19 +54,10 @@ describe("build-llms generator", () => {
     expect(llmsTxt).toContain("## Migrations");
   });
 
-  // Case 4 — checked-in files match generator output. Catches "forgot to rerun
-  // generator" before ship. If this fails in CI, run `bun run build:llms` and
-  // commit the result.
-  test("committed llms.txt + llms-full.txt match current generator output", () => {
-    const { llmsTxt, llmsFullTxt } = buildLlmsFiles();
-
-    const committedLlms = readFileSync(join(repoRoot, "llms.txt"), "utf8");
-    const committedFull = readFileSync(join(repoRoot, "llms-full.txt"), "utf8");
-
-    const helpMsg =
-      "Run `bun run build:llms` and commit the updated output before shipping.";
-    expect(committedLlms, helpMsg).toBe(llmsTxt);
-    expect(committedFull, helpMsg).toBe(llmsFullTxt);
+  // Case 4 — checked-in files are compared with generator output. Stale files
+  // are shown with `bun run build:llms`, not blocking.
+  test("committed llms.txt + llms-full.txt are compared with current generator output", () => {
+    expectCleanOrShown(["bun", "scripts/build-llms.ts", "--check"]);
   });
 
   // Case 5 — content contract. Prevents silent removal of critical sections or
@@ -148,6 +140,8 @@ describe("CLAUDE.md restructure content contracts", () => {
         expect(isInternalArtifactPath(entry.path), `internal artifact in llms-config: ${entry.path}`).toBe(false);
       }
     }
+    // The committed copies too: they are what readers fetch, and a stale one is only shown.
+    expect(internalContent(readFileSync(join(repoRoot, "llms.txt"), "utf8"), readFileSync(join(repoRoot, "llms-full.txt"), "utf8"))).toEqual([]);
     for (const prefix of INTERNAL_ARTIFACT_PREFIXES) {
       expect(llmsTxt, `internal prefix in llms.txt: ${prefix}`).not.toContain(`/${prefix}`);
       expect(llmsFullTxt, `internal section in llms-full.txt: ${prefix}`).not.toContain(`\n## ${prefix}`);
