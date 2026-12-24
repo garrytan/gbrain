@@ -322,7 +322,7 @@ export async function findExperts(
 async function similarityFloorFor(engine: BrainEngine, meta: HybridSearchMeta | undefined): Promise<number | null> {
   if (!meta?.vector_enabled || meta.image_arm) return null;
   const fileConfig = tryLoadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
-  const config = await loadConfigWithEngine(engine, fileConfig).catch((e: unknown) => {
+  const config = await loadConfigWithEngine(engine, fileConfig).catch((e: unknown) => { // silent-read-ok: the file config answers instead
     rethrowCapabilityRefusal(e);
     return null;
   }) ?? fileConfig;
