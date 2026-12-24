@@ -95,7 +95,8 @@ false` turns both off.
 - the archive is on but no maintenance pass has run it in that long. The fix is `gbrain autopilot --install`
   (a persistent service, so it asks first);
 - a session on this machine is missing from the archive or saved only in part, because its file could not be read or is
-  over 50 MiB. The message says how many sessions of each harness that is. The run prints the same line and its `--json`
+  over the size limit of its harness (50 MiB for OpenClaw, Grok and Gemini CLI, none for Claude Code and Codex unless
+  `transcripts.archive.max_bytes` sets one below that). The message says how many sessions of each harness that is. The run prints the same line and its `--json`
   has it under `unread`, but it doesn't fail for it. Claude Code deletes its session files after 30 days by default, so
   set `cleanupPeriodDays` higher in its `settings.json` to keep them until gbrain can read them;
 - days are held (each is listed with its code, such as `archive_owner_unset` or `archive_redaction_failed`), a reader
@@ -130,6 +131,13 @@ Days are local days in `transcripts.archive.timezone` (an IANA name such as `Ame
 zone when unset). The first run pins the zone for the archive source, so a later timezone change never re-slices
 days already written. `run` covers today and the previous `transcripts.archive.run_window_days` days (default 2).
 
+## Long Claude Code and Codex sessions
+
+A session file of any size is saved whole. Releases before this one skipped a Claude Code file over 50 MiB and left out
+the middle of a Codex one. After the upgrade, the next maintenance pass goes over the old ones once and adds what is
+missing, as long as the harness still has the file; `gbrain transcripts archive backfill --from <day>` does it at once.
+A page that was saved with a gap keeps its address, and the messages on it stay as they are.
+
 ## Large Hermes stores (`transcripts.archive.max_bytes`)
 
 By default, the Hermes SQLite adapter caps `state.db` plus its `-wal` and `-shm` sidecars at 512 MiB. When a long-lived store grows past that cap, `run`, `backfill`, and unattended maintenance fail visibly with an `archive_reader_failed` error naming the store size and cap instead of reporting no readable sessions.
@@ -146,7 +154,7 @@ Three safety guards apply whenever the cap is raised:
 
 - **Hard ceiling (16 GiB):** values above `16gb` are rejected at `config set` time, on `--max-bytes`, and at runtime.
 - **Single snapshot + tmpdir free-space guard:** each archive run takes at most one transactional SQLite snapshot (`VACUUM INTO` / copy) per Hermes store, reuses it across scan and per-session loads, and removes the temp directory in `finally`. Before writing any snapshot bytes, gbrain checks available free space in `TMPDIR` (requiring `ceil(1.25 * storeBytes) + 64 MiB`) and fails closed if space is insufficient or unreadable.
-- **Separate JSONL cap (50 MiB):** raising `transcripts.archive.max_bytes` or `--max-bytes` for Hermes never widens single-file JSONL harnesses (`claude-code`, `codex`, `openclaw`, `grok`, `gemini-cli`) past their 50 MiB per-file memory cap.
+- **Separate JSONL cap (50 MiB):** raising `transcripts.archive.max_bytes` or `--max-bytes` for Hermes never widens the harnesses whose files are read whole into memory (`openclaw`, `grok`, `gemini-cli`) past their 50 MiB per-file cap. `claude-code` and `codex` files are read in pieces and have no size limit; only a value below 50 MiB limits them.
 
 ## Backfill
 

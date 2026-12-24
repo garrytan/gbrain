@@ -21,7 +21,7 @@
  * text only (lossy by design).
  */
 
-import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -33,9 +33,9 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
-import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { utcTimestamp } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
-import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /**
  * Head window kept when a rollout exceeds the parse budget. Only needs to
@@ -268,6 +268,16 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
   return { kind: 'skip' };
 }
 
+/** The lines of the head window, then of everything from tailStart on. What lies between is only checked for library text. */
+function* headAndTailLines(path: string, head: number, tailStart: number, library: LibraryMarkTracker): Generator<string, void> {
+  let line = '';
+  for (line of jsonlLines(path, 0, head)) yield line;
+  // The join is a line boundary neither side owns; both partials fail
+  // JSON.parse and land in skippedLines, which is the honest accounting.
+  observeSkippedRange(path, Math.max(0, head - Buffer.byteLength(line)), tailStart, library); // from the line the head window cut
+  yield* jsonlLines(path, tailStart);
+}
+
 export const codexAdapter: TranscriptAdapter = {
   format: 'codex',
   specTarget: CODEX_SPEC_TARGET,
@@ -290,52 +300,24 @@ export const codexAdapter: TranscriptAdapter = {
   },
 
   async *parse(path: string, opts: ParseSessionsOpts = {}): AsyncGenerator<ParsedSession, FileDiagnostics> {
-    const budget = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP));
+    // Read in pieces, so without an explicit maxBytes the size of a rollout has no limit.
+    const budget = opts.maxBytes === undefined ? Infinity : Math.max(1, Math.floor(opts.maxBytes));
     const size = statSync(path).size;
     const library = new LibraryMarkTracker();
-    let raw: string;
-    let bytesRead: number;
-    let truncated = false;
-    let headLines = -1;
-    let skippedFrom = 0;
-    let skippedTo = 0;
-    if (size <= budget) {
-      raw = readFileSync(path, 'utf8');
-      bytesRead = size;
-    } else {
+    const truncated = size > budget;
+    const bytesRead = Math.min(size, budget);
+    let lines = jsonlLines(path);
+    if (truncated) {
       // Bounded degrade rather than rejecting the file: the read stays within
-      // budget, but a huge rollout still contributes its session.
-      //
-      // NOTE: this is NOT "what the claude-code adapter does". That adapter's
-      // import path (parseClaudeSessionFile) throws over cap like the others;
-      // only the hook lane's parseTranscript tail-reads. Oversized *claude*
-      // sessions still contribute nothing — this adapter is the first to
-      // degrade, which is a deliberate divergence, not parity.
+      // budget, but a huge rollout still contributes its session. (An explicit
+      // cap makes the claude-code adapter throw instead.)
       //
       // HEAD + TAIL, not tail alone: `session_meta` — session_id, cwd,
       // cli_version, provenance — is the FIRST record of a rollout (verified:
       // line 0, byte 0). A pure tail read imports the newest turns with no
       // identity, so the head window is what keeps the session attributable.
-      truncated = true;
       const head = Math.min(CODEX_HEAD_WINDOW_BYTES, Math.floor(budget / 4));
-      const tail = budget - head;
-      const fd = openSync(path, 'r');
-      try {
-        const hbuf = Buffer.alloc(head);
-        const hn = readSync(fd, hbuf, 0, head, 0);
-        const tbuf = Buffer.alloc(tail);
-        const tn = readSync(fd, tbuf, 0, tail, size - tail);
-        // The join is a line boundary neither side owns; both partials fail
-        // JSON.parse and land in skippedLines, which is the honest accounting.
-        const headText = hbuf.subarray(0, hn).toString('utf8');
-        headLines = headText.split('\n').length;
-        skippedFrom = hbuf.subarray(0, hn).lastIndexOf(0x0a) + 1; // re-read the line the head window cut
-        skippedTo = size - tail;
-        raw = headText + '\n' + tbuf.subarray(0, tn).toString('utf8');
-        bytesRead = hn + tn;
-      } finally {
-        closeSync(fd);
-      }
+      lines = headAndTailLines(path, head, size - (budget - head), library);
     }
     let skippedLines = 0;
     let sessionId = '';
@@ -347,8 +329,7 @@ export const codexAdapter: TranscriptAdapter = {
     const messages: TranscriptMessage[] = [];
     let rawMeta: Record<string, unknown> | undefined;
 
-    for (const [i, line] of raw.split('\n').entries()) {
-      if (i === headLines) observeSkippedRange(path, skippedFrom, skippedTo, library);
+    for (const line of lines) {
       const t = line.trim();
       if (!t) continue;
       let entry: unknown;

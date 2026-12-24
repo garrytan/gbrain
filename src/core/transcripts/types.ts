@@ -170,8 +170,8 @@ export interface FileDiagnostics {
 
 export interface ParseSessionsOpts {
   /**
-   * Per-format byte budget. Most adapters REJECT a monolithic file over budget
-   * rather than truncating it; codex instead degrades to a bounded head+tail
+   * Per-format byte budget; claude-code and codex have none unless it is given.
+   * Most adapters REJECT a monolithic file over budget rather than truncating it; codex instead degrades to a bounded head+tail
    * read, so an over-budget rollout still imports.
    */
   maxBytes?: number;
@@ -197,7 +197,7 @@ export interface TranscriptAdapter {
 
 // ── Byte caps (format-specific; see adapter headers) ────────────────────────
 
-/** Hard cap for any single session-log file. */
+/** Hard cap for a session-log file that is read whole into memory. */
 export const TRANSCRIPT_JSONL_HARD_CAP = 50 * 1024 * 1024;
 /**
  * Monolithic consumer-export JSON cannot be partially parsed — over this the

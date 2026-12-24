@@ -150,10 +150,13 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const done = !!state && (JSON.parse(state) as { done?: boolean }).done === true;
+        const finished = (state ? JSON.parse(state) : {}) as { done?: boolean; long_files?: boolean };
+        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is opened once more for those only.
+        const longFilesOnly = finished.done === true && !finished.long_files;
+        const done = finished.done === true && !longFilesOnly;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (!done && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
-          const backfill = await run(engine, { mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
+          const backfill = await run(engine, { mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(longFilesOnly ? { longFilesOnly } : {}), ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;
@@ -161,7 +164,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.held += backfill.held;
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at }));
+          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, long_files: true, at }));
         }
         if (record.errors.length) {
           record.status = 'partial';
