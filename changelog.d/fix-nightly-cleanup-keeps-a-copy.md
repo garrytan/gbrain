@@ -11,4 +11,8 @@ important: data-loss
 - A purge you order keeps no copy and removes older ones: `gbrain delete <slug> --purge`, `gbrain pages purge-deleted`, `gbrain maintain --purge` and `gbrain forget <id> --purge`.
 - **If you counted on deleted text being gone after 72 hours,** use `gbrain delete <slug> --purge` for a page, `gbrain pages kept erase <id>` for a copy and `gbrain sources purge <id>` for an archived source.
 
+### Known limits
+- When a file gets the name of a deleted page, that page is kept as `<name>~purged-<number>`. Bring its copy back with `gbrain pages kept restore <id> --to <new name>`; without `--to` the restore refuses.
+- Copies of other pages still name that deleted page by its old name. If you then purge the page that has the name now, links to the deleted page and timeline entries it made can go from those copies. The text of the copied pages stays.
+
 Reported by @DaCal90.
