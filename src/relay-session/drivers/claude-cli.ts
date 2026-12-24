@@ -45,9 +45,12 @@ import {
 import {
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
   RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
+  RELAY_V2_TURN_SILENCE_LIMIT_MS,
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
+  exitedSessionState,
+  isUnfinishedTurn,
   killProcessTreeSync,
   locateExecutableBinary,
   type LocatedBinary,
@@ -77,6 +80,8 @@ import type {
 export const CLAUDE_CLI_BIN_ENV_VAR = 'GBRAIN_RELAY_V2_CLAUDE_CLI_BIN' as const;
 export const CLAUDE_CLI_DRIVER_ID = 'claude-cli' as const;
 export const CLAUDE_CLI_BARE_DRIVER_ID = 'claude-cli:bare' as const;
+
+const TIMED_OUT_TURN_GRACE_MS = 5_000;
 
 export function resolveClaudeCliBinary(opts: {
   env?: Record<string, string | undefined>;
@@ -199,6 +204,8 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
   private readonly stderrDecoder = new StringDecoder('utf8');
   private stdoutBuf = '';
   private activeTurn: ActiveTurnState | null = null;
+  private turnUnfinished = false;
+  private turnCancelRequested = false;
   private currentTurnAccum = { text: '', bytes: 0 };
   private turnRedacted = false;
   private lastStopReason: string | null = null;
@@ -279,11 +286,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
           this.drainSanitizersOnClose();
           void this.cleanupResources();
           if (!this.fencedKilled) {
-            this.emitSafe('session.state', {
-              status: code === 0 ? 'completed' : 'failed',
-              exit_code: code,
-              signal,
-            });
+            this.emitSafe('session.state', exitedSessionState(code, signal, this.turnUnfinished));
           }
           this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
           finishOnce(code, signal);
@@ -418,6 +421,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
   }
 
   private handleStdoutLine(line: string): void {
+    if (this.activeTurn && !this.activeTurn.timedOut) this.activeTurn.timer.refresh();
     let msg: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line);
@@ -534,12 +538,12 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
         typeof msg.result === 'string' &&
         msg.result.length > 0 &&
         !this.activeTurn?.sawStreamDelta &&
-        !this.activeTurn?.sawAssistantText &&
-        !this.activeTurn?.timedOut
+        !this.activeTurn?.sawAssistantText
       ) {
         if (this.activeTurn) this.activeTurn.sawAssistantText = true;
         this.pushAssistantText(msg.result);
       }
+      this.turnUnfinished = Boolean(msg.is_error) || isUnfinishedTurn(stopReason) || this.turnCancelRequested;
       this.settleActiveTurn(stopReason);
     }
   }
@@ -731,15 +735,19 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     completionPromise.catch(() => { // silent-read-ok: pre-attach rejection observer on returned promise
     });
 
-    const timeoutMs = opts.timeoutMs ?? 600_000;
+    const timeoutMs = opts.timeoutMs ?? RELAY_V2_TURN_SILENCE_LIMIT_MS;
     const timer = setTimeout(() => {
       if (this.activeTurn?.turnId !== turnId) return;
       this.activeTurn.timedOut = true;
       this.hookBridge?.cancelAllPending('turn_timeout');
-      try { this.child.kill('SIGINT'); } catch { // silent-read-ok: child may have already exited
-      }
-      this.emitSafe('error', { code: 'turn_timeout', message: `Claude CLI turn timeout after ${timeoutMs}ms` }, turnId);
-      rejectTurn(new Error(`Claude CLI turn timeout after ${timeoutMs}ms`));
+      void this.interruptTurn(TIMED_OUT_TURN_GRACE_MS).then((settled) => {
+        if (settled || !this.isAlive || this.activeTurn?.turnId !== turnId) return;
+        // Claude Code exits on SIGINT. Only a turn that ignored the interrupt request gets it.
+        try { this.child.kill('SIGINT'); } catch { // silent-read-ok: child may have already exited
+        }
+      });
+      this.emitSafe('error', { code: 'turn_timeout', message: `Claude CLI turn timeout after ${timeoutMs}ms without output` }, turnId);
+      rejectTurn(new Error(`Claude CLI turn timeout after ${timeoutMs}ms without output`));
     }, timeoutMs);
     timer.unref?.();
 
@@ -757,6 +765,8 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       reject: rejectTurn,
       timer,
     };
+    this.turnUnfinished = true;
+    this.turnCancelRequested = false;
     this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
 
     const writePromise = this.writeNdjsonAsync({
@@ -893,15 +903,20 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
   }
 
   /**
-   * Interrupt the active turn via SIGINT without tearing down the persistent
-   * stream-json subprocess.
+   * Interrupt the active turn with a stream-json control request, which keeps the
+   * process and its session. A SIGINT would end both.
    */
   async interruptTurn(timeoutMs = 5_000): Promise<boolean> {
     if (!this.isAlive) return false;
     this.hookBridge?.cancelAllPending('turn_interrupted');
     if (!this.activeTurn) return true;
+    this.turnCancelRequested = true;
     try {
-      this.child.kill('SIGINT');
+      this.writeNdjson({
+        type: 'control_request',
+        request_id: 'interrupt_' + randomUUID(),
+        request: { subtype: 'interrupt' },
+      });
     } catch { // silent-read-ok: child may have already exited
       return false;
     }
@@ -970,6 +985,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       await this.cleanupResources();
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
+    this.turnCancelRequested = this.turnCancelRequested || this.activeTurn !== null;
     this.hookBridge?.cancelAllPending('session_stopping');
     try {
       this.child.stdin?.end();
