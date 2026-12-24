@@ -173,7 +173,8 @@ export async function withStoredLabels(engine: BrainEngine, sourceId: string, ma
   const sure = (page: StoredPage) => page.text || !page.outside && (page.slug === slug || ITEM_IDS.some(key => endsInHashOf(page.slug, render[key])) || isPageOfItem(page, render) && page.local && !isContact(render));
   // A page in the contacts folder that has the contact's name may be its page or one its owner wrote: what it says counts, but it hides nothing.
   const named = (page: StoredPage) => ofThread(page) || isContact(render) && !page.outside && page.local && isPageOfItem(page, render, slug.slice(0, slug.lastIndexOf('/')));
-  const live = found.filter(page => page.live && known(page) && (sure(page) || named(page)));
+  // The live page at `slug` is the one this write replaces: its limits count also when it is not surely the item's.
+  const live = found.filter(page => page.live && known(page) && (page.slug === slug || sure(page) || named(page)));
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && isContact(render) && page.type === 'person');
   if (!pages.length) return markdown;
