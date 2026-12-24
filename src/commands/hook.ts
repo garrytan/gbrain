@@ -104,6 +104,7 @@ import {
 } from '../core/context/session-start-output.ts';
 import { claudeCodePressure } from '../core/context/pressure.ts';
 import { readManifest, readReceipt, type InstallReceipt } from '../core/bootstrap/format.ts';
+import { movedWorkspaceNotice } from '../core/bootstrap/moved-workspace.ts';
 import { duePublicRemoteNotices, githubOwnerRepoString } from '../core/repo-visibility.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
@@ -882,7 +883,10 @@ async function dirtyTreePush(
 ): Promise<{ note?: string; reason?: string; degraded?: boolean } | null> {
   try {
     const root = await resolveBootstrapWorkspaceRoot(ws);
-    if (!root) return null;
+    if (!root) {
+      const note = await movedWorkspaceNotice(resolveGbrainHome(), ws, dir => tryExecAsync('git', ['-C', dir, 'remote', 'get-url', 'origin']));
+      return note ? { note, reason: 'push_workspace_moved', degraded: true } : null;
+    }
     if (!(await treeNeedsPush(root))) return null; // clean + up to date → nothing to recover
     if (isManagedFilesystemPath(root)) return { reason: 'push_managed_coordinator' };
     // There IS unpushed work. Defer until the repo phase recorded repo_url

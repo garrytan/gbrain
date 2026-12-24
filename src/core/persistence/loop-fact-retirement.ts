@@ -28,6 +28,7 @@ import { opError, OperationError, type OperationContext } from '../ops/contract.
 import { readFix } from '../ops/op-fix.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { formatFenceDate, type ParsedFact } from '../facts-fence.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { endFactRow } from '../facts/fence-in-place.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -155,7 +156,8 @@ export async function retireLoopFact(ctx: OperationContext, loopId: number): Pro
     const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean; local_path: string | null; kind: string | null }>(
       "SELECT incarnation, archived, local_path, config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
     if (!source || source.archived) return { fact_expired: false, retryable: false, reason: 'source_changed' };
-    const slug = fact.source_markdown_slug ?? 'memory/unattributed';
+    // A commitment about a page a connector writes has no row; it is retired under the page it is about.
+    const slug = fact.source_markdown_slug ?? (fact.row_num === null && fact.entity_slug && await isConnectorPage(engine, sourceId, fact.entity_slug) ? fact.entity_slug : 'memory/unattributed');
     const snapshot = await engine.readPageSnapshot(slug, { sourceId });
     const target = await resolveFactWriteTarget(engine, sourceId, source, { fileBacked: Boolean(snapshot?.page.source_path), remote: ctx.remote !== false });
     if (target.kind === 'unbound') return { fact_expired: false, retryable: true, reason: 'owner_unavailable' };

@@ -26,7 +26,7 @@ import { KEY_DEFAULT_LABEL, keyDefaultOptOut, readiness, resolveSlotPolicy, type
 import { newerReference, recommendedSlots } from '../core/ai/decide/reference-calibrations.ts';
 import { REFUSAL_CATALOG, SLOT_PLAIN_NAMES, refusalLine } from '../core/ai/decide/outcomes.ts';
 import { toWireQuestion } from '../core/ai/decide/providers/typesafe.ts';
-import { SLOT_SPECS } from '../core/ai/decide/slots.ts';
+import { ENDING_SLOTS, ENDING_SLOTS_DATE, SLOT_SPECS, endingSlotLine } from '../core/ai/decide/slots.ts';
 import {
   conflictNoEntityShare, dailySpend, deleteDecideState, flushDecideWrites, getDecideState, listCalibrations, recentResolvedModels, setDecideState,
   slotUsage, type CalibrationRow,
@@ -61,6 +61,7 @@ Subcommands:
   receipts [--slot <slot>] [--since <hours>] [--reliability] [--what-if-threshold <t>] [--json]
 
 Slots: ${DECIDE_SLOTS.map((s) => `${s} (${SLOT_PLAIN_NAMES[s]})`).join(', ')}
+Going away on or after ${ENDING_SLOTS_DATE}: ${ENDING_SLOTS.join(', ')}
 Docs: docs/guides/system-one.md, docs/architecture/decide.md
 `;
 
@@ -153,8 +154,15 @@ export function effectiveModeLine(p: SlotPolicy): string | null {
 export async function printEffectiveModeLines(engine: BrainEngine, slot?: string): Promise<void> {
   if (!slot || !(DECIDE_SLOTS as readonly string[]).includes(slot)) return;
   const state = await loadDecideState(engine);
-  const line = effectiveModeLine(policyFor(state, slot as DecideSlot));
+  const policy = policyFor(state, slot as DecideSlot);
+  const line = effectiveModeLine(policy);
   if (line) console.log(line);
+  if (policy.requested !== 'off') warnEnding(policy.slot);
+}
+
+function warnEnding(slot: DecideSlot): void {
+  const line = endingSlotLine(slot);
+  if (line) console.error(`[decide] ${line}`);
 }
 
 const TYPICAL_CANDIDATE = 'x'.repeat(1200);
@@ -207,6 +215,7 @@ export async function buildStatus(engine: BrainEngine, state: DecideState) {
       status: !u || u.rows === 0 ? 'pending' : u.skipped === u.rows ? (p.inactive ? 'demoted' : 'blocked') : 'active',
       cost_per_1k: { ...costPer1k(slot, p.provider, u), unit: COST_UNITS[slot]?.unit ?? 'units' },
       effective_line: effectiveModeLine(p),
+      ...(ENDING_SLOTS.includes(slot) ? { remove_after: ENDING_SLOTS_DATE } : {}),
       ...(state.cfg.slots[slot].keyDefault ? { key_default: true, opt_out: keyDefaultOptOut(slot) } : {}),
       ...(slot === 'conflict' ? { no_entity_7d: noEntity, proposal_review: reviewRates } : {}),
     };
@@ -263,6 +272,7 @@ async function cmdStatus(engine: BrainEngine, args: string[]): Promise<number> {
   }
   const lines = status.slots.map((s) => s.effective_line).filter(Boolean);
   if (lines.length) { console.log(''); for (const l of lines) console.log(l); }
+  for (const s of status.slots) if (s.mode !== 'off') warnEnding(s.slot);
   if (has(args, '--egress')) {
     console.log('\nprovider x data class (the key that decides each cell):');
     for (const c of EVIDENCE_CLASSES) {
@@ -400,6 +410,7 @@ async function cmdEnable(engine: BrainEngine, args: string[]): Promise<number> {
   const slot = args.find((a) => !a.startsWith('--') && a !== 'enable' && a !== flagValue(args, '--provider')) as DecideSlot | undefined;
   if (!slot || !(DECIDE_SLOTS as readonly string[]).includes(slot)) { console.error(`Usage: gbrain decide enable <slot>. Slots: ${DECIDE_SLOTS.join(', ')}`); return 1; }
   if (!SLOT_SPECS[slot].wired) { console.error(refusalLine('slot_unavailable', slot)); return 1; }
+  warnEnding(slot);
   const mode = has(args, '--shadow') ? 'shadow' : 'on';
   if (mode === 'on' && (flagValue(args, '--provider') ?? state.cfg.slots[slot].provider) === state.cfg.slots[slot].provider && state.cfg.slots[slot].keyDefault && !policyFor(state, slot).inactive) {
     if (json) console.log(JSON.stringify({ slot, requested: 'on', effective: 'on', inactive: null, key_default: true, writes: {} }, null, 2));
@@ -467,8 +478,9 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
     console.error(`no slot has a recorded win for ${model}; see docs/eval/system-one/`);
     return 1;
   }
-  // One ask covers every winner; the per-slot runs then carry the approval.
-  if (!has(args, '--yes')) {
+  // One ask covers every winner; the per-slot runs then carry the approval. Winners that all run already need none.
+  const allOn = !flagValue(args, '--provider') && winners.every((slot) => policyFor(state, slot).effective === 'on');
+  if (!allOn && !has(args, '--yes')) {
     const summary = [`Enable ${winners.join(', ')} with ${provider} (the slots with a recorded win; docs/eval/system-one/).`,
       `Data that leaves this machine: the query, candidate and fact text each slot scores, to ${provider.startsWith('typesafe:') ? `TypeSafe${privateLine(state)}` : 'your configured chat provider'}.`];
     if (!(await enableConsent(engine, args, { slots: winners, summary, dailyUsd: state.cfg.dailyUsd,

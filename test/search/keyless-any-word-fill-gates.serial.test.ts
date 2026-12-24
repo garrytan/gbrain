@@ -4,7 +4,7 @@
  * stay finite when the gate empties the first page (min_keep 0). Serial: the
  * decide transport is process-global.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import type { HybridSearchMeta } from '../../src/core/types.ts';
 import { configureGateway, resetGateway, __setDecideTransportForTests } from '../../src/core/ai/gateway.ts';
+import { MIN_STAGE_MS } from '../../src/core/ai/decide/runtime.ts';
 import { __resetDecideStoreForTests } from '../../src/core/ai/decide/store.ts';
 import { resetDecideSearchCache } from '../../src/core/search/decide-stage.ts';
 
@@ -154,9 +155,12 @@ describe('keyless any-word fill under the System One gates', () => {
     });
 
     test('the fill rows get what is left of the one time budget, not a new one', async () => {
-      await setConfig({ ...evidenceOn('1'), 'decide.query_budget_ms': '600' });
-      const calls = counted(async () => { await new Promise(done => setTimeout(done, 570)); });
-      const { rows, meta } = await search();
+      // The clock moves only when the model answers, so a slow runner spends none of the budget; the real timers are a minute away.
+      await setConfig({ ...evidenceOn('1'), 'decide.query_budget_ms': '60000', 'decide.timeout_ms': '60000' });
+      let time = Date.now();
+      const clock = spyOn(Date, 'now').mockImplementation(() => time);
+      const calls = counted(async () => { time += 60_000 - MIN_STAGE_MS + 1; });
+      const { rows, meta } = await search().finally(() => clock.mockRestore());
       expect(calls.n).toBe(1);
       expect(rows.map(r => r.slug).sort()).toEqual(['notes/plover-1', 'notes/plover-2']);
       expect(meta.degraded?.map(d => d.stage)).toContain('keyword_candidates_incomplete');
