@@ -74,6 +74,8 @@ export type FaultPoint = `publication:${PublicationBoundary}` | `effect:${Effect
   // GST-3534: after a pass's last round read the newest drained round's commit again (`level`, and `settled` when it may stamp
   // that commit behind HEAD), and before the empty checkpoint batch of a stamp behind HEAD.
   | 'sync:confirm_behind' | 'sync:stamp_behind'
+  // Before each step of the re-reads a pass makes after its stamp (sync-pass-reread.ts), with the files read so far as `round`.
+  | 'sync:reread_step'
   // GBRA-133 S-69: as a pass starts batching a level's entries (sync-pass-run.ts `batchEntries`); a hook that throws models a
   // rejection there, including a non-Error one.
   | 'sync:batch_entries'
