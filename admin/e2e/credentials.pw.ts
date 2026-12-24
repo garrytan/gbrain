@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 
+test.use({ brainOf: 'credentials' });
+
 const FIRST = 'fake browser key "one" $1 0000';
 const SECOND = 'fake-browser-key-two-1111';
 
