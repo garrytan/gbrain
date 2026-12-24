@@ -5,19 +5,36 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import postgres from '#postgres';
 import { runCli } from './helpers/cli-spawn.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { excludeGlobs, matchesAnyGlob } from '../src/core/sync.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'gbrain-exclude-spellings-'));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const cleanups: Array<() => Promise<unknown>> = [];
+afterAll(async () => {
+  for (const cleanup of cleanups) await cleanup();
+  rmSync(root, { recursive: true, force: true });
+});
 
-const LANES = testBackends().includes('postgres')
-  ? [['postgres', ['--url', requirePostgresTestDatabase(), '--no-embedding', '--non-interactive']]] as const
-  : [['managed', ['--pglite', '--no-embedding']], ['classic', ['--pglite', '--db-only', '--no-embedding']]] as const;
+/** `gbrain init` makes its database a managed brain for good, so it gets one of its own, never the one the other test files share. */
+async function ownDatabase(): Promise<string> {
+  const url = new URL(requirePostgresTestDatabase());
+  const admin = postgres(url.toString(), { max: 1, prepare: false });
+  const name = `gbrain_test_exclude_${randomUUID().replace(/-/g, '')}`;
+  cleanups.push(async () => { await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await admin.end(); });
+  await admin.unsafe(`CREATE DATABASE ${name}`);
+  url.pathname = `/${name}`;
+  return url.toString();
+}
+
+const LANES: Array<[string, () => Promise<string[]>]> = testBackends().includes('postgres')
+  ? [['postgres', async () => ['--url', await ownDatabase(), '--no-embedding', '--non-interactive']]]
+  : [['managed', async () => ['--pglite', '--no-embedding']], ['classic', async () => ['--pglite', '--db-only', '--no-embedding']]];
 
 describe('sync.exclude spellings', () => {
   for (const [lane, init] of LANES) test(`${lane}: each spelling keeps its folder out, and pages imported earlier stay`, async () => {
@@ -31,7 +48,7 @@ describe('sync.exclude spellings', () => {
       writeFileSync(join(repo, path), `---\ntitle: ${path}\n---\nAlice Example wrote ${path}. ${more}\n`);
     };
     const commit = (...paths: string[]) => { paths.forEach(p => write(p)); git('add', '-A'); git('commit', '-qm', paths.join(' ')); };
-    const run = (...args: string[]) => runCli(args, { home, env: { OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined }, timeoutMs: 150_000 });
+    const run = (...args: string[]) => runCli(args, { home, env: { OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, GBRAIN_DIRECT_DATABASE_URL: undefined }, timeoutMs: 150_000 });
     const ok = async (...args: string[]) => {
       const r = await run(...args);
       expect({ args, code: r.exitCode, stderr: r.exitCode === 0 ? '' : r.stderr.slice(-600) }).toMatchObject({ code: 0 });
@@ -46,7 +63,7 @@ describe('sync.exclude spellings', () => {
     mkdirSync(repo);
     git('init', '-q'); git('config', 'user.email', 'example@example.invalid'); git('config', 'user.name', 'Example');
     commit('notes/a.md', 'private/before.md');
-    await ok('init', ...init);
+    await ok('init', ...await init());
     await ok('sources', 'add', source, '--path', repo);
     await ok('sync', '--source', source, '--no-pull');
     expect(await has('notes/a', 'private/before')).toEqual(['notes/a', 'private/before']);
