@@ -29,7 +29,13 @@ const PURGED = '[purged]';
 
 const needleForms = (claims: readonly string[]) => [...new Set(claims.map(claim => claim.trim()).filter(claim => claim.length >= MIN_NEEDLE)
   .flatMap(claim => [claim, escapeFenceCell(claim), reasonNeedle(claim)]))].filter(Boolean).sort((a, b) => b.length - a.length);
-const likeJson = (text: string) => JSON.stringify(text).slice(1, -1).toLowerCase();
+const likeJson = (text: string) => JSON.stringify(text).slice(1, -1);
+/** Lowercase, the same way in JavaScript and in the database: PostgreSQL's lower() makes `İ` one letter where toLowerCase makes two, and neither treats every sigma alike. */
+const folded = (text: string) => text.toLowerCase().replaceAll('ς', 'σ');
+const foldedSql = (text: string) => `replace(lower(replace(${text}, 'İ', 'i\u0307')), 'ς', 'σ')`;
+/** True where `text` states one of the claims in `param`. A claim is searched as written as well, for a database whose lower() leaves letters outside ASCII alone. */
+const statesSql = (text: string, param: string) => `EXISTS (SELECT 1 FROM unnest(${param}::text[]) AS n WHERE strpos(${foldedSql(text)}, ${foldedSql('n')}) > 0)`;
+const searched = (needles: readonly string[]) => [...new Set(needles.flatMap(needle => [needle, folded(needle)]))];
 
 /** `text` without the claims, ignoring case. `sameSize` keeps its byte length and lines (a segment's text is cut by offsets). */
 function cutClaims(text: string, needles: readonly string[], sameSize = false): string {
@@ -37,9 +43,33 @@ function cutClaims(text: string, needles: readonly string[], sameSize = false): 
   let out = text;
   // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the claim is escaped in full, so the expression matches it literally
   for (const needle of needles) out = out.replace(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'), cut);
-  // A case fold that changes the length (as in Turkish) can hide a match from the expression.
-  const low = out.toLowerCase();
-  return needles.some(needle => low.includes(needle.toLowerCase())) ? cut(out) : out;
+  // The expression misses a letter that grows when lowercased, such as `İ`; every other word of the text has to stay.
+  for (const needle of needles) {
+    const kept: string[] = [];
+    let end = 0;
+    for (const [from, to] of claimPlaces(out, needle)) { kept.push(out.slice(end, from), cut(out.slice(from, to))); end = to; }
+    out = kept.join('') + out.slice(end);
+  }
+  return out;
+}
+
+/** Where `text` states the claim once both are lowercase, as offsets in `text`: each lowercase character keeps the place of the letter it came from. */
+function claimPlaces(text: string, needle: string): Array<[number, number]> {
+  const claim = folded(needle), places: Array<[number, number]> = [], at: number[] = [];
+  if (!folded(text).includes(claim)) return places;
+  let low = '', offset = 0;
+  for (const letter of text) {
+    const lower = folded(letter);
+    low += lower;
+    for (let i = 0; i < lower.length; i++) at.push(offset);
+    offset += letter.length;
+  }
+  for (let i = low.indexOf(claim); i >= 0; i = low.indexOf(claim, i + claim.length)) {
+    const from = at[i]!, last = at[i + claim.length - 1]!, to = last + String.fromCodePoint(text.codePointAt(last)!).length, before = places.at(-1);
+    // Two claims can share one letter that grows.
+    if (before && from < before[1]) before[1] = to; else places.push([from, to]);
+  }
+  return places;
 }
 
 const cutClaimsDeep = (value: unknown, needles: readonly string[]): unknown => typeof value === 'string' ? cutClaims(value, needles)
@@ -47,15 +77,15 @@ const cutClaimsDeep = (value: unknown, needles: readonly string[]): unknown => t
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [cutClaims(key, needles), cutClaimsDeep(item, needles)])) : value;
 
 /**
- * True for a copy `k` of a long page whose text states one of the lowercase claims in `param`. The segments are joined
+ * True for a copy `k` of a long page whose text states one of the claims in `param`. The segments are joined
  * first, as they stood at each generation the copy holds, because a forced cut can fall inside a claim.
  */
 const segmentedClaimSql = (param: string) => `EXISTS (SELECT 1 FROM (SELECT (m.data->>'gen_from')::bigint AS gen FROM kept_page_rows m WHERE m.kept_id = k.id AND m.tbl = 'page_body_manifest'
     UNION SELECT (m.data->>'gen_to')::bigint FROM kept_page_rows m WHERE m.kept_id = k.id AND m.tbl = 'page_body_manifest' AND m.data->>'gen_to' IS NOT NULL) g
-  CROSS JOIN LATERAL (SELECT lower(string_agg(s.data->>'body', '' ORDER BY (m.data->>'seq')::bigint)) AS body FROM kept_page_rows m
+  CROSS JOIN LATERAL (SELECT string_agg(s.data->>'body', '' ORDER BY (m.data->>'seq')::bigint) AS body FROM kept_page_rows m
     JOIN kept_page_rows s ON s.kept_id = m.kept_id AND s.tbl = 'page_segment_texts' AND s.data->>'sha256' = m.data->>'sha256'
     WHERE m.kept_id = k.id AND m.tbl = 'page_body_manifest' AND (m.data->>'gen_from')::bigint <= g.gen AND (m.data->>'gen_to' IS NULL OR (m.data->>'gen_to')::bigint > g.gen)) at_gen
-  WHERE EXISTS (SELECT 1 FROM unnest(${param}::text[]) AS n WHERE strpos(at_gen.body, n) > 0))`;
+  WHERE ${statesSql('at_gen.body', param)})`;
 
 /** Masks the claims in a long page's segments, each generation read as one text. Returns how many segments changed. */
 async function cutSegments(tx: Sql, keptId: number, needles: readonly string[]): Promise<number> {
@@ -97,8 +127,8 @@ export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims
     AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c) RETURNING r.kept_id`, [sourceId, [...claims]]);
   let changed = removed.length;
   const targets = await tx.executeRaw<{ id: number }>(`SELECT r.id FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl <> 'page_segment_texts'
-    AND ((r.tbl IN ('pages', 'page_versions') AND r.kept_id = ANY($2::bigint[])) OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS n WHERE strpos(lower(r.data::text), n) > 0))
-    ORDER BY r.id FOR UPDATE OF r`, [sourceId, [...new Set(removed.map(row => Number(row.kept_id)))], [...new Set(needles.map(likeJson))]]);
+    AND ((r.tbl IN ('pages', 'page_versions') AND r.kept_id = ANY($2::bigint[])) OR ${statesSql('r.data::text', '$3')})
+    ORDER BY r.id FOR UPDATE OF r`, [sourceId, [...new Set(removed.map(row => Number(row.kept_id)))], searched(needles.map(likeJson))]);
   for (const target of targets) {
     const [row] = await tx.executeRaw<{ tbl: string; slug: string; data: Record<string, unknown> }>(
       'SELECT r.tbl, k.slug, r.data FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.id = $1', [target.id]);
@@ -113,7 +143,7 @@ export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims
     changed++;
     await tx.executeRaw('UPDATE kept_page_rows SET data = $2::text::jsonb WHERE id = $1', [target.id, JSON.stringify(next)]);
   }
-  for (const copy of await tx.executeRaw<{ id: number }>(`SELECT k.id FROM kept_pages k WHERE k.source_id = $1 AND ${segmentedClaimSql('$2')} ORDER BY k.id FOR UPDATE`, [sourceId, needles.map(needle => needle.toLowerCase())])) {
+  for (const copy of await tx.executeRaw<{ id: number }>(`SELECT k.id FROM kept_pages k WHERE k.source_id = $1 AND ${segmentedClaimSql('$2')} ORDER BY k.id FOR UPDATE`, [sourceId, searched(needles)])) {
     changed += await cutSegments(tx, Number(copy.id), needles);
   }
   return changed;
@@ -180,7 +210,7 @@ export function keptClaimsSql(claims: readonly string[]): { sql: string; params:
   const needles = needleForms(claims);
   return { sql: `SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl <> 'page_segment_texts'
     AND ((r.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c))
-      OR EXISTS (SELECT 1 FROM unnest($3::text[]) AS n WHERE strpos(lower(r.data::text), n) > 0))
+      OR ${statesSql('r.data::text', '$3')})
     UNION ALL SELECT 1 FROM kept_pages k WHERE k.source_id = $1 AND ${segmentedClaimSql('$4')}`,
-  params: sourceId => [sourceId, [...claims], [...new Set(needles.map(likeJson))], needles.map(needle => needle.toLowerCase())] };
+  params: sourceId => [sourceId, [...claims], searched(needles.map(likeJson)), searched(needles)] };
 }

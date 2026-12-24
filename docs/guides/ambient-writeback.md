@@ -736,6 +736,8 @@ gbrain bootstrap harness --remove
 <a id="audit-unwritten"></a>
 ## Audit unwritten promises and corrections (`gbrain transcripts audit-unwritten`)
 
+> **Deprecated:** this command will be removed on or after 2027-01-12. Nothing replaces it; ask your agent to check your sessions instead.
+
 **Say to your agent:** *"Audit my last 30 days of Claude Code sessions for unkept memory promises and unwritten corrections without modifying my brain."*
 
 `gbrain transcripts audit-unwritten` is a read-only, zero-LLM, strictly ephemeral local owner diagnostic that checks local session transcripts for two unmerged signals:

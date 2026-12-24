@@ -26,6 +26,7 @@ import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
 import { carryWithheld } from '../libraries/session-mark.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 
 export type TranscriptFormat =
   | 'claude-code'
@@ -194,6 +195,21 @@ export interface TranscriptAdapter {
   detect(path: string, sample: Buffer): boolean;
   parse(path: string, opts?: ParseSessionsOpts): AsyncGenerator<ParsedSession, FileDiagnostics>;
 }
+
+let filtered: WeakMap<ParsedSession, readonly TranscriptMessage[]> | undefined;
+/** The messages behind `filteredMessageIds`, which a page saved earlier may still show (saved-turns.ts drops them there). */
+export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered?.get(session) ?? [];
+export function setFilteredMessages(session: ParsedSession, messages: readonly TranscriptMessage[]): void {
+  // Each once: a log can record a message several times, and every one named here takes one turn off the page.
+  if (messages.length) (filtered ??= new WeakMap()).set(session, [...new Map(messages.map((m) => [archiveMessageId(m), m])).values()]);
+}
+
+/** Whether the chat file dates its messages; Grok's has one time for the chat. */
+export const fileHasTimes = (session: ParsedSession) => (session.meta.raw as { timestamp_source?: unknown } | undefined)?.timestamp_source === undefined;
+
+/** Said when a log dropped turns and does not show whether the user did (`raw.unclear_removals`, Gemini CLI). */
+export const unclearRemovalsNote = (chats: number) =>
+  `${chats} chat(s) dropped turns without showing whether you took them back; gbrain kept those turns`;
 
 // ── Byte caps (format-specific; see adapter headers) ────────────────────────
 

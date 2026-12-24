@@ -13,7 +13,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { edgePairHash, refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
+import { onlyOwnerReadsSql } from '../link-single-value.ts';
+import type { RelationshipScope } from '../link-validity.ts';
 import { normalizeWeightForStorage, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
+import { asOtherReader } from '../trust/hidden-inputs.ts';
 import { compareTrust, storedTrustTier, TRUST_TIERS } from '../trust/tier.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
@@ -501,36 +504,50 @@ async function moveVersions(tx: Raw, from: number, to: number): Promise<void> {
     WHERE page_id = $1::bigint`, [from, to, String(shift?.by ?? 0)]);
 }
 
-interface EdgeProposal { id: number; a: number; b: number; evidence_hash: string; hash_a: string | null; hash_b: string | null }
+interface EdgeProposal { id: number; a: number; b: number; status: string; evidence_hash: string; owner_only: boolean; hashes: Partial<Record<RelationshipScope, [string, string]>> }
 
-const EDGE_PROPOSALS_SQL = (which: string) => `SELECT e.id, e.a_to_page_id AS a, e.b_to_page_id AS b, e.evidence_hash, la.evidence_hash AS hash_a, lb.evidence_hash AS hash_b
-  FROM link_edge_proposals e
-  LEFT JOIN link_relationships la ON la.from_page_id = e.from_page_id AND la.to_page_id = e.a_to_page_id AND la.link_type = e.link_type AND la.scope = 'all'
-  LEFT JOIN link_relationships lb ON lb.from_page_id = e.from_page_id AND lb.to_page_id = e.b_to_page_id AND lb.link_type = e.link_type AND lb.scope = 'all'
+const EDGE_PROPOSALS_SQL = (which: string) => `SELECT e.id, e.a_to_page_id AS a, e.b_to_page_id AS b, e.status, e.evidence_hash, ${onlyOwnerReadsSql('f')} AS owner_only,
+    COALESCE((SELECT jsonb_object_agg(la.scope, jsonb_build_array(la.evidence_hash, lb.evidence_hash)) FROM link_relationships la
+      JOIN link_relationships lb ON lb.from_page_id = la.from_page_id AND lb.to_page_id = e.b_to_page_id AND lb.link_type = la.link_type AND lb.scope = la.scope
+      WHERE la.from_page_id = e.from_page_id AND la.to_page_id = e.a_to_page_id AND la.link_type = e.link_type), '{}'::jsonb) AS hashes
+  FROM link_edge_proposals e JOIN pages f ON f.id = e.from_page_id
   WHERE ${which}`;
 const STATED_BY_EITHER = (table: string) => `EXISTS (SELECT 1 FROM ${table} o WHERE o.origin_page_id IN ($1::bigint, $2::bigint) AND o.from_page_id = e.from_page_id
   AND o.to_page_id IN (e.a_to_page_id, e.b_to_page_id) AND o.link_type = e.link_type)`;
-const pairStands = (row: EdgeProposal) => row.hash_a !== null && row.hash_b !== null && edgePairHash(row.hash_a, row.hash_b) === row.evidence_hash;
+const pairHashIn = (row: EdgeProposal, scope: RelationshipScope) => { const pair = row.hashes[scope]; return pair && edgePairHash(...pair); };
+/** What the owner decided; every other question rests on the evidence it was judged on. */
+const EDGE_ANSWERS: ReadonlySet<string> = new Set(['applied', 'rejected', 'undone', 'reverted_by_user']);
 
-/** The relationship questions the move touches whose evidence is still what was judged. */
-async function standingEdgeProposals(tx: Raw, from: number, to: number): Promise<number[]> {
+/** The relationship questions the move touches whose evidence is still what was judged, with the scopes that hold just that evidence. */
+async function standingEdgeProposals(tx: Raw, from: number, to: number): Promise<Map<number, RelationshipScope[]>> {
   const rows = await tx.executeRaw<EdgeProposal>(EDGE_PROPOSALS_SQL(`e.from_page_id IN ($1::bigint, $2::bigint) OR e.a_to_page_id IN ($1::bigint, $2::bigint)
     OR e.b_to_page_id IN ($1::bigint, $2::bigint) OR ${STATED_BY_EITHER('links')} OR ${STATED_BY_EITHER('link_transitions')}`), [from, to]);
-  return rows.filter(pairStands).map(row => Number(row.id));
+  return new Map(rows.map(row => [Number(row.id), (['world', 'all'] as const).filter(scope => pairHashIn(row, scope) === row.evidence_hash)] as const).filter(([, scopes]) => scopes.length));
 }
 
 /**
  * The evidence hash of a relationship names the pages that state it, so a move changes it although nothing was said anew.
  * Questions that stood before the move get the new hash (and their two pages in id order, as the dream phase looks them
- * up), so the owner's answer still counts and the pair is not judged and paid for again. An open question that another
- * one already answers, or whose two pages have become one, is closed as stale: applying it would end a relationship the
- * owner has decided to keep.
+ * up), so the owner's answer still counts and the pair is not judged and paid for again. The hash is that of the
+ * evidence the next judgment reads (closureEvidenceSql, link-single-value.ts): all of it on a page only the owner reads,
+ * else what every reader gets. There an open question keeps standing only while its hash stays the same or no evidence is
+ * left out, before and after: its date may come from a page that was closed with the move. Otherwise it makes room, so
+ * the pair is asked about again. An open question that another one already answers,
+ * or whose two pages have become one, is closed as stale too: applying it would end a relationship the owner has
+ * decided to keep.
  */
-async function restampEdgeProposals(tx: Raw, ids: readonly number[], to: number): Promise<void> {
-  if (ids.length) for (const row of await tx.executeRaw<EdgeProposal>(EDGE_PROPOSALS_SQL(`e.id = ANY($1::bigint[]) ORDER BY ${edgeAnswer('e')}, e.id`), [[...ids]])) {
+async function restampEdgeProposals(tx: Raw, standing: ReadonlyMap<number, readonly RelationshipScope[]>, to: number): Promise<void> {
+  if (standing.size) for (const row of await tx.executeRaw<EdgeProposal>(EDGE_PROPOSALS_SQL(`e.id = ANY($1::bigint[]) ORDER BY ${edgeAnswer('e')}, e.id`), [[...standing.keys()]])) {
     // One that differs from the other page's question under the same key was set apart (its hash carries its id).
-    if (row.hash_a === null || row.hash_b === null || row.evidence_hash.includes(' (')) continue;
-    const pair = [row.id, Math.min(Number(row.a), Number(row.b)), Math.max(Number(row.a), Number(row.b)), edgePairHash(row.hash_a, row.hash_b)];
+    if (row.evidence_hash.includes(' (')) continue;
+    const scope = row.owner_only ? 'all' : 'world', judged = standing.get(Number(row.id))!;
+    const hash = pairHashIn(row, scope) ?? (EDGE_ANSWERS.has(row.status) ? pairHashIn(row, 'all') : undefined);
+    const same = hash === row.evidence_hash || judged.includes('all') && (row.owner_only || judged.includes('world') && hash === pairHashIn(row, 'all'));
+    if (!hash || !same && !EDGE_ANSWERS.has(row.status)) {
+      await tx.executeRaw(`UPDATE link_edge_proposals SET status = 'stale', evidence_hash = evidence_hash || ' (' || id || ')' WHERE id = $1::bigint AND ${EDGE_OPEN}`, [row.id]);
+      continue;
+    }
+    const pair = [row.id, Math.min(Number(row.a), Number(row.b)), Math.max(Number(row.a), Number(row.b)), hash];
     if (pair[1] === pair[2]) continue;
     // A weaker answer that already has the pair makes room.
     await tx.executeRaw(`UPDATE link_edge_proposals o SET evidence_hash = o.evidence_hash || ' (' || o.id || ')' FROM link_edge_proposals e WHERE e.id = $1::bigint AND o.id <> e.id AND o.from_page_id = e.from_page_id
@@ -574,7 +591,7 @@ export interface ProvisionalPage { slug: string; text: string }
  * which carryHoldsToPage moves), inside the caller's transaction. Runs again safely. Refuses, so that nothing moves, when this login cannot see or carry every
  * record: a record it leaves behind would go with the old page.
  */
-export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number, provisional: ProvisionalPage | null = null): Promise<void> {
+export async function movePageRows(tx: BrainEngine, fromPageId: number, toPageId: number, provisional: ProvisionalPage | null = null): Promise<void> {
   const present = await presentTables(tx, Object.keys(PAGE_MOVE_TABLES).filter(table => PAGE_MOVE_TABLES[table]!.rule === 'moves').concat(TAKE_ROWS.map(move => move.table), 'take_purges', 'pages'));
   const [login] = await tx.executeRaw<{ hidden: string | null }>("SELECT string_agg(t.name, ', ') AS hidden FROM unnest($1::text[]) AS t(name) WHERE t.name <> 'owner_only_marks' AND row_security_active(t.name)", [[...present]]);
   if (login?.hidden) throw new Error(`page ${fromPageId} was not moved: row-level security can hide records from this database login (${login.hidden}); run the command as the tables' owner or a role with BYPASSRLS`);
@@ -585,7 +602,7 @@ export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number
     if (any?.yes) throw new Error(`page ${fromPageId} was not moved: its records can be marked for the owner only, and this database login may not carry the mark; grant it SELECT and INSERT on owner_only_marks`);
   }
   const relationships = present.has('link_relationships');
-  const standing = relationships ? await standingEdgeProposals(tx, fromPageId, toPageId) : [];
+  const standing = relationships ? await asOtherReader(tx, () => standingEdgeProposals(tx, fromPageId, toPageId)) : new Map<number, RelationshipScope[]>();
   if (present.has('takes')) await moveTakes(tx, fromPageId, toPageId, provisional, present);
   await moveVersions(tx, fromPageId, toPageId);
   if (relationships) {
@@ -600,7 +617,9 @@ export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number
   // Attachments are listed under their page's slug.
   await tx.executeRaw('UPDATE files SET page_slug = (SELECT slug FROM pages WHERE id = $1::bigint) WHERE page_id = $1::bigint AND page_slug IS DISTINCT FROM (SELECT slug FROM pages WHERE id = $1::bigint)', [toPageId]);
   if (relationships) {
-    await refreshRelationships(tx, await relationshipKeysForPages(tx, [toPageId]));
-    await restampEdgeProposals(tx, standing, toPageId);
+    await asOtherReader(tx, async () => {
+      await refreshRelationships(tx, await relationshipKeysForPages(tx, [toPageId]));
+      await restampEdgeProposals(tx, standing, toPageId);
+    });
   }
 }

@@ -157,7 +157,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
  * Runs inside the caller's transaction and is idempotent. The rows keep their stored trust tier.
  */
 export async function movePageIdReferences(
-  tx: Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
+  tx: BrainEngine,
   fromPageId: number,
   toPageId: number,
   /** Set by the repair, where the old page is the provisional one. */
