@@ -161,18 +161,21 @@ export function withoutAddedText(part: SavedPart, now: readonly SavedTurn[], own
  * records what those say. A page that no longer has a part of its own gives its text to the last one. The revision goes
  * along, so that a write that checks it refuses when someone wrote on the page in between. `onDisk`: the text of a page's
  * file, where the archive writes files into a git checkout; someone may have edited one that no sync has read yet.
+ * `baseSlugs` are several names after a rename that was written only in part: each can have pages, and what they all say is kept once.
  */
-export async function keepAddedText(engine: BrainEngine, sourceId: string, baseSlug: string, parts: readonly RenderedPart[],
+export async function keepAddedText(engine: BrainEngine, sourceId: string, baseSlugs: string | readonly string[], parts: readonly RenderedPart[],
   { undated = false, onDisk }: { undated?: boolean; onDisk?: (slug: string) => string | null } = {}): Promise<void> {
   const first = parts[0];
   if (!first) return;
   const written = parts.flatMap(part => pageTurns(part.body.split('\n')).turns);
   const now = undated ? written.map(turn => ({ ...turn, timestamp: '' })) : written;
-  const own = await readOwnText(engine, sourceId, baseSlug);
+  const names = typeof baseSlugs === 'string' ? [baseSlugs] : baseSlugs;
+  const own: OwnText = {};
+  for (const name of names) for (const [at, list] of Object.entries(await readOwnText(engine, sourceId, name))) own[at] = [...(own[at] ?? []), ...list];
   const texts = [...written];
-  const notes = parts.map((): string[] => []);
+  const found: Array<{ name: string; to: number; note: string }> = [];
   const rows = parts.map((): string[] => []);
-  for (const saved of await readSavedParts(engine, sourceId, baseSlug, first.frontmatterId.replace(/\d+$/, ''))) {
+  for (const name of names) for (const saved of await readSavedParts(engine, sourceId, name, first.frontmatterId.replace(/\d+$/, ''))) {
     const to = Math.min(saved.part, parts.length) - 1;
     if (parts[to]!.slug === saved.slug) parts[to]!.revision = saved.revision;
     const added = (page: Texts & { edited: boolean }) => {
@@ -185,11 +188,14 @@ export async function keepAddedText(engine: BrainEngine, sourceId: string, baseS
     const page = disk ? { ...textsOf(disk.compiled_truth.split('\n'), disk.timeline.split('\n')), edited: true } : saved;
     const mine = added(page);
     // What only the database has: a sync that has not run yet can be on either side.
-    if (page !== saved) notes[to]!.push(...added({ ...saved, edited: true }).filter(note => !mine.some(one => one.includes(note))));
-    notes[to]!.push(...mine);
+    const all = page === saved ? mine : [...added({ ...saved, edited: true }).filter(note => !mine.some(one => one.includes(note))), ...mine];
+    found.push(...all.map(note => ({ name, to, note })));
     const lines = page.timeline.split('\n');
-    rows[to]!.push(...[...saved.timeline.split('\n').filter(line => page !== saved && !lines.includes(line)), page.timeline].filter(Boolean));
+    const before = name === names[0] ? [] : rows.flat().join('\n').split('\n');
+    rows[to]!.push(...[...saved.timeline.split('\n').filter(line => page !== saved && !lines.includes(line)), before.length ? lines.filter(line => !before.includes(line)).join('\n') : page.timeline].filter(Boolean));
   }
+  const holds = (note: string, other: string) => `\n${note}\n`.includes(`\n${other}\n`);
+  const notes = parts.map((_, i) => found.filter((one, k) => one.to === i && !found.some((other, n) => other.name !== one.name && holds(other.note, one.note) && (other.note !== one.note || n < k))).map(one => one.note));
   const record = new Map<string, Set<string>>();
   for (const turn of texts) {
     const at = hashOf(place(turn));

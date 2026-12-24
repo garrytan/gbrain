@@ -241,7 +241,7 @@ async function cmdStatus(engine: BrainEngine, args: string[]): Promise<number> {
   }
   console.log(`System One (decide): provider ${status.provider}${status.provider !== 'none' && !status.provider_pinned ? ' (alias: pin with gbrain decide enable <slot>)' : ''}; key: ${state.key.from ?? 'not set'}`);
   const keyDefaults = status.slots.filter((s) => s.key_default).map((s) => `${s.slot} (${SLOT_SPECS[s.slot].egressClasses.join(', ')})`);
-  console.log(`egress: private=${status.egress.private}; consent ${EVIDENCE_CLASSES.map((c) => `${c}=${status.egress.consent[c]}`).join(' ')}; deny_sources: ${status.egress.deny_sources.join(',') || 'none'}; fallback: ${status.egress.fallback}${keyDefaults.length ? `; key default allows: ${keyDefaults.join(', ')}` : ''}`);
+  console.log(`egress: private=${status.egress.private}; consent ${EVIDENCE_CLASSES.map((c) => `${c}=${status.egress.consent[c]}`).join(' ')}; deny_sources: ${status.egress.deny_sources.join(',') || 'none'}; fallback: ${status.egress.fallback}${keyDefaults.length ? `; on by key default: ${keyDefaults.join(', ')}` : ''}`);
   console.log(`budget: $${status.budget.spent_today_usd.toFixed(4)} of $${status.budget.daily_usd.toFixed(2)} today (remote $${status.budget.remote_today_usd.toFixed(4)}, cap ${Math.round(status.budget.remote_share * 100)}%); not covered: ${status.budget.excluded.join('; ')}`);
   console.log(`reranker: ${status.reranker.model} (${status.reranker.enabled ? 'enabled' : 'disabled'}, mode ${status.reranker.search_mode}); Jev called: ${status.reranker.jev_called}`);
   console.log('');
@@ -385,6 +385,9 @@ async function enableRerank(engine: BrainEngine, state: DecideState, provider: s
   return [['search.reranker.model', pinned], ['search.reranker.enabled', 'true']];
 }
 
+/** What the summary says about private pages: only the owner's own deny holds them back. */
+const privateLine = (state: DecideState): string => state.cfg.egressPrivate === 'deny' ? '; private pages stay local (decide.egress.private=deny)' : '';
+
 async function conflictShareLine(engine: BrainEngine, fate: string): Promise<string> {
   const share = await (await import('../core/ai/decide/proposals-store.ts')).privateFactShare(engine);
   return `Facts: ${share.private} of ${share.total} active facts are private and ${fate}; an llm: route (decide.slots.conflict.provider llm:<provider:model>) keeps them with your chat provider.`;
@@ -438,8 +441,8 @@ async function cmdEnable(engine: BrainEngine, args: string[]): Promise<number> {
     `Enable ${slot} (${SLOT_PLAIN_NAMES[slot]}) ${mode === 'shadow' ? 'in shadow (advanced diagnostics)' : 'on'} with ${provider}.`,
     slot === 'rerank'
       ? 'Data that leaves this machine: query and candidate text go to TypeSafe as the search reranker, exactly as with any configured reranker (Voyage today).'
-      : `Data that leaves this machine: ${classes.join(', ')} text to ${typesafe ? 'TypeSafe' : 'your configured chat provider'}; private pages stay local unless decide.egress.private=allow.`,
-    ...(slot === 'conflict' && typesafe ? [await conflictShareLine(engine, state.cfg.egressPrivate === 'allow' ? 'are sent (decide.egress.private=allow)' : 'go to decide.egress_fallback')] : []),
+      : `Data that leaves this machine: ${classes.join(', ')} text to ${typesafe ? 'TypeSafe' : 'your configured chat provider'}${typesafe ? privateLine(state) : ''}.`,
+    ...(slot === 'conflict' && typesafe ? [await conflictShareLine(engine, state.cfg.egressPrivate === 'allow' ? 'are sent too' : 'go to decide.egress_fallback')] : []),
     ...(cost.usd !== null ? [`Estimated cost: ~$${cost.usd.toFixed(4)} per 1,000 ${COST_UNITS[slot]?.unit ?? 'units'}; daily cap $${nextCfg.dailyUsd.toFixed(2)} (decide.budget.daily_usd${slot === 'rerank' ? '; S1 on uses reranker spend controls' : ''}).`] : []),
     `Writes: ${[...writes, ...(slot === 'rerank' ? [['search.reranker.model', provider], ['search.reranker.enabled', 'true']] : [])].map(([k, v]) => `${k}=${v}`).join(', ')}`,
   ];
@@ -467,7 +470,7 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
   // One ask covers every winner; the per-slot runs then carry the approval.
   if (!has(args, '--yes')) {
     const summary = [`Enable ${winners.join(', ')} with ${provider} (the slots with a recorded win; docs/eval/system-one/).`,
-      `Data that leaves this machine: the query, candidate and fact text each slot scores, to ${provider.startsWith('typesafe:') ? 'TypeSafe' : 'your configured chat provider'}; private pages stay local unless decide.egress.private=allow.`];
+      `Data that leaves this machine: the query, candidate and fact text each slot scores, to ${provider.startsWith('typesafe:') ? `TypeSafe${privateLine(state)}` : 'your configured chat provider'}.`];
     if (!(await enableConsent(engine, args, { slots: winners, summary, dailyUsd: state.cfg.dailyUsd,
       argv: ['gbrain', 'decide', 'enable', '--recommended', ...(flagValue(args, '--provider') ? ['--provider', flagValue(args, '--provider')!] : []), ...(has(args, '--json') ? ['--json'] : [])] }))) return currentExitCode() || 1;
   }

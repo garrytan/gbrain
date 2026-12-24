@@ -40,7 +40,7 @@ export async function temporalEdgesUpgradeNotice(engine: BrainEngine, opts: { hu
         (mode === 'apply'
           ? `${model} is certified for apply mode (0 wrong closures in held-out runs), so each closure is written as an "(inferred) Ended <relation> [[target]]" timeline line; gbrain edge-proposals undo <id> (or --all-applied) removes them.`
           : 'In propose mode it writes nothing to pages until the user accepts a proposal (gbrain edge-proposals list).'),
-      consent: 'paid, egress',
+      consent: 'paid',
       actor: 'user',
       next: 'ask_user',
       if_yes: 'Nothing to run; the defaults stay. Review what the check did with gbrain edge-proposals list --status all.',
