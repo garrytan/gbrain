@@ -13,7 +13,7 @@ import { openVersion, requireId, safetyNotices, storeVersion, summaryOf, type En
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import { mayGo } from './seal.ts';
 import { shellPath } from './shown.ts';
-import { currentPath, openStore, withStore, type Session } from './state.ts';
+import { currentPath, keptOut, openStore, stopsBackup, withStore, type Session } from './state.ts';
 import { StoppedError } from './stop.ts';
 import { FILE_TYPES, type CredentialType, type CustodyState, type IndexEntry } from './types.ts';
 
@@ -45,8 +45,11 @@ async function opened(session: Session, { id, type }: EditInput): Promise<{ entr
   if (!entry && !type) throw custodyError('custody_not_found', 'There is no credential with that name.', { next: 'Run gbrain custody list. To make a new one, add --type.', detail: { id } });
   if (!entry) return { entry, base: null, text: `${newDocumentText({ id, type: type!, remote: null, path: null })}${type === 'rclone_config' ? 'source:\n  remote: \n' : ''}value: |\n  \n` };
   const base = (await openVersion(session, session.machine.identity, entry.current, currentPath(session.dirs, id))).document;
-  return { entry, base, text: textToEdit(base) };
+  return { entry, base, text: textToEdit(base, entry.current.excluded) };
 }
+
+/** `backup:` is the owner's own word here, so only another credential for the same file can still speak against it. */
+const withoutThis = (state: CustodyState, id: string): CustodyState => ({ ...state, credentials: state.credentials.filter(entry => entry.id !== id) });
 
 /** The saved text as a credential, or the reason why it isn't one. Never repeats any of it. */
 function checked(text: Buffer, input: EditInput, base: CredentialDocument | null): CredentialDocument & { value: Buffer | null } {
@@ -107,7 +110,15 @@ export async function editCredential(dirs: CustodyDirs, input: EditInput): Promi
       if (await again(why)) continue;
       throw custodyError('custody_edit_invalid', why, { detail: { id: input.id, ...(error instanceof DocumentError ? { line: error.line } : {}) } });
     }
-    const now = await openStore(dirs), entry = entryIn(now.state, input.id), isStill = (there: IndexEntry | null): boolean => there?.current.version_id === before.entry?.current.version_id && older(there) === older(entry);
+    const now = await openStore(dirs), others = withoutThis(now.state, input.id), { backup, path } = document.descriptor;
+    if (backup && before.entry?.current.excluded && keptOut(others, input.id, path)) {
+      const names = others.credentials.filter(({ current }) => current.excluded && current.described_path === path).map(item => item.id), why = `This file stays out of backups, because another credential for it is kept out too: ${names.join(', ')}. Remove that one first with gbrain custody remove, or leave backup: false here.`;
+      if (await again(why)) continue;
+      throw custodyError('custody_edit_invalid', why, { detail: { id: input.id } });
+    }
+    const stops = backup || entryIn(now.state, input.id)?.current.excluded ? [] : stopsBackup(others, input.id, path);
+    if (stops.length > 0 && !await input.agrees(`Programs read ${stops.join(', ')} from the same file, so ${stops.length === 1 ? 'it stays' : 'they stay'} out of backups too. Continue?`)) throw custodyError('custody_edit_invalid', 'Nothing was stored.', { detail: { id: input.id } });
+    const entry = entryIn(now.state, input.id), isStill = (there: IndexEntry | null): boolean => there?.current.version_id === before.entry?.current.version_id && older(there) === older(entry);
     let cover: Cover | null = null;
     if (isStill(entry) && entry && entry.previous.length > 0) {
       if (mayGo(now.state, entry, input.storage)) cover = await input.heldElsewhere(now.state, entry.previous);
@@ -119,7 +130,7 @@ export async function editCredential(dirs: CustodyDirs, input: EditInput): Promi
       if (!isStill(there) || state.unverified.some(record => record.id === input.id)) return null;
       const { value, descriptor } = document, facts = value ? checkContent(descriptor.type, value, descriptor.remote) : null;
       const { state: next, record } = await storeVersion(session, {
-        id: input.id, type: descriptor.type, bytes: value ?? Buffer.alloc(0), text: document.text, filename: before.base?.meta?.filename ?? null, mode: null, facts, existing: there, from: null,
+        id: input.id, type: descriptor.type, bytes: value ?? Buffer.alloc(0), text: document.text, filename: before.base?.meta?.filename ?? null, mode: null, facts, existing: there, from: null, excluded: !descriptor.backup || keptOut(withoutThis(state, input.id), input.id, descriptor.path),
         seen: before.base && before.base.descriptor.path !== null ? [] : [{ path: null, stat: null }],
       }, 'edit', cover);
       return { entry: summaryOf(next, record, input.storage), notices: await safetyNotices(next, record, input.storage) };

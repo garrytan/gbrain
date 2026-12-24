@@ -59,8 +59,10 @@ function mine(known: Set<string>, from: number | null = process.pid): Seen[] {
 /** On Linux a process shows the environment that it was started with, and only an editor of gbrain's has this folder as its home. */
 const startedFor = (folder: string): number[] => MAC ? [] : processes().map(item => item.id).filter(id => { try { return readFileSync(`/proc/${id}/environ`, 'latin1').split('\0').includes(`HOME=${homeIn(folder)}`); } catch { return false; } }); // silent-read-ok: gone meanwhile, or of another user
 
-/** No core dump, because it would hold the text. A limit of 1 byte also stops systems that hand it to a program. */
-const noCoreDumps = (): boolean => systemCall('setrlimit', ['i32', 'ptr'])?.(4, new Uint8Array(new BigUint64Array([1n, 1n]).buffer)).result === 0;
+const coreLimit = (bytes: bigint): boolean => systemCall('setrlimit', ['i32', 'ptr'])?.(4, new Uint8Array(new BigUint64Array([bytes, bytes]).buffer)).result === 0;
+const handsCoreOn = (): boolean => { try { return !MAC && readFileSync('/proc/sys/kernel/core_pattern', 'latin1').startsWith('|'); } catch { return true; } }; // silent-read-ok: then it counts as if a program got them
+/** No core dump, because it would hold the text. A limit of 1 byte also stops systems that hand it to a program. Where the limit is fixed at 0 already, that only does when no program gets them. */
+const noCoreDumps = (): boolean => coreLimit(1n) || coreLimit(0n) && !handsCoreOn();
 const adoptOrphans = (): boolean => MAC || systemCall('prctl', ['i32', 'u64', 'u64', 'u64', 'u64'])?.(36, 1, 0, 0, 0).result === 0;
 
 const terminal = (...args: string[]): string => spawnSync('stty', args, { stdio: ['inherit', 'pipe', 'ignore'], encoding: 'utf8' }).stdout?.trim() ?? '';

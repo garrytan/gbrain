@@ -102,6 +102,46 @@ describe('what an edit stores', () => {
   });
 });
 
+describe('backup: in the text', () => {
+  const kept = async (m: Machine): Promise<[string[], string[]]> => { const out = join(m.root, 'out', `${randomBytes(4).toString('hex')}.age`), { json } = await m.run(['backup', '--out', out]); return [json.excluded.map((item: any) => item.id).sort(), (await m.run(['list'])).json.credentials.filter((row: any) => row.backup !== 'none').map((row: any) => row.id)]; };
+  test('is what the owner last said, each time it changes', async () => {
+    const m = machine(); await m.init();
+    expect((await edit(m, ['demo', '--type', 'secret_file'], [old => `${old.replace('  \n', '  a value of mine\n')}backup: false\n`])).done.exit).toBe(0);
+    expect((await kept(m))[0]).toEqual(['demo']);
+    const on = await edit(m, ['demo'], [old => old.replace('backup: false', 'backup: true')]);
+    expect([on.done.exit, (await kept(m))[0]]).toEqual([0, []]);
+    // A later version doesn't bring the old word back.
+    await put(m, 'demo', 'another value', ['--replace', '--accept-loss']);
+    expect((await kept(m))[0]).toEqual([]);
+    const off = await edit(m, ['demo'], [old => old.replace('backup: true', 'backup: false')], ['yes', 'yes']);
+    expect([off.done.exit, (await kept(m))[0]]).toEqual([0, ['demo']]);
+    await put(m, 'demo', 'a third value', ['--replace', '--accept-loss']);
+    expect((await kept(m))[0]).toEqual(['demo']);
+  });
+
+  test.each(['no', 'both'] as const)('is not decided in silence for another credential of the same file (%s)', async which => {
+    const m = machine(), { key } = await m.init(), file = join(m.root, 'made.age');
+    writeFileSync(file, (await bundleOf(key, [{ id: 'first', value: 'kept at home', version: 'cu_0000000000000001', path: '~/shared', ...(which === 'no' ? { backup: false } : {}) }, { id: 'second', value: 'kept at home', version: 'cu_0000000000000002', path: '~/shared' }])).bytes);
+    const twice = async (args: string[], deps: () => CustodyDeps): Promise<Answer> => m.run([...args, '--apply', '--expect', (await m.run(args, deps())).json.hash], deps());
+    await twice(['restore', file, '--recovery-key-stdin'], () => piped(key)); await twice(['accept', 'first', 'second', '--owner-checked'], () => owner);
+    const on = (old: string): string => { expect(old).toContain('backup: false'); return old.replace('backup: false', 'backup: true'); };
+    if (which === 'both') {
+      const off = (old: string): string => `${old}backup: false\n`, no = await edit(m, ['second'], [off], ['no']);
+      expect([no.done.json.code, no.asked.length, no.asked[0]!.includes('first'), (await kept(m))[0]]).toEqual(['custody_edit_invalid', 1, true, []]);
+      expect((await edit(m, ['second'], [off], ['yes'])).done.exit).toBe(0);
+      expect((await edit(m, ['second'], [on], ['yes'])).done.exit).toBe(0);
+      expect((await kept(m))[0]).toEqual([]);
+      return;
+    }
+    // The text of the second one never said so, but this is what holds for it.
+    const refused = await edit(m, ['second'], [on], ['no']);
+    expect([refused.done.json.code, refused.done.json.message.includes('first'), (await kept(m))[0]]).toEqual(['custody_edit_invalid', true, ['first', 'second']]);
+    await twice(['remove', 'first', '--accept-loss'], () => owner);
+    expect((await edit(m, ['second'], [on])).done.exit).toBe(0);
+    expect((await kept(m))[0]).toEqual([]);
+  });
+});
+
 describe('what an edit refuses', () => {
   test('text that is not a valid credential: it names the line and never the text, and opens it again', async () => {
     const m = machine(), { key } = await m.init(); await put(m, 'demo', 'the first value');
@@ -242,12 +282,12 @@ esac; done
 `;
 interface Open { m: Machine; key: string; session: TtySession; canary: string; beside: () => number; editor: () => number }
 const ps = (): Array<{ id: number; parent: number; command: string }> => Bun.spawnSync(['ps', '-axww', '-o', 'pid=,ppid=,command=']).stdout.toString().split('\n').flatMap(line => { const [, id, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? []; return id ? [{ id: Number(id), parent: Number(parent), command: command! }] : []; });
-async function openReal(editor?: string): Promise<Open> {
+async function openReal(editor?: string, before: string[] = []): Promise<Open> {
   const m = machine(), { key } = await m.init(), canary = `canary-${randomBytes(12).toString('hex')}`;
   await put(m, 'demo', `${canary} on disk only\n`);
   const bin = join(m.root, 'bin'); mkdirSync(bin);
   if (!editor) { writeFileSync(join(bin, 'vim'), EDITOR); chmodSync(join(bin, 'vim'), 0o755); }
-  const session = launchTty([process.execPath, CLI, 'custody', 'edit', 'demo'], { env: { ...Object.fromEntries(Object.entries(m.env).filter((item): item is [string, string] => item[1] !== undefined)), TERM: 'xterm-256color', PATH: `${bin}:${process.env.PATH}`, EDITOR: editor ?? 'vim' }, dropEnv: ['CI', 'GITHUB_ACTIONS'], timeoutMs: 90_000 });
+  const session = launchTty([...before, process.execPath, CLI, 'custody', 'edit', 'demo'], { env: { ...Object.fromEntries(Object.entries(m.env).filter((item): item is [string, string] => item[1] !== undefined)), TERM: 'xterm-256color', PATH: `${bin}:${process.env.PATH}`, EDITOR: editor ?? 'vim' }, dropEnv: ['CI', 'GITHUB_ACTIONS'], timeoutMs: 90_000 });
   sessions.push(session);
   await session.waitForAny([/Type yes:/, new RegExp(canary)], { timeoutMs: 30_000 });
   if (/Type yes:/.test(session.visible())) { session.send('yes\r'); await session.waitFor(new RegExp(canary), { timeoutMs: 30_000 }); }
@@ -269,6 +309,12 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
     expect([(await text(m, 'demo', key)).includes('changed'), existsSync('/tmp/zz')]).toEqual([true, false]);
     rmSync(join(m.root), { recursive: true, force: true });
     expect(canary.length).toBeGreaterThan(16);
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'linux' || readFileSync('/proc/sys/kernel/core_pattern', 'latin1').startsWith('|'))('an edit opens where core dumps are switched off for good', async () => {
+    const { m, key, session } = await openReal(undefined, ['/bin/bash', '-c', 'ulimit -Hc 0 && exec "$@"', 'bash']);
+    session.send('save other words\r'); await session.waitFor(/SAVED/, { timeoutMs: 10_000 }); session.send('quit\r');
+    expect([await session.waitForExit(20_000), (await text(m, 'demo', key)).includes('other words')]).toEqual([0, true]);
   }, 60_000);
 
   test.skipIf(!real.includes('nano'))('a real nano whose terminal closes leaves nothing of what was typed', async () => {

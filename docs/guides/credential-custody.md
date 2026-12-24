@@ -120,6 +120,8 @@ gbrain custody edit api-token
 gbrain custody edit new-token --type secret_file    # makes a new one
 ```
 
+A line `backup: false` in that text keeps the credential out of every backup, and `backup: true` brings it back in. While it is out, the only copy of it is on this machine, so `gbrain custody list` shows `backup: none` for it.
+
 - **The open text is only in memory, never in a normal file.** A second gbrain process watches the editor. When the edit ends, also
   through a crash or a closed terminal, it stops everything that the editor started and deletes the text.
 - It opens in `vim`, `nvim`, `nano` or terminal `emacs`, without your own settings, so that no backup, swap or history file is made.

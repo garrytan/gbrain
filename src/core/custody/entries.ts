@@ -270,7 +270,7 @@ export interface NewVersion {
   id: string; type: CredentialType; bytes: Buffer; /** The credential file so far, or a new one. */ text: string; filename: string | null; mode: number | null;
   facts: ReturnType<typeof checkContent>; existing: IndexEntry | null;
   /** The file it was read from, and every file that is known to hold it. */
-  from: { path: string; stat: BigIntStats } | null; seen: ReadonlyArray<{ path: string | null; stat: BigIntStats | null }>;
+  from: { path: string; stat: BigIntStats } | null; /** Whether it stays out of backups, when the owner has just decided that. */ excluded?: boolean; seen: ReadonlyArray<{ path: string | null; stat: BigIntStats | null }>;
 }
 /** The text of a version as it will be stored. */
 export function newVersionText({ text, bytes, mode, filename, existing }: Pick<NewVersion, 'text' | 'bytes' | 'mode' | 'filename' | 'existing'>, at: string): CredentialDocument {
@@ -289,7 +289,7 @@ export async function storeVersion(session: Session, input: NewVersion, kind: st
     id, version_id: document.meta!.version_id, type, size: bytes.length, created_at: document.meta!.created_at, updated_at: at,
     public_fingerprint: facts?.fingerprint ?? null, ssh_passphrase_protected: facts ? facts.passphrase : null, sealed_sha256: sealed.digest,
     source_stat: from ? sourceStat(from.stat) : null, source_path: from?.path ?? null, described_path: document.descriptor.path,
-    role: 'current', contested: false, excluded: !document.descriptor.backup || keptOut(state, id, document.descriptor.path), origin: localOrigin(at),
+    role: 'current', contested: false, excluded: input.excluded ?? (!document.descriptor.backup || keptOut(state, id, document.descriptor.path)), origin: localOrigin(at),
   };
   const [matchKey] = await openMatchKeys(state, session.machine.identity);
   const next: CustodyState = {
