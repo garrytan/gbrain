@@ -1,0 +1,172 @@
+/**
+ * A page whose records GBrain moved to another page leaves no copy that a purge of that other page would miss.
+ *
+ * 1. Protects: `gbrain delete <new name> --purge` leaves nothing of the page behind when a plain sync found another page at
+ *    the new name of a renamed file, moved everything there and deleted the page at the old name; also after
+ *    `gbrain repair rename-identity` and when a phantom is folded into its canonical page.
+ * 2. Fails when: the nightly cleanup keeps a copy of the old page under its old name, or an older copy of it keeps its old
+ *    number; and when a page that was restored and deleted again gets no copy.
+ * 3. Real seams: performSync on a Git checkout, the nightly cleanup, delete_page, `gbrain pages kept`, on PGLite and Postgres.
+ */
+import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { runRepairCommand } from '../src/commands/repair.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { runPhantomRedirectPass } from '../src/core/cycle/phantom-redirect.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
+import { releasePreActivationClaims } from '../src/core/persistence/pre-activation-release.ts';
+import { age } from './helpers/concept-rebuild-9653.ts';
+import { CLAIM, git, gitSetup, keptBrain, note, type KeptBrain } from './helpers/kept-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const OLD = 'people/alice', NEW = 'people/bob';
+const person = (body: string) => `---\ntype: person\ntitle: Alice\n---\n\n${body}\n`;
+
+/** The source has its folder only while `fn` runs: a save claims the folder it writes to, and a plain sync refuses a claimed one. */
+async function inFolder<T>(at: KeptBrain, fn: () => Promise<T>): Promise<T> {
+  const folder = (path: string | null) => at.engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [path]);
+  await folder(at.root);
+  try { return await fn(); } finally { await folder(null); }
+}
+const files = (at: KeptBrain) => ({
+  write: (slug: string, content: string) => { mkdirSync(dirname(join(at.root, slug)), { recursive: true }); writeFileSync(join(at.root, `${slug}.md`), content); },
+  sync: (message: string) => at.raw(async () => {
+    git(at.root, 'add', '-A'); git(at.root, 'commit', '-qm', message);
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-kept-moved-'));
+    try {
+      return await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () => inFolder(at, () => performSync(at.engine, { repoPath: at.root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 })));
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  }),
+});
+const deleted = async (at: KeptBrain, id: number) => (await at.engine.executeRaw<{ gone: boolean }>('SELECT deleted_at IS NOT NULL AS gone FROM pages WHERE id = $1', [id])).map(row => row.gone);
+/** Where the claim still stands: live pages with their versions, and copies. */
+const left = async (at: KeptBrain, words = 'QX7731') => (await at.engine.executeRaw<{ at: string }>(`SELECT 'page ' || slug AS at FROM pages WHERE compiled_truth LIKE $1 UNION ALL SELECT 'version ' || page_id FROM page_versions WHERE compiled_truth LIKE $1
+  UNION ALL SELECT 'copy ' || k.slug || ' ' || r.tbl FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.data::text LIKE $1 ORDER BY 1`, [`%${words}%`])).map(row => row.at);
+/** Ten days pass, with a retention longer than checkpoints live, and then the night comes. */
+const later = async (at: KeptBrain, slug: string) => {
+  await age(at.engine, slug, 240);
+  await at.raw(() => purgeStaleCheckpoints(at.engine, 7));
+  await at.night();
+};
+
+/** The file of OLD is renamed in Git to the name of a page that is already there; the plain sync moves everything to that page. */
+async function renameOntoAnother(at: KeptBrain): Promise<{ old: number; now: number }> {
+  const { write, sync } = files(at);
+  write(OLD, person(`${CLAIM}.`));
+  await sync('alice');
+  const old = await at.id(OLD);
+  await at.put(NEW, note('Something else.'));
+  const now = await at.id(NEW);
+  await moveFile(at);
+  expect(await deleted(at, old)).toEqual([true]);
+  expect(await deleted(at, now)).toEqual([false]);
+  return { old, now };
+}
+async function moveFile(at: KeptBrain): Promise<void> {
+  renameSync(join(at.root, `${OLD}.md`), join(at.root, `${NEW}.md`));
+  expect((await files(at).sync('rename')).status).toBe('synced');
+}
+
+/** A brain without managed writes and a checkout of its own. */
+const plainBrain = (backend: Parameters<typeof keptBrain>[0], run: (at: KeptBrain) => Promise<void>) => keptBrain(backend, false, async at => {
+  await at.raw(() => releasePreActivationClaims(at.engine, { blocked: async () => null }));
+  const root = mkdtempSync(join(tmpdir(), 'gbrain-kept-moved-'));
+  try { gitSetup({ root }); await run({ ...at, root }); } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+for (const backend of testBackends()) {
+  test(`${backend}: a plain sync moves a page onto another one; purging that one after the night leaves nothing`, () => plainBrain(backend, async at => {
+    const { old } = await renameOntoAnother(at);
+    await later(at, OLD);
+    expect(await deleted(at, old)).toEqual([]);
+    expect((await at.copies()).length).toBe(0);
+    await at.call('delete_page', { slug: NEW, purge: true });
+    expect(await left(at)).toEqual([]);
+  }), 240_000);
+
+  test(`${backend}: purging it before the night leaves nothing after the night`, () => plainBrain(backend, async at => {
+    const { old } = await renameOntoAnother(at);
+    await at.call('delete_page', { slug: NEW, purge: true });
+    await later(at, OLD);
+    expect(await deleted(at, old)).toEqual([]);
+    expect(await left(at)).toEqual([]);
+  }), 240_000);
+
+  test(`${backend}: the old page restored and deleted again gets its copy`, () => plainBrain(backend, async at => {
+    const { old } = await renameOntoAnother(at);
+    await at.call('restore_page', { slug: OLD });
+    expect(await deleted(at, old)).toEqual([false]);
+    await at.call('delete_page', { slug: OLD });
+    await later(at, OLD);
+    expect(await deleted(at, old)).toEqual([]);
+    expect((await at.copies(OLD)).map(copy => copy.rows.pages!.map(row => String(row.compiled_truth).includes('QX7731')))).toEqual([[true]]);
+  }), 240_000);
+
+  test(`${backend}: older copies of the old page, and what came from it in other copies, go with the purge of the page that stays`, () => plainBrain(backend, async at => {
+    const { write, sync } = files(at);
+    write(OLD, person(`${CLAIM}.`));
+    await sync('alice');
+    await at.remove(OLD);
+    await at.night();
+    const [copy] = await at.copies(OLD);
+    await at.cli('kept', 'restore', String(copy!.id));
+    await at.put('notes/meeting', note('The meeting.'));
+    await at.raw(async () => at.engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'mentions', 'the word KJ5520', 'manual')", [await at.id(OLD), await at.id('notes/meeting')]));
+    await at.remove('notes/meeting');
+    await at.night();
+    expect(await left(at, 'KJ5520')).toEqual(['copy notes/meeting links']);
+    await at.put(NEW, note('Something else.'));
+    await moveFile(at);
+    await later(at, OLD);
+    expect((await at.copies()).map(kept => kept.slug).sort()).toEqual(['notes/meeting', OLD]);
+    await at.call('delete_page', { slug: NEW, purge: true });
+    expect((await at.copies()).map(kept => kept.slug)).toEqual(['notes/meeting']);
+    expect(await left(at)).toEqual([]);
+    expect(await left(at, 'KJ5520')).toEqual([]);
+  }), 240_000);
+
+  test(`${backend}: gbrain repair rename-identity`, () => plainBrain(backend, async at => {
+    const { write, sync } = files(at), shared = Array.from({ length: 30 }, (_, i) => `- Shared meeting ${i}: the roadmap, hiring and next steps.`).join('\n');
+    write('notes/plan-a', `---\ntype: note\n---\n\n${shared}\n`);
+    await sync('plan');
+    renameSync(join(at.root, 'notes/plan-a.md'), join(at.root, 'notes/roadmap.md'));
+    write('notes/roadmap', `---\ntype: note\n---\n\n${shared}\n${CLAIM}.\n`);
+    expect((await sync('move and edit')).identityDowngrades?.length).toBe(1);
+    const provisional = await at.id('notes/roadmap'), kept = await at.id('notes/plan-a');
+    const repair = (...args: string[]) => at.raw(async () => {
+      const lines: string[] = [], log = console.log;
+      console.log = (...parts: unknown[]) => { lines.push(parts.join(' ')); };
+      try { await inFolder(at, () => runRepairCommand(at.engine, ['rename-identity', '--source', 'default', '--slug', 'notes/roadmap', ...args, '--json'])); } finally { console.log = log; }
+      return JSON.parse(lines.join('\n')).results[0] as { preview_hash: string; outcomes: Record<string, number> };
+    });
+    const { preview_hash } = await repair();
+    expect((await repair('--apply', '--expect', preview_hash, '--yes')).outcomes).toEqual({ carried: 1 });
+    expect(await at.id('notes/roadmap')).toBe(kept);
+    await later(at, `notes/roadmap~purged-${provisional}`);
+    expect(await deleted(at, provisional)).toEqual([]);
+    expect((await at.copies()).length).toBe(0);
+    await at.call('delete_page', { slug: 'notes/roadmap', purge: true });
+    expect(await left(at)).toEqual([]);
+  }), 240_000);
+
+  for (const managed of [false, true]) test(`${backend}, managed writing ${managed ? 'on' : 'off'}: a phantom folded into its canonical page`, () => keptBrain(backend, managed, async at => {
+    const { write } = files(at), as = <T>(fn: () => Promise<T>) => managed ? fn() : at.raw(fn);
+    const canonical = '---\ntype: person\ntitle: Alice Example\n---\n# Alice Example\n';
+    await at.put('people/alice-example', canonical);
+    // A page a sync made, without put_page's record of who wrote it.
+    await at.raw(() => at.engine.putPage('alice', { type: 'concept', title: 'alice', compiled_truth: '# alice', timeline: '', frontmatter: {} }, { sourceId: 'default' }));
+    if (!managed) write('people/alice-example', canonical);
+    const stub = (await at.engine.readPageSnapshot('alice', { sourceId: 'default' }))!;
+    write('alice', serializePageToMarkdown(stub.page, stub.tags));
+    const phantom = await at.id('alice');
+    expect(await as(() => runPhantomRedirectPass(at.engine, at.root, 'default', false))).toMatchObject({ redirected: 1 });
+    expect(await deleted(at, phantom)).toEqual([true]);
+    await later(at, 'alice');
+    expect(await deleted(at, phantom)).toEqual([]);
+    expect((await at.copies()).length).toBe(0);
+  }), 240_000);
+}

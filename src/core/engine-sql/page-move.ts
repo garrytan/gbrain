@@ -64,6 +64,7 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   page_retrievals: { rule: 'moves', why: 'When the page was last read.' },
   retrieval_feedback: { rule: 'moves', why: 'Ratings of the page and its links; the purge deletes them by the page\'s slug.' },
   retrieval_weights: { rule: 'moves', why: 'What those ratings add up to.' },
+  kept_pages: { rule: 'moves', why: 'The owner\'s older copies of the page, and rows from it in other copies (moveKeptPages).' },
   people_promotion_receipts: { rule: 'moves', why: 'How to undo a person page made from chat facts; the purge clears it by the page\'s slug.' },
 
   content_chunks: { rule: 'rebuilt', why: TEXT },
@@ -82,7 +83,6 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   page_embedding_budget: { rule: 'stays', why: SPEND },
   chronicle_judge_reservations: { rule: 'stays', why: SPEND },
   page_body_stagings: { rule: 'stays', why: 'An upload in progress for the old slug; none is open while both page locks are held, and it expires.' },
-  kept_pages: { rule: 'stays', why: 'The owner\'s copies of pages erased earlier; each says which page it was, and the old page gets its own when it is erased.' },
   belief_page_lifetimes: { rule: 'stays', why: 'The belief ledger renames the page\'s lifetime itself, in the same transaction.' },
   page_segment_derivation_purges: { rule: 'stays', why: 'A purge in progress on the old row.' },
   page_segment_derivation_purge_pages: { rule: 'stays', why: 'A purge in progress on the old row.' },

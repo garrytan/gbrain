@@ -19,6 +19,7 @@ import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
+import { movedOnSql, OTHER_PAGES } from '../engine-sql/moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -27,11 +28,6 @@ export interface KeptPage { id: number; source_id: string; slug: string; page_id
 
 const PAGE_FACTS = `(t.source_markdown_slug = k.slug OR ${extractedFromPageSql('t', 'k.slug')})`;
 
-/** Columns of copied rows that name another page. A purge of that page removes the row, as it does live. */
-const OTHER_PAGES: Readonly<Record<string, readonly string[]>> = {
-  links: ['from_page_id', 'to_page_id', 'origin_page_id'], link_transitions: ['from_page_id', 'to_page_id', 'origin_page_id'], timeline_entries: ['event_page_id'],
-  erased_claims: ['page'],
-};
 /** Those pages as source/slug: ids change when the brain moves to another engine. */
 const named = (tbl: string) => `jsonb_build_object('named', jsonb_build_object(${OTHER_PAGES[tbl]!.map(column => `'${column}', (SELECT n.source_id || '/' || n.slug FROM pages n WHERE n.id = t.${column})`).join(', ')}))`;
 
@@ -73,13 +69,14 @@ const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')
 
 /**
  * Copies the deleted pages `ids`, inside the transaction that erases them. Throws when one can't be copied. A failed
- * cleanup's reason is stored where other callers can read it, so the error says only that nothing was erased.
+ * cleanup's reason is stored where other callers can read it, so the error says only that nothing was erased. A page
+ * whose records GBrain moved to another page gets no copy (engine-sql/moved-on.ts).
  */
 export async function keepPages(tx: BrainEngine, ids: readonly number[]): Promise<void> {
   if (!ids.length) return;
   if ((await rowSecurityTables(tx, [...COPIED.map(([tbl]) => tbl), 'needs_rederive'])).length) throw new Error('Row-level security can hide rows of this page from the database role gbrain runs as, so nothing was erased. Run gbrain as the role that owns its tables, or as one with BYPASSRLS.');
   try {
-    await copyPages(tx, ids);
+    await copyPages(tx, (await tx.executeRaw<{ id: number }>(`SELECT p.id FROM unnest($1::int[]) AS p(id) WHERE NOT EXISTS (SELECT 1 FROM pages m WHERE m.id = p.id AND ${movedOnSql('m')})`, [[...ids]])).map(row => Number(row.id)));
   } catch (error) {
     if (!/kept_page/.test(String((error as Error).message))) throw error;
     console.error(`[gbrain] The copy the nightly cleanup keeps could not be written: ${(error as Error).message}`);
@@ -88,6 +85,7 @@ export async function keepPages(tx: BrainEngine, ids: readonly number[]): Promis
 }
 
 async function copyPages(tx: BrainEngine, ids: readonly number[]): Promise<void> {
+  if (!ids.length) return;
   const kept = (await tx.executeRaw<{ id: number }>(`INSERT INTO kept_pages (source_id, slug, page_id, deleted_at, closed, limited)
     SELECT p.source_id, p.slug, p.id, p.deleted_at, (NOT ${privacyPartSql('p')} OR ${privacyAliasSql('p')} OR ${LIMITED_SQL}), ${LIMITED_SQL}
     FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NOT NULL RETURNING id`, [[...ids]])).map(row => Number(row.id));
