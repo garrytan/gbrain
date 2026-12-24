@@ -211,7 +211,7 @@ row of `test.yml` runs the stale-socket test natively.
 | Full PGLite database: pages, DB-only facts, jobs, settings, authentication state, and other tables | Runtime packages, Bun, caches, Git metadata, previous backups |
 | Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | Remote object storage contents |
 | Every other source's folder as it is on disk, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
-| Config with recognized credential fields removed, source/path inventory, and install metadata | Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
+| Config with recognized credential fields removed, source/path inventory, and install metadata; the [encrypted](credential-vault.md#encryption) `.gbrain/credentials.json`, without the key that opens it | A `.gbrain/credentials.json` that isn't encrypted. Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
 | File hashes, package/schema versions, and explicit omitted-item inventory | Native app accounts, installed skills, routines, and platform state |
 
 A source's folder never makes a backup fail. A file that cannot be read, or that

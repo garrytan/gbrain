@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { parseMarkdown, resolveSourceLocalFilePath, sourceGitScope } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { DEFAULT_SOURCE_ID, pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
+import { DEFAULT_SOURCE_ID, excludeGlobs, pathToSlug, pruneDir, isRetiredAtomPath, isSyncable, matchesAnyGlob, readMetafilePagesMode, sanitizePathForDisplay, DEFAULT_METAFILE_PAGES_MODE, METAFILE_HEAD_BYTES, type MetafilePagesMode } from '../core/sync.ts';
 import { metafilePagePredicate, type MetafileHeadReader } from '../core/sync-metafile-pages.ts';
 import { classifyPreservedSourcePath } from '../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
@@ -64,10 +64,7 @@ export async function buildConfigMarkdownWalkFilter(
   engine: Pick<BrainEngine, 'getConfig'>,
   extraExclude: readonly string[] = [],
 ): Promise<MarkdownWalkFilter> {
-  const excludePatterns = [
-    ...extraExclude,
-    ...(await engine.getConfig('sync.exclude') ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean),
-  ].map(v => (v.endsWith('/') ? `${v}**` : v));
+  const excludePatterns = excludeGlobs(await engine.getConfig('sync.exclude'), extraExclude);
   const includeHidden = [...new Set(
     (await engine.getConfig('sync.include_hidden') ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean)
       .map(v => (v.endsWith('/') ? `${v}**` : v)),
@@ -320,7 +317,7 @@ export async function loadPreservedLinkTargets(
   let heldOrigins = new Set<string>();
   try {
     const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
-    heldOrigins = new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+    heldOrigins = new Set((listed[0]?.holds ?? []).flatMap(record => [record.meta.rename_from, record.meta.undone_from].flatMap(r => r ? [r.sourcePath] : [])));
   } catch (err) {
     rethrowCapabilityRefusal(err);
     if (!isMissingSchemaObject(err, 'table', ['op_checkpoints', 'sources'])) throw err;

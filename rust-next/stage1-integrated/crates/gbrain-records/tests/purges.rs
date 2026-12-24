@@ -460,7 +460,11 @@ fn a_purge_while_a_backup_is_being_made_is_finished_after_that() {
         b.go(put_text(&format!("p{n}"), json!({}), &"filler ".repeat(40)));
     }
     let (mut waited, stop) = (0, Duration::from_millis(1));
-    for round in 0..12 {
+    for round in 0..200 {
+        // On a slow disk the backup can be finished before the purge is saved, each of the first twelve times. Then it goes on until one isn't.
+        if round >= 12 && waited > 0 {
+            break;
+        }
         let m = b.go(page_with(&format!("m{round}"), SECRET));
         let made = AtomicBool::new(false);
         std::thread::scope(|s| {
@@ -468,7 +472,7 @@ fn a_purge_while_a_backup_is_being_made_is_finished_after_that() {
                 b.e.store.backup(&backup).unwrap();
                 made.store(true, Relaxed);
             });
-            std::thread::sleep(Duration::from_millis(round * 3));
+            std::thread::sleep(Duration::from_millis(round % 12 * 3));
             b.save(&purge(m));
             while !b.e.finish_purges(stop).unwrap() {
                 waited += u32::from(!made.load(Relaxed));

@@ -283,6 +283,83 @@ fn a_replaced_fact_ends_when_the_next_begins() {
     assert_eq!(texts(&b.now(), &Caller::local(), list), ["10 dollars"]);
 }
 
+/// What a caller may not read about a replacement looks as if the fact had only ended.
+#[test]
+fn a_replaced_fact_is_read_with_the_last_one_in_its_place() {
+    let b = Brain::with_people("in-its-place");
+    let acme = b.go(note(ACME, json!({}), &[]));
+    let deal = b.go(note("notes/deal", json!({}), &[]));
+    let secret = b.go(note("private/deal", private(), &[]));
+    let next = |old: u64, page: &str, text: &str, from: &str| {
+        b.go(Change::ReplaceFact {
+            fact: Fact {
+                valid_from: from.into(),
+                ..stated(text)
+            },
+            page: Some(page.into()),
+            about: Some(ACME.into()),
+            replaces: vec![old],
+            at: AT.into(),
+        })
+    };
+    let price = b.go(fact(Some("notes/deal"), Some(ACME), "10 dollars"));
+    let second = next(price, "notes/deal", "20 dollars", "2025-02-01");
+    next(second, "notes/deal", "30 dollars", "2025-03-01");
+    let city = b.go(fact(Some("notes/deal"), Some(ACME), "in Berlin"));
+    let moved = next(city, "notes/deal", "in Lisbon", "");
+    next(moved, "private/deal", "in Porto", "");
+    let ended = b.go(fact(Some("notes/deal"), Some(ACME), "for sale"));
+    b.save(&Change::EndFact {
+        fact: ended,
+        at: AT.into(),
+    });
+    b.go(fact(Some("notes/deal"), Some(ACME), "still true"));
+    let read = |who: &str, page: u64, max: usize| {
+        let part = b
+            .now()
+            .read_replaced(&Caller::member(who), page, max)
+            .unwrap();
+        (
+            part.items
+                .into_iter()
+                .map(|r| (r.old.text, r.now.text, r.since))
+                .collect::<Vec<_>>(),
+            part.more,
+        )
+    };
+    let row =
+        |old: &str, now: &str, since: &str| (old.to_owned(), now.to_owned(), since.to_owned());
+    let price = [
+        row("20 dollars", "30 dollars", "2025-03-01"),
+        row("10 dollars", "30 dollars", "2025-03-01"),
+    ];
+    let bob = [vec![row("in Berlin", "in Lisbon", AT)], price.to_vec()].concat();
+    let owner = [
+        vec![
+            row("in Lisbon", "in Porto", AT),
+            row("in Berlin", "in Porto", AT),
+        ],
+        price.to_vec(),
+    ]
+    .concat();
+    for page in [acme, deal] {
+        assert_eq!(read("bob", page, 9), (bob.clone(), false));
+        assert_eq!(
+            read("bob", page, 3),
+            (bob.clone(), false),
+            "a full page says nothing of hidden ones"
+        );
+        assert_eq!(read("bob", page, 2), (bob[..2].to_vec(), true));
+        assert_eq!(read("owner", page, 9), (owner.clone(), false));
+    }
+    assert_eq!(read("bob", secret, 9), (vec![], false));
+    assert_eq!(read("owner", secret, 9), (vec![], false));
+    b.save(&Change::PurgePage { page: secret });
+    assert_eq!(read("owner", acme, 9), (bob, false));
+    b.save(&Change::PurgePage { page: deal });
+    assert_eq!(read("owner", acme, 9), (vec![], false));
+}
+
 /// Bob writes a fact on one page and moves it to another. It isn't from the first one, so it stays when that is deleted or purged.
 #[test]
 fn a_fact_moved_to_another_page_does_not_go_with_the_first() {

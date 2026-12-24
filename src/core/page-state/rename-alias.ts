@@ -7,6 +7,11 @@ import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
 
+/** The purge-style slug a merged or vacated tombstone keeps; `~` is outside the slug grammar, so no file or write can claim it. */
+export function purgedSlug(slug: string, pageId: number): string {
+  return `${slug}~purged-${pageId}`;
+}
+
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
  * caller's transaction, so `[[old]]` links and `get_page old` keep resolving.
