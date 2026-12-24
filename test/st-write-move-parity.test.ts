@@ -60,7 +60,7 @@ const MASTER_UPSERT_LOOP = `INSERT INTO open_loops (
                                      ELSE EXCLUDED.counterparty_source_id END,
        counterparty_email = COALESCE(EXCLUDED.counterparty_email, open_loops.counterparty_email),
        summary = EXCLUDED.summary,
-       evidence = EXCLUDED.evidence,
+       evidence = EXCLUDED.evidence || CASE WHEN open_loops.evidence @> '[{"owner_only": true}]'::jsonb THEN '[{"owner_only": true}]'::jsonb ELSE '[]'::jsonb END,
        page_slug = COALESCE(EXCLUDED.page_slug, open_loops.page_slug),
        due_at = COALESCE(EXCLUDED.due_at, open_loops.due_at),
        confidence = EXCLUDED.confidence,
