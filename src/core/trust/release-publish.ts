@@ -120,7 +120,7 @@ export const heldInputsUnknown = (hold: Pick<WriteGateHold, 'write_origin'>) => 
  */
 export async function heldFromPrivate(engine: BrainEngine, hold: WriteGateHold, slugs: ReadonlyArray<string | null | undefined>): Promise<boolean> {
   if (heldInputsUnknown(hold)) return true;
-  for (const slug of new Set([...slugs, str(hold.payload.entity_slug)])) {
+  for (const slug of new Set([...slugs, hold.page_id === null ? hold.slug : null, str(hold.payload.entity_slug)])) {
     if (slug && await engine.readPageSnapshot(slug, { sourceId: hold.source_id, includeDeleted: true })
       && !await engine.readPageSnapshot(slug, { sourceId: hold.source_id, excludePrivate: true })) return true;
   }
@@ -207,7 +207,8 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
   }
   if (!managed) return null;
   // As saved, an item goes back to the page its writer was writing: a fact on a member's own page never moves to the entity's page.
-  let target = opts.asSaved && (bound || hold.kind === 'take') ? { slug: bound?.slug ?? hold.slug, mode: 'append' as const } : releaseTarget(hold, bound);
+  const own = !opts.asSaved ? null : bound?.slug ?? (hold.slug && await engine.readPageSnapshot(hold.slug, { sourceId: hold.source_id }) ? hold.slug : null);
+  let target = own ? { slug: own, mode: 'append' as const } : releaseTarget(hold, bound);
   let snapshot = target ? await engine.readPageSnapshot(target.slug, { sourceId: hold.source_id, includeDeleted: true }) : null;
   // GST-2492 PR 2: on a strict source a fact with no entity, or whose entity has no page, is released onto its holding page
   // (memory/unattributed, or its folder's under a folder rule; a held row names its entity), so it is committed to Git
@@ -323,7 +324,7 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
     const p = hold.payload;
     const { prepareTakesMutation } = await import('../persistence/takes-prepare.ts');
     const take = await prepareTakesMutation(engine, { ...row, operation: 'takes_add', intent: { claim: p.claim, kind: p.kind, holder: p.holder,
-      ...(p.weight != null ? { weight: p.weight } : {}), ...(p.source != null ? { source: p.source } : {}), since: p.since_date } }, config, undefined, saved);
+      ...(p.weight != null ? { weight: p.weight } : {}), ...(p.source != null ? { source: p.source } : {}), ...(p.since_date != null ? { since: p.since_date } : {}) } }, config, undefined, saved);
     return { ...take, trust: saved, validate: async tx => { await lockHold(tx); await take.validate?.(tx); },
       apply: async tx => {
         const receipt = await take.apply(tx);

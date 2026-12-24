@@ -13,7 +13,7 @@
  * - One transaction or one journaled request per item: the row is stored and the hold marked `released` together. The
  *   work list is what is still held, so an interrupted run continues and a finished item is never stored twice.
  * - Nothing is dropped. An item that can't be stored now stays held and is counted by its reason: its page is deleted
- *   (`page_deleted`) or was never tied to one page (`page_unknown`), its row on the page was edited or removed since
+ *   (`page_deleted`), was never created (`page_missing`) or was never tied to one page (`page_unknown`), its row on the page was edited or removed since
  *   (`row_changed`), another fact or take is stored under its row number (`row_taken`), the user withdrew the fact
  *   (`withdrawn`), a take's inputs aren't fully known and one may be the owner's alone (`inputs_unknown`), the page is code or an image (`page_not_text`), or another error.
  * - The gate's default (`flag`) marks what comes back like any other save of it, and never holds it again.
@@ -23,7 +23,7 @@ import type { BrainEngine, NewFact, TakeBatchInput } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
-import { parseFactsFenceFor } from '../facts-fence.ts';
+import { isHoldingSlug, parseFactsFenceFor } from '../facts-fence.ts';
 import { insertConversationFacts } from '../facts/conversation-publication.ts';
 import { assertFactNotWithdrawn } from '../facts/single-prepare.ts';
 import { nextFreeRowNum } from '../fence-repair/normalize.ts';
@@ -160,6 +160,8 @@ async function releaseOne(engine: BrainEngine, id: number, managed: boolean, con
   if (hold.kind === 'take' && heldInputsUnknown(hold)) return 'inputs_unknown';
   const page = await pageOf(engine, hold);
   if (!page && (hold.page_id !== null || hold.kind === 'take')) return 'page_deleted';
+  // Held before the page its writer was about to create existed, e.g. a member's own page: it waits for that page instead of landing on the entity's.
+  if (!page && hold.slug && hold.slug !== hold.payload.entity_slug && !isHoldingSlug(hold.slug) && !('entity' in stored.payload)) return 'page_missing';
   if (hold.kind === 'fact' && await heldFactWithdrawn(engine, hold, page?.slug ?? null)) return 'withdrawn';
   let way = wayOf(hold, page, managed);
   if (way === 'row_changed') return way;
