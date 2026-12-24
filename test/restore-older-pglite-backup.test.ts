@@ -5,7 +5,7 @@
  * replaced), so the tables are those releases' own. Loaded and backed up without opening the brain first, they are also the
  * backup someone makes as the first command after an update (#13965).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { vector } from '@electric-sql/pglite/vector';
@@ -20,6 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { operations } from '../src/core/operations.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { openFileBeliefBrain, type BeliefBrain } from './helpers/belief-ledger.ts';
 import { UPGRADE_FIXTURE_TARBALL } from './helpers/pglite-upgrade-fixture.ts';
 import { FIRST_SCHEMA_HISTORY_VERSION, schemaHistorySql, schemaHistoryVersions } from './helpers/schema-history.ts';
@@ -125,18 +126,28 @@ test('a page and a fact purged after a backup from before sources had an incarna
   });
 }, 300_000);
 
-test('a page purged after a backup that v0.60.416.0 made stays purged', async () => {
+test('a page purged after a backup that v0.60.416.0 made stays purged, also when that happens during the restore', async () => {
   const root = await brainOf('v0.60.416.0', release('v0.60.416.0')), { archive } = await backupOf(root);
   const [page] = await open(root, ({ engine }) => engine.executeRaw<{ content_hash: string; incarnation: string }>(
     "SELECT p.content_hash, s.incarnation::text AS incarnation FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.slug = 'note-2'"));
   const request = randomUUID(), recorded_at = new Date(Date.now() + 1000).toISOString();
-  writeFileSync(join(root, '.gbrain', 'purge-events.jsonl'), [
+  const purge = [
     { kind: 'intent', request, request_id: randomUUID(), source_id: 'default', source_incarnation: page!.incarnation, scope: 'page', slug: 'note-2',
       content_hashes: [page!.content_hash], facts: [], takes: [], lifetimes: [], purge_epoch: 1, recorded_at },
     { kind: 'committed', request, recorded_at },
-  ].map(line => `${JSON.stringify(line)}\n`).join(''), { mode: 0o600 });
-  const { into } = await restoreUnchanged(root, archive);
-  expect((await contentOf(into)).pages).toEqual(PAGES.filter(slug => slug !== 'note-2'));
+  ].map(line => `${JSON.stringify(line)}\n`).join('');
+  const upgrade = PGLiteEngine.prototype.initSchema;
+  const during = spyOn(PGLiteEngine.prototype, 'initSchema').mockImplementation(async function (this: PGLiteEngine, opts) {
+    await upgrade.call(this, opts);
+    writeFileSync(join(root, '.gbrain', 'purge-events.jsonl'), purge, { mode: 0o600 });
+  });
+  try {
+    const into = join(temporary, 'purged-during');
+    await restorePgliteBackup({ archive, into });
+    expect(during).toHaveBeenCalledTimes(1);
+    during.mockRestore();
+    expect((await contentOf(into)).pages).toEqual(PAGES.filter(slug => slug !== 'note-2'));
+  } finally { during.mockRestore(); }
 }, 180_000);
 
 /** A managed brain with a queued write and a running effect of a finished one. */

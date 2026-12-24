@@ -298,11 +298,11 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     if (!Number.isInteger(databaseSchema) || databaseSchema !== metadata.schema_version) {
       throw new AgentInstallError('backup_schema_mismatch', 'The archived database schema does not match the backup inventory. Preserve the archive and use a verified backup.');
     }
-    const purges = readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE));
+    const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
     // A brain whose embedding model is unknown can't be upgraded before its owner migrates the embeddings: it restores as it is.
     if (databaseSchema < LATEST_VERSION && (await engine.getConfig('embedding_model'))?.trim()) {
       await holdsSharedSkillAuthority(engine, mode);
-      await upgradeStagedCopy(engine, state.config, laterIncarnations(purges, metadata.created_at)).catch(cause => { throw schemaUpgradeFailed(metadata, cause); });
+      await upgradeStagedCopy(engine, state.config, laterIncarnations(readPurgeMirror(mirror), metadata.created_at)).catch(cause => { throw schemaUpgradeFailed(metadata, cause); });
     }
     // No sync, provider request, or worker is run here.
     // Restore changes are committed in ONE database transaction.
@@ -320,7 +320,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       quarantined = jobs.length;
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
       purgeReplay = await replayPurgesInRestore(tx, {
-        lines: purges,
+        lines: readPurgeMirror(mirror), // read again: the original brain may have purged something during the upgrade
         archivedAt: metadata.created_at,
         restoreId,
         deferCoverageRestored: true,
