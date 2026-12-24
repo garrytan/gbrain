@@ -612,7 +612,7 @@ async function applyBookmarkGate(
         serr(
           `\nSync blocked: ${fileFailCount} file(s) failed to parse:\n` +
           `${codeBreakdown}\n${formatFailedFileList(failedFiles)}\n\n` +
-          `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), ` +
+          `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix shows the repair), ` +
           `fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to ` +
           `acknowledge and move on. A file that keeps failing auto-skips after ` +
           `${resolveAutoSkipThreshold()} consecutive syncs.`,
