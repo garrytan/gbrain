@@ -215,7 +215,8 @@ the file's claim and before any provider call:
    go at the same limit as the others. When gbrain leaves a claim out that a
    purge had removed, it first copies the transcript to `<file>.kept-<hash>`
    beside it, because another read may have missed a fact. A session that goes on
-   after that is copied again. The copies stay until you delete them.
+   after that is copied again. That transcript and its copies stay until you
+   delete them.
    `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 

@@ -94,7 +94,7 @@ export function keepReplacedText(file: string, next: string): void {
  * #13259: for a read of the transcript `file`: what to call when it leaves a purged claim out, before its batch is stored.
  * The part then counts as read. Whether the read found every fact an earlier one failed to save cannot be known, so the
  * text stays beside it under a name no sweep and no version's retention touches. A transcript with such a copy may have
- * grown since, so it is copied again before the read, and when a resumed session rewrites it.
+ * grown since, so it is copied again before the read.
  */
 export function corpusTextKeeper(file: string): () => void {
   const keep = () => { if (existsSync(file)) keepCopy(file, 'kept'); };
@@ -102,7 +102,7 @@ export function corpusTextKeeper(file: string): () => void {
   return keep;
 }
 
-/** #13259: whether a read left a purged claim out of the transcript `file` before (corpusTextKeeper). */
+/** #13259: whether a read left a purged claim out of the transcript `file` before (corpusTextKeeper). Retention then keeps the transcript itself too: a later part may not be copied yet. */
 export const hasKeptText = (file: string): boolean => readdirSync(dirname(file)).some(name => name.startsWith(`${basename(file)}.kept-`));
 
 /** Writes `bytes` to `copy` for its owner alone; false when something has that name already. A copy that fails halfway is removed. */

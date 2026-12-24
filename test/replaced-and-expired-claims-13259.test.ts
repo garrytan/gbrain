@@ -15,7 +15,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { Check } from '../src/commands/doctor.ts';
@@ -741,22 +741,25 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(at.kept()).toBe(true);
   }));
 
-  part('a session that goes on after its transcript is gone is not deleted unread while its new text cannot be copied', b => session(b, async at => {
+  part('this version never deletes such a transcript, so a later part stays even when it could not be copied, and its session keeps its source', b => session(b, async at => {
     await b.tombstone(OLD, null, 'retention purge');
     at.say(OLD);
     at.found = [OLD];
     expect(await at.read()).toBe(1);
-    const DAY = 86_400_000, end = (days: number) => { gcCorpusTurnFiles(dirname(at.file), DAY, Date.now() + days * DAY); gcCorpusArtifacts(dirname(at.file), DAY, ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_FAILURE_SUFFIX], [dirname(at.file)]); };
+    const DAY = 86_400_000, source = join(dirname(at.file), 'example-session.source.json');
+    writeFileSync(source, '{}');
+    utimesSync(source, new Date(0), new Date(0));
+    const end = (days: number) => { gcCorpusTurnFiles(dirname(at.file), DAY, Date.now() + days * DAY); gcCorpusArtifacts(dirname(at.file), DAY, ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_FAILURE_SUFFIX], [dirname(at.file)]); };
     end(2);
-    expect(readdirSync(dirname(at.file))).toEqual(at.copies());
-    at.say(`${OLD}. ${TRIP}`);
-    at.found = said;
+    at.goesOn(TRIP);
     await diskFull(async () => expect(await at.read()).toBe(0));
     end(5);
-    expect(existsSync(at.file)).toBe(true);
+    at.found = [];
     expect(await at.read()).toBe(1);
-    expect(await b.recalled()).toEqual([TRIP]);
-    expect(at.copies()).toHaveLength(2);
+    end(9);
+    expect(readFileSync(at.file, 'utf8')).toContain(TRIP);
+    expect(existsSync(source)).toBe(true);
+    expect(at.calls).toBe(2);
   }));
 
   part('a transcript without a purged claim is deleted as before, and nothing of it stays', b => session(b, async at => {

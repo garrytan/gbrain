@@ -78,7 +78,7 @@ import {
   segmentHash,
   sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
-import { corpusTextKeeper, isOwnMark, keepReplacedText, replaceFile } from '../core/context/corpus-marks.ts';
+import { isOwnMark, keepReplacedText, replaceFile } from '../core/context/corpus-marks.ts';
 import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
@@ -1899,7 +1899,6 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
           recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
           replaceFile(corpusFile, text, () => { if (!ownFolder) keepReplacedText(corpusFile, text); });
-          try { corpusTextKeeper(corpusFile); } catch { degrade('transcript_copy_failed'); } // #13259: the next read copies it first
           await clearDriftStatus(io.harness ?? 'claude-code'); // #8016: a lane that saves turns again is not drifting
           // Additive signal for a local third-party consumer (never gbrain
           // itself): the corpus file above is done, hashed post-redaction so

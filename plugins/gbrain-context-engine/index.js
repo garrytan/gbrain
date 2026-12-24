@@ -25907,7 +25907,7 @@ function corpusFileStarted(full) {
   if (existsSync17(full + CORPUS_FAILURE_SUFFIX) || existsSync17(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
     return true;
   const progress = readCorpusProgressFile(full);
-  return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null) || hasKeptText(full);
+  return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null);
 }
 function corpusRefusedPages(records) {
   const pages = [...new Set(records.flatMap((r) => r.pages ?? []).map((p) => `${p.slug} (${p.where})`))];
@@ -25972,7 +25972,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p))
           rmSync5(p, { force: true });
       } catch {}
     }

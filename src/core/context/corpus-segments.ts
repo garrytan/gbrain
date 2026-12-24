@@ -862,12 +862,12 @@ export function readCorpusProgressFile(full: string): CorpusProgress | null | un
  * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
  * under way (or died: its claim or its lease is still there). Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
  * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
- * counts as started, and so does one that a purged claim was left out of before (#13259): its new text may not be copied yet.
+ * counts as started.
  */
 export function corpusFileStarted(full: string): boolean {
   if (existsSync(full + CORPUS_FAILURE_SUFFIX) || existsSync(full + CLAIM_SUFFIX) || corpusSidecarState(full) === 'final') return true;
   const progress = readCorpusProgressFile(full);
-  return progress === null || (!!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null)) || hasKeptText(full);
+  return progress === null || (!!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null));
 }
 
 /** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */
@@ -939,7 +939,7 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). One that a purged claim was left out of stays for good (hasKeptText, #13259). Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -951,7 +951,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
+        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !hasKeptText(p)) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }
