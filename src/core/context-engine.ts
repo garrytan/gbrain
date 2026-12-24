@@ -13,6 +13,7 @@
  * @see https://docs.openclaw.ai/concepts/context-engine
  */
 
+import type { AgentNoiseScrubberMode } from './transcripts/agent-noise-scrubber.ts';
 import type { OpenclawBoundaryTail } from './context/corpus-segments.ts';
 import type { BrainEngine } from './engine.ts';
 import { readFileSync, existsSync, lstatSync, statSync } from 'fs';
@@ -961,21 +962,22 @@ async function rung3SegmentHold(fullPath: string, name: string): Promise<string 
   const segs = await import('./context/corpus-segments.ts');
   if (!segs.corpusFileAwaitsExtraction(fullPath, name)) return 'already_ingested';
   const failing = segs.readCorpusFailure(fullPath);
-  if (!failing) return null;
+  // #13619: a window of it is read already; the sweep reads the rest.
+  if (!failing) return (await (await import('./context/corpus-windows.ts')).readCorpusProgress(fullPath))?.windows_done ? 'windows_pending' : null;
   return segs.corpusFailureStopped(failing) ? 'corpus_window_dead_lettered' : 'corpus_window_backoff';
 }
 
-/**
- * Rung 3, #6785: a failure after a paid call is recorded at the segment's
- * frontier window, the record the sweep's cap reads, so every later compact
- * leaves the segment to the sweep (rung3SegmentHold).
- */
-async function rung3Counted<T>(engine: BrainEngine, fullPath: string, name: string, incarnation: string | null, signal: AbortSignal, run: () => Promise<T>): Promise<{ value: T; refused?: object }> {
-  const windows = await import('./context/corpus-windows.ts');
+/** Rung 3, #13619: reads one window, recorded in `.progress` as the serve harvest does; the sweep reads the rest of a longer segment. */
+async function rung3ReadWindow(engine: BrainEngine, fullPath: string, sessionId: string, source: { id: string; incarnation: string }, scrubberMode: AgentNoiseScrubberMode, overBudget: () => boolean, signal: AbortSignal) {
+  const { runFactsPipeline } = await import('./facts/backstop.ts');
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
-  const key = (await windows.corpusFrontierKey(fullPath, name)) ?? 'unreadable@0';
-  const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  return windows.extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run);
+  const { runNextCorpusWindow } = await import('./context/corpus-windows.ts');
+  const speaker = (await import('./context/session-speaker.ts')).speakerOf(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
+  return runNextCorpusWindow(fullPath, {
+    overBudget, signal, scrubberMode, source,
+    failures: { fingerprint: await extractionConfigFingerprint(engine).catch(() => null) },
+    extract: text => runFactsPipeline(text, { engine, sourceId: source.id, sessionId, source: 'hook:compact', ...speaker, mode: 'inline', remote: false, abortSignal: signal }),
+  });
 }
 
 /** Rung 3, #6785: the owner-readiness preflight; true when a claimed, not activated worktree holds the source. */
@@ -1181,7 +1183,8 @@ export function createGBrainContextEngine(ctx: {
     const { loadConfig } = await import('./config.ts');
     const cfg = loadConfig();
     // #6268: the session's frozen source rides in the segment NAME, inside the spool.
-    const { root, dir, stamp, source } = await (await import('./context/corpus-source.ts')).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: 'openclaw' });
+    const { root, dir, stamp: opened, source } = await (await import('./context/corpus-source.ts')).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: 'openclaw' });
+    const stamp = segs.segmentStamp(dir, sessionId, rendered.text, opened);
     const segName = (hash: string) => segs.segmentFileName(sessionId, hash, stamp);
     // #8080: a sub-agent session's user turns are its parent agent's brief: the speaker marker precedes its first segment.
     if (isOpenClawSubagentKey(params.sessionKey) || isOpenClawSubagentKey((params.sessionTarget as { sessionKey?: unknown } | null | undefined)?.sessionKey)) {
@@ -1311,37 +1314,26 @@ export function createGBrainContextEngine(ctx: {
       const sourceId = fileSource.sourceId;
       if (await rung3WriterHeld(pg, sourceId)) return { status: 'banked', reason: 'writer_coordinator_required' };
       if (deadlineHit()) return { status: 'banked', reason: 'deadline' };
-      const { runFactsPipeline } = await import('./facts/backstop.ts');
-      const speaker = (await import('./context/session-speaker.ts')).speakerOf(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
+      const scrubber = await (await import('./facts/noise-scrubber-config.ts')).resolveNoiseScrubberConfig(pg);
+      if (scrubber.modeReadError) return { status: 'banked', reason: 'noise_config_read_error' };
       const abort = new AbortController();
       // Inner backstop timer PLUS a poll of the outer compact() deadline —
       // the outer budget started before this rung, so when it wins the race
       // the in-flight extraction must stop too, not run on abandoned.
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => { if (deadlineHit()) abort.abort(); }, 250);
-      let r: Awaited<ReturnType<typeof runFactsPipeline>>, refused: object | undefined;
+      let run: Awaited<ReturnType<typeof rung3ReadWindow>>;
       try {
-        ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
-          engine: pg,
-          sourceId,
-          sessionId,
-          source: 'hook:compact',
-          ...speaker,
-          mode: 'inline',
-          remote: false,
-          abortSignal: abort.signal,
-        })));
+        run = await rung3ReadWindow(pg, fullPath, sessionId, { id: sourceId, incarnation: fileSource.incarnation }, scrubber.mode, deadlineHit, abort.signal);
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
       }
       // Post-check: the pipeline returns normally with PARTIALS on abort — an
       // aborted run writes no sidecar and stays sweep-retryable.
-      if (abort.signal.aborted) return { status: 'banked', reason: 'aborted' };
-      // #6786: no servable model is not an outcome; the segment stays pending for the sweep.
-      if (r.skipped_reason === 'chat_unavailable') return { status: 'banked', reason: 'extract_skipped_chat_unavailable' };
-      // #13277: a page refused its facts; the segment waits for a retry, never marked as read.
-      if (refused) return { status: 'banked', reason: 'facts_refused' };
+      const unread = abort.signal.aborted ? 'aborted' : (await import('./context/corpus-windows.ts')).UNREAD_WINDOW_REASONS[run.status];
+      if (unread) return { status: 'banked', reason: unread };
+      const r = run.result;
       const verified: Array<{ slug: string; title: string }> = [];
       for (const slug of r.entity_slugs) {
         try {
@@ -1356,6 +1348,8 @@ export function createGBrainContextEngine(ctx: {
           seg: w.hash, n: ordinal,
         });
       }
+      // #13619: text is left to read, so the segment is not marked as read.
+      if (run.status !== 'complete') return { status: 'harvested', links: verified, reason: 'windows_pending' };
       // `.ingested` is written even when the manifest publish failed: the
       // facts ARE inserted, and leaving the segment sweep-retryable would
       // re-run the whole extraction just to retry a link append. Rung-3
