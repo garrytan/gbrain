@@ -707,11 +707,9 @@ export async function preparePageAdmission(ctx: OperationContext,
   let slug = storedKey ?? (typeof p.slug === 'string' ? normalizeSlug(p.slug) : '');
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
     ? await (await import('./takes-prepare.ts')).normalizeTakesIntent(ctx,p) : { ...p };
-  delete intent.request_id;
-  if (!input.documentImport) dropDocumentImportClaim(intent);
+  delete intent.request_id; if (!input.documentImport) dropDocumentImportClaim(intent);
   if (input.operation === 'capture') {
-    const type = await validateCaptureContent(ctx, p.content, p.type);
-    const rawCaptureContent = p.content as string;
+    const type = await validateCaptureContent(ctx, p.content, p.type), rawCaptureContent = p.content as string;
     if (!slug) {
       slug = defaultSlug(normalizeForHash(rawCaptureContent), new Date(), type);
       if (ctx.auth?.boundSlugPrefixes?.length) slug = `${normalizeSlugPrefix(ctx.auth.boundSlugPrefixes[0]).replace(/\/$/, '')}/${slug}`;

@@ -1,6 +1,7 @@
 import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
+import { dropKeptFromSource } from './persistence/kept-pages.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
@@ -95,6 +96,7 @@ export async function deleteSourceRow(
   if (!rows.length) return false;
   await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
   await engine.executeRaw(`WITH ${removedSourceScrubCtes('NOT EXISTS (SELECT 1 FROM sources WHERE id = $1)')} SELECT 1`, [id]);
+  await dropKeptFromSource(engine, id);
   return true;
 }
 

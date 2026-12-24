@@ -544,6 +544,48 @@ and verify a restore into a separate location:
 
 Treat database backups as sensitive. See the [system-of-record contract](../architecture/system-of-record.md).
 
+<a id="deleted-pages"></a>
+## Getting a deleted page back
+
+**Say to your agent:** *"I deleted my plan page last week. Can you get it back?"*
+The agent tries `gbrain restore notes/plan`, and if the page is already gone it
+runs `gbrain pages kept notes/plan` and brings the copy back.
+
+`gbrain delete` hides a page. For 72 hours (`purge.retention_hours`),
+`gbrain restore <slug>` undoes that. After that the nightly cleanup erases the
+page, and keeps a copy first:
+
+- `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
+- `gbrain pages kept restore <id>` brings the page back with its text, labels, tags,
+  takes, timeline, raw data and attachments. If the name is in use again, nothing is
+  overwritten: add `--to <new slug>`.
+- `gbrain pages kept erase <id>` deletes a copy for good.
+
+**Links, facts and older versions don't come back by themselves yet,** and neither do
+takes and timeline entries that others couldn't see. They are in the copy:
+`gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
+aren't copied.
+
+A page never comes back more open than it was. If a folder rule or the page it was
+made from kept others out, it comes back private, even if that rule is gone by then.
+Only the owner can see the copies, on the machine the brain runs on; connected agents
+and other people aren't told about them. A database backup contains them, and
+`gbrain backup create` says so. A Markdown export doesn't.
+
+A purge you order keeps no copy: `gbrain delete <slug> --purge`,
+`gbrain pages purge-deleted`, `gbrain maintain --purge` and a submitted `purge` job.
+Older copies under the same name go too. `gbrain forget <id> --purge` cuts the claim
+out of every copy in that source. A copy of a page that was made from a purged page
+stays, readable only by you.
+
+gbrain sometimes moves a page into another one: when a file is renamed in Git and there
+already is a page at the new name, or when it merges a duplicate. The copy of the old page
+then belongs to the page that stays, and purging that page removes it too.
+
+Copies take up space until you erase them. An archived source isn't erased by itself
+either: `gbrain sources restore <id>` works at any time, and
+`gbrain sources purge <id> --confirm-destructive` deletes it for good.
+
 <a id="purge"></a>
 ## Expire versus purge
 
@@ -783,7 +825,9 @@ since the backup. If its text is unchanged, it goes with everything on it, newer
 timeline entries and takes included. Whoever has the old name now, or says the same, keeps theirs. The dry run
 of `gbrain beliefs replay-purges` names each page it would delete. An earlier
 version did not record when a page was made; for its purges, a replay by hand from
-the record file names a page it cannot match by lifetime and leaves it. The restore names what the text is still in, as a live purge does.
+the record file names a page it cannot match by lifetime and leaves it. Your copies of
+deleted pages ([above](#deleted-pages)) follow the same rule: the ones the purge dropped go, and a copy of
+the purged page with something new written in it stays and is named. The restore names what the text is still in, as a live purge does.
 `gbrain backup restore` and `gbrain beliefs replay-purges --apply` exit 0 when
 every known purge was applied again. They exit 19 when a person has to look:
 

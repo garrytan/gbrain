@@ -3452,6 +3452,7 @@
     "invalid_write_wait": 1,
     "ipc_path_too_long": 1,
     "item_failures_systemic": 1,
+    "kept_name_in_use": 1,
     "keyword_candidates_incomplete": 1,
     "keyword_skipped_after_timeout": 1,
     "knock_on_exhausted": 1,

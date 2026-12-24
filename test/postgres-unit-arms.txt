@@ -655,6 +655,11 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/kept-pages-by-order.test.ts
+test/kept-pages-erase-paths.test.ts
+test/kept-pages-moved.test.ts
+test/kept-pages-replay.test.ts
+test/kept-pages.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
@@ -1177,6 +1182,7 @@ test/remote-round-trips-13054.test.ts
 test/remote-save-unreadable-facts.test.ts
 test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
+test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts
