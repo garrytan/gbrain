@@ -1302,6 +1302,20 @@ for (const kind of testBackends()) {
         for (const kept of [`deploy with ${one}`, M3[2]]) expect(body).toContain(kept);
         expect(body).not.toContain('[note]');
       }, 180_000);
+
+      test('(v) when a message found later reads like the hidden one and another stored message is gone as a copy', async () => {
+        const [hidden, copy] = [at('00:30', `deploy with ${first}`), at('00:50', 'restart it')];
+        expect((await runArchive([hidden, copy, M2])).errors).toEqual([]);
+        const { slug } = await only();
+        const [one] = await hide(slug);
+        await change('UPDATE pages SET compiled_truth = replace(compiled_truth, $1, $2) WHERE slug = $3', [one!, '<REDACTED:aws_access_key>', slug]);
+        const [role, timestamp, text] = copy;
+        const found = at('00:10', `deploy with ${given}`);
+        expect((await runArchive([found, hidden, at('00:40', copy[2]), M2], { filtered: [archiveMessageId({ role, timestamp, text })] })).errors).toEqual([]);
+        const { body } = await only();
+        for (const kept of ['deploy with <REDACTED:aws_access_key>', found[2]]) expect(body).toContain(kept);
+        expect(body).not.toContain(first);
+      }, 180_000);
     });
   });
 }

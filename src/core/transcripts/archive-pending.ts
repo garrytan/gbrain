@@ -213,7 +213,7 @@ export async function resolvePendingDay(
 /**
  * The pages a day's text may stand on now, the last written first: a write that landed only in part, or a delete that
  * failed after it, leaves the day on more than one. `added`: whether a message (by id, of `ids` read now) is new to all of
- * them, 'maybe' when only an unfinished write had it; undefined when a message they hold isn't there under its id any more.
+ * them; 'maybe' when only an unfinished write had it, or when a message they hold isn't there under its id any more.
  */
 export function storedDay(
   { effectiveBefore, pendingState, pendingSnap }: ResolvedPendingDay,
@@ -224,8 +224,9 @@ export function storedDay(
   const slugs = [...new Set([landed, effectiveBefore?.slug, ...stale].filter(slug => slug !== undefined))];
   const sure = effectiveBefore ? effectiveBefore.ids : [];
   const maybe = slugs.some(slug => slug !== effectiveBefore?.slug) || landed ? pendingSnap?.ids : [];
-  if (!sure || !maybe || [...sure, ...maybe].some(id => !ids.includes(id))) return { slugs };
-  return { slugs, added: id => !sure.includes(id) && (!maybe.includes(id) || 'maybe') };
+  if (!sure || !maybe) return { slugs };
+  const whole = [...sure, ...maybe].every(id => ids.includes(id));
+  return { slugs, added: id => !sure.includes(id) && ((whole && !maybe.includes(id)) || 'maybe') };
 }
 
 export function isShrunkAgainstLedger(
