@@ -977,6 +977,9 @@ function withReadDeadline(deadlineAt, fn, signal) {
     return store.run(undefined, fn);
   return store.run({ ...deadlineAt !== undefined ? { deadlineAt } : {}, ...signal ? { signal } : {} }, fn);
 }
+function readDeadline() {
+  return store.getStore()?.deadlineAt;
+}
 var store, ReadDeadlineError;
 var init_read_deadline = __esm(() => {
   store = new AsyncLocalStorage2;
@@ -21893,20 +21896,21 @@ function reflexPagesStatement(scope, match) {
   switch (match.kind) {
     case "names": {
       const surname = match.surnamePatterns ?? [];
+      const suffix = sqlFragment`(regexp_replace(p.slug, '^.*/', '') = ANY(${match.slugSuffixes.map((s) => s.slice(s.lastIndexOf("/") + 1))}::text[]) AND p.slug LIKE ANY(${[...match.slugSuffixes]}::text[]))`;
       return surname.length > 0 ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
                  OR p.slug = ANY(${[...match.exactSlugs]}::text[])
-                 OR p.slug LIKE ANY(${[...match.slugSuffixes]}::text[])
-                 OR (lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id` : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+                 OR ${suffix}
+                 OR (p.title ILIKE ANY(${[...surname]}::text[]) AND lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id` : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
              OR p.slug = ANY(${[...match.exactSlugs]}::text[])
-             OR p.slug LIKE ANY(${[...match.slugSuffixes]}::text[]) ) ORDER BY p.id`;
+             OR ${suffix} ) ORDER BY p.id`;
     }
     case "slugs":
       return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
@@ -22173,6 +22177,218 @@ var init_pg_tls = __esm(() => {
   ]);
 });
 
+// src/core/minions/configuration-error.ts
+var init_configuration_error = () => {};
+
+// src/core/postgres-engine/cancellation.ts
+async function reserveWithCancellation(reserve, signal) {
+  if (signal.aborted)
+    throw new DOMException("aborted", "AbortError");
+  let abandoned = false;
+  let abort = () => {};
+  const aborted = new Promise((_, reject) => {
+    abort = () => {
+      abandoned = true;
+      reject(new DOMException("aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    const reserving = reserve({ signal }).then((owner) => {
+      if (abandoned) {
+        owner.release();
+        throw new DOMException("aborted", "AbortError");
+      }
+      return owner;
+    });
+    return await Promise.race([reserving, aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+var init_cancellation = __esm(() => {
+  init_configuration_error();
+});
+// src/core/request-signal.ts
+import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
+function throwIfRequestAborted() {
+  const signal = store3.getStore();
+  if (!signal?.aborted)
+    return;
+  const reason = signal.reason;
+  throw new DOMException(reason instanceof Error ? reason.message : "request aborted", "AbortError");
+}
+var store3;
+var init_request_signal = __esm(() => {
+  store3 = new AsyncLocalStorage12;
+});
+
+// src/core/search/connection-budget.ts
+import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+async function holdSearchConnection(fn, signal) {
+  const budget = budgets.getStore();
+  if (!budget)
+    return fn();
+  if (budget.free > 0)
+    budget.free -= 1;
+  else {
+    if (signal?.aborted)
+      throw new DOMException("aborted", "AbortError");
+    const queue = urgency.getStore() ? budget.urgent : budget.waiters;
+    await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        queue.splice(queue.indexOf(granted), 1);
+        reject(new DOMException("aborted", "AbortError"));
+      };
+      const granted = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      queue.push(granted);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  try {
+    throwIfRequestAborted();
+    return await budgets.run(null, fn);
+  } finally {
+    const next = budget.urgent.shift() ?? budget.waiters.shift();
+    if (next)
+      next();
+    else
+      budget.free += 1;
+  }
+}
+var budgets, urgency;
+var init_connection_budget = __esm(() => {
+  init_request_signal();
+  budgets = new AsyncLocalStorage13;
+  urgency = new AsyncLocalStorage13;
+});
+
+// src/core/postgres-engine/bounded-statement.ts
+function runDeadlineRead(conn, deadlineAt, run, gauge, settleMs, signal, jitOff = false) {
+  if (signal?.aborted)
+    return Promise.reject(new DOMException("aborted", "AbortError"));
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt)
+    return Promise.reject(new ReadDeadlineError);
+  return new Promise((resolve, reject) => {
+    let settledCaller = false;
+    const answer = (value) => {
+      if (!settledCaller) {
+        settledCaller = true;
+        resolve(value);
+      }
+    };
+    const fail = (err) => {
+      if (!settledCaller) {
+        settledCaller = true;
+        reject(err);
+      }
+    };
+    const expiry = deadlineAt !== undefined ? new AbortController : undefined;
+    const timer = expiry && deadlineAt !== undefined ? setTimeout(() => expiry.abort(), deadlineAt - Date.now()) : undefined;
+    const waitSignal = expiry && signal ? AbortSignal.any([expiry.signal, signal]) : expiry?.signal ?? signal;
+    holdSearchConnection(async () => {
+      let reserved;
+      gauge.acquire("reserved");
+      try {
+        reserved = waitSignal ? await reserveWithCancellation((reserve) => conn.reserve(reserve), waitSignal) : await conn.reserve();
+      } catch (error) {
+        gauge.release("reserved");
+        if (signal?.aborted)
+          throw error;
+        throw expiry?.signal.aborted ? new ReadDeadlineError : error;
+      } finally {
+        if (timer)
+          clearTimeout(timer);
+      }
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        reserved.release();
+        gauge.release("reserved");
+        throw new ReadDeadlineError;
+      }
+      gauge.checkedOut();
+      const openSql = ["BEGIN READ ONLY", ...jitOff ? ["SET LOCAL jit = off"] : [], ...deadlineAt !== undefined ? [`SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(deadlineAt - Date.now()))}`] : []].join("; ");
+      const opened = reserved.unsafe(openSql).simple().execute().then(() => {
+        return;
+      }, (error) => error);
+      let discarded = false;
+      let cancelDone;
+      let onAbort;
+      try {
+        const read = (async () => {
+          const result = await run(reserved);
+          const failed = await opened;
+          if (failed)
+            throw failed;
+          return result;
+        })();
+        let value;
+        if (signal) {
+          read.catch(() => {});
+          value = await Promise.race([read, new Promise((_, rej) => {
+            onAbort = () => {
+              discarded = true;
+              const cancelAndDiscard = reserved.cancelAndDiscard;
+              cancelDone = typeof cancelAndDiscard === "function" ? cancelAndDiscard({ timeout: settleMs }).catch(() => {}).finally(() => gauge.release("reserved")) : (reserved.discard(), gauge.release("reserved"), Promise.resolve());
+              rej(new DOMException("aborted", "AbortError"));
+            };
+            if (signal.aborted)
+              onAbort();
+            else
+              signal.addEventListener("abort", onAbort, { once: true });
+          })]);
+        } else {
+          value = await read;
+        }
+        answer(value);
+      } catch (err) {
+        fail(err);
+      } finally {
+        if (onAbort)
+          signal?.removeEventListener("abort", onAbort);
+        if (discarded)
+          await cancelDone;
+        else
+          await settleCommit(reserved, gauge, deadlineAt, settleMs);
+      }
+    }, waitSignal).catch((error) => {
+      if (timer)
+        clearTimeout(timer);
+      if (signal?.aborted)
+        fail(error);
+      else
+        fail(expiry?.signal.aborted ? new ReadDeadlineError : error);
+    });
+  });
+}
+function settleCommit(reserved, gauge, deadlineAt, settleMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = () => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(stuck);
+      reserved.release();
+      gauge.release("reserved");
+      resolve();
+    };
+    const stuck = setTimeout(() => {
+      reserved.discard();
+      settle();
+    }, deadlineAt !== undefined ? Math.max(deadlineAt - Date.now(), settleMs) : settleMs);
+    stuck.unref?.();
+    reserved.unsafe("COMMIT").execute().then(settle, settle);
+  });
+}
+var init_bounded_statement = __esm(() => {
+  init_cancellation();
+  init_read_deadline();
+  init_connection_budget();
+});
+
 // src/core/postgres-engine/rls-scope-binding.ts
 function rlsScopeBindingEnabled() {
   const v = process.env.GBRAIN_RLS_SCOPE_BINDING;
@@ -22248,21 +22464,25 @@ function resolveSlimPoolSize(env = process.env) {
 function resolveSlimRlsScopesValue(sourceIds, sourceId) {
   return sourceIds && sourceIds.length > 0 ? sourceIds.join(",") : sourceId || "*";
 }
+function runSlimRead(sql, run) {
+  const deadlineAt = readDeadline();
+  if (deadlineAt === undefined)
+    return run(sql);
+  return runDeadlineRead(sql, deadlineAt, (tx) => run(tx), UNTRACKED_GAUGE, COMMIT_SETTLE_MS, undefined, true);
+}
 async function runWithSlimRlsScope(sql, sourceIds, sourceId, fn) {
-  if (!rlsScopeBindingEnabled()) {
-    return fn(async (query, params) => {
-      const rows = await sql.unsafe(query, params ?? []);
-      return Array.from(rows);
-    });
-  }
-  const scopesValue = resolveSlimRlsScopesValue(sourceIds, sourceId);
-  return sql.begin("read only", async (tx) => {
-    await tx.unsafe("SELECT set_config('app.scopes', $1, true)", [scopesValue]);
-    return fn(async (query, params) => {
-      const rows = await tx.unsafe(query, params ?? []);
-      return Array.from(rows);
-    });
+  const readOn = (conn) => fn(async (query, params) => {
+    const rows = await conn.unsafe(query, params ?? []);
+    return Array.from(rows);
   });
+  if (!rlsScopeBindingEnabled())
+    return runSlimRead(sql, readOn);
+  const scopesValue = resolveSlimRlsScopesValue(sourceIds, sourceId);
+  const readScoped = async (tx) => {
+    await tx.unsafe("SELECT set_config('app.scopes', $1, true)", [scopesValue]);
+    return readOn(tx);
+  };
+  return readDeadline() === undefined ? sql.begin("read only", readScoped) : runSlimRead(sql, readScoped);
 }
 function resolveSlimPrepareFlag(url, env = process.env) {
   const envPrepare = env.GBRAIN_PREPARE;
@@ -22472,9 +22692,10 @@ class SlimPostgresContextEngine {
     return this._url;
   }
   async executeRaw(sqlText, params) {
-    const conn = this.requireSql();
-    const rows = params && params.length > 0 ? await conn.unsafe(sqlText, params) : await conn.unsafe(sqlText);
-    return Array.from(rows);
+    return runSlimRead(this.requireSql(), async (conn) => {
+      const rows = params && params.length > 0 ? await conn.unsafe(sqlText, params) : await conn.unsafe(sqlText);
+      return Array.from(rows);
+    });
   }
   async getConfig(key) {
     return readStoredConfigValue(this, key);
@@ -22598,7 +22819,7 @@ async function createEngine(config) {
   }
   return new SlimPostgresContextEngine;
 }
-var TRANSACTION_POOLER_PORTS, TRANSACTION_PIPELINE_DEPTH = 100, DEFAULT_SLIM_POOL_SIZE = 4, FALLBACK_CONNECT_TIMEOUT_S = 10, MAX_CONNECT_TIMEOUT_S, DEFAULT_STATEMENT_TIMEOUT = "5min", DEFAULT_IDLE_TX_TIMEOUT = "5min", DEFAULT_STUCK_GRACE_MS = 30000, DEFAULT_SLIM_IDLE_TIMEOUT_S = 20, MAX_SLIM_IDLE_TIMEOUT_S = 2147483;
+var TRANSACTION_POOLER_PORTS, TRANSACTION_PIPELINE_DEPTH = 100, DEFAULT_SLIM_POOL_SIZE = 4, FALLBACK_CONNECT_TIMEOUT_S = 10, MAX_CONNECT_TIMEOUT_S, DEFAULT_STATEMENT_TIMEOUT = "5min", DEFAULT_IDLE_TX_TIMEOUT = "5min", DEFAULT_STUCK_GRACE_MS = 30000, COMMIT_SETTLE_MS = 2000, UNTRACKED_GAUGE, DEFAULT_SLIM_IDLE_TIMEOUT_S = 20, MAX_SLIM_IDLE_TIMEOUT_S = 2147483;
 var init_openclaw_slim_postgres = __esm(() => {
   init_src();
   init_config_snapshot();
@@ -22617,9 +22838,12 @@ var init_openclaw_slim_postgres = __esm(() => {
   init_snapshot();
   init_pg_address();
   init_pg_tls();
+  init_bounded_statement();
+  init_read_deadline();
   init_read_enrichment();
   TRANSACTION_POOLER_PORTS = new Set(["6543"]);
   MAX_CONNECT_TIMEOUT_S = Math.floor(2147483647 / 1000);
+  UNTRACKED_GAUGE = { acquire() {}, release() {}, checkedOut() {} };
 });
 
 // src/core/context/reflex.ts
@@ -22706,10 +22930,10 @@ async function buildReflexAdditionWithMeta(params) {
       suppression: windowed ? "slug-only" : "slug-and-title",
       lexicalArms: lexicalArmsEnabled(cfg)
     };
-    const startedAt = Date.now();
+    const deadlineAt = Date.now() + TIMEOUT_MS;
     let degraded = false;
-    const arm1 = await withTimeoutSentinel(resolveWithStatus(params, cfg, candidates, opts), TIMEOUT_MS);
-    if (arm1 === TIMEOUT_SENTINEL) {
+    const arm1 = await withTimeoutSentinel(withReadDeadline(deadlineAt, () => resolveWithStatus(params, cfg, candidates, opts)), TIMEOUT_MS);
+    if (arm1 === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
       return { text: null, degraded: true };
     }
     if (arm1.degraded)
@@ -22718,16 +22942,16 @@ async function buildReflexAdditionWithMeta(params) {
     const pointers = block?.pointers ?? [];
     let volunteered = [];
     if (windowCandidates && windowSlice && volunteerEnabled(cfg)) {
-      const remaining = TIMEOUT_MS - (Date.now() - startedAt);
+      const remaining = deadlineAt - Date.now();
       if (remaining > MIN_VOLUNTEER_BUDGET_MS) {
         try {
-          const v = await withTimeoutSentinel(volunteerStage((cands, ropts) => resolve7(params, cfg, cands, ropts), windowCandidates, windowSlice.length, {
+          const v = await withTimeoutSentinel(withReadDeadline(deadlineAt, () => volunteerStage((cands, ropts) => resolve7(params, cfg, cands, ropts), windowCandidates, windowSlice.length, {
             excludeSlugs: new Set(pointers.map((p) => p.slug)),
             priorContextText: params.priorContextText,
             lexicalArms: opts.lexicalArms,
             maxPages: VOLUNTEER_DEFAULT_MAX_PAGES
-          }), remaining);
-          if (v === TIMEOUT_SENTINEL) {
+          })), remaining);
+          if (v === TIMEOUT_SENTINEL || Date.now() >= deadlineAt) {
             degraded = true;
             volunteered = [];
           } else {
@@ -22877,6 +23101,7 @@ var init_reflex = __esm(() => {
   init_registry();
   init_labels();
   init_config();
+  init_read_deadline();
   init_entity_salience();
   init_retrieval_reflex();
   init_volunteer();
