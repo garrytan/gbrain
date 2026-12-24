@@ -736,5 +736,23 @@
     "headMode": null,
     "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
     "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": ".github/workflows/rust-next.yml",
+    "masterBlob": "6b16c0f497fb4c7892d9399185b0719ae586b000",
+    "masterMode": "100644",
+    "headBlob": "bc3c2467af7189ce77dfc10e8411326359e21fce",
+    "headMode": "100644",
+    "masterCommit": "63841be09ec930359af69120d1c2763d54789637",
+    "reason": "#14438 puts this back to its v0.60.886.0 version on purpose until that release is stable."
+  },
+  {
+    "path": "test/scripts/rust-next-workflow.test.ts",
+    "masterBlob": "7877dc5ac57e5086162444da354f854d897210e1",
+    "masterMode": "100644",
+    "headBlob": "c97354ae9179c5d87e0a3a0f256458971bc84849",
+    "headMode": "100644",
+    "masterCommit": "63841be09ec930359af69120d1c2763d54789637",
+    "reason": "#14438 puts this back to its v0.60.886.0 version on purpose until that release is stable."
   }
 ]

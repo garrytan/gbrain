@@ -3,6 +3,7 @@
  */
 import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
+import { opError } from '../../ops/contract.ts';
 import type { MinionHandler } from '../types.ts';
 
 /**
@@ -27,6 +28,8 @@ export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
       ? (job.data.types as string[])
       : undefined;
     const order = typeof job.data.order === 'string' ? job.data.order : undefined;
+    // A run of this job that lost its answers is not repeated by the job's own retry, also with --force.
+    const [queued] = job.data.force ? await engine.executeRaw<{ created_at: string | Date }>('SELECT created_at FROM minion_jobs WHERE id=$1', [job.id]) : [];
     const result = await runEnrichCore(engine, {
       sourceId,
       types: types as import('../../types.ts').PageType[] | undefined,
@@ -41,8 +44,14 @@ export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
       reenrichAfterMs: typeof job.data.reenrichAfterMs === 'number' ? job.data.reenrichAfterMs : undefined,
       dryRun: !!job.data.dryRun,
       force: !!job.data.force,
+      ...(queued ? { forcedAt: new Date(queued.created_at) } : {}),
     }, job.signal);
     rethrowIfAborted(job.signal, 'enrich aborted');
+    if (result.pages_outcome_unknown) {
+      throw opError('write_outcome_unknown', `${result.pages_enriched} page(s) enriched; for ${result.pages_outcome_unknown} the model answered but the database stayed unreachable, so whether they were saved is unknown (first: ${result.first_failure ?? 'unknown page'}).`,
+        'gbrain does not ask the model about these pages again by itself, because that could pay twice. If the user agrees to pay again, run gbrain enrich --thin --force.',
+        { reason: 'paid_call_unanswered', retryable: false });
+    }
     if (job.spend && result.budget_exhausted) {
       const { spendRefusal } = await import('../spend-authorization.ts');
       throw await spendRefusal(engine, job, job.spend.record, result.budget_exhausted_reason === 'no_pricing' && result.budget_exhausted_model

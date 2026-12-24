@@ -82,6 +82,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-query"
+version = "0.1.0"
+dependencies = [
+ "gbrain-records",
+ "gbrain-search",
+ "gbrain-steps",
+ "redb",
+ "roaring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gbrain-records"
 version = "0.1.0"
 dependencies = [
@@ -100,6 +113,14 @@ dependencies = [
  "gbrain-wal",
  "roaring",
  "rustix",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "gbrain-steps"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "unicode-normalization",
 ]
 
