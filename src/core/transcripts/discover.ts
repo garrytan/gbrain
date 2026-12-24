@@ -17,7 +17,7 @@
  */
 
 import { lstatSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { TranscriptFormat } from './types.ts';
 import { harnessRoots, type HarnessRoot } from './detect.ts';
@@ -83,6 +83,25 @@ function walk(dir: string, out: string[], depth = 0): void {
   }
 }
 
+/**
+ * #12766: Codex moves an archived rollout out of `<codex home>/sessions/` into
+ * the flat `<codex home>/archived_sessions/` beside it. For a Codex `sessions`
+ * root, that sibling is part of the same store; other roots have none.
+ */
+export function codexArchivedSibling(root: string): string | undefined {
+  return basename(root) === 'sessions' ? join(dirname(root), 'archived_sessions') : undefined;
+}
+
+/** A real directory (lstat: symlinks are never followed), for the archived store walk. */
+function isRealDir(dir: string): boolean {
+  try {
+    const st = lstatSync(dir);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpts = {}): DiscoveredFile[] {
   const out: DiscoveredFile[] = [];
   for (const { format, root, extension, extensions } of harnessRoots(roots)) {
@@ -107,6 +126,10 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
     const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
     walk(root, files);
+    if (format === 'codex') {
+      const archived = codexArchivedSibling(root);
+      if (archived && isRealDir(archived)) walk(archived, files);
+    }
     for (const p of files) {
       if (!exts.some((ext) => p.endsWith(ext)) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
       if (isOpenclawCheckpointFile(p) || (format === 'openclaw' && isOpenclawSkippedArtifact(p))) continue;
