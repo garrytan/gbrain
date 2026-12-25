@@ -137,7 +137,7 @@ export interface CorrectExplainResult {
   shadow_telemetry: ShadowHeartbeatSummary;
 }
 
-const CADENCE_RE = /\b(?:daily|weekly|biweekly|monthly|quarterly|yearly|annual)\b/g;
+const CADENCE_RE = /\b(?:daily|weekly|monthly)\b/g;
 
 export const SHADOW_STOPWORDS = new Set([
   'the', 'a', 'an', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'are', 'be', 'do', 'does',

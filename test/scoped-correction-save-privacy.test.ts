@@ -188,6 +188,7 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     const cases: Array<[string, string | undefined, string, string, string]> = [
       ['Keep the walnut order below ten boxes.', undefined, 'prompts that use two of these words: keep, walnut, order, below, ten, boxes', 'How big is the walnut order?', 'What is a walnut?'],
       ['In the weekly update, put the problems before the wins.', undefined, 'prompts that use two of these words: update, put, problems, wins, weekly', 'Write the weekly update for the team', 'Update the team page'],
+      ['Put the losses first in the quarterly letter.', undefined, 'prompts that use two of these words: put, losses, quarterly, letter', 'Draft the quarterly letter', 'Plan the quarterly offsite'],
       ['Never send notes on Monday.', undefined, 'every prompt', 'Send the notes on Monday', ''],
       ['\u6bcf\u6b21\u90fd\u7528\u4e2d\u6587\u56de\u7b54\u3002', undefined, 'every prompt', '\u4eca\u5929\u6709\u4ec0\u4e48\u4f1a\u8bae\uff1f', ''],
       ['Never call her the CTO.', 'people/dana-example', 'prompts that name people/dana-example', 'Write a bio for Dana', 'Write a bio for Erin'],
