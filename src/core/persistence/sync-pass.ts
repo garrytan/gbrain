@@ -852,17 +852,14 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     return { baseline: !deleted && revision == null && level !== null && !names && inLevel(path),
       unproven: pages.requestId[i] !== null && (deleted || level === null || !names || revision == null || String(revision) !== pages.revision[i]) };
   }, step);
-  const presence = new Map<number, boolean>();
-  /** Whether the page of a path outside the level still has its file on disk; read once per page. */
+  const seenPresent = new Set<number>();
+  /** Whether the page of a path outside the level still has its file on disk. A file once seen stays seen this round (its proof wasn't read); a missing one is looked for again. */
   const stillPresent = (path: string, i: number): boolean => {
-    const known = presence.get(i);
-    if (known !== undefined) return known;
     // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
     // untracked copy of its file does not keep it.
     const working = pages.workingOf(i), fromGit = working === false || (working === undefined && pages.hasRecord(i) && !!pages.blobOid[i]);
-    const present = !fromGit && readPresent(root, path, scope);
-    presence.set(i, present);
-    return present;
+    if (!seenPresent.has(i) && !fromGit && readPresent(root, path, scope)) seenPresent.add(i);
+    return seenPresent.has(i);
   };
   const dbOnlyOf = (i: number) => dbOnlyUnknown ? isDeclaredDbOnlySlug(pages.slug[i]!, storage) || 'unknown' as const : dbOnlyVerdict(pages.slug[i]!, storage);
   // A page outside the domain is not classified, and most pages without a file settle whatever their proof says.
