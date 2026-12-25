@@ -58,6 +58,8 @@ function brainAt(home: string): Brain {
       } finally { await tty.close(); }
     },
     session: async (fn) => {
+      const beatPath = join(home, '.gbrain', 'integrations', 'hooks', 'heartbeat.jsonl');
+      const beatsBefore = (await Bun.file(beatPath).text().catch(() => '')).split('\n').filter(l => l.trim()).length;
       const serve = Bun.spawn([...CLI, 'serve'], { cwd: home, env, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
       let out = '';
       const pump = (async () => { const dec = new TextDecoder(); for await (const chunk of serve.stdout) out += dec.decode(chunk, { stream: true }); })();
@@ -81,8 +83,9 @@ function brainAt(home: string): Brain {
         const r = await run(['hook', 'user-prompt', '--harness', harness],
           JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: crypto.randomUUID(), cwd: home, prompt: text }));
         expect(r.code).toBe(0);
-        const beats = (await Bun.file(join(home, '.gbrain', 'integrations', 'hooks', 'heartbeat.jsonl')).text().catch(() => '')).trim().split('\n');
-        const beat = beats.filter(Boolean).map(l => JSON.parse(l)).findLast(b => b.event === 'user-prompt') ?? {};
+        const beats = (await Bun.file(beatPath).text().catch(() => '')).split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as { event?: string; outcome?: string });
+        // Only a beat this serve wrote counts; an earlier session's okay line in the same brain says nothing about it.
+        const beat = beats.slice(beatsBefore).findLast(b => b.event === 'user-prompt') ?? {};
         return { ok: beat.outcome === 'ok', beat, text: r.out.trim() ? JSON.parse(r.out).hookSpecificOutput.additionalContext as string : '' };
       };
       // On a busy runner the hook can miss its deadline. Its silence then says nothing about corrections, so the prompt is
