@@ -14,7 +14,7 @@ import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 import { SILENT_TURN_LOADER_JS } from './openclaw-silent-turn-code.ts';
 import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 23; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=23 no longer restarts a resolver worker that is still loading its library
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 24; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=24 warms the worker with whole requests, so the first turn after a start doesn't pay the ranking's one-time setup
 export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20, OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -42,6 +42,8 @@ const handles = new Map();
 const resolvedSigs = new Map();
 const WARM_CATALOG_MAX = 16;
 const WARM_CATALOG_DEADLINE_MS = 2000;
+// Whole requests: a lone 'ok' ends before the ranking runs, which leaves its one-time setup to the first real turn.
+const WARM_MESSAGES = ['deploy the web service to production', 'write a short report about the meeting notes'];
 const IMMEDIATE_CAUSES = new Set(['missing_index', 'incompatible_index']);
 const STALE_CAUSE_MAP = {
   source_changed: 'file_mtime_changed',
@@ -111,7 +113,7 @@ async function warmCatalogs(lib, catalogs) {
     if (seen.size > 1) await new Promise((r) => setImmediate(r));
     try {
       const h = getHandle(lib, cat);
-      if (h) await h.resolve({ message: 'ok', shadow: true, top_k: 1 }, { deadlineMs: WARM_CATALOG_DEADLINE_MS, offline: true, env: {} });
+      if (h) for (const message of WARM_MESSAGES) await h.resolve({ message, shadow: true, top_k: 1 }, { deadlineMs: WARM_CATALOG_DEADLINE_MS, offline: true, env: {} });
     } catch { /* bounded best-effort boot warm-up: never hang or crash worker startup */ }
   }
 }

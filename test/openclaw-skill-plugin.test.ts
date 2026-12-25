@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { BOOK_MIRROR_REQUESTS, seedBookMirrorSkills } from './helpers/book-mirror-skills.ts';
 import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
 import { OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION, OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
@@ -673,7 +674,7 @@ describe.skipIf(!NODE)('every skill source OpenClaw loads', () => {
     expect(out[0].appendContext).toContain('invoice-maker');
     expect(out[0].appendContext).toContain('Load: skills_read({name})');
     expect(out[1].appendContext).toContain('email-triage');
-    expect(out[1].appendContext).toContain('Load: read(path); else skills_read({name})');
+    expect(out[1].appendContext).toContain('To use: read(path)/skills_read({name})/dispatch_action');
     expect((await runCli(['skills', 'pin', 'add', 'invoice-maker', '--catalog', 'openclaw-main'], { env: b.env })).exitCode).toBe(0);
     const pinned = readState(b).agents.main.pinned_block;
     expect(pinned).toContain('Load: skills_read({name})');
@@ -1694,6 +1695,14 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(at[3]! - at[0]!).toBeGreaterThanOrEqual(cooldownMs);
   });
 
+  test('a request for a book mirror suggests book-mirror ahead of its follow-up skill', async () => {
+    const b = box();
+    seedBookMirrorSkills(join(b.state, 'workspace', 'skills'));
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const out = drive(b, BOOK_MIRROR_REQUESTS.map((text, i) => ['turn', { text, session: `agent:main:book-${i}` }]));
+    expect(out.map((o: any) => /- id: "([^"]*)"/.exec(o.appendContext)?.[1])).toEqual(BOOK_MIRROR_REQUESTS.map(() => 'book-mirror'));
+  });
+
   test('a shared main session: after an owner turn, another person\'s turn sends a replacing system context that withdraws the owner\'s rule, pins and brief and carries none of them; the owner\'s next turn gets them back (GST-4030)', async () => {
     const b = box();
     ownerSkill(b);
@@ -1716,7 +1725,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(out[2].appendSystemContext).not.toContain('owner_context_withdrawn');
     expect(out[2].appendContext).toContain('<session_brief>');
     expect(out[2].appendContext).toContain('email-triage');
-    expect(logLines(b).map((l) => [l.session_class, l.outcome, !!l.withdrawn, !!l.brief])).toEqual([['owner', 'suggested', false, true], ['direct', 'skipped_sender', true, false], ['owner', 'suggested', false, true]]);
+    expect(logLines(b).map((l) => [l.session_class, l.outcome, !!l.withdrawn, !!l.brief])).toEqual([['owner', 'suggested', false, true], ['direct', 'skipped_sender', true, false], ['owner', 'no_match', false, true]]);
   });
 
   test('the withdrawal goes ahead of a conversation\'s own rule and pins, only while live, and never on the owner\'s own silent turns (heartbeat, cron, relay)', async () => {
@@ -3423,7 +3432,8 @@ const deadline = Date.now() + 10_000;
 const readReady = () => {
   if (!existsSync(markerPath)) return null;
   const raw = readFileSync(markerPath, 'utf8');
-  return raw.endsWith('\n') ? raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : null;
+  const lines = raw.trim().split('\n').filter(Boolean);
+  return raw.endsWith('\n') && lines.length >= 2 ? lines.map((l) => JSON.parse(l)) : null;
 };
 let events = null;
 while ((events = readReady()) === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
@@ -3434,7 +3444,7 @@ process.exit(0);
     expect(r.exitCode, r.stderr.toString()).toBe(0);
     const out = JSON.parse(r.stdout.toString().trim().split('\n').at(-1)!);
     expect(out.doneSync).toBe(false);
-    expect(out.events).toEqual([{ catalogs: ['openclaw-main'], offline: true, msg: 'ok' }]);
+    expect(out.events).toEqual([{ catalogs: ['openclaw-main'], offline: true, msg: 'deploy the web service to production' }, { catalogs: ['openclaw-main'], offline: true, msg: 'write a short report about the meeting notes' }]);
 
     // Bounded failure handling: if openCatalog throws during boot warm-up, register() does not throw and turns still run via fallback.
     const crashWarmLib = 'export const GBRAIN_VERSION = "test";\nlet calls = 0;\n'
@@ -3827,7 +3837,7 @@ process.exit(0);
         'export function openCatalog() {',
         '  return {',
         '    async resolve(input) {',
-        "      if (input.message === 'ok' && input.shadow) {",
+        "      if (input.shadow) {",
         "        if (HANG_WARM) { mark('warm_hang'); await new Promise(() => {}); }",
         '        if (WAIT_GATE) { const end = Date.now() + 4000; while (Date.now() < end && !existsSync(WAIT_GATE)) await sleep(10); }',
         "        mark('warm');",
