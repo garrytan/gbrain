@@ -873,5 +873,5 @@ export async function preparePageAdmission(ctx: OperationContext,
       : input.operation === 'delete_page' && intent.purge === true
         ? { terminalReservation: receiptReservation({ intent, authority }, (await import('./page-purge.ts')).DELETE_PAGE_PURGE_RECEIPT_RESERVE) }
         : {}),
-    worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true } };
+    worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: ctx.refuseDuringRefresh !== true } };
 }

@@ -412,6 +412,7 @@ export async function runPhaseDrift(
     `judged ${judged.length}/${candidates.length} candidates: ${driftedCount} drifted` +
     (reportSlug ? ` → ${reportSlug}` : '') +
     (reportHold === 'pending' ? ' (report accepted, still publishing)' : '') +
+    (reportHold === 'refresh' ? ' (report not admitted: a checkout refresh is running; the next cycle writes it)' : '') +
     (reportHold === 'contention' ? ' (report not admitted: database contention; the next cycle writes it)' : '') +
     (budgetExhausted ? ' (budget exhausted)' : '') +
     (failed > 0 ? ` (${failed} judge failure(s))` : '') +
