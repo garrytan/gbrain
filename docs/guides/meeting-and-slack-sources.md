@@ -107,6 +107,7 @@ When a meeting changes upstream, its page is updated and the facts extracted
 from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way.
+Notes you added to the page's timeline stay.
 
 ## Slack channels
 
@@ -209,6 +210,7 @@ the lookback) is rebuilt whole, and the facts extracted from the old page are
 retired. A day emptied upstream is deleted and its facts are retired. Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
+Notes you added to a page's timeline stay through a rebuild.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
