@@ -72,6 +72,7 @@ import { isQueueQuotaExceededError } from '../minions/admission.ts';
 import { waitForCompletionRenewing, TimeoutError } from '../minions/wait-for-completion.ts';
 import type { MinionJobInput, SubagentHandlerData } from '../minions/types.ts';
 import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
+import { DREAM_TRIAGE_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { BudgetMeter, buildBatchSubmitEstimate, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
@@ -82,6 +83,7 @@ import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { closedSlugs, privateTranscripts, withPrivateSources } from './dream-visibility.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
+import { adoptHeldChild, childrenWithoutOutcome, drainPastRefresh, heldSynthesis, refreshPutOff, resumeHeldSynthesis, withRefreshHold } from './synthesize-held.ts';
 import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
@@ -91,7 +93,7 @@ export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
 import { earlierTurnsBlock, synthesisText } from './repeated-turns.ts';
-import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
+import { type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -526,6 +528,30 @@ async function runPhaseSynthesizeInner(
     const priorContradictionsBlock = await loadPriorContradictionsBlock(engine);
 
     const transcripts = await discoverSynthesisCandidates(engine, opts, config, routing, dirname(buildDreamSummarySlug(config.outputRoot, 'x')), sinceMs);
+    const queue = new MinionQueue(engine);
+    // #2050: children drain inline on BOTH engines (see runSubagentsInline),
+    // so give them a private per-run queue: the inline drain must never claim
+    // unrelated 'default'-queue jobs, and a 'default'-queue worker must never
+    // claim a child this parent is about to run itself.
+    const childQueueName = `dream-inline-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    ownedPrivateQueue = { queue, name: childQueueName };
+    const privateQueueOwnerToken = randomUUID();
+    // Rolling 10-min lease renewed every ≤30s from the drain loop (idle polls,
+    // claim iterations, per-child keepalive) and the post-drain chunked wait —
+    // a crashed run's queue becomes lease-recoverable within ~10 minutes
+    // instead of a wait-timeout-sized horizon. The whole wrapper (lease AND
+    // cycle-lock refresh) is 30s-throttled so 1-5s polls cost one UPDATE per
+    // half-minute, not per poll; the cycle lock's 5-min TTL is ample at 30s.
+    const renewPrivateQueueLease = queue.makeThrottledLeaseRenewer(
+      childQueueName, privateQueueOwnerToken, opts.yieldDuringPhase,
+    );
+    // #13989: a refresh of this source's checkout refuses every save, so the run waits for it before it pays, once.
+    const drainChildren = (concurrency: number) => runSubagentsInline(engine, queue, childQueueName, renewPrivateQueueLease,
+      undefined, undefined, concurrency, opts.deadlineAtMs ?? null, opts.signal ?? null);
+    const held = maintenance && !discoveryOnly ? heldSynthesis(engine, maintenance, drainChildren,
+      { ...opts, queueName: childQueueName, ownerToken: privateQueueOwnerToken, renew: renewPrivateQueueLease }) : null;
+    const stillHeld = held && await resumeHeldSynthesis(held, explicitTarget ? transcripts.map(t => t.filePath) : null);
+    if (stillHeld) return await refreshPutOff(stillHeld, held, { transcripts_discovered: transcripts.length });
     if (transcripts.length === 0 || discoveryOnly) {
       return previewFloor ? await previewSynthesisCandidates(engine, transcripts, opts.sourceId ?? 'default', since)
         : noCandidates('no transcripts to process', { transcripts_discovered: 0 });
@@ -543,6 +569,9 @@ async function runPhaseSynthesizeInner(
     const { completed, retainedSkips, successfulV2Keys, synthesisIdentity } = await partitionCompletedSynthesis(engine, transcripts, opts.sourceId ?? 'default', maintenance, opts.dryRun);
     const synthesisState = { candidates: transcripts.length - completed.size, already_synthesized: completed.size };
     if (synthesisState.candidates === 0 && !maintenance && !opts.dryRun) return noNewTranscripts(engine, transcripts, { retainedSkips, successfulV2Keys, synthesisIdentity });
+    const refreshing = held && synthesisState.candidates > 0 ? await held.wait() : null;
+    if (held && refreshing) return await refreshPutOff(refreshing, held, { transcripts_discovered: transcripts.length });
+    const triageOff = await paidStepOff(engine, DREAM_TRIAGE_SWITCH);
     const pass = await runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
@@ -551,7 +580,7 @@ async function runPhaseSynthesizeInner(
       concurrency: config.triage.concurrency,
       maxMs: config.triage.maxMs, now: opts.triageNow,
       signal: opts.signal,
-      rescue: rescueConfigOf(config.triage), decide: await resolveTriageDecide(engine),
+      rescue: rescueConfigOf(config.triage), decide: triageOff ? undefined : await resolveTriageDecide(engine), off: triageOff,
     }, opts.yieldDuringPhase);
     pass.reports.push(...transcripts.filter(t => completed.has(t.filePath)).map(t => ({ filePath: t.filePath,
       worth: true, score: null, content_type: null, cached: true, reasons: ['retained_completed_output'] })));
@@ -577,7 +606,7 @@ async function runPhaseSynthesizeInner(
       judged: pass.judged,
       cache_hits: pass.cacheHits,
       unreliable: pass.unreliable,
-      deferred: pass.deferred, ...triageBackoffDetails(pass.backoff), ...(pass.verdictCacheFailures.length ? { verdict_cache_failures: pass.verdictCacheFailures } : {}),
+      deferred: pass.deferred, ...(triageOff ? { disabled: true, enable_hint: `gbrain config set ${DREAM_TRIAGE_SWITCH} true` } : {}), ...triageBackoffDetails(pass.backoff), ...(pass.verdictCacheFailures.length ? { verdict_cache_failures: pass.verdictCacheFailures } : {}),
       degraded: degradedCount,
       below_threshold: pass.reports.filter(r => r.score !== null && !r.worth).length,
       // F6 spend visibility: judge-call tokens for this pass's cache MISSES
@@ -596,7 +625,7 @@ async function runPhaseSynthesizeInner(
     };
     // 3A: a time-boxed cold pass must never read as mass rejection.
     const deferralSuffix = (pass.deferred > 0
-      ? ` (${pass.deferred} not yet triaged — time budget; re-run or use dream retriage)`
+      ? triageOff ? ` (${pass.deferred} not sorted: ${DREAM_TRIAGE_SWITCH} is off)` : ` (${pass.deferred} not yet triaged — time budget; re-run or use dream retriage)`
       : '') + (pass.backoff > 0 ? ` (${pass.backoff} in unreliable-verdict backoff — dream retriage --force re-judges)` : '');
 
     // Dry-run stops here: the triage pass ran (scores cached), but no
@@ -666,23 +695,6 @@ async function runPhaseSynthesizeInner(
       }
     }
 
-    const queue = new MinionQueue(engine);
-    // #2050: children drain inline on BOTH engines (see runSubagentsInline),
-    // so give them a private per-run queue: the inline drain must never claim
-    // unrelated 'default'-queue jobs, and a 'default'-queue worker must never
-    // claim a child this parent is about to run itself.
-    const childQueueName = `dream-inline-${Date.now()}-${randomUUID().slice(0, 8)}`;
-    ownedPrivateQueue = { queue, name: childQueueName };
-    const privateQueueOwnerToken = randomUUID();
-    // Rolling 10-min lease renewed every ≤30s from the drain loop (idle polls,
-    // claim iterations, per-child keepalive) and the post-drain chunked wait —
-    // a crashed run's queue becomes lease-recoverable within ~10 minutes
-    // instead of a wait-timeout-sized horizon. The whole wrapper (lease AND
-    // cycle-lock refresh) is 30s-throttled so 1-5s polls cost one UPDATE per
-    // half-minute, not per poll; the cycle lock's 5-min TTL is ample at 30s.
-    const renewPrivateQueueLease = queue.makeThrottledLeaseRenewer(
-      childQueueName, privateQueueOwnerToken, opts.yieldDuringPhase,
-    );
     // Grounding scope: pages created from here on are this run's own and are
     // verified whole; older pages are verified on their newly written units.
     const verifySince = await readVerifyEpoch(engine);
@@ -999,18 +1011,18 @@ async function runPhaseSynthesizeInner(
         // Self-heal (#4152 C1): an idempotency-coalesced row still `waiting`
         // in a FOREIGN dream-inline-* queue was stranded by a previously
         // killed/timed-out run — no worker will ever claim it, and waiting on
-        // it burns the full subagentWaitTimeoutMs. Cancel (releases the key
-        // slot per queue.add's dead/cancelled rule) and re-add into THIS
-        // run's live queue. CX1 guard: only queues older than the liveness
-        // grace are provably dead — a young foreign queue may belong to a
-        // concurrently running cycle whose drain will claim the row.
+        // it burns the full subagentWaitTimeoutMs. Adopt a held one (#13989);
+        // cancel others (frees the key) and re-add into THIS run's queue. CX1:
+        // only a queue older than the liveness grace is provably dead — a young
+        // one may belong to a running cycle whose drain will claim the row.
         const foreignQueueAge = child.coalesced === true
           && child.status === 'waiting'
           && typeof child.queue === 'string'
           && child.queue !== childQueueName
           ? dreamInlineQueueAgeMs(child.queue)
           : null;
-        if (foreignQueueAge !== null && foreignQueueAge > DREAM_INLINE_LIVE_GRACE_MS) {
+        const stranded = foreignQueueAge !== null && foreignQueueAge > DREAM_INLINE_LIVE_GRACE_MS;
+        if (!(held && child.coalesced === true && await adoptHeldChild(held, child, stranded)) && stranded) {
           const cancelled = await queue.cancelJob(child.id);
           if (cancelled) {
             child = await queue.add(
@@ -1059,20 +1071,17 @@ async function runPhaseSynthesizeInner(
       effectiveConcurrency = 1;
     }
     const drainStartedAt = Date.now();
-    await runSubagentsInline(
-      engine, queue, childQueueName, renewPrivateQueueLease,
-      undefined, undefined, effectiveConcurrency, opts.deadlineAtMs ?? null,
-      opts.signal ?? null,
-    );
+    const refreshHold = held ? await drainPastRefresh(held, effectiveConcurrency) : await drainChildren(effectiveConcurrency).then(() => null);
     // Captured HERE: everything after this line (waiters, collection,
     // provenance, reverse-writes, backfill) is post-drain phase work and must
     // not inflate the #4194 drain observability number.
     const drainMs = Date.now() - drainStartedAt;
 
+    const refreshHeldIds = await childrenWithoutOutcome(engine, childQueueName, refreshHold, children.map(c => c.id));
     // #4168 adversarial: children the deadline-gated drain never claimed
     // would strand in this per-run private queue forever (no worker claims
     // it). Cancel them and defer their transcripts to the next cycle.
-    if (opts.deadlineAtMs != null) {
+    if (opts.deadlineAtMs != null && !refreshHold) {
       const stillWaiting = await engine.executeRaw<{ id: number }>(
         `SELECT id FROM minion_jobs WHERE queue = $1 AND status IN ('waiting', 'delayed')`,
         [childQueueName],
@@ -1091,6 +1100,7 @@ async function runPhaseSynthesizeInner(
     const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
     const prunedReattachedPaths = new Set<string>();
     for (const { id: jobId, origin } of children) {
+      if (refreshHeldIds.has(jobId)) { childOutcomes.push({ jobId, status: 'refresh_held' }); continue; }
       try {
         // #4168: bound each wait by remaining parent budget (floored at 1s so already-terminal children still resolve).
         const remainingParentMs = opts.deadlineAtMs != null
@@ -1130,6 +1140,7 @@ async function runPhaseSynthesizeInner(
       if (!survivingSources.has(filePath)) skipReports.push({ filePath, reason: 'reattach_pruned' });
     }
     const childIds = childOutcomes.map(outcome => outcome.jobId);
+    if (held && refreshHold && refreshHeldIds.size === childIds.length) return await refreshPutOff(refreshHold, held, { transcripts_discovered: transcripts.length });
     if (childIds.length === 0) return noSynthesisResult();
 
     // Collect slugs from put_page tool executions across the children
@@ -1363,12 +1374,12 @@ async function runPhaseSynthesizeInner(
     // deferred 8 of 10 must not report "10 synthesized".
     const submittedTranscripts = Math.max(
       0,
-      worthProcessing.length - skipReports.length - budgetExhaustedDeferrals.length,
+      worthProcessing.length - skipReports.length - budgetExhaustedDeferrals.length - new Set([...refreshHeldIds].map(id => jobRawSource.get(id))).size,
     );
     const turnsSamples = childOutcomes.filter(
       (o): o is { jobId: number; status: string; turns: number } => typeof o.turns === 'number',
     );
-    return reportFileHolds(withPostprocessConflicts(postprocessConflicts, withPublishPending(publishPending, ok(`${submittedTranscripts} transcript(s) synthesized in ${(ms / 1000).toFixed(1)}s${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
+    return await withRefreshHold(refreshHold, held, reportFileHolds(withPostprocessConflicts(postprocessConflicts, withPublishPending(publishPending, ok(`${submittedTranscripts} transcript(s) synthesized in ${(ms / 1000).toFixed(1)}s${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
       transcripts_discovered: transcripts.length,
       transcripts_processed: submittedTranscripts,
       pages_written: writtenSlugs.length,
@@ -1436,7 +1447,7 @@ async function runPhaseSynthesizeInner(
         // child counters + triage pass usage). cost_usd null when unpriced.
         spend: spendBlock,
       },
-    }), postprocessDeferral)), fileHolds, 'page');
+    }), postprocessDeferral)), fileHolds, 'page'));
   } catch (e) {
     return failed(makeError('InternalError', 'SYNTH_PHASE_FAIL', e instanceof Error ? (e.message || 'synthesize phase threw') : String(e),
       e instanceof OperationError ? e.suggestion : undefined), e instanceof OperationError ? { error_code: e.code } : {});
@@ -1721,12 +1732,12 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     process.stderr.write(`[dream] dream.synthesize.mode "${modeRaw}" is not 'oneshot' | 'agentic'; using 'oneshot'.\n`);
   }
 
-  let excludePatterns: string[] = [...DEFAULT_EXCLUDE_PATTERNS];
+  let excludePatterns: string[] = [];
   if (excludeStr) {
     try {
       const parsed = JSON.parse(excludeStr);
       if (Array.isArray(parsed)) excludePatterns = parsed.filter(p => typeof p === 'string');
-    } catch { /* keep default */ }
+    } catch { /* unreadable: no exclusions */ }
   }
 
   // D1: max_prompt_tokens floored at MIN_PROMPT_TOKENS; null → use model lookup.
@@ -2376,6 +2387,8 @@ export interface TriagePassCfg {
   rescue?: RescueConfig;
   /** System One S7 (triage-decide.ts); undefined when the slot is off. */
   decide?: TriageDecide;
+  /** `dream.triage.enabled false`: stored verdicts still count, and no conversation without one is judged. */
+  off?: boolean;
 }
 
 export interface TriageFileReport {
@@ -2476,7 +2489,7 @@ export async function runTriagePass(
 
   let cursor = 0;
   let abortError: unknown = null;
-  let stopped = false;
+  let stopped = cfg.off === true;
   const verdictCache = new VerdictCacheWrites();
 
   // Coarse single-flight lock-renewal tick (at most every 30s).
@@ -2558,7 +2571,7 @@ export async function runTriagePass(
         worth: false,
         score: null,
         content_type: null,
-        reasons: ['triage deferred: dream.triage.max_ms budget reached'],
+        reasons: [cfg.off ? 'not sorted: sorting is off (dream.triage.enabled)' : 'triage deferred: dream.triage.max_ms budget reached'],
         cached: false,
         deferred: true,
       };

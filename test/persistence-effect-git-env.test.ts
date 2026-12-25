@@ -39,7 +39,8 @@ const state = (root: string) => ({ head: git(root, 'rev-parse', 'HEAD'), index: 
 test('gitChildEnv drops every repository-locating variable and keeps transport ones', () => {
   const source = Object.fromEntries([...GIT_LOCAL_ENV_VARS.map(key => [key, 'x']), ['GIT_CONFIG_KEY_0', 'core.hooksPath'], ['GIT_CONFIG_VALUE_0', '/tmp/h'],
     ['GIT_SSH_COMMAND', 'ssh -i key'], ['GIT_ASKPASS', '/bin/askpass'], ['SSH_AUTH_SOCK', '/run/agent'], ['PATH', '/usr/bin']]);
-  expect(gitChildEnv({ GIT_TERMINAL_PROMPT: '0' }, source)).toEqual({ GIT_SSH_COMMAND: 'ssh -i key', GIT_ASKPASS: '/bin/askpass', SSH_AUTH_SOCK: '/run/agent', PATH: '/usr/bin', GIT_TERMINAL_PROMPT: '0' });
+  expect(gitChildEnv({ GIT_TERMINAL_PROMPT: '0' }, source)).toEqual({ GIT_SSH_COMMAND: 'ssh -i key', GIT_ASKPASS: '/bin/askpass', SSH_AUTH_SOCK: '/run/agent', PATH: '/usr/bin', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsync', GIT_CONFIG_VALUE_0: 'all' });
 });
 
 test('the Git effect commits into its own root under an inherited Git environment naming another repository', async () => {

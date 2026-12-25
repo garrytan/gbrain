@@ -62,7 +62,7 @@ import { DecideError } from '../src/core/ai/decide/types.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
-import { BrainRegistry } from '../src/core/brain-registry.ts';
+import { __resetMountedBrainForTests, BrainRegistry } from '../src/core/brain-registry.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { loadApprovedSet, saveApprovedSet } from '../src/core/persistence/preview-approval.ts';
 import { runCorrect } from '../src/core/rules/correct.ts';
@@ -148,6 +148,7 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     storage_register: { card: { id: 'card-probe', title: 'Probe Card', kind: 'backup', status: 'archived', locations: [{ store: 's3', bucket: 'b', path: 'p', verified_at: '2026-01-01T00:00:00Z' }] } },
     storage_update: { id: 'card-probe', expected_revision: 'rev-1', patch: { title: 'Updated' } },
     correct: { rule: 'Never abbreviate Acme example.', scope: 'me' },
+    save_scoped_correction: { correction: 'Prepare the Acme example digest as a draft only.', provenance: 'dry-run probe' },
     policy_reserve: { verb: 'send', amount: 1, currency: 'USD', summary: 'test' },
     log_action: { verb: 'send', summary: 'test' },
     action_propose: { task_id: 'tsk_dry_run_probe', op_id: 'op_dry_run_probe', channel: 'email', intent_kind: 'send_email', audience: ['internal-review@acme-example.com'], payload: { subject: 'Probe', body: 'Dry run' } },
@@ -1119,6 +1120,7 @@ for (const kind of testBackends()) {
           expect(() => roConc.engine.putPage('notes/blocked-mount-3', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
         } finally {
           await reg.disconnectAll();
+          __resetMountedBrainForTests();
           rmSync(mountTmp, { recursive: true, force: true });
         }
       }

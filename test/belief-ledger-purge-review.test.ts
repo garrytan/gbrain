@@ -329,7 +329,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const r = await collect<string[][]>(report => beliefBrain(async b => {
         const slug = 'companies/acme-example';
         await b.put(slug, beliefPage({ frontmatter: { visibility: 'private' }, takes: ['Acme will raise in Q3'] }));
-        await b.put(slug, beliefPage({ takes: ['Acme will raise in Q3', 'Acme hires a CFO'] }));
+        await b.put(slug, beliefPage({ frontmatter: { visibility: 'world' }, takes: ['Acme will raise in Q3', 'Acme hires a CFO'] }));
         await new Promise(resolve => setTimeout(resolve, 50));
         await b.enable();
         await backfillBeliefHistory(b.engine, b.sourceId);

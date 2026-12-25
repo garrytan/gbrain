@@ -922,6 +922,124 @@ for (const backend of testBackends()) {
       expect(unauthHistoricalPrivate.text_block).toBe('');
     });
 
+    test('PR4-ENABLED-READ-01: a slow enabled-setting read still runs the rule check; a fast off read still disables it', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const action: ProposedActionDescriptor = {
+        kind: 'notification',
+        summary: 'Shard-7 test suite succeeded on automatic retry #2.',
+      };
+      const originalGetConfig = engine.getConfig.bind(engine);
+      const slowEngine = Object.create(engine) as BrainEngine;
+      slowEngine.getConfig = async (key: string) => {
+        if (key === PRE_ACTION_CHECK_ENABLED_KEY) await new Promise((resolve) => setTimeout(resolve, 120));
+        return originalGetConfig(key);
+      };
+
+      const slow = await preActionCheckAdapter(slowEngine, {
+        source_id: sourceId,
+        project: 'project-beacon-example',
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T15:00:00Z',
+        deadline_at_ms: Date.now() + 2_000,
+        proposed_action: action,
+      });
+      expect(slow.enabled).toBe(true);
+      expect(slow.outcome).toBe('items');
+      expect(slow.items.length).toBeGreaterThan(0);
+
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'false');
+      const fastOff = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T15:00:00Z',
+        proposed_action: action,
+      });
+      expect(fastOff.enabled).toBe(false);
+      expect(fastOff.outcome).toBe('silent');
+    });
+
+    test('PR4-ENABLED-READ-02: an unreadable enabled setting degrades the check instead of silently disabling it', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const deadEngine = Object.create(engine) as BrainEngine;
+      deadEngine.getConfig = () => new Promise(() => {});
+
+      const dead = await preActionCheckAdapter(deadEngine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        deadline_at_ms: Date.now() + 120,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 test suite succeeded on automatic retry #2.' },
+      });
+      expect(dead.enabled).toBe(true);
+      expect(dead.outcome).toBe('degraded_empty');
+      expect(dead.coverage.failures.some((f) => f.code === 'deadline_exceeded')).toBe(true);
+    });
+
+    test('PR4-ENABLED-READ-03: slow reads of every setting still run the rule check', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const originalGetConfig = engine.getConfig.bind(engine);
+      const slowEngine = Object.create(engine) as BrainEngine;
+      slowEngine.getConfig = async (key: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        return originalGetConfig(key);
+      };
+
+      const result = await preActionCheckAdapter(slowEngine, {
+        source_id: sourceId,
+        project: 'project-beacon-example',
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T15:00:00Z',
+        deadline_at_ms: Date.now() + 2_000,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 test suite succeeded on automatic retry #2.' },
+      });
+      expect(result.enabled).toBe(true);
+      expect(result.outcome).toBe('items');
+      expect(result.items.length).toBeGreaterThan(0);
+    });
+
+    test('PR4-ENABLED-READ-04: failed setting reads do not silently disable the check', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const brokenEngine = Object.create(engine) as BrainEngine;
+      brokenEngine.getConfig = async () => {
+        throw new Error('settings unavailable');
+      };
+
+      const result = await preActionCheckAdapter(brokenEngine, {
+        source_id: sourceId,
+        project: 'project-beacon-example',
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T15:00:00Z',
+        deadline_at_ms: Date.now() + 2_000,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 test suite succeeded on automatic retry #2.' },
+      });
+      expect(result.enabled).toBe(true);
+      expect(['items', 'degraded_empty']).toContain(result.outcome);
+    });
+
     test('PR4-MATRIX-01 (Simulated, COO 259834629054873600): parameterized matrix varying project, GREEN + RED failing build, phrasing, and exception with hidden rubric', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);

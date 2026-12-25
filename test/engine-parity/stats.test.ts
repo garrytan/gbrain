@@ -14,7 +14,7 @@
  *  - Seam: none. Real engines, typed methods only.
  */
 import { describe, expect } from 'bun:test';
-import { createSource, parityArms, pick, sorted } from './harness.ts';
+import { comparableStats, createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -63,7 +63,14 @@ describe('engine parity: stats without vectors', () => {
       const missing = await engine.getStats({ sourceId: 'no-such-source' });
       expect(none.page_count).toBe(0);
       expect(whole.embedded_count).toBe(0);
-      return { whole, def, other, both, none, missing };
+      return {
+        whole: comparableStats(whole, backend),
+        def: comparableStats(def, backend),
+        other: comparableStats(other, backend),
+        both: comparableStats(both, backend),
+        none: comparableStats(none, backend),
+        missing: comparableStats(missing, backend),
+      };
     },
   );
 

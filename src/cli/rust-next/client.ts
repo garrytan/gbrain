@@ -1,0 +1,120 @@
+/**
+ * The opt-in Rust engine of a config with `"engine": "rust-next"`. It is a program of its own that serves one brain on a private Unix
+ * socket in the brain's folder. This is the client: it starts the program if none runs, and never decides who the caller is.
+ */
+import { existsSync, openSync, readFileSync, closeSync } from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
+import { isAbsolute, join } from 'node:path';
+import type { GBrainConfig } from '../../core/config.ts';
+import { opError } from '../../core/ops/contract.ts';
+import { spawn } from '../../core/spawn.ts';
+
+/** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
+const SOCKET_PATH_MOST = 103;
+const START_MS = 120_000;
+/** What the program exits with when another one has the brain. */
+const BRAIN_IN_USE = 75;
+/** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
+const IN_USE_MS = 30_000;
+/** An engine started by one command stays this long for the next. */
+const IDLE_SECONDS = 60;
+
+export interface RustNextConfig { dir: string; bin: string }
+
+export function rustNextConfig(config: GBrainConfig): RustNextConfig {
+  const dir = config.database_path;
+  const bin = process.env.GBRAIN_RUST_NEXT_BIN || (config as { rust_next_bin?: string }).rust_next_bin;
+  if (!dir || !isAbsolute(dir)) throw opError('config_error', 'A rust-next brain needs an absolute database_path.', 'Set database_path in config.json to the brain\'s folder.');
+  if (!bin || !isAbsolute(bin)) throw opError('config_error', 'A rust-next brain needs the absolute path of the gbrain-engine program.', 'Set rust_next_bin in config.json, or GBRAIN_RUST_NEXT_BIN.');
+  if (Buffer.byteLength(join(dir, 'engine.sock')) > SOCKET_PATH_MOST) throw opError('config_error', `The brain's folder has too long a path for a socket (${SOCKET_PATH_MOST} bytes with /engine.sock).`, 'Move the brain to a folder with a shorter path.');
+  return { dir, bin };
+}
+
+function connectOnce(dir: string): Promise<Socket | null> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ path: join(dir, 'engine.sock') });
+    socket.once('connect', () => { socket.removeAllListeners('error'); resolve(socket); });
+    socket.once('error', (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? resolve(null) : reject(e)));
+  });
+}
+
+/** What the program said last, if it is one of its own errors. */
+function lastError(log: string): { code?: string; message?: string } | null {
+  try {
+    const last = readFileSync(log, 'utf8').trimEnd().split('\n').at(-1) ?? '';
+    return (JSON.parse(last) as { error?: { code?: string; message?: string } }).error ?? null;
+  // silent-read-ok: a program that wrote no error of its own is named with the log's path instead.
+  } catch { return null; }
+}
+
+async function connect(config: RustNextConfig): Promise<Socket> {
+  const running = await connectOnce(config.dir);
+  if (running) return running;
+  if (!existsSync(config.dir)) throw opError('config_error', `There is no rust-next brain in ${config.dir}.`, 'Create one with `gbrain-engine create`.');
+  const log = join(config.dir, 'engine.log');
+  let ended: number | null = null;
+  const start = () => {
+    ended = null;
+    const file = openSync(log, 'w', 0o600);
+    const child = spawn(config.bin, ['serve', config.dir, '--idle-seconds', String(IDLE_SECONDS)], { detached: true, stdio: ['ignore', 'ignore', file] });
+    closeSync(file);
+    child.unref();
+    child.once('exit', code => { ended = code ?? 1; });
+    child.once('error', () => { ended = 1; });
+  };
+  const began = Date.now();
+  start();
+  while (Date.now() - began < START_MS) {
+    const socket = await connectOnce(config.dir);
+    if (socket) return socket;
+    if (ended !== null) {
+      // Only one engine can have the brain: another command may have started one just now, or the last one is still stopping. 0 is one
+      // that was told to stop. The log can't tell: they all write to it.
+      if ((ended !== BRAIN_IN_USE && ended !== 0) || Date.now() - began > IN_USE_MS) break;
+      await new Promise(r => setTimeout(r, 100));
+      start();
+    }
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const said = lastError(log);
+  throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that rust_next_bin is a gbrain-engine program of this release.`);
+}
+
+function exchange(socket: Socket, request: object): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const parts: Buffer[] = [];
+    const ended = (e?: Error) => reject(e ?? new Error('the engine closed the connection'));
+    socket.on('data', (part: Buffer) => {
+      parts.push(part);
+      if (part.at(-1) !== 10) return;
+      socket.removeAllListeners();
+      socket.on('error', () => {});
+      try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch (e) { reject(e as Error); }
+    });
+    socket.once('error', ended);
+    socket.once('close', () => ended());
+    socket.write(`${JSON.stringify(request)}\n`);
+  });
+}
+
+/** One request on a connection of its own. A read is asked again if the engine stopped before it answered. */
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'knows' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+  for (let attempt = 0; ; attempt++) {
+    const socket = await connect(config);
+    try {
+      const reply = await exchange(socket, request);
+      const error = reply.error as { code: string; message: string } | undefined;
+      if (error) throw opError('internal_error', `The rust-next engine refused the request: ${error.message}`, 'Check that gbrain and gbrain-engine are of the same release.', { reason: error.code });
+      return reply;
+    } catch (e) {
+      if (attempt === 1 || (e as { contractVersion?: number }).contractVersion === 1) throw e;
+    } finally { socket.destroy(); }
+  }
+}
+
+/** A connection that keeps the engine running, for as long as a server needs it. */
+export async function hold(config: RustNextConfig): Promise<() => void> {
+  const socket = await connect(config);
+  socket.on('error', () => {});
+  return () => socket.destroy();
+}

@@ -68,7 +68,10 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
+import { deleteSettledFiles, hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
+import { retireAliasUnderLivePage } from '../engine-sql/links-fence-targets.ts';
+import { refreshRelationshipsForPages } from '../link-relationships.ts';
 
 interface PreparedMutationBase {
   sourceExclusive?: boolean;
@@ -443,7 +446,14 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
-  return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
+  await hideDerivedOfErased(engine, row, failure.code);
+  let files: string[] = [];
+  const done = await engine.transaction(async tx => {
+    files = await settleOrderedRequest(tx, row, failure.code);
+    return completeWrite(tx, row, failureState(failure.code), {}, failure);
+  });
+  await deleteSettledFiles(engine, files);
+  return done;
 }
 
 /**
@@ -454,6 +464,18 @@ export async function publicationPostimage(tx: BrainEngine, row: WriteRequest, p
   const reclassified = row.authority.databaseOnlyReason === 'unbound_source' || prepared.databaseOnlyReason === 'mirror_read_only';
   if (prepared.postimage !== undefined && !reclassified) return prepared.postimage;
   return tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+}
+
+/**
+ * Runs after every publication's apply. When it brought back the deleted page at `slug` (`prior` is the locked snapshot
+ * from before), the redirect a rename or merge left under the slug is retired, so deleting the page again cannot send a
+ * link written to it to another page, and its relationships, hidden while it was deleted, are derived again. A new page
+ * needs neither: its row is newer than the redirect, which disables it.
+ */
+export async function settlePublishedSlug(tx: BrainEngine, sourceId: string, slug: string, prior: PageSnapshot | null): Promise<void> {
+  if (prior?.page.deleted_at == null) return;
+  const live = await retireAliasUnderLivePage(tx, sourceId, slug);
+  if (live !== null) await refreshRelationshipsForPages(tx, [live]);
 }
 
 /** The receipt fields every committed publication carries: revision, persistence mode and write-through. */
@@ -786,6 +808,10 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       const apply = () => timePublicationStep('apply', row.slug, async () => {
         const result = await prepared.apply(tx, snapshot);
         for (const companion of companions) await companion.apply(tx, companionSnapshots.get(companion.slug) ?? null);
+        if (!skill) {
+          await settlePublishedSlug(tx, row.source_id, row.slug, snapshot);
+          for (const { slug } of companions) await settlePublishedSlug(tx, row.source_id, slug, companionSnapshots.get(slug) ?? null);
+        }
         return result;
       });
       const beliefKeys = companions.length ? [...(prepared.additionalPageKeys ?? []), ...companions.map(companion => ({ sourceId: row.source_id, slug: companion.slug }))] : prepared.additionalPageKeys;
@@ -1002,7 +1028,8 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       await faultPoint('publication_recovery:before_clear', { requestId: row.request_id, sourceId: row.source_id, operation: row.operation });
       await clearResolvedRecovery(engine, id);
       row = (await getWriteRequestById(engine, id))!;
-      const pageId = row.page_id === null || row.state !== 'committed' ? null : Number(row.page_id);
+      const renamePageId = (row.intent as { renameFrom?: { pageId?: unknown } } | null)?.renameFrom?.pageId;
+      const pageId = row.state !== 'committed' ? null : typeof renamePageId === 'number' && Number.isSafeInteger(renamePageId) ? renamePageId : row.page_id === null ? null : Number(row.page_id);
       if (pageId !== null) await segmentWriteScope(engine, row.source_id).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
     }
     return row;

@@ -380,6 +380,7 @@ const LIST_FILTER = 'The starter list_pages description names it; it only filter
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
 const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or --source onto it; a source outside the grant is refused.';
 const REFUSE_LOWERING = 'Opt-in safety guard refusing writes that would lower a page\'s trust tier; narrows writes without widening access or starter schema bytes.';
+const WRITE_WAIT = 'Only sets how long the reply waits for the commit, as put_page\'s listed wait_ms does; it is not part of the write.';
 
 /**
  * #9669: parameters a starter caller may still pass although its tool schema leaves them out (to stay inside the starter
@@ -392,7 +393,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     view: WINDOW, outline_from: WINDOW, grep: WINDOW, context: WINDOW,
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
-  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', refuse_lowering: REFUSE_LOWERING },
+  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', refuse_lowering: REFUSE_LOWERING, wait_ms: WRITE_WAIT },
+  capture: { wait_ms: WRITE_WAIT },
+  add_timeline_entry: { wait_ms: WRITE_WAIT },
   correct: { resume: 'A stopped correction\'s receipt names correct {receipt_id, resume: true} as its next call; it finishes only the uncommitted steps of a receipt this caller made.' },
   put_page: { drop_timeline: 'Confirms a timeline removal the starter schema already allows by omitting the section; put_page\'s own refusal names it.', refuse_lowering: REFUSE_LOWERING },
   remember: {
@@ -402,7 +405,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
     promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
+    wait_ms: WRITE_WAIT,
   },
+  forget: { wait_ms: WRITE_WAIT },
   recall: {
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
@@ -415,6 +420,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   list_pages: {
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
     offset: 'The server\'s own default-sort continuation (pagination.next) and the listing_truncated fix name it; it only skips rows the caller can already list.',
+    updated_after_source_id: 'The updated_asc continuation (pagination.next) and the listing_truncated fix name it; it only positions the cursor among rows the caller can already list.',
   },
   search: {
     fields: FULL_ROWS,
@@ -724,6 +730,9 @@ export function advertisedOps<T extends OperationMeta>(callable: T[], callableSu
   return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }
 
+/** For a session that already serves the surface it asked for but lists less of it: only {tools} adds to the list a client such as Claude Code calls from. */
+export const LOAD_BY_NAME_NOTE = 'This call added nothing to your tool list. To add the tools you need, name them: request_tools {"tools":["<name>"]}.';
+
 /**
  * A stdio session's tool listing: the advertised surface, plus every tool
  * `request_tools` described in this session (`reveal`), which notifies the
@@ -736,17 +745,20 @@ export function stdioToolListing(advertised: () => Promise<McpSurface | null>, s
   const revealed = new Set<string>(), served = new Set<string>();
   const startSurface = session.surface;
   const notify = () => { Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ }); };
+  // `advertised` can read the database: concurrent questions about many tools share one read.
+  let reading: Promise<McpSurface | null> | null = null;
+  const advertisedNow = () => reading ??= advertised().finally(() => { reading = null; });
   return {
     async listed<T extends OperationMeta>(visible: T[]): Promise<T[]> {
       // A session the agent widened with request_tools {surface} lists everything it asked for.
       if (session.surface !== startSurface) return visible;
-      const listed = advertisedOps(visible, session.surface, await advertised());
+      const listed = advertisedOps(visible, session.surface, await advertisedNow());
       return listed.length === visible.length ? visible : visible.filter(op => revealed.has(op.name) || listed.includes(op));
     },
     /** D2: whether tools/list shows this (callable) tool now. */
     async isListed(op: OperationMeta): Promise<boolean> {
       if (session.surface !== startSurface || revealed.has(op.name)) return true;
-      return advertisedOps([op], session.surface, await advertised()).length > 0;
+      return advertisedOps([op], session.surface, await advertisedNow()).length > 0;
     },
     /** Records the names the latest tools/list answer served (the list the client last read). */
     noteServed(names: string[]): void {

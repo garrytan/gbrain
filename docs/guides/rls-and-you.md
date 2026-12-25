@@ -68,6 +68,22 @@ acts only when the migrating role bypasses RLS and owns the table; otherwise
 it names the table on stderr and leaves it, and doctor's `rls` check keeps
 naming it.
 
+### A plain Postgres role
+
+RLS protects tables from a Data API such as Supabase's. gbrain takes one of
+the roles `anon`, `authenticated`, `authenticator` or `service_role` as the
+sign that the server has one.
+
+| Server | gbrain's role | Schema setup |
+|---|---|---|
+| Has a Data API role | No `BYPASSRLS`, or may not create the event trigger | Stops and names the SQL an administrator runs |
+| Has none (most managed Postgres) | Any role that owns the database | Finishes. Whatever the role may not do is skipped with a warning, so RLS can stay off |
+
+A role that owns its tables reads and writes them with RLS on or off. If you
+put PostgREST or a similar API in front of the database later, enable RLS
+first: `gbrain doctor` prints the SQL. The `vector` extension must be there
+or be creatable by the role.
+
 ### Keeping a table RLS-off through the backfill
 
 If you have public tables that are intentionally RLS-off and you want them

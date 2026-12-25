@@ -15,6 +15,7 @@ import { getRecipe } from './recipes/index.ts';
 import type { SavedKeySnapshot } from './saved-key-sync.ts';
 import type { AIGatewayConfig, Recipe } from './types.ts';
 import { dropQueryEmbeddingsTagged } from './query-embed-cache.ts';
+import type { WidthChecks } from './embedding-answer-faults.ts';
 
 /** Each native SDK reads its base URL from this env name when it is not given one, so an engine always gives one. */
 const NATIVE_BASE_URL: Partial<Record<Recipe['implementation'], { env: string; url: string }>> = {
@@ -95,6 +96,8 @@ export interface GatewayState {
   config: AIGatewayConfig | null; modelCache: Map<string, any>; providers?: ReadonlySet<string>; cacheTag: string;
   /** Batch shrink-on-miss factor by recipe id (gateway.ts effectiveSafetyFactor). */
   shrink: Map<string, { factor: number; consecutiveSuccesses: number }>;
+  /** The vector width each embedding model answers with, so a wrong one is not bought again (embedding-answer-faults.ts). */
+  widthChecks: WidthChecks;
   /** Reranker models whose missing key already wrote its one no_key audit row. */
   noKeyNoticed: Set<string>;
   /** Recipes that rejected json_schema at call time, so their structured calls go straight to the text path. */
@@ -107,7 +110,7 @@ export interface GatewayState {
 
 /** A gateway state that has learned nothing yet. */
 export function freshGatewayState(config: AIGatewayConfig | null, cacheTag: string, providers?: ReadonlySet<string>): GatewayState {
-  return { config, modelCache: new Map(), ...(providers ? { providers } : {}), cacheTag, shrink: new Map(), noKeyNoticed: new Set(), structuredOutputRejected: new Set(), savedKeys: null };
+  return { config, modelCache: new Map(), ...(providers ? { providers } : {}), cacheTag, shrink: new Map(), widthChecks: new Map(), noKeyNoticed: new Set(), structuredOutputRejected: new Set(), savedKeys: null };
 }
 
 const pinned = new AsyncLocalStorage<{ state: GatewayState | null }>();

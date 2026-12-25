@@ -67,6 +67,43 @@ export function asksForCurrentState(query: string): boolean {
   return CURRENT_STATE_CUE.test(query);
 }
 
+/** Above this many pieces (a query of about 50 words) reading the titles once costs less than sending the pieces. */
+const MAX_TITLE_PIECES = 5_000;
+
+/**
+ * Every piece of `lowered` that a title mentioned as whole tokens
+ * (`isTitleMentionedInQuery`) could equal, so the title index answers instead
+ * of a read of every page. The index compares exactly and a stored title may
+ * start or end with a space or a symbol, so a piece can be cut anywhere between
+ * two words, and inside a word where the part kept is a word of the query too.
+ * Null when there are more than `MAX_TITLE_PIECES`.
+ */
+export function titlePieces(lowered: string): string[] | null {
+  const words = [...lowered.matchAll(/[\p{L}\p{N}]+/gu)].map(m => ({ text: m[0], at: m.index, end: m.index + m[0].length }));
+  const known = new Set(words.map(w => w.text));
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let gap = 0;
+  for (const word of words) {
+    for (let at = gap; at <= word.at; at++) { starts.push(at); if (at > 0) ends.push(at); }
+    for (let cut = 1; cut < word.text.length; cut++) {
+      if (known.has(word.text.slice(cut))) starts.push(word.at + cut);
+      if (known.has(word.text.slice(0, cut))) ends.push(word.at + cut);
+    }
+    gap = word.end;
+  }
+  for (let at = gap; at <= lowered.length; at++) { starts.push(at); ends.push(at); }
+  const pieces = new Set<string>();
+  for (const start of starts) {
+    for (const end of ends) {
+      if (end - start < 3) continue;
+      pieces.add(lowered.slice(start, end));
+      if (pieces.size > MAX_TITLE_PIECES) return null;
+    }
+  }
+  return [...pieces];
+}
+
 interface EntityCandidate { id: number; slug: string; title: string; type: string | null; source_id: string }
 
 /**
@@ -78,7 +115,9 @@ interface EntityCandidate { id: number; slug: string; title: string; type: strin
 export async function namedEntity(engine: BrainEngine, query: string, scope: PageReadScope): Promise<EntityCandidate | null> {
   const lowered = query.toLowerCase();
   if (lowered.length < 3) return null;
-  const params: unknown[] = [lowered];
+  const pieces = titlePieces(lowered);
+  const params: unknown[] = [pieces ?? lowered];
+  const mentioned = pieces ? 'lower(title) = ANY($1::text[])' : 'strpos($1, lower(title)) > 0';
   const filter = pageReadFilter('p', scope, params, true);
   let sourceFilter = '';
   if (scope?.sourceIds?.length) {
@@ -95,7 +134,7 @@ export async function namedEntity(engine: BrainEngine, query: string, scope: Pag
     `SELECT p.id, p.slug, p.title, p.type, p.source_id
      FROM unnest(ARRAY(
        SELECT id FROM pages
-       WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0 AND deleted_at IS NULL${sourceFilter}
+       WHERE title IS NOT NULL AND length(title) >= 3 AND ${mentioned} AND deleted_at IS NULL${sourceFilter}
      )) AS matched_ids(id)
      CROSS JOIN LATERAL (
        SELECT p.id, p.slug, p.title, p.type, p.source_id

@@ -36,7 +36,7 @@ follows is `BOOTSTRAP_FOR_AGENTS.md` at the repo root, fetched at the
 | Ambient-writeback instruction blocks (OFF by default — only when `memory.auto_writeback` is enabled, and installed by HARNESS mode, not the workspace install) | managed `<!-- gbrain:ambient-writeback -->` blocks in user-scope `CLAUDE.md` (Claude Code) + `$CODEX_HOME/AGENTS.md` (Codex); the Stop-hook backstop banks gated user turns for serve-side extraction (see `docs/guides/ambient-writeback.md`) | while enabled; re-run `bootstrap harness` after config changes; off-mode re-runs remove the blocks |
 | Push-failure visibility | next turn's context + a user-visible notice; re-announces every 30 min while failing | whenever a background push fails |
 | Optional background job (consent-gated) | git post-commit auto-push + launchd/cron 30-min pull (pull job skipped honestly on hosts without a scheduler) | while logged in |
-| Private GitHub repo | your account, created by `bootstrap repo` (or an empty repo you made yourself, adopted) | privacy verified via API |
+| Private GitHub repo | your account, created by `bootstrap repo` (or an empty repo you made yourself, adopted) | you get one warning if it is public |
 | Machine receipt | `~/.gbrain/bootstrap/receipt.json` | uninstall is keyed to it |
 
 **What session start shows:** the SessionStart hook prints your
@@ -68,9 +68,9 @@ credential-injecting egress proxy. `gbrain bootstrap status --json` reports
   NEXT session. Commit and push the file.
 - **The per-turn push runs every turn** (debounce 0) — a reclaimed VM's tail
   loss is permanent, so each turn banks to the private repo.
-- **Repo-privacy verification falls back to pure git protocol** when the proxy
-  blocks the GitHub API (GraphQL is always pinned there; REST reaches only
-  session-attached repos). Confirmed-public origins still always refuse.
+- **The check whether the repo is public falls back to pure git protocol** when
+  the proxy blocks the GitHub API (GraphQL is always pinned there; REST reaches
+  only session-attached repos).
 - **Repo creation is refused in cloud** with the flow that works: create the
   private repo from a normal machine or github.com, open the cloud session ON
   that repo, run `gbrain bootstrap attach`.
@@ -80,10 +80,21 @@ credential-injecting egress proxy. `gbrain bootstrap status --json` reports
 - **No scheduler exists** — the consent-gated pull job is skipped with an
   honest message; event-driven pushes cover persistence.
 
-Escape hatch for self-hosted git you trust (every use warns loudly):
-the CLI flag on `sources push`, `GBRAIN_ALLOW_UNVERIFIED_REMOTE=1`, or
-`gbrain config set push.allow_unverified_remote true` (file-plane — the only
-form that reaches detached hook children inside a sandbox).
+## Who can read the backup
+
+gbrain doesn't hold your notes back because of who can read the repository. If it
+is public, or gbrain can't tell (offline, self-hosted Git), you get one warning
+per repository and the push goes on. After a background push the warning shows
+up with your next prompt. You are warned again if a repository gbrain couldn't
+check turns out to be public, or if a private one becomes public.
+
+One exception: imported iMessage days (`.gbrain-owned/`) aren't pushed to a
+repository that is known to be public. `gbrain git commit-push` doesn't check
+this: it sends what is committed.
+
+To skip the check and its warning: `--allow-unverified-remote` on
+`gbrain sources push`, `GBRAIN_ALLOW_UNVERIFIED_REMOTE=1`, or
+`gbrain config set push.allow_unverified_remote true`.
 
 ## Bring your own repo (create-repo-first)
 
@@ -92,8 +103,8 @@ that step — pick the name/org-under-your-account, or just work the familiar wa
 create a new **empty** private repo **under your own GitHub account** (no
 README/.gitignore/license), clone it, open the clone in your harness, and run the
 bootstrap block. `gbrain bootstrap repo` detects the empty repo you created and
-**adopts** it: it verifies the repo is private, sets a repo-local git identity, and
-pushes your workspace. Two constraints, both enforced with a clear message rather
+**adopts** it: it sets a repo-local git identity and pushes your workspace, with one
+warning if the repo is public. Two constraints, both enforced with a clear message rather
 than a silent failure:
 
 - **Empty.** A repo that already has commits (a README, a license, an existing
@@ -104,9 +115,8 @@ than a silent failure:
   Org-owned repos are refused today; create one under your own account, or let
   bootstrap make it.
 
-Until the repo phase verifies the repo, the per-turn/session-end push stays
-deferred — bootstrap never publishes your workspace to an origin whose privacy it
-hasn't confirmed.
+Until the repo phase has recorded the repo, the per-turn/session-end push stays
+deferred, so your workspace never goes to a repo you haven't chosen yet.
 
 ## The awake-when-you-are contract
 
@@ -143,8 +153,8 @@ a kill switch (`gbrain config set facts.extraction_enabled false`).
 - **Secrets:** every commit AND every transcript-corpus write is secret-scanned
   (key-shaped patterns; loud block; per-finding allowlist at
   `.gbrain-scan-allow`). A deny-glob backstop refuses tracked `*.pglite`/`.env*`
-  files even if `.gitignore` is damaged. Push refuses public remotes and
-  unverifiable visibility.
+  files even if `.gitignore` is damaged. A public remote gets
+  one warning; the push goes on.
 - **Injection boundaries:** interview answers render as fenced data (escaped,
   length-capped) — text you paste can never become instructions in your agent's
   contract. Retrieved brain context is injected under an explicit
@@ -181,7 +191,7 @@ you'd apply to any journal: write what you'd be comfortable persisting.
 | Hooks (Claude Code) | pull protocol via AGENTS.md gates | automatic per-turn context + session-end persistence |
 | Codex (SessionEnd hook only, no MCP scope flag) | pull protocol + MCP tools + session-end capture (a trust-gated `hooks.json` entry bootstrap manages) | per-turn push (codex hooks are wired for SessionEnd only — per-turn context stays the pull protocol) + the ability to confine MCP reach to one folder (`codex mcp add` is always user-global) |
 | opencode (no wired hooks; scope INVERTED: user-global by default) | pull protocol (opencode reads AGENTS.md natively) + MCP tools; project scope available as an explicit opt-in | per-turn push (opencode ships a plugin/event system, but gbrain does not wire it yet). The project-scope default is deliberately NOT offered: opencode spawns project-config servers with no trust prompt, so a committed entry would auto-execute on every collaborator machine |
-| Bootstrap at all (plugin-only install) | MCP tools (`full` surface, `--source-guard`) + the curated skill set via the codex/claude plugin (docs/mcp/CODEX.md) | identity files, hooks/push protocol (the Codex and Claude Code plugins carry no hooks; the one plugin that pushes is the local OpenClaw context engine, `gbrain-context-engine` — see docs/guides/push-context.md), the private-repo body — the plugin is the lightweight lane; bootstrap is the full agent |
+| Bootstrap at all (plugin-only install) | MCP tools (`full` surface, `--source-guard`; Claude Code lists the memory tools and loads the rest with `request_tools`) + the curated skill set via the codex/claude plugin (docs/mcp/CODEX.md) | identity files, hooks/push protocol (the Codex and Claude Code plugins carry no hooks; the one plugin that pushes is the local OpenClaw context engine, `gbrain-context-engine` — see docs/guides/push-context.md), the private-repo body — the plugin is the lightweight lane; bootstrap is the full agent |
 | Memorable relay (declined or never disclosed) | everything — the integration is additive and off by default | replayable cross-session procedures via the third-party Memorable service (`docs/memorable-agents.md`) |
 | Ambient memory writeback (left off — the default) | everything — the feature is additive; agents still save when explicitly asked (`remember`) | unprompted capture of directly-stated user facts (instructions section, harness blocks, Stop-hook backstop — `docs/guides/ambient-writeback.md`). On Codex specifically, enabling it still has NO per-turn hook: real-time saves ride the instruction blocks; the SessionEnd→sweep lane is the delayed backstop |
 | Second simultaneous session | first session unaffected | second session's brain tools fail politely (one live serve per brain — v1 contract) |
@@ -277,6 +287,19 @@ mode wires them in one command, with no `agent.json` and no interview:
   hooks, nothing minted), `--force` replaces a foreign same-name MCP
   registration, `--name` renames the server, `--harness` picks the hosts,
   and `--no-hooks` skips hook wiring entirely.
+- `--harness claude-code`, `codex` or `opencode` connects that app and leaves
+  the others as they are: their MCP entry, hooks, token and entries on the
+  receipt stay, also when the new app uses another serve, name or source.
+  `--harness all` (the default) plans every app again and takes one that is
+  gone from the machine off the receipt; `--remove` covers every app. While
+  the connection of another app is not confirmed, a run for one app revokes no
+  earlier token; `gbrain bootstrap harness` finishes that. Switching
+  `memory.auto_writeback` off removes its instruction block for every app.
+  When the receipt has no entry for the app a run connects, the run prints what
+  the new token may do and the `gbrain auth rescope --id <id>` command that
+  narrows it.
+- Without `--skills`, every app keeps the shared-skills choice it was connected
+  with, also when `--harness all` connects them together.
 - A receipt that exists but cannot be read (damaged, empty, no permission, or
   written by a newer gbrain) stops the install before it changes anything;
   a missing one is a first install. For a damaged receipt, name the source:

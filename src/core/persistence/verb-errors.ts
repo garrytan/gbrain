@@ -2,6 +2,7 @@ import { markNotAdmitted, provesNotAdmitted, verbError, opError, OperationError 
 import type { Action } from '../agent-output.ts';
 import { isTerminalWriteState, isWriteErrorCode, type WriteErrorCode, type WriteReceipt } from './types.ts';
 import { pendingWriteHint } from './health.ts';
+import { wireWaitLeft } from './write-wait.ts';
 import { UNBOUND_COLLISION_MESSAGE, UNBOUND_PUBLICATION_MESSAGE } from './unbound-source.ts';
 import { isFrontmatterHoldMessage } from '../markdown.ts';
 import { fenceLocationFromMessage, fenceWhere } from '../fence-repair/refusal.ts';
@@ -277,6 +278,14 @@ const MEMORY_REFUSAL_SUGGESTION: Record<string, string> = {
   replaces_cross_page_derived: 'Re-extract the conversation page named here to change its facts: preview with gbrain extract-conversation-facts --slugs <page> --force --dry-run, then run it with --max-cost-usd <n> (paid).',
   replaces_duplicate: 'Forget the replaced fact if it is no longer true; the existing fact named here already says the new claim.',
 };
+
+/** A memory verb's `wait_ms` (wireWaitLeft), refused in the frozen v1 vocabulary. */
+export function memoryWaitLeft(value: unknown): (() => number) | undefined {
+  try { return wireWaitLeft(value); } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    throw Object.assign(verbError('invalid_params', error.message, error.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: error.docs });
+  }
+}
 
 /** Apply the frozen contract at the verb boundary for CLI and every transport. */
 export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {

@@ -17,8 +17,9 @@ Much of the DB is a derived index over the markdown content. It exists to make
 search fast, to dedup embedding-similar claims, to materialize the
 cross-page graph. `gbrain sync && gbrain extract all` rebuilds the indexes
 represented by intact Markdown; it does not recover DB-only knowledge,
-credentials, page revision history, durable receipts, or the authoritative
-withdrawal ledger. Preserve those records in a database backup.
+credentials, page revision history or durable receipts, and only the
+withdrawals that have [a file in Git](#withdrawals-in-git). Preserve those
+records in a database backup.
 
 This means:
 
@@ -96,7 +97,7 @@ also contain knowledge absent from canonical files and must be backed up.
 | `gbrain_cycle_locks` / migration ledger | Infrastructure. |
 | `op_checkpoint_paths` | Sync-resume checkpoint. Append-only progress banking; a completed sync makes it irrelevant. |
 | `config` (some keys) | Site-local routing config (e.g. `sync.repo_path`). |
-| Withdrawal ledger and page overlays | Authoritative withdrawal decisions must survive stale imports and owner downtime. Markdown mirrors can lag. |
+| Withdrawal ledger and page overlays | Authoritative withdrawal decisions must survive stale imports and owner downtime. Markdown mirrors can lag. Each withdrawal also gets [a file in Git](#withdrawals-in-git), except the ones listed there. |
 | Mutation journal, receipts, outbox, ownership and local registrations | Durable replay identity, publication recovery and authorization cannot be rebuilt from Markdown. |
 | Belief ledger (`belief_events`, `belief_page_lifetimes`, `belief_commit_marks`, `belief_redactions`, `belief_retier_manifest`) | What the brain had recorded, and when. Markdown holds only the current state, so the history cannot be rebuilt from it; a rebuild from Markdown starts a new, empty history. See [BELIEF_LEDGER.md](../designs/BELIEF_LEDGER.md). |
 
@@ -246,6 +247,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/calibration/undo-wave.ts` (1): the calibration wave undo of take resolutions runs in `maintenanceTransaction`. On a managed brain it publishes each page without the grade instead (`takes_resolve` with `undo_wave`, local callers only).
 - `src/core/company-brain/profile.ts` (1): legacy sync soft deletes (`softDeleteSyncPages`) run in `maintenanceTransaction`, inside the company-brain source check when one is active.
 - `src/core/connectors/api-source.ts` (2): an unmanaged connector's soft delete (`deleteConnectorPage`) and soft-delete restore (`restoreConnectorPage`) run in `maintenanceTransaction`; managed sources delete and re-ingest through `ManagedConnectorSync`.
+- `src/core/connectors/owner-labels.ts` (1): the soft delete of a page with settings of its owner, before an unmanaged connector removes the pages its provider no longer has, runs in `maintenanceTransaction`; managed sources delete through the coordinator.
 - `src/core/cycle/dream-provenance.ts` (1): the dream provenance frontmatter stamp runs per page in `maintenanceTransaction`, or `derivedMaintenanceTransaction` at the child's derived tier when the ref carries its taint (unmanaged brains only; managed synthesis publishes through maintenance requests).
 - `src/core/cycle/dream-visibility.ts` (2): the private mark on a page a dream step made from a private one runs per page in `maintenanceTransaction`, with a version of the page before it (unmanaged brains only; a managed brain publishes the mark with the page).
 - `src/core/cycle/extract-atoms-page-state.ts` (1): reusing an unmanaged page's atoms when its extraction input is unchanged (GST-4020) moves their `source_hash` and stamps the page's scan in one `maintenanceTransaction` under `withTrustKeep`, after re-reading the origin page and its atoms under row locks; managed pages are never reused.
@@ -289,7 +291,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/page-state/rename-alias.ts` (2): the fact slug rewrite runs inside its caller's `updateSlug` transaction, and `movePageIdReferences` (#5431: every record of the page, through `src/core/engine-sql/page-move.ts`, moved to the row that materialized under a fallback rename) runs inside `carryRenameIdentity`'s `maintenanceTransaction`; every caller is attributed.
 - `src/core/page-state/versions.ts` (2): `createVersion` itself and its segmented-page twin (pruned-history marks delegate to `engine-sql/version-prune.ts`); the caller's scope supplies the actor.
 - `src/core/people/moves.ts` (2): an owner-approved people promote or undo moves fact rows between entity keys in its `maintenanceTransaction`, or through the managed `managed_maintenance_people_move` request on a managed brain.
-- `src/core/persistence/canonical-projections.ts` (8): fence projection inside the request's publication.
+- `src/core/persistence/canonical-projections.ts` (7): fence projection inside the request's publication.
 - `src/core/persistence/change-reason.ts` (1): stamps a page write's `reason` on the snapshot its publication archived, inside that request's publication apply.
 - `src/core/persistence/connector-fact-retirement.ts` (1): the `retire_connector_facts` preparer expires a connector's own facts rows inside the page's coordinated publication.
 - `src/core/persistence/connector-google-receipts.ts` (2): request preparer.
@@ -300,6 +302,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/fast-import-head.ts` (1): `fast_import_head` request preparer (GST-5715); imports a single committed Git HEAD blob into the database inside its coordinated publication, attributed to the fast-import request.
 - `src/core/persistence/file-repair.ts` (3): `managed_file_repair` request preparer (#5988); a GST-1601 adoption tags the page_versions rows its import wrote with `change_reason = 'adopted_local_edit'` inside the same coordinated publication, attributed to the adoption request.
 - `src/core/persistence/forget-prepare.ts` (1): `forget` / `forget_fact` request preparer; the struck page files publish first, then the withdrawal's rows in the same publication.
+- `src/core/persistence/kept-pages.ts` (1): `putKeptPageBack` puts a kept copy's rows back for `gbrain pages kept restore` and sets the page's `content_hash`; inside the `managed_maintenance_restore_kept_page` request's coordinated publication on managed brains, and `maintenanceTransaction` on unmanaged ones.
 - `src/core/persistence/links-maintenance.ts` (1): coordinated maintenance.
 - `src/core/persistence/loop-fact-retirement.ts` (1): request preparer.
 - `src/core/persistence/memory-prepare.ts` (2): `remember` request preparer; the fence row and its facts row go through `prepareFenceFactAppend`.
@@ -311,9 +314,11 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/sync-delete-tombstones.ts` (1): `keepDeletedPages`, a connector's deletions kept for review during a classic sync under a claim (#13375); the soft delete and its records run in one `maintenanceTransaction`.
 - `src/core/persistence/sync-image.ts` (2): managed sync image request preparer; a Git rename retires the old page inside the same publication.
 - `src/core/persistence/sync-prepare.ts` (4): managed sync request preparer.
+- `src/core/persistence/sync-rename-tombstone.ts` (2): vacates a soft-deleted destination tombstone onto its purge-style slug inside a managed rename's coordinated publication (`sync-prepare.ts`, `sync-streamed.ts`, `file-repair.ts`), preserving its preimage version, trust tier, and tombstone-owned slug stores/facts (`source_markdown_slug`) (#13015).
 - `src/core/persistence/sync-streamed.ts` (1): the streamed sync of a file over the single-string ceiling moves a renamed page (`updateSlug`) in its request's apply, inside the coordinated publication.
 - `src/core/persistence/takes-prepare.ts` (4): takes request preparer.
 - `src/core/persistence/twin-merge.ts` (5): the #6948 twin merge runs in the `managed_maintenance_resolve_origin_twin` preparer's coordinated transaction on managed brains and in one `maintenanceTransaction` on unmanaged brains (`gbrain repair origin-twins` and the post-sync heal); `gbrain repair legacy-twins` calls it from a receipted `managed_maintenance_merge_legacy_twin` request on managed brains and from one `maintenanceTransaction` under both page locks on unmanaged brains.
+- `src/core/repair/hidden-derived-pages.ts` (1): the unmanaged `gbrain repair hidden-derived-pages` apply restores a preview-approved wrongly-hidden derived page in one `maintenanceTransaction` under the page lock after rechecking; managed brains publish a `managed_maintenance_restore_hidden_derived_page` request instead.
 - `src/core/repair/atoms-restore.ts` (3): the unmanaged `gbrain repair atoms-restore` apply archives the retired atom's version, restores it and drops its `retired_by`/`retired_at` stamp in one `maintenanceTransaction`; managed brains publish a `managed_maintenance_restore_reextract_atom` request instead.
 - `src/core/repair/consolidate-ties.ts` (1): `gbrain repair consolidate-ties` reopens facts inside `coordinatedDatabaseWrite` on managed brains (the `relink_facts` operation) and in one `maintenanceTransaction` per fact on unmanaged brains.
 - `src/core/repair/conversation-labels.ts` (4): a request on managed brains; the unmanaged label retirement runs in `maintenanceTransaction`.
@@ -401,6 +406,61 @@ Both encodings retain history in Markdown. Withdrawal removes a fact from active
 memory; history, source material and private backups may remain. Editing a fence
 does not erase the withdrawal ledger or promise physical erasure.
 
+### Withdrawals in Git
+
+Each withdrawal also has a small file in the source's repository, so a brain
+rebuilt from Git still refuses the claim:
+
+```text
+.gbrain/withdrawals/<first 2 characters of id>/<id>-<day>.md
+
+---
+visibility: world
+subject: "people/alice-example"
+fingerprint: "<64 hex characters>"
+withdrawn_on: "2026-12-23"
+---
+```
+
+It names the page (`"*"` means every page) and holds a fingerprint of the claim,
+never its text. Someone who already knows a short claim can check it against the
+fingerprint. The id comes from the first three fields. If two clones forget the
+same claim on different days, Git holds both files and the earlier day counts.
+Do not delete these files.
+
+- `forget` writes the file right after the withdrawal commits, on a source whose
+  writer runs on this machine. Every other source gets it at the next sync.
+- A sync also writes the files of withdrawals made before this existed, in one
+  commit. `gbrain sources git-gap <source-id>` shows beforehand how many it
+  will write.
+- Each sync reads the committed files before it imports a page. A withdrawal
+  another clone made ends the matching facts here too.
+- A struck `forgotten:` row in a page is no withdrawal by itself, because anyone
+  who may write the page can type one.
+- After a rebuild the withdrawal has its day, without the time.
+- After a rename the claim stays withdrawn under both names.
+- A sync that can't read these files stops before it imports a page, because the
+  forgotten facts could come back. In a sparse partial clone, run
+  `git sparse-checkout add .gbrain/withdrawals` once.
+
+These withdrawals stay in the database only, and `git-gap` counts them by reason:
+
+| Reason | Which |
+|---|---|
+| `private_page` | The page, or a page the fact came from, is private and its file isn't in Git. On a `canonical: git` source that is every private page. |
+| `origin_unknown` | The fact or its page is gone from the database, or the fact is about a name without a page and isn't on a `memory/unattributed` page. GBrain can't tell whether it was private. |
+| `commits_off` | GBrain doesn't commit pages in this checkout. `gbrain sources writer git-durability <source-id> --enable` turns that on for a managed source. |
+| `db_only_prefix` | The page is under a `storage.db_only` folder. |
+| `git_ignored` | The repository's `.gitignore` covers `.gbrain/`. |
+| `mirror_source`, `other_writer` | GBrain doesn't write this checkout. |
+| `write_through_off` | `sync.write_through` is off. |
+| `no_checkout` | The source has no folder. |
+
+A rebuild from Git alone loses these. The database backup has them, so keep one.
+A database created with the locale `C` makes other fingerprints for claims with
+capital letters outside ASCII (`É`); rebuild such a brain on a database with the
+same locale.
+
 ## Disaster recovery
 
 The belief ledger is DB-only (see the exceptions above). The rebuild below
@@ -416,7 +476,8 @@ timeline entries have been verified to exist in canonical files. Before running
 the destructive commands, stop writers and verify a restorable database backup
 plus source-file backups. Do not use this recipe on unresolved DB-only facts or
 assume a repository backup covers gitignored files. Preserve the authoritative
-withdrawal ledger and all accepted request identities. On an activated managed
+withdrawal ledger, whose files in Git do not cover [every withdrawal](#withdrawals-in-git),
+and all accepted request identities. On an activated managed
 brain, use the documented drained recovery procedure; direct SQL or an older
 writer cannot safely replace the coordinator.
 
