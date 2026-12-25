@@ -653,7 +653,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
-    const baseArgs = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    const mintedId = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true;
+    const baseArgs = mintedId ? { ...args, request_id: randomUUID() } : args;
     const { sent, localAreaFilter } = name === 'request_tools'
       ? prepareNarrowAreaRelay(baseArgs, bridgeCatalogBounds(session).allowedOps)
       : { sent: baseArgs, localAreaFilter: undefined };
@@ -676,6 +677,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       if (audience && op && !op.mutating && !result.isError && !Array.isArray((result._meta as { access?: { audience?: unknown } } | undefined)?.access?.audience)) {
         return audienceUnsupported(undefined);
       }
+      // The host saw the id this bridge minted, not one the caller knows to repeat, so the caller is not told to retry.
+      if (mintedId && result.isError) return withBody(result, body => body.code === 'write_pending' && body.retryable === true ? { ...body, retryable: false } : body);
       return name === 'request_tools' && !result.isError ? sessionRequestTools(result, localAreaFilter, args.dry_run === true) : result;
     } catch (error) {
       const trace = writeBridgeTrace(home, error, { stage: 'read_result', tool: name });
@@ -777,5 +780,7 @@ function withBody(result: CallToolResult, edit: (body: Record<string, unknown>) 
   let body: unknown;
   try { body = JSON.parse(first.text); } catch { return result; }
   if (!isPlainObject(body)) return result;
-  return { ...result, content: [{ ...first, text: JSON.stringify(edit(body), null, 2) }, ...result.content.slice(1)] };
+  const edited = edit(body);
+  if (edited === body) return result;
+  return { ...result, content: [{ ...first, text: JSON.stringify(edited, null, 2) }, ...result.content.slice(1)] };
 }

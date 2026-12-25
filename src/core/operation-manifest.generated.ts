@@ -125,6 +125,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).",
         "fullSurfaceOnly": true
       },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
+      },
       "content_origin": {
         "type": "string",
         "enum": [
@@ -270,6 +275,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "semantic_review": {
         "type": "boolean",
         "description": "false: skip overnight rewording review.",
+        "fullSurfaceOnly": true
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
         "fullSurfaceOnly": true
       }
     },
@@ -888,6 +898,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "required": false,
         "description": "Page type (default note)."
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "write",
@@ -1086,6 +1101,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "request_id": {
         "type": "string",
         "description": "Reuse only to retry."
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       },
       "reason": {
         "type": "string",
@@ -2712,6 +2732,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "request_id": {
         "type": "string",
         "description": "Reuse only to retry."
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       },
       "expected_revision": {
         "type": "string",
