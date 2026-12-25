@@ -112,7 +112,7 @@ for (const kind of testBackends()) {
       expect(ran).toEqual({
         forced: { exit: 1, code: 'revision_required', ...kept }, bare: { exit: 1, code: 'revision_required', ...kept },
         bound: { exit: 1, code: 'revision_conflict', ...kept }, fact: { exit: 3, code: 'revision_conflict', ...kept } });
-      expect(argvOf(String((dry.next as string[]).at(-1)).replace(/^[^:]*: /, ''))).toEqual(commands.fact);
+      expect(argvOf(String((dry.next as string[]).at(-1)).replace(/^[^:]*: /, ''))).toEqual(['--brain', 'host', ...commands.fact]);
       // The preview the refusal names prints a command that purges the page which is there now.
       const now = restored.cli([...(restored.cli([...commands.bare, '--json']).answer.fix.argv as string[]).slice(1), '--json']);
       expect(now).toMatchObject({ exit: 0, answer: { slug: SLUG, source_id: 'notes', deleted: false } });

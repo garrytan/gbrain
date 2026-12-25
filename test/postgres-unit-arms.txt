@@ -1115,6 +1115,7 @@ test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
 test/purge-page-folder.test.ts
 test/purge-pending-not-failed-9742.test.ts
+test/purge-preview-binding.test.ts
 test/purge-read-surfaces.test.ts
 test/purge-rederive-concept-hold-9653.test.ts
 test/purge-repeated-after-restore.test.ts
@@ -1415,6 +1416,7 @@ test/think-remote-model.test.ts
 test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
+test/timeline-long-text-before-dash-13877.test.ts
 test/timeline-placement-drift.test.ts
 test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
