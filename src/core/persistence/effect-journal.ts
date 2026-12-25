@@ -190,6 +190,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           outcome.facts_backstop = { skipped: 'body_unchanged' };
         } else if (marked.held) {
           outcome.facts_backstop = { skipped: 'held' };
+        } else if (row.intent?.kind === 'connector_v2_import' && row.intent.noExtract === 'until_drain') {
+          // Coverage and write authority are durable. There is no immediate effect to report.
+          delete outcome.facts_backstop;
         } else {
           queue('facts-backstop', { visibility });
         }

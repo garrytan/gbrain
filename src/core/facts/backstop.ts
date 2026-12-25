@@ -145,6 +145,8 @@ export interface FactsBackstopCtx {
    * again, and the in-process queue loses it when a long-lived process (serve, autopilot) stops mid-call.
    */
   durable?: boolean;
+  /** In queue mode, record pending coverage and leave job submission to facts_drain. */
+  deferToDrain?: boolean;
   /** Notability filter — D4. Default 'all'; sync uses 'high-only'; the
    * ambient-writeback lane uses 'medium-and-up' in salient mode; page-write
    * jobs carry `facts.page_write_notability_filter` (notability-filter.ts). */
@@ -479,11 +481,8 @@ export async function runFactsBackstop(
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
     const shortLived = isShortLivedCliProcess();
     const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
-    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
+    if (ctx.deferToDrain || shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
-        const { MinionQueue } = await import('../minions/queue.ts');
-        const { createHash } = await import('node:crypto');
-        const minions = new MinionQueue(ctx.engine);
         // [ENG-8] Caller-unset visibility resolves the brain default HERE
         // (not in the long-lived worker) so the durable payload carries the
         // visibility that was in force at write time.
@@ -517,13 +516,17 @@ export async function runFactsBackstop(
               session_key: ctx.sessionId ?? `put_page:${parsedPage.slug}`,
             },
           }).catch(err => {
-            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+            if (ctx.deferToDrain || !isMissingDerivedCoverageSchemaError(err)) throw err;
             return { noopAdvanced: false, held: false };
           });
           if (marked.noopAdvanced || marked.held) {
             return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: marked.noopAdvanced ? 'body_unchanged' : 'held' };
           }
         }
+        if (ctx.deferToDrain) return { mode: 'queue', enqueued: false, queueDepth: 0 };
+        const { MinionQueue } = await import('../minions/queue.ts');
+        const { createHash } = await import('node:crypto');
+        const minions = new MinionQueue(ctx.engine);
         const contentHash = createHash('sha256')
           .update(liveBodyForHash)
           .digest('hex')
@@ -561,6 +564,7 @@ export async function runFactsBackstop(
         if (!shortLived) signalFactsJobQueued(ctx.engine);
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
+        if (ctx.deferToDrain) throw err;
         const msg = err instanceof Error ? err.message : String(err);
         warnOnce(
           'facts-absorb-job-submit',
