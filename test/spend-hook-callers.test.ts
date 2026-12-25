@@ -28,7 +28,7 @@ const HANDLED: Record<string, string> = {
   'src/core/ai/decide/unpacked.ts': NO_DECISION, 'src/core/brainstorm/orchestrator.ts': NO_DECISION, 'src/core/cycle/decide-datasets.ts': NO_DECISION,
   'src/core/cycle/grounding-decide.ts': NO_DECISION, 'src/core/cycle/triage-decide.ts': NO_DECISION, 'src/core/search/decide-retrieval.ts': NO_DECISION,
   'src/core/search/decide-stage.ts': NO_DECISION, 'src/core/search/hybrid/arms.ts': NO_DECISION, 'src/core/search/llm-intent.ts': NO_DECISION,
-  'src/core/think/decide.ts': NO_DECISION,
+  'src/core/think/decide.ts': NO_DECISION, 'src/cli/rust-next/query.ts': NO_DECISION,
   'src/core/content-repair/llm.ts': LATER, 'src/core/cycle/extract-facts.ts': LATER,
   'src/core/embed-facts.ts': LATER, 'src/core/embed-stale.ts': LATER, 'src/core/facts/single-prepare.ts': LATER, 'src/core/facts/write-single.ts': LATER,
   'src/core/fence-repair/llm-tail.ts': LATER, 'src/core/fence-repair/llm.ts': LATER,
