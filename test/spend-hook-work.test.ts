@@ -158,7 +158,7 @@ for (const kind of testBackends()) {
       const jobs = [];
       for (let i = 0; i < 2; i++) jobs.push(await queue.add('subagent', { prompt: `p${i}` } as never, { queue: name, max_attempts: 3 }, { allowProtectedSubmit: true }));
       hook.stop();
-      const stopped = await runSubagentsInline(engine, queue, name, undefined, async () => chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 }));
+      const { stopped } = await runSubagentsInline(engine, queue, name, undefined, async () => chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 }));
       expect(stopped?.message).toContain('the day is full');
       for (const job of jobs) expect(await queue.getJob(job.id)).toMatchObject({ status: 'cancelled' });
       expect(hook.events()).toHaveLength(1);

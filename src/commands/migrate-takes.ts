@@ -24,7 +24,7 @@ export interface MigrateTakesResult {
 
 /** Tables a target must not have rows in unless the move is forced: the copy clears or fills them, or their ids would name copied rows. */
 const TARGET_TABLES = ['facts', 'files', 'takes', 'take_proposals', 'take_grade_cache', 'take_nudge_log', 'take_purges', 'open_loops',
-  'loop_suppressions', 'trust_proposals', 'write_gate_receipts'] as const;
+  'loop_suppressions', 'trust_proposals', 'write_gate_receipts', 'kept_pages'] as const;
 
 /** The first of those tables that has rows; only a table this schema doesn't have reads as empty. */
 export async function occupiedTargetTable(target: BrainEngine): Promise<string | null> {
@@ -107,6 +107,7 @@ const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
   { table: 'open_loops', same: ['id', 'source_id', 'dedup_key'] },
   { table: 'loop_suppressions', same: ['id', 'source_id', 'kind', 'value'] },
   { table: 'files', same: ['source_id', 'storage_path'] },
+  { table: 'kept_pages', same: ['id', 'source_id', 'slug'] },
 ];
 
 /**

@@ -396,11 +396,17 @@ const DERIVED_VISIBILITY_SQL = `WITH derived AS (
     WHERE renamed.source_id=a.source_id AND renamed.alias_slug=(a.frontmatter->>'source_slug') AND renamed.notes='rename')]) AND (ao.frontmatter->>'visibility'='private' OR (ao.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(ao.source_id, ao.slug) OR (SELECT gbrain_access_state_unreadable())))) OR EXISTS (SELECT 1 FROM slug_rename_history moved JOIN pages moved_to ON moved_to.source_id=moved.source_id
     AND moved_to.slug=moved.new_slug WHERE moved.source_id=a.source_id AND moved.old_slug=(a.frontmatter->>'source_slug')
     AND moved_to.frontmatter->>'visibility'='private'))))::int AS looser_concepts,
-         COUNT(*) FILTER (WHERE d.type='event' AND COALESCE(d.frontmatter->>'visibility','world')<>'private' AND EXISTS (SELECT 1 FROM pages o
-           WHERE o.source_id=d.source_id AND o.slug=d.frontmatter->'event'->>'depth' AND o.deleted_at IS NULL
+         COUNT(*) FILTER (WHERE d.type='event' AND COALESCE(d.frontmatter->>'visibility','world')<>'private' AND (EXISTS (SELECT 1 FROM pages o
+           WHERE o.source_id=d.source_id AND o.slug=COALESCE(CASE WHEN NOT EXISTS (SELECT 1 FROM pages live_origin WHERE live_origin.source_id=d.source_id
+      AND live_origin.slug=(d.frontmatter->'event'->>'depth')) THEN (SELECT renamed.canonical_slug FROM slug_aliases renamed
+    WHERE renamed.source_id=d.source_id AND renamed.alias_slug=(d.frontmatter->'event'->>'depth') AND renamed.notes='rename') END, (d.frontmatter->'event'->>'depth')) AND o.deleted_at IS NULL
              AND (NOT (COALESCE(o.frontmatter->>'visibility', CASE WHEN (o.type IN ('atom', 'question') OR (o.type = 'concept' AND o.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
     AND NOT COALESCE(o.frontmatter ? 'pinned_question', false)
-    AND NOT (o.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(o.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(o.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false)))) OR (COALESCE(translate(btrim(o.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(o.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false)) OR (o.frontmatter ? 'readable_by') OR (o.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(o.source_id, o.slug) OR (SELECT gbrain_access_state_unreadable())))))::int AS looser_events,
+    AND NOT (o.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(o.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(o.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false)))) OR (COALESCE(translate(btrim(o.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(o.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false)) OR (o.frontmatter ? 'readable_by') OR (o.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(o.source_id, o.slug) OR (SELECT gbrain_access_state_unreadable())))) OR EXISTS (SELECT 1 FROM slug_rename_history moved JOIN pages moved_to ON moved_to.source_id=moved.source_id
+    AND moved_to.slug=moved.new_slug WHERE moved.source_id=d.source_id AND moved.old_slug=(d.frontmatter->'event'->>'depth')
+    AND ((NOT (COALESCE(moved_to.frontmatter->>'visibility', CASE WHEN (moved_to.type IN ('atom', 'question') OR (moved_to.type = 'concept' AND moved_to.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
+    AND NOT COALESCE(moved_to.frontmatter ? 'pinned_question', false)
+    AND NOT (moved_to.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(moved_to.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(moved_to.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false)))) OR (COALESCE(translate(btrim(moved_to.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(moved_to.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false)) OR (moved_to.frontmatter ? 'readable_by') OR (moved_to.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(moved_to.source_id, moved_to.slug) OR (SELECT gbrain_access_state_unreadable())))))))::int AS looser_events,
          (SELECT COUNT(*)::int FROM pages ap WHERE (ap.deleted_at IS NULL AND ap.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(ap.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(ap.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
     AND ap.type <> 'atom' AND NOT (ap.type = 'concept' AND ap.frontmatter->>'synthesized_by' IS NOT NULL)
     AND NOT (ap.type = 'event' AND ap.frontmatter->>'captured_via' LIKE 'life-chronicle:%')) AND ap.source_id=ANY($1::text[])) AS alias_pages_without_visibility
@@ -564,9 +570,22 @@ export function listAmbiguousExtractionInputs(raw: EngineRawRead): Promise<Ambig
   return raw<AmbiguousExtractionRow>(AMBIGUOUS_EXTRACTION_SQL);
 }
 
-const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
-         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen')
+export const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
+         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at,
+                CASE WHEN s.input_truncated->>'kind' = 'extraction_retry_paused' THEN
+                  ' ' || COALESCE(s.input_truncated->>'last_error_code', '?') || ' ' ||
+                  COALESCE(s.input_truncated->>'attempts', '?') || '/' || COALESCE(s.input_truncated->>'limit', '?') ||
+                  ' window ' || COALESCE(s.input_truncated->'last_window'->>'ordinal', 'all') END AS detail
+           FROM page_extraction_state s JOIN pages q ON q.id = s.page_id
+          WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen', 'extraction_retry_pending')
+            AND (s.input_truncated->>'kind' IS DISTINCT FROM 'extraction_retry_paused' OR s.page_id = ANY($1::bigint[]) OR (
+              $1::bigint[] IS NULL
+              AND (q.content_hash IS NULL OR COALESCE(s.input_truncated->>'version_token', '') NOT LIKE 'page-%'
+                OR s.input_truncated->>'version_token' = 'page-' || q.content_hash || '-' ||
+                  COALESCE(TO_CHAR(q.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'))
+              AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=q.source_id AND f.source_markdown_slug=q.slug
+                AND f.expired_at IS NULL AND f.source IN ('cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2')
+                AND f.source_session = f.source || ':' || q.slug || ':' || (s.input_truncated->>'version_token'))))
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = 'purge_sweep_pending' THEN 'purge_sweep_pending' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,
@@ -576,13 +595,13 @@ const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
             AND NOT EXISTS (SELECT 1 FROM page_extraction_state h WHERE h.page_id = d.page_id AND h.pipeline = d.pipeline AND h.input_truncated->>'kind' = 'detection_ambiguous')
           GROUP BY 1, 2, 3)
        SELECT r.pipeline, r.kind, count(DISTINCT r.page_id)::int AS pages,
-              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC))[1:3] AS samples
+              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC, r.page_id))[1:3] AS samples
          FROM receipts r JOIN pages p ON p.id = r.page_id AND p.deleted_at IS NULL
         GROUP BY 1, 2 ORDER BY r.pipeline COLLATE "C", r.kind COLLATE "C"`;
 
 /** The page extraction receipts that read only part of their input, by pipeline and kind. */
 export function listExtractionInputReceipts(raw: EngineRawRead): Promise<ExtractionReceiptRow[]> {
-  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL);
+  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [null]);
 }
 
 export interface UnpricedModelRow { model: string; pipelines: string[]; pages: number; samples: string[] }
@@ -1011,7 +1030,7 @@ export interface RecordedHaltReasonRow { kind: string; reason: string; n: number
 
 const RECORDED_HALT_REASONS_SQL = `SELECT r.kind, e.key AS reason, SUM(e.value::int) AS n
          FROM extract_rollup_7d r, jsonb_each_text(r.halt_reasons) e
-        WHERE r.day >= CURRENT_DATE - 7
+        WHERE r.day >= (now() AT TIME ZONE 'UTC')::date - 7
         GROUP BY r.kind, e.key`;
 
 /** The recorded halt reasons of the 7-day extract rollup, summed per kind and reason (migration v239 added the column). */

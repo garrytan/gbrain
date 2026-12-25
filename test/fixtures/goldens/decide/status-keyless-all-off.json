@@ -13,14 +13,14 @@
     },
     "egress": {
       "consent": {
-        "candidates": "deny",
-        "conversation": "deny",
-        "facts": "deny",
-        "query": "deny"
+        "candidates": "allow",
+        "conversation": "allow",
+        "facts": "allow",
+        "query": "allow"
       },
       "deny_sources": [],
       "fallback": "none",
-      "private": "deny"
+      "private": "allow"
     },
     "key": {
       "from": null,
@@ -59,6 +59,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "rerank",
         "status": "pending",
         "threshold": null,
@@ -88,6 +89,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "intent",
         "status": "pending",
         "threshold": null,
@@ -117,6 +119,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "evidence",
         "status": "pending",
         "threshold": null,
@@ -146,6 +149,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "answerable",
         "status": "pending",
         "threshold": null,
@@ -175,6 +179,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "injection",
         "status": "pending",
         "threshold": null,
@@ -204,6 +209,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "recall_needed",
         "status": "pending",
         "threshold": null,
@@ -262,6 +268,7 @@
         "provider": "none",
         "readiness": "off",
         "receipts_24h": 0,
+        "remove_after": "2027-01-12",
         "slot": "grounding",
         "status": "pending",
         "threshold": null,

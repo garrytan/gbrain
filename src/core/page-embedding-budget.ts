@@ -41,7 +41,8 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { reservationCostUsd, usageCostUsd } from './budget/reservation-cost.ts';
 import { BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
-import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { keptEmbedVectors, paidEmbedInputs, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { recordOnTracker } from './ai/budget-record.ts';
 import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL, reserveDerivationSpend, settleLedgerReservation, type PageSpendDecision, type PageSpendGrant,
   type PageSpendKind, type PageSpendSignature } from './page-spend.ts';
@@ -136,7 +137,7 @@ export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'ar
  */
 async function readHolds(engine: BrainEngine, pageId: number): Promise<{ marker: string | null; state: string | null; reason: string | null }> {
   const [row] = await engine.executeRaw<{ marker: string | null; state: string | null; reason: string | null }>(
-    `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason
+    `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason
      FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.id = $1`, [pageId]);
   return row ?? { marker: null, state: null, reason: null };
 }
@@ -153,6 +154,14 @@ export async function holdPaidCallsOffPage(engine: Pick<BrainEngine, 'executeRaw
     ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()
     WHERE NOT (page_embedding_budget.state = 'held' AND (page_embedding_budget.reason IN ('archive_backfill', 'call_import')
       OR EXISTS (SELECT 1 FROM pages p WHERE p.id = page_embedding_budget.page_id AND ${largePageBodyFilter('p')})))`, [id, PAID_CALLS_OFF_HOLD]);
+}
+
+/** Whether `page` waits for the owner's approval or used up its own cap, so nothing of it is sent. A hold for a page of any size counts before its row exists. */
+export async function pageEmbeddingOnHold(engine: Pick<BrainEngine, 'readPageEmbeddingBudget'>, page: BudgetPage): Promise<boolean> {
+  const { marker, state, reason } = await engine.readPageEmbeddingBudget(page.id);
+  if (state !== null && state !== 'open' && (isSegmentedPage(page) || isLargePageBytes(pageBodyBytes(page)))) return true;
+  const hold = state === null ? marker : state === 'held' ? reason : null;
+  return hold !== null && ANY_SIZE_HOLD_REASONS.includes(hold);
 }
 
 /**
@@ -397,7 +406,7 @@ export async function listBudgetLimitedPages(engine: Pick<BrainEngine, 'executeR
   return rows.map(row => ({ ...row, spent_usd: Number(row.spent_usd), cap_usd: row.cap_usd === null ? null : Number(row.cap_usd), pending_chunks: Number(row.pending_chunks), pending_chars: Number(row.pending_chars) }));
 }
 
-/** Run the provider call under a grant: booked as spent once it returns, settled proportionally on partial BudgetExhausted, released if nothing completed. */
+/** Run the provider call under a grant: booked as spent once it returns, in proportion to the vectors a stopped or failed call still paid for, released if there are none. */
 export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | undefined, call: () => Promise<T>): Promise<T> {
   if (!grant) return call();
   try {
@@ -406,9 +415,24 @@ export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | unde
     await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: true });
     return out;
   } catch (error) {
-    const partial = readPartialEmbedProgress(error);
-    await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: false }).catch(() => {});
+    const paid = paidEmbedInputs(error);
+    await grant.settle(paid ? { ok: true, completed: paid } : { ok: false }).catch(() => {});
     throw error;
+  }
+}
+
+/**
+ * spendGrant for a page's chunk texts that keeps what a failed call already paid for (#12110): the vectors, null where one
+ * is missing, and the error to act on once they are installed. A call that paid for no vector throws.
+ */
+export async function spendGrantKeepingPaid(grant: Parameters<typeof spendGrant>[0], inputs: number,
+  call: () => Promise<Float32Array[]>): Promise<{ vectors: (Float32Array | null)[]; stopped?: unknown }> {
+  try {
+    return { vectors: await spendGrant(grant, call) };
+  } catch (error) {
+    const vectors = keptEmbedVectors(error, inputs);
+    if (!vectors || isAIInvocationPolicyError(error)) throw error;
+    return { vectors, stopped: error };
   }
 }
 

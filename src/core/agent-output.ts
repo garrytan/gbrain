@@ -264,6 +264,11 @@ export function deriveNext(a: Action, ctx: RenderContext): Next {
   return 'run';
 }
 
+/** What the user is told about a fix that is only an MCP call, which this command line cannot make. */
+export function relayMessage(call: McpCall): string {
+  return `Call the ${call.tool} tool over MCP with ${JSON.stringify(call.arguments)}; this command line cannot call it.`;
+}
+
 function renderVerify(v: Action['verify'], ctx: RenderContext): RenderedAction['verify'] {
   if (!v) return undefined;
   const mcp = v.mcp && ctx.isCallable(v.mcp.tool, v.mcp.arguments) ? v.mcp : undefined;
@@ -281,7 +286,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
   const mcp = callable ?? relay;
   const actor: Actor = cliOnlyOnMcp ? (ctx.transport === 'http' ? 'host_admin' : 'user') : relay && a.actor === 'agent' ? 'user' : a.actor;
   const effective: Action = { ...a, mcp, actor };
-  const userMessage = a.user_message ?? (relay ? `Call the ${relay.tool} tool over MCP with ${JSON.stringify(relay.arguments)}; this command line cannot call it.` : undefined);
+  const userMessage = a.user_message ?? (relay ? relayMessage(relay) : undefined);
   const verify = renderVerify(a.verify, ctx);
   const remote = { remote: ctx.transport === 'http' };
   const argv = a.argv ? pinRouting(a.argv, ctx.routing, remote) : undefined;
@@ -591,6 +596,12 @@ const REMOTE_REASON_CODE: Record<string, string> = {
   'network:timeout': 'timeout', 'network:aborted': 'interrupted', parse: 'internal_error',
 };
 
+/** A fix a brain host rendered, back to the stored form: `next` is computed again here, so "ask the user first" is kept as `ask_user`. */
+function receivedAction(fix: RenderedAction): Action {
+  const { next, command: _command, then, ...rest } = fix;
+  return { ...rest, ...(next === 'ask_user' ? { ask_user: true as const } : {}), ...(then ? { then: receivedAction(then) } : {}) };
+}
+
 const named = (name: string) => (e: unknown) => e instanceof Error && e.name === name;
 
 /** The normaliser table: first matching row wins; the last row is the unknown-throw fallback. */
@@ -692,8 +703,8 @@ const ROWS: Row[] = [
         write_request: d.write_request, write_error: typeof d.write_error === 'string' ? d.write_error : undefined,
         ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
         ...(d.not_admitted === true ? { not_admitted: true } : {}),
-        notices: Array.isArray(d.notices) ? d.notices as Notice[] : undefined,
-        fix: d.fix && typeof d.fix === 'object' ? d.fix as Action
+        notices: Array.isArray(d.notices) ? (d.notices as RenderedNotice[]).map(n => n.fix ? { ...n, fix: receivedAction(n.fix) } : n as Notice) : undefined,
+        fix: d.fix && typeof d.fix === 'object' ? receivedAction(d.fix as RenderedAction)
           : e.reason !== 'tool_error' ? { argv: ['gbrain', 'remote', 'doctor'], consent: [], actor: 'agent', requires_exclusive: false,
             why: 'remote doctor checks the remote brain URL, OAuth discovery and credentials from this machine.' } : undefined,
       };

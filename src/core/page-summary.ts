@@ -33,6 +33,7 @@
 import { readProviderFailureSignals } from './ai/errors.ts';
 import { isSpendHookStop } from './spend-hook/setting.ts';
 import { chat, thinkingOffOutputCap, type ChatOpts, type ChatResult } from './ai/gateway.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { logSynopsisFailure, type SynopsisFailureKind } from './audit-synopsis.ts';
 import { sanitizeSynopsis } from './embedding-context.ts';
 import { resolveTierDefault } from './model-config.ts';
@@ -195,8 +196,8 @@ export async function generatePerChunkSynopsis(
   try {
     result = await chat(chatOpts);
   } catch (err) {
-    // The spending hook's stop is no verdict on the page: it keeps its tier and is done later.
-    if (isSpendHookStop(err)) throw err;
+    // A policy refusal, the spending hook's stop included, is no verdict on the page: it keeps its tier and is done later.
+    if (isSpendHookStop(err) || isAIInvocationPolicyError(err)) throw err;
     const classified = classifyChatError(err);
     logSynopsisFailure({
       pageSlug: args.pageSlug,

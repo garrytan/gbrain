@@ -35,10 +35,11 @@
  * argument and lazy-imports the resolver.
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
+import { breakStaleLock, corpusLockText, isOwnMark, replaceFile } from './corpus-marks.ts';
 import {
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
@@ -119,13 +120,12 @@ function updateSessionSource(
   let locked = false;
   for (let i = 0; i < LOCK_ATTEMPTS && !locked; i++) {
     try {
-      writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+      writeFileSync(lock, corpusLockText(), { flag: 'wx', mode: 0o600 });
       locked = true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
-        else sleepSync(LOCK_RETRY_MS);
+        if (Date.now() - statSync(lock).mtimeMs <= LOCK_STALE_MS || !breakStaleLock(lock)) sleepSync(LOCK_RETRY_MS);
       } catch { /* lock vanished: retry */ }
     }
   }
@@ -134,9 +134,8 @@ function updateSessionSource(
     const cur = readSessionSource(spoolDir, sessionId);
     const proposed = next(cur);
     if (!proposed) return cur;
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(proposed) + '\n', { mode: 0o600 });
-    renameSync(tmp, path);
+    if (!cur && !isOwnMark(path)) return null; // the user's own file has this name
+    replaceFile(path, JSON.stringify(proposed) + '\n');
     return proposed;
   } catch {
     return readSessionSource(spoolDir, sessionId);
@@ -309,6 +308,22 @@ export async function resolveCorpusFileSource(
     if (bound !== incarnation) return { ok: false, reason: 'corpus_source_incarnation_changed' };
   }
   return { ok: true, sourceId: candidate, incarnation, via };
+}
+
+/**
+ * Whether `corpusDir` is gbrain's own default folder under `gbrainHome`, the only one a cleanup may delete old files from
+ * (#13401). A folder the user chose, or one that a link leads to, holds their files too, and neither a name nor a
+ * session record proves who wrote a file, so nothing there is deleted by age.
+ */
+export function isOwnCorpusFolder(corpusDir: string, gbrainHome: string): boolean {
+  const own = join('transcripts', 'corpus');
+  const spool = corpusSpoolDir(corpusDir);
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+}
+
+/** Whether `dir` really is `<gbrainHome>/<path>`, with no link below the home. False when it can't be read. */
+export function isOwnFolder(dir: string, gbrainHome: string, path: string): boolean {
+  try { return realpathSync(dir) === join(realpathSync(gbrainHome), path); } catch { return false; }
 }
 
 export interface CorpusSourceHolds {

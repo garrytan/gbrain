@@ -52,7 +52,7 @@ function assertSkillWriteScopes(scopes: readonly string[], operation: string, re
     deny('Shared skill publication requires an explicit skill_editor grant and write scope.');
   }
 }
-export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
+export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string, opts: { pageVisibility?: boolean } = {}): Promise<WriteAuthority> {
   if (ctx.replayAuthority) return replayedAuthority(ctx.engine, ctx.replayAuthority, operation, sourceId, sourceIncarnation, slug);
   if (ctx.auth?.sourceId === NO_SOURCES || sourceId === NO_SOURCES) throw noSourceGrantError(operation, ctx.auth);
   if (ctx.auth?.fenceProjectionDegraded || ctx.auth?.grantProjectionDegraded) deny('The grant projection is incomplete.');
@@ -80,6 +80,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     // GST-363: a stdio server started with --stdio-member stamps that member, so preparation and publication re-resolve
     // the same member (live) instead of whatever config mcp.stdio_member names then.
     ...(principal.kind === 'local_stdio' && ctx.stdioMember !== undefined ? { stdioMember: ctx.stdioMember } : {}),
+    ...(ctx.remote === false && (operation === 'add_link' || operation === 'remove_link') ? { enforcedMember: ctx.enforcedWriteMember ?? null } : {}),
     ...(access?.actor && ctx.attestedOp ? { attestedOp: ctx.attestedOp } : {}),
     ...(perCallWriteSource(ctx, sourceId, slug) ? { attestedSource: sourceId } : {}),
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,
@@ -102,7 +103,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(ctx.engine, a, operation, slug);
-  if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
+  if (!skillWrite(operation) && opts.pageVisibility !== false) await authorizePageVisibility(ctx.engine, a, slug);
   return a;
 }
 

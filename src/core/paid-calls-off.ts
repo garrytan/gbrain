@@ -23,8 +23,9 @@ import { priceFor, type BudgetKind } from './budget/reservation-cost.ts';
 import type { TouchpointKind } from './ai/types.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import type { Notice } from './agent-output.ts';
+import { PAID_CALLS_OFF_KEY } from './config-values.ts';
 
-export const PAID_CALLS_OFF_KEY = 'mcp.paid_calls_off';
+export { PAID_CALLS_OFF_KEY };
 /** The `page_embedding_budget` hold reason of a page a listed client wrote. */
 export const PAID_CALLS_OFF_HOLD = 'paid_calls_off';
 
@@ -51,6 +52,19 @@ export function parsePaidCallsOff(raw: string | null | undefined): 'all' | Reado
 /** The id the switch and stored job authority name a caller by: its OAuth client id, or its access token's row id (never the token's name). */
 export function paidCallerId(auth: { clientId: string; principal?: { id: string } } | undefined): string {
   return auth?.principal?.id ?? auth?.clientId ?? STDIO_CALLER;
+}
+
+/**
+ * The switch as a tool call starts: `held` is the value the request's read policy already read (null when unset,
+ * undefined when it read none). An unreadable switch counts as off.
+ */
+export async function paidCallsOffAtStart(engine: { getConfig(key: string): Promise<string | null | undefined> }, clientId: string, held: string | null | undefined): Promise<boolean> {
+  try {
+    const listed = parsePaidCallsOff(held !== undefined ? held : await engine.getConfig(PAID_CALLS_OFF_KEY));
+    return listed === 'all' || listed.has(clientId);
+  } catch {
+    return true;
+  }
 }
 
 /** Whether the owner turned paid calls off for `clientId` (`paidCallerId`). A failed config read throws. */

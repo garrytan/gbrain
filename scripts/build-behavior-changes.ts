@@ -49,6 +49,8 @@ const markers = (text: string) => [...text.matchAll(MARKER)].map(m => m[1]!);
 export const KINDS = ['breaking', 'action', 'default', 'fix', 'add'] as const;
 export const EXCEPTIONS = ['security', 'data-loss', 'revert'] as const;
 const FRONT_KEYS = ['kind', 'exception', 'deprecation'];
+/** A front matter line outside the front matter: a delimiter, or one of its keys at the start of a line. */
+const STRAY_FRONT = /^\s*(?:-{2,}\s*$|['"]?(?:kind|exception|deprecation)['"]?\s*:)/im;
 
 /** A notice fragment: optional front matter (kind, exception, deprecation), then the notice text. */
 export function parseNoticeFragment(raw: string): { front: Record<string, string>; body: string; problems: string[] } {
@@ -60,6 +62,8 @@ export function parseNoticeFragment(raw: string): { front: Record<string, string
     if (!kv || !FRONT_KEYS.includes(kv[1]!)) { problems.push(`front matter line "${line.trim()}" is not one of ${FRONT_KEYS.join(', ')}`); continue; }
     front[kv[1]!] = kv[2]!.replace(/^(['"])(.*)\1$/, '$2');
   }
+  const stray = STRAY_FRONT.exec((m ? raw.slice(m[0].length) : raw).replace(/^\uFEFF/, ''));
+  if (stray) problems.push(`"${stray[0].trim()}" stands outside the front matter, so its kind would be lost; open the file with a line that holds only --- and close the front matter with another`);
   if (front.kind !== undefined && !(KINDS as readonly string[]).includes(front.kind)) problems.push(`kind: ${front.kind} is not one of ${KINDS.join(', ')}`);
   if (front.exception !== undefined && !(EXCEPTIONS as readonly string[]).includes(front.exception)) problems.push(`exception: ${front.exception} is not one of ${EXCEPTIONS.join(', ')}`);
   if (front.exception !== undefined && front.kind !== 'breaking') problems.push('exception: applies only to kind: breaking');

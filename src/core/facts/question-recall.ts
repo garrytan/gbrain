@@ -20,6 +20,7 @@ import { MEMORY_VERBS_VERSION } from '../verbs.ts';
 import { getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { calibrationKey } from './supersession-threshold.ts';
 import { rowToFact, type FactRowSqlShape } from '../engine-sql/facts.ts';
+import { readOldSlugs } from '../engine-sql/old-slug-facts.ts';
 import { collapseFactReads, type CollapsedFactRead } from './capture-dedup.ts';
 import { loadEmbeddingQueryPrefix } from '../search/query-prefix.ts';
 import { embedQueryBounded, makeQueryEmbedDeadline } from '../search/hybrid.ts';
@@ -30,8 +31,10 @@ import {
 } from '../search/fact-relevance.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { confidenceFactor, recallConfidence } from './decay.ts';
+import { withNewerValuesFirst } from './newer-value.ts';
 import { readRecallSwitches } from './recall-config.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
 
 export const QUESTION_MAX_CHARS = 2000;
 /** Candidates per arm, separate from the output `limit`. */
@@ -97,7 +100,7 @@ function callArgs(p: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(p).filter(([k, v]) => !k.startsWith('_') && v !== undefined));
 }
 
-const ARGV_FLAGS: Record<string, string> = { question: '--question', query: '--query', entity: '', since: '--since', session_id: '--session-id', grep: '--grep', limit: '--limit', source_id: '--source-id' };
+const ARGV_FLAGS: Record<string, string> = { question: '--question', query: '--query', entity: '', since: '--since', until: '--until', session_id: '--session-id', grep: '--grep', limit: '--limit', source_id: '--source-id' };
 
 /** The CLI form of a recall call, for the flags the CLI has. */
 export function recallArgv(args: Record<string, unknown>): string[] {
@@ -145,6 +148,20 @@ export function parseQuestionParam(p: Record<string, unknown>): string | null {
       { reason: 'question_too_long', detail: `max_chars=${QUESTION_MAX_CHARS} received_chars=${question.length}` });
   }
   return question;
+}
+
+/** `since` alone limits the facts, as MEMORY_VERBS v1 freezes it. With `until` the period orders the pages instead: a fact from before it can still hold in it. */
+export function recallPeriod(since: Date | null, until: unknown): { since: Date | null; pageDates: DateBounds } {
+  const { dateBounds } = resolveOpDateBounds({ ...(since ? { since: since.toISOString() } : {}), until });
+  return dateBounds.beforeDate ? { since: null, pageDates: dateBounds } : { since, pageDates: {} };
+}
+
+/** `until` orders the pages `query` or `question` finds. Without them it would be ignored in silence, so the call is refused with one that keeps the period. */
+export function requirePagesForUntil(p: Record<string, unknown>, searchesPages: boolean): void {
+  if (p.until === undefined || p.until === null || !String(p.until).trim() || (searchesPages && p.supersessions !== true)) return;
+  const { until: _u, ...rest } = callArgs(p);
+  throw invalidQuestionCall(p.supersessions === true ? 'until cannot be combined with supersessions.' : 'until orders the pages a query finds, and this call searches no pages.',
+    'Pass query with until, or read the dated facts of one entity up to a day with entity_timeline {slug, before}.', rest, 'The same recall without until.');
 }
 
 /** The configured admission rule; the default (`reserve`) on an unset or unreadable key. */
@@ -235,9 +252,15 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
   const empty = (degraded?: FactsDegraded, ambiguousEntity: EntityCandidate[] | null = null): QuestionRecall => ({ rows: [], relevance: new Map(), ambiguousEntity, ...(degraded ? { degraded } : {}) });
   try {
     if (input.entity) {
-      const { resolveEntitySlug } = await import('../entities/resolve.ts');
-      filters.entities = await Promise.all(input.factSources.map(async src => ({ sourceId: src, slug: (await resolveEntitySlug(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate })) ?? input.entity! })));
-      const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [await poolEntityPairs(ctx.engine, scope, filters)]));
+      const { resolveEntityForCaller } = await import('../entities/resolve.ts');
+      // #13121: a page's facts saved under its old slugs are its facts, so the namesake check reads them as the page's.
+      const named = await Promise.all(input.factSources.map(async src => {
+        const slug = (await resolveEntityForCaller(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate }))?.slug ?? input.entity!;
+        return { src, slug, held: [slug, ...await readOldSlugs(ctx.engine, src, slug, scope.excludePrivate)] };
+      }));
+      filters.entities = named.flatMap(n => n.held.map(slug => ({ sourceId: n.src, slug })));
+      const pairs = (await poolEntityPairs(ctx.engine, scope, filters)).map(p => ({ ...p, entity_slug: named.find(n => n.src === p.source_id)?.slug ?? p.entity_slug }));
+      const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [pairs]));
       if (split.ambiguousEntity) return empty(undefined, split.ambiguousEntity);
       if (split.mergedSources) mergedSources = split.mergedSources;
     }
@@ -267,7 +290,7 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
     const degraded: FactsDegraded | undefined = why || unembedded ? { ...(why ? { reason: why } : {}), ...(unembedded ? { unembedded } : {}) } : undefined;
     let ids = ranked.map(s => s.candidate.id);
     const raw = ids.length ? await readPooledFacts<FactRowSqlShape>(ctx.engine, scope, filters, ids) : [];
-    const byId = new Map(raw.map(r => { const row = rowToFact(r); return [row.id, { ...row, embedding: null }] as const; }));
+    const byId = new Map(raw.map(r => { const row = rowToFact(r); return [row.id, { ...row, embedding: null, dimension: r.dimension ?? null }] as const; }));
     const modelKey = embedding && pool.column ? calibrationKey(getEmbeddingModel(), getEmbeddingDimensions()) : null;
     const weighting = weighted ? weighByConfidence(ranked.map(s => ({ id: s.candidate.id, score: s.score })), byId) : undefined;
     if (weighting) ids = weighting.order;
@@ -275,6 +298,12 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
     if (weighting) rows = rows.map(r => weightedRepresentative(r, byId, weighting.rank));
     // GST-3170: read-time slot ends before the limit cut, so an ended slot value never shortens the answer.
     rows = await applySlotEnds(ctx.engine, scope, rows, { activeOnly: !input.includeExpired, entities: input.entity ? input.factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined });
+    // #13260: the newer answer to the same question goes ahead of the older one, also when it shares too few words to be admitted.
+    if (!input.includeExpired) {
+      const before = rows.length;
+      rows = await withNewerValuesFirst<CollapsedFactRead<FactRow & { dimension?: string | null }>>(ctx.engine, scope, filters, question, rows, r => ({ ...rowToFact(r), embedding: null, dimension: r.dimension ?? null }), r => !input.operators?.hasExclusions || !matchesNegativeFilter(r.fact, input.operators));
+      if (rows.length > before) rows = await collapseFactReads(ctx.engine, rows);
+    }
     return {
       rows: rows.slice(0, input.limit),
       relevance: new Map(ranked.map(s => [s.candidate.id, Math.round(s.score * 1e4) / 1e4])),
