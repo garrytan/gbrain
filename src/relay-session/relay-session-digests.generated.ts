@@ -72,7 +72,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/tailnet-whois.ts", "0f1021700a358e283b14ee974221fbc4cec94f6d770106a29389972db0e77036"],
   ["src/relay-session/tool-definitions.ts", "4282f3caea6c2bf7c4b38969da24985fe874cbf3b2e8ae459a1c91bca79fa555"],
   ["src/relay-session/types.ts", "861fdf6c1547fd23d4a44fc4d01f529eb93601e5cbfe171f30c369fcec190b48"],
-  ["src/relay-session/webhooks.ts", "41a67852be5bd6261d7540a2aa6696ceb7b37cbc10473265ec592013a6c832d7"],
+  ["src/relay-session/webhooks.ts", "609ddf8eb2a2b283a53852dccc92a491a6830176fa97ac71d9a5feff56c89d54"],
   ["src/relay-session/worker-client.ts", "0ecd2a2bffbc6ec0257a1544ba6a0c2fd7124993740c5dff79440f08bc3af861"],
   ["src/relay-session/worker-fences.ts", "252fd9300f518442a6432d930beaf608a3887fe36aea3f3ce0e29a6479585635"],
   ["src/relay-session/worker-recovery.ts", "a71b5b5c41a8a065977c7a0851c03f73889f47048dae109552062a07c5aa1b8c"],
