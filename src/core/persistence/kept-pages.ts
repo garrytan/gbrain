@@ -13,6 +13,8 @@ import type { DerivationRef } from '../facts/derivation-inputs.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { rowSecurityTables } from '../repair/slug-spelling-guards.ts';
 import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql } from '../search/private-visibility.ts';
+import { ContentHashStream } from '../page-body/content-hash-stream.ts';
+import type { PageInput } from '../types.ts';
 import { contentHash } from '../utils.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { opError } from '../ops/contract.ts';
@@ -105,6 +107,8 @@ async function copyPages(tx: BrainEngine, ids: readonly number[]): Promise<void>
     SELECT p.source_id, p.slug, p.id, p.deleted_at, (NOT ${privacyPartSql('p')} OR ${privacyAliasSql('p')} OR ${LIMITED_SQL}), ${LIMITED_SQL}
     FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NOT NULL RETURNING id`, [[...ids]])).map(row => Number(row.id));
   if (kept.length !== ids.length) throw new Error(`Only ${kept.length} of ${ids.length} deleted pages could be read, so none was erased.`);
+  // A page that was only half back goes again, so the older, fuller copy it came from was never restored.
+  await tx.executeRaw('UPDATE kept_pages k SET restored_at = NULL FROM pages p WHERE p.id = ANY($1::int[]) AND p.id = k.page_id AND p.source_id = k.source_id AND p.deleted_at = k.restored_at', [[...ids]]);
   for (const [tbl, data, from] of COPIED) {
     await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT k.id, '${tbl}', ${data} FROM kept_pages k ${from} WHERE k.id = ANY($1::bigint[])`, [kept]);
   }
@@ -206,14 +210,20 @@ export async function closeKeptDerived(tx: Sql, purged: readonly DerivationRef[]
   }
 }
 
+/** A restore puts the rows back first and opens the page second. True where the second step never happened: the page is still deleted, as the first step left it. */
+const HALFWAY_SQL = 'EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)';
+/** The name of the page such a restore left behind, null when there is none. */
+export const stoppedAt = async (engine: Sql, id: number): Promise<string | null> =>
+  (await engine.executeRaw<{ slug: string }>('SELECT p.slug FROM kept_pages k JOIN pages p ON p.id = k.page_id AND p.source_id = k.source_id WHERE k.id = $1 AND p.deleted_at = k.restored_at', [id]))[0]?.slug ?? null;
+
 /** How many copies the brain holds; 0 on a database from before they existed. */
-export async function countKeptPages(engine: Sql): Promise<number> {
+export async function countKeptPages(engine: Sql, sourceId: string | null = null): Promise<number> {
   const [table] = await engine.executeRaw<{ there: boolean }>("SELECT to_regclass('kept_pages') IS NOT NULL AS there");
-  return table?.there ? Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM kept_pages'))[0]!.n) : 0;
+  return table?.there ? Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM kept_pages WHERE $1::text IS NULL OR source_id = $1', [sourceId]))[0]!.n) : 0;
 }
 
 export async function listKeptPages(engine: Sql, opts: { sourceId?: string; slug?: string; id?: number } = {}): Promise<KeptPage[]> {
-  const rows = await engine.executeRaw<KeptPage>(`SELECT id, source_id, slug, page_id, deleted_at, kept_at, closed, limited, restored_at FROM kept_pages
+  const rows = await engine.executeRaw<KeptPage>(`SELECT id, source_id, slug, page_id, deleted_at, kept_at, closed, limited, CASE WHEN ${HALFWAY_SQL} THEN NULL ELSE restored_at END AS restored_at FROM kept_pages k
     WHERE ($1::text IS NULL OR source_id = $1) AND ($2::text IS NULL OR slug = $2) AND ($3::bigint IS NULL OR id = $3) ORDER BY kept_at DESC, id DESC`,
   [opts.sourceId ?? null, opts.slug ?? null, opts.id ?? null]);
   const at = (value: string | null) => value === null ? null : new Date(value).toISOString();
@@ -261,6 +271,25 @@ export async function assertKeptName(engine: Sql, sourceId: string, slug: string
     'Nothing was changed. Bring the copy back under another name: add --to <new name>.');
 }
 
+/** A purge can have cut words out of a long page's copy: its hash, and the running one each segment carries, are made again from the text that is there, a few segments at a time. */
+async function rehashSegments(tx: Sql, pageId: number, page: PageInput, tags: string[]): Promise<string> {
+  const hash = ContentHashStream.begin(page);
+  for (let after: string | null = null; ;) {
+    const rows: Array<{ seq: string; region: string; body: string }> = await tx.executeRaw(`SELECT m.seq::text AS seq, m.region, convert_from(t.body, 'UTF8') AS body FROM page_body_manifest m JOIN page_segment_texts t ON t.source_id = m.source_id AND t.sha256 = m.sha256
+      WHERE m.page_id = $1 AND m.staging_id IS NULL AND m.gen_to IS NULL AND ($2::int IS NULL OR m.seq > $2::int) ORDER BY m.seq LIMIT 16`, [pageId, after]);
+    if (!rows.length) return hash.finish({ frontmatter: page.frontmatter, tags });
+    for (const row of rows) {
+      if (row.region === 'timeline') hash.pushTimeline(row.body); else hash.pushTruth(row.body);
+      await tx.executeRaw(`UPDATE page_body_manifest SET hash_state = decode($3, 'hex') WHERE page_id = $1 AND seq = $2::int AND staging_id IS NULL AND gen_to IS NULL`, [pageId, row.seq, Buffer.from(hash.exportState()).toString('hex')]);
+    }
+    after = rows.at(-1)!.seq;
+  }
+}
+
+/** Under another name the page forgets its old file, which can be another page's by now: a file: address in `source_uri` names it too. */
+const oldFileUri = async (tx: Sql, keptId: number, sameName: boolean): Promise<string[]> => sameName ? [] : (await tx.executeRaw<{ name: string }>(
+  `SELECT 'source_uri' AS name FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'pages' AND data->>'source_uri' LIKE 'file:%'`, [keptId])).map(row => row.name);
+
 /**
  * Puts the page of a copy back at `slug` as a deleted page, in one transaction: its text, labels, tags, takes, timeline,
  * raw data, attachments, guest mark and what it was made from. restore_page then opens it as it opens any deleted page.
@@ -279,6 +308,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   // The rows keep the writer, tier and origin they had: the owner asked for them back, he didn't write them.
   await withStoredAttribution(tx, () => withTrustPromotion(tx, 'user_confirmed', () => withTrustBackfill(tx, async () => {
     await putRows(tx, keptId, 'pages', { id: pageId, slug, ...(slug === kept.slug ? {} : { source_path: null, import_filename: null }) }, {
+      omit: await oldFileUri(tx, keptId, slug === kept.slug),
       data: `k.data || $2::text::jsonb || jsonb_build_object('deleted_at', now(), 'frontmatter', COALESCE(k.data->'frontmatter', '{}'::jsonb) || '${JSON.stringify(labels)}'::jsonb)` });
     await putRows(tx, keptId, 'page_segment_texts', {}, { data: `k.data || $2::text::jsonb || jsonb_build_object('body', '\\x' || encode(convert_to(k.data->>'body', 'UTF8'), 'hex'))` });
     await putRows(tx, keptId, 'page_body_manifest', page, { where: `k.data->>'gen_to' IS NULL` });
@@ -296,7 +326,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   if (kept.closed) await raisePageLabelGuard(tx, kept.source_id, slug);
   const back = await tx.readPageSnapshot(slug, { sourceId: kept.source_id, includeDeleted: true });
   if (!back) throw new Error(`The copy ${keptId} did not come back, so nothing was changed.`);
-  if (back.page.body_storage !== 'segmented') await tx.executeRaw('UPDATE pages SET content_hash = $2 WHERE id = $1', [pageId, contentHash({ ...back.page, tags: back.tags })]);
+  await tx.executeRaw('UPDATE pages SET content_hash = $2 WHERE id = $1', [pageId, back.page.body_storage === 'segmented' ? await rehashSegments(tx, pageId, back.page, back.tags) : contentHash({ ...back.page, tags: back.tags })]);
   await tx.executeRaw('UPDATE kept_pages SET restored_at = now(), page_id = $2 WHERE id = $1', [keptId, pageId]);
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'now_at' AND (data->>'page')::bigint = $2::bigint`, [keptId, pageId]);
   await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) VALUES ($1, 'now_at', jsonb_build_object('page', $2::bigint, 'slug', $3::text))`, [keptId, pageId, slug]);
