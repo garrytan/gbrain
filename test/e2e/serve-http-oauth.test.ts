@@ -237,7 +237,7 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
     }
   }
 
-  // The request-log INSERT is awaited server-side but best-effort; poll so a
+  // The request-log INSERT starts before the reply but is not awaited (#12456); poll so a
   // slow commit never flakes the assertion. Returns the rows (oldest first)
   // once `ready` is satisfied, or the last observed rows after ~3s.
   async function pollLogRows(
@@ -1217,8 +1217,7 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
       // 'unknown_operation:'.
       await mcpCall(access_token, 'tools/call', { name: 'this_tool_does_not_exist', arguments: {} });
 
-      // Allow async best-effort INSERT to flush.
-      await new Promise(r => setTimeout(r, 250));
+      await pollLogRows(sql, clientId!, all => all.some(row => row.operation === 'this_tool_does_not_exist') && all.length >= 2);
 
       const rows = await sql`
         SELECT operation, status, agent_name, params, error_message
@@ -1429,8 +1428,10 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
         body: `grant_type=client_credentials&client_id=${clientId!}&client_secret=${clientSecret!}&scope=read`,
       });
       const { access_token } = await tokenRes.json() as any;
+      const before = Number((await sql`SELECT COALESCE(max(id), 0)::text AS id FROM mcp_request_log`)[0]!.id);
       await mcpCall(access_token, 'tools/list');
-      await new Promise(r => setTimeout(r, 250));
+      const logged = await pollLogRows(sql, clientId!, all => all.some(r => Number(r.id) > before && r.operation === 'tools/list'));
+      expect(logged.some(r => Number(r.id) > before && r.operation === 'tools/list')).toBe(true);
 
       const oauthRows = await sql`
         SELECT agent_name FROM mcp_request_log
@@ -1652,6 +1653,8 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
   test("C5: warn-mode unknown param — successful call logs status='success_with_warnings'; clean call logs 'success' (control)", async () => {
     const { id, secret } = await ensureC45Client();
     const token = await mintFor(id, secret, 'read');
+    // The client is shared with C4, whose search row must not stand in for this test's.
+    const [{ id: seen }] = await withSql<Array<{ id: string }>>(sql => sql`SELECT COALESCE(max(id), 0)::text AS id FROM mcp_request_log`);
 
     // WP3 amendment 13: under mcp.strict_params 'warn' (the default — this
     // server sets no override), an unknown argument on a successful call
@@ -1677,8 +1680,9 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
     expect(clean.isError).not.toBe(true);
 
     await withSql(async (sql) => {
-      const rows = await pollLogRows(sql, id, r =>
-        r.some(row => row.operation === 'search' && row.status === 'success_with_warnings'));
+      const fresh = (all: Array<Record<string, unknown>>) => all.filter(row => BigInt(String(row.id)) > BigInt(seen));
+      const rows = fresh(await pollLogRows(sql, id, all => ['success_with_warnings', 'success'].every(status =>
+        fresh(all).some(row => row.operation === 'search' && row.status === status))));
       expect(rows.some(row => row.operation === 'search' && row.status === 'success_with_warnings')).toBe(true);
       // The clean sibling stays plain 'success' — the warn status is
       // attributable to the unknown key, not to search generally.
