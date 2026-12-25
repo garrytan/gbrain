@@ -52,7 +52,7 @@ import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import {
-  allPagesExist, applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs, isShrunkAgainstLedger,
+  allPagesExist, applyFlushedBatchOutcomes, buildAcceptedLedgerEntry, computeStaleArchiveSlugs,
   ledgerSlugs, pendingPromotionChangedIndex, persistSettledLedger, readArchiveLedger, releaseSlugsForPending, resolvePendingDay, writeArchiveLedger as writeLedger,
   type ArchiveHeld, type ArchiveLedgerEntry, type ArchivePendingLedger,
 } from './archive-pending.ts';
@@ -68,19 +68,18 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
-import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { fileHasTimes, mergeMessageVoiceMetadata, transcriptFullId, unclearRemovalsNote, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import {
-  collectDayVoiceLinks,
-  upsertPageVoiceRefLinks,
-  type VoiceRefLinkInput,
-} from '../voice-ref/index.ts';
+import { largerUnread, unreadMessage, type UnreadKind, type UnreadSessions } from './archive-unread.ts';
+import { collectDayVoiceLinks, upsertPageVoiceRefLinks, type VoiceRefLinkInput } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { deleteStaleTranscriptPart, keepPartSettings, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
+import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
-  addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, assertTimeZone, keepSavedDay, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
+import { keepAddedText } from './saved-page.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
 
@@ -139,12 +138,14 @@ export interface ArchiveScanOpts {
   sinceMs?: number;
   minMtimeMs?: number;
   dayOf: (ts: string) => string;
-  /** Validated store byte-cap override (applies to SQLite stores like Hermes; JSONL stays bounded at TRANSCRIPT_JSONL_HARD_CAP). */
+  longFilesOnly?: boolean;
+  /** Validated store byte-cap override (see effectiveArchiveMaxBytes for what it means per format). */
   maxBytes?: number;
   /** Run-scoped Hermes snapshot pool closed by archiveSource() in finally. */
   snapshotPool?: HermesSnapshotPool;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  onUnread?: (kind: UnreadKind) => void; // once per session file skipped or read only in part
 }
 
 export interface ArchiveReader {
@@ -194,6 +195,7 @@ interface ArchiveReadRecord {
   mode?: 'run' | 'backfill';
   conversations?: number;
   newest?: string;
+  unread?: UnreadSessions; waiting?: { run?: string; backfill?: string }; // since when runs or backfills reach their deadline before this reader
   error?: { at: string; code: string; message: string; fix?: Action };
 }
 
@@ -229,6 +231,7 @@ export interface ArchiveRunResult {
   info: string[];
   /** Every failure of this run (ArchiveRunError); empty exactly when the run exits 0. */
   errors: ArchiveRunError[];
+  unread?: Record<string, UnreadSessions>; // per harness; they fail no run
   message?: string;
   fix?: Action;
   /** The run reached deadlineAtMs and left conversations for the next run. */
@@ -247,7 +250,8 @@ export interface ArchiveRunOpts {
   now?: Date;
   /** Override transcripts.archive.quiet_minutes for this run (0 releases same-day open-day holds immediately). */
   quietMinutes?: number;
-  /** Override transcripts.archive.max_bytes for this run (SQLite store cap up to 16 GiB; JSONL stays bounded at 50 MiB). */
+  longFilesOnly?: boolean; // only Claude Code and Codex sessions over 50 MiB; in the last-read record it only adds the ones it couldn't read
+  /** Override transcripts.archive.max_bytes for this run (see effectiveArchiveMaxBytes for what it means per format). */
   maxBytes?: number;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (default false, or transcripts.codex.include_guardian). */
   includeGuardian?: boolean;
@@ -623,7 +627,6 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
 /** A run writes its pages in batches of this many conversation-days or bytes, so memory stays bounded on a large store. */
 const FLUSH_DAYS = 200;
 
-
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
@@ -653,27 +656,30 @@ interface DayWrite {
   hasProgress?: boolean;
 }
 
-
-
-/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. */
+/** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. The reader that has waited longest for a run with time left goes first, so one with very much to read never keeps the others out for good. */
 async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOpts: ArchiveScanOpts,
   ctx: { sourceId: string; mode: 'run' | 'backfill'; dryRun: boolean; at: string; result: ArchiveRunResult; pastDeadline: () => boolean }): Promise<ArchiveScanEntry[]> {
   const entries: ArchiveScanEntry[] = [];
-  const { result, pastDeadline } = ctx;
-  const reads = new Map<string, { harness: string; conversations: number; newest?: string; error?: ArchiveReaderError }>();
-  for (const reader of readers) {
-    if (entries.length && pastDeadline()) break;
+  const { result, pastDeadline, at } = ctx;
+  const record = await readArchiveReads(engine, ctx.sourceId);
+  const reads = new Map<string, { harness: string; conversations: number; newest?: string; unread?: UnreadSessions; error?: ArchiveReaderError }>();
+  const waitingSince = (r: ArchiveReader) => Date.parse(record[r.name]?.waiting?.[ctx.mode] ?? '') || Date.parse(at);
+  for (const reader of [...readers].sort((a, b) => waitingSince(a) - waitingSince(b))) {
     if (reader.unavailable) { result.info.push(reader.unavailable); continue; }
+    if (entries.length && pastDeadline()) { record[reader.name] = { ...record[reader.name], harness: reader.harness, waiting: { [ctx.mode]: at, ...record[reader.name]?.waiting } }; continue; }
     try {
       let found = 0;
       let newest: string | undefined;
-      for await (const entry of scanReader(reader, scanOpts)) {
+      const unread: UnreadSessions = { skipped: 0, cut: 0 };
+      for await (const entry of scanReader(reader, { ...scanOpts, onUnread: kind => { unread[kind]++; } })) {
         entries.push(entry);
         found++;
         if (entry.newest && (!newest || entry.newest > newest)) newest = entry.newest;
       }
-      reads.set(reader.name, { harness: reader.harness, conversations: found, ...(newest ? { newest } : {}) });
-      if (found === 0) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
+      const unreadNote = unreadMessage(reader.harness, unread);
+      if (unreadNote) result.unread = { ...result.unread, [reader.harness]: unread };
+      reads.set(reader.name, { harness: reader.harness, conversations: found, ...(newest ? { newest } : {}), ...(unreadNote ? { unread } : {}) });
+      if (found === 0 && !unreadNote && !scanOpts.longFilesOnly) result.info.push('no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest');
     } catch (err) {
       if (classifyItemFailure(err).scope === 'run') throw err;
       const e = err as { code?: string; message?: string; fix?: Action };
@@ -683,16 +689,16 @@ async function readReaders(engine: BrainEngine, readers: ArchiveReader[], scanOp
     }
   }
   if (ctx.dryRun || !reads.size) return entries;
-  const { at } = ctx;
-  const record = await readArchiveReads(engine, ctx.sourceId);
   for (const [name, read] of reads) {
-    const prior = record[name];
+    const waiting = { ...record[name]?.waiting, [ctx.mode]: undefined };
+    const prior = record[name] && { ...record[name], waiting };
+    if (scanOpts.longFilesOnly) { if (prior) record[name] = { ...prior, ...(read.unread ? { unread: largerUnread(prior.unread, read.unread) } : {}) }; continue; }
     if (read.error) {
       record[name] = { ...prior, harness: read.harness, error: { at, code: read.error.code, message: read.error.message, ...(read.error.fix ? { fix: read.error.fix } : {}) } };
       continue;
     }
     const newest = [prior?.newest, read.newest].filter((v): v is string => !!v).sort().pop();
-    record[name] = { harness: read.harness, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}) };
+    record[name] = { harness: read.harness, waiting, at, mode: ctx.mode, conversations: read.conversations, ...(newest ? { newest } : {}), ...(read.unread ? { unread: read.unread } : {}) };
   }
   await engine.setConfig(LAST_READ_PREFIX + ctx.sourceId, JSON.stringify(record));
   return entries;
@@ -796,6 +802,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   // A dry run builds no write context, but reports the write path the real run would take with the same options.
   const managed = (dryRun ? !!(opts.context ?? opts.makeContext) : !!context) && await managedPersistenceEnabled(engine);
   const writeMode: ArchiveRunResult['write_mode'] = managed ? 'coordinator' : (!privacy.shared && isGitRepo(source.local_path) ? 'repo' : 'database');
+  const onDisk = writeMode === 'repo' ? (slug: string) => { const file = join(source.local_path!, slug + '.md'); return existsSync(file) ? readFileSync(file, 'utf8') : null; } : undefined;
   if (!dryRun) {
     const configured = await configuredSource(engine, opts.sourceId);
     await (configured === sourceId ? reconcileAudience(engine, configured, privacy) : reconcileWithoutRunLock(engine, configured, privacy));
@@ -804,8 +811,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   if (!tz.pinned && !dryRun) await engine.setConfig(PIN_PREFIX + sourceId, tz.timezone);
   const today = localDay(now.toISOString(), tz.timezone);
 
-  let from: string;
-  let to: string;
+  let from: string, to: string;
   if (opts.mode === 'run') {
     to = today;
     from = addDays(today, -(positiveInt(await engine.getConfig(ARCHIVE_RUN_WINDOW_KEY), DEFAULT_RUN_WINDOW_DAYS)));
@@ -831,7 +837,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
 
   const maxBytes = await resolveArchiveMaxBytes(engine, opts.maxBytes);
   const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
-  const readers = opts.readers ?? await defaultArchiveReaders();
+  const readers = (opts.readers ?? await defaultArchiveReaders()).filter(r => !opts.longFilesOnly || r.scan);
   const sinceMs = opts.mode === 'run' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : undefined;
   const minMtimeMs = opts.mode === 'backfill' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : sinceMs;
   const dayOf = (ts: string) => localDay(ts, tz.timezone);
@@ -842,8 +848,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`)));
   const embedLive = opts.mode === 'run' && opts.embed === true;
   const embedSlugs = new Set<string>();
-  let batch: DayWrite[] = [];
-  let batchBytes = 0;
+  let batch: DayWrite[] = [], batchBytes = 0;
   const ledger = new Map((await readArchiveLedger(engine, sourceId)).map(e => [e.harness + '.' + e.conversation_key_hash + '.' + e.day, e]));
   const flushBatch = async () => {
     if (!batch.length) return;
@@ -863,7 +868,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (hasFlushErr) throw flushErr;
   };
   try {
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, longFilesOnly: opts.longFilesOnly, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();
@@ -922,6 +927,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   };
 
   let queued = 0;
+  const unclear = new Set<string>();
   const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days } of items) {
     if (queued && pastDeadline()) break;
     const todo = [...(allowed ? days.filter(d => allowed!.has(d)) : days)].sort().reverse();
@@ -945,30 +951,35 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       for (const o of outcomes) Object.assign(o, { status: 'error', code: 'archive_day_missing', message: 'the conversation could not be read again for this run' });
       continue;
     }
-    let redacted: RedactedSession;
+    let secrets: KnownRedaction;
     try {
-      redacted = redact(conv.session);
+      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);
       for (const o of outcomes) await hold(o, { code: 'archive_redaction_failed', message }, prior(o.day));
       continue;
     }
+    const { redacted } = secrets;
     const readableBy = await readersFor(engine, privacy, conv, groups);
     const slices = new Map(sliceSessionByDay(redacted.session.messages, tz.timezone).map(s => [s.day, s]));
+    if ((conv.session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) unclear.add(hash);
     const raw = conv.session.messages.length === redacted.session.messages.length ? conv.session.messages : redacted.session.messages;
     for (const outcome of outcomes) {
       const slice = slices.get(outcome.day);
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
-      const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
+      const own = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
       const voiceLinks = collectDayVoiceLinks(raw, slice.indexes, archiveMessageId);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
-      const dayInput = {
+      const dayKey = conv.harness + '.' + hash + '.' + outcome.day;
+      const resolved = await resolvePendingDay(engine, sourceId, prior(outcome.day), pageExists);
+      const { pendingState, pendingSnap, confirmedBefore, effectiveBefore } = resolved;
+      const { input: dayInput, ids, reread, names, onPage, state } = await keepSavedDay(engine, prior(outcome.day), resolved, {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      };
+      }, conv.session, own, redact, secrets.explains);
       let rendered = renderArchiveDay(dayInput);
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
       Object.assign(outcome, {
@@ -976,22 +987,16 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         redactions: Object.values((rendered.parts[0]!.frontmatter.transcript_archive as { redactions: Record<string, number> }).redactions).reduce((a, b) => a + b, 0),
         ...(readableBy ? { readable_by: readableBy } : {}),
       });
-      const before = prior(outcome.day);
-      const dayKey = conv.harness + '.' + hash + '.' + outcome.day;
-      const resolved = await resolvePendingDay(engine, sourceId, before, pageExists);
-      const { pendingState, pendingSnap, confirmedBefore, effectiveBefore } = resolved;
       const voiceTurns = buildArchiveVoiceTurns(raw, slice.indexes, voiceLinks, confirmedBefore?.ids);
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(effectiveBefore?.hash ?? (pendingState === 'in_flight' ? pendingSnap?.hash : undefined), dayInput, rendered, contentHash));
-      const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
-      const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
-      if (isShrunkAgainstLedger(resolved, ids, rendered.messages, filteredIds, allowMutableRewrite)) {
+      if (state === 'kept') {
         if (!dryRun && pendingState === 'in_flight') { outcome.status = 'accepted'; outcome.message = 'an earlier write for this day is still publishing while the source holds fewer messages; keeping the pending write intact until it settles'; continue; }
         if (!dryRun) {
-          if ((pendingState === 'committed' || pendingState === 'failed') && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
-          if (hold === 'release' && (effectiveBefore?.hash || pendingState === 'partial_commit')) await releaseOpenDayHold(engine, sourceId, releaseSlugsForPending(effectiveBefore, pendingState, pendingSnap, rendered.parts.map(p => p.slug)));
+          if ((pendingState === 'committed' || (pendingState === 'failed' && (onPage[0] ?? effectiveBefore?.slug) === effectiveBefore?.slug)) && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
+          if (hold === 'release' && (effectiveBefore?.hash || pendingState === 'partial_commit' || onPage.length)) await releaseOpenDayHold(engine, sourceId, [...new Set([...releaseSlugsForPending(effectiveBefore, pendingState, pendingSnap, rendered.parts.map(p => p.slug)), ...onPage])]);
         }
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -1000,7 +1005,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (dryRun) { outcome.status = 'planned'; continue; }
       if (pendingState === 'in_flight') { outcome.status = 'accepted'; continue; }
       const pendingSettled = (pendingState === 'committed' || pendingState === 'failed') && Boolean(effectiveBefore);
-      if (pendingState !== 'partial_commit' && effectiveBefore?.hash === contentHash && !effectiveBefore.held && await allPagesExist(engine, sourceId, rendered.parts, pageExists)) {
+      const staleSlugs = [...new Set([...computeStaleArchiveSlugs(rendered.parts, effectiveBefore, pendingState, pendingSnap), ...onPage.filter(slug => !rendered.parts.some(p => p.slug === slug))])];
+      if (pendingState !== 'partial_commit' && !(pendingState === 'failed' && staleSlugs.length) && effectiveBefore?.hash === contentHash && !effectiveBefore.held && await allPagesExist(engine, sourceId, rendered.parts, pageExists)) {
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         if (pendingSettled || effectiveBefore.redaction !== redactionVersion) {
           const updated = effectiveBefore.redaction !== redactionVersion ? { ...effectiveBefore, redaction: redactionVersion } : effectiveBefore;
@@ -1014,17 +1020,19 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
       }
-      if (pendingSettled && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
+      // After a write that failed the row stays as it is until this one is through: it names the pages to read.
+      if (pendingState === 'committed' && effectiveBefore) await persistSettledLedger(engine, ledger, dayKey, effectiveBefore, { pendingKey, touched, day: outcome.day, changed: pendingPromotionChangedIndex(pendingState, confirmedBefore, effectiveBefore) });
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
+      await keepAddedText(engine, sourceId, names.length ? names : rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(conv.session), onDisk });
       batch.push({
         outcome, parts: rendered.parts, harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, reread, source: daySignature(own), redaction: redactionVersion },
         ...(effectiveBefore?.hash ? { priorLedger: effectiveBefore } : {}),
         ...(pendingState === 'partial_commit' ? { partialCommit: true } : {}),
-        hold, staleSlugs: computeStaleArchiveSlugs(rendered.parts, effectiveBefore, pendingState, pendingSnap),
+        hold, staleSlugs,
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
       queued++;
@@ -1047,6 +1055,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     }
     result.deferred_days = ordered.slice(next).sort();
   }
+  if (unclear.size) result.info.push(unclearRemovalsNote(unclear.size));
   } finally {
     snapshotPool.close();
   }
@@ -1245,6 +1254,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
+  const onDisk = (slug: string) => { const file = join(target.root!, slug + '.md'); return existsSync(file) ? readFileSync(file, 'utf8') : null; };
+  const keepSettings = (w: DayWrite) => keepPartSettings(engine, sourceId, w.parts, w.staleSlugs, writeMode === 'repo' ? onDisk : undefined);
   let runError: unknown;
   let hasRunError = false;
   if (writeMode === 'repo') {
@@ -1252,6 +1263,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     const root = target.root!;
     const paths: string[] = [];
     for (const w of writes) {
+      await keepSettings(w);
       for (const part of w.parts) {
         const file = join(root, part.slug + '.md');
         mkdirSync(dirname(file), { recursive: true });
@@ -1295,6 +1307,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         const pendingStale = new Set(w.staleSlugs);
         let committedPart = false;
         try {
+          await keepSettings(w);
           for (const part of w.parts) {
             if (writeMode === 'coordinator') {
               const reqIds = await coordinated(async ctx => {
@@ -1305,7 +1318,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
               else committedPart = true;
               continue;
             }
-            const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
+            const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, replacesPage: true, ...provenance(w.harness) });
             if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
             committedPart = true;
           }
@@ -1369,7 +1382,7 @@ export interface ArchiveStatus {
    * (read_at, read_mode; null when no run has read it yet): status never reads a reader itself. In run mode a run
    * reads only recently active conversations, so conversations counts those; newest_session_day is the newest any run saw.
    */
-  harnesses: Array<{ harness: string; reader: string; conversations: number; newest_session_day: string | null; newest_archived_day: string | null; read_at: string | null; read_mode?: 'run' | 'backfill'; info?: string }>;
+  harnesses: Array<{ harness: string; reader: string; conversations: number; newest_session_day: string | null; newest_archived_day: string | null; read_at: string | null; read_mode?: 'run' | 'backfill'; info?: string; unread?: UnreadSessions }>;
   archived_days: number;
   archived_entries: number;
   held: Array<{ harness: string; day: string; code: string }>;
@@ -1408,7 +1421,8 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
     const newest = read?.newest ? localDay(read.newest, zone) : null;
     if (!read?.at) { out.harnesses.push({ ...row, newest_session_day: newest }); continue; }
     out.harnesses.push({ ...row, conversations: read.conversations ?? 0, newest_session_day: newest, read_at: read.at, ...(read.mode ? { read_mode: read.mode } : {}),
-      ...(newest ? {} : { info: 'no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest' }) });
+      ...(read.unread ? { unread: read.unread } : {}),
+      ...(newest || read.unread ? {} : { info: 'no readable sessions for ' + reader.harness + '; use gbrain connectors or an export with gbrain transcripts ingest' }) });
   }
   const rescope = await archiveRescopeSkipped(engine, opts.sourceId);
   if (rescope) out.rescope = rescope;

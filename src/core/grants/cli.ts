@@ -1,5 +1,5 @@
 import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
-import { parseScopeString, assertAllowedScopes } from '../scope.ts';
+import { parseScopeString, assertAllowedScopes, storedScopesForCli } from '../scope.ts';
 import { isValidHolder } from '../takes-fence.ts';
 
 export function formatInactiveGrantSources(sources: InactiveGrantSources): string {
@@ -45,7 +45,7 @@ function parseRescopeGrantFlags(args: string[]): RescopeGrantArgs {
     switch (flag) {
       case '--source': result.patch.sourceId = value; break;
       case '--federated-read': result.patch.federatedRead = csv(value); break;
-      case '--scopes': result.patch.scopes = parseScopeString(value.replaceAll(',', ' ')); assertAllowedScopes(result.patch.scopes); break;
+      case '--scopes': result.patch.scopes = parseScopeString(value.replaceAll(',', ' ')); assertAllowedScopes(result.patch.scopes); result.patch.scopes = storedScopesForCli(result.patch.scopes); break;
       case '--bound-slug-prefixes': result.patch.boundSlugPrefixes = value === 'none' ? null : csv(value); break;
       case '--allowed-operations':
         if (value === 'all') clearOperationSnapshot(result.patch);

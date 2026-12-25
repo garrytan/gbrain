@@ -1,4 +1,5 @@
 /** Engine-free CLI routing to the process that already owns a PGLite brain (and, for administration, a Rust brain). */
+import { assertPreviewNamed } from './purge-params.ts';
 import { randomUUID } from 'node:crypto';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { readFileSync } from 'node:fs';
@@ -206,6 +207,8 @@ function pgliteDatabasePath(config: GBrainConfig | null): string | null {
 interface LocalOperationOptions { brain?: string | null; source?: string | null; cwd?: string; timeoutMs?: number; writeWaitMs?: number; startupWaitMs?: number; room?: string;
     /** Throw the named refusal when a serve's settings differ from this shell's, instead of falling through to an engine open that must fail. */
     refuseEnvMismatch?: boolean;
+    /** The caller accepts the serve's provider settings, as a client connected to that serve does. Settings that change which pages a read sees must still agree. */
+    serveProviders?: boolean;
     /** The caller has just made up `params.request_id`: nothing was sent under it yet, so a refusal proves the write was never admitted. */
     newRequestId?: boolean }
 
@@ -263,6 +266,8 @@ async function delegateOperation(operation: PersistenceIpcRequest['operation'], 
   // These belong to the CLI context/renderer, not the operation schema.
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
+  // An owner from before purges needed a revision would still take `force` for one (ops/pages.ts).
+  if (operation === 'delete_page' && wireParams.purge === true) delete wireParams.force;
   let capability: PersistenceIpcCapabilities;
   try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs); }
   catch (error) {
@@ -300,12 +305,16 @@ async function delegateOperation(operation: PersistenceIpcRequest['operation'], 
         throw readEnvRefusal(operation, holder, behaviorEnvDifferences(capability.read_env, env).filter(d => d.name === 'GBRAIN_SCHEMA_PACK'));
       }
     } else {
-      const differences = behaviorEnvDifferences(capability.read_env, env, { providers: readUsesProvider(operation, wireParams) });
+      const differences = behaviorEnvDifferences(capability.read_env, env, { providers: options.serveProviders !== true && readUsesProvider(operation, wireParams) });
       if (differences.length > 0) {
         if (!refuseMismatch) return { handled: false };
         throw readEnvRefusal(operation, holder, differences);
       }
     }
+  }
+  // An owner from before a fact purge needed the revision of its preview would delete on the token alone.
+  if (operation === 'purge_fact' && !capability.purge_revision && params.dry_run !== true && params.status !== true && params.match === undefined) {
+    assertPreviewNamed(params, String(params.id), typeof params.source_id === 'string' ? ['--source', params.source_id] : []);
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;

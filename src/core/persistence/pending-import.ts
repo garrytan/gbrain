@@ -27,6 +27,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { gitBlobOid } from './digest.ts';
 import { PENDING_IMPORT_MESSAGE, PENDING_IMPORT_OWNER } from './verb-errors.ts';
 
 export const PENDING_IMPORT = 'pending_import';
@@ -166,6 +167,18 @@ export async function committedBlob(root: string, path: string, signal?: AbortSi
   const head = await headBlob(root, path, signal);
   if (!head) return null;
   return await quiet(gitRead(root, ['hash-object', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal) === head ? head : null;
+}
+
+/**
+ * #13834: the text HEAD holds for `path`, when the file there (`text`) is that commit checked out with Windows line endings
+ * (`eol=crlf`, `core.autocrlf`); null for any other file. Git itself answers whether the file is the committed one, so a
+ * file somebody converted, without Git converting it back, stays an edit.
+ */
+export async function committedBeforeCrlf(root: string, path: string, text: string, signal?: AbortSignal): Promise<string | null> {
+  const lf = text.replace(/\r\n/g, '\n');
+  if (lf === text) return null;
+  const head = await committedBlob(root, path, signal);
+  return head !== null && gitBlobOid(Buffer.from(lf), head.length === 64 ? 'sha256' : 'sha1') === head ? lf : null;
 }
 
 /**

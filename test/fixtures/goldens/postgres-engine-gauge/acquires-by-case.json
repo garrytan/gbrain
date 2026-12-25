@@ -17,9 +17,7 @@
     "addTakesBatch#default": {
       "raw": 1
     },
-    "addTimelineEntriesBatch#default": {
-      "raw": 1
-    },
+    "addTimelineEntriesBatch#default": {},
     "addTimelineEntry#default": {},
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
@@ -192,12 +190,18 @@
     "getTags#sourceIds": {},
     "getTakeEmbeddings#default": {},
     "getTimeline#default": {},
-    "getTimeline#excludePrivate": {},
+    "getTimeline#excludePrivate": {
+      "tx": 1
+    },
     "getTimeline#sourceId": {},
     "getTimeline#sourceIds+after+before": {},
     "getTimelineForDate#default": {},
-    "getTimelineForDate#excludePrivate": {},
-    "getTimelineForDate#sourceIds+excludePrivate": {},
+    "getTimelineForDate#excludePrivate": {
+      "tx": 1
+    },
+    "getTimelineForDate#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "getTimelineForDate#week+sourceId": {},
     "getVersions#default": {},
     "getVersions#excludePrivate": {},
@@ -499,7 +503,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 23,
+      "raw": 26,
       "tx": 1
     },
     "updateSlug#noop": {

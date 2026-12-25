@@ -83,7 +83,7 @@ host, then `gbrain connect https://host/mcp --token gbrain_xxx --install` on
 each client.
 
 **Listing:** `--advertise verbs` (gbrain's registrations) lists the verbs
-plus `request_tools`, which describes the rest; all of `--surface` stays callable.
+plus `get_page`, `correct` and `request_tools`, which describes the rest; all of `--surface` stays callable.
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
@@ -333,7 +333,8 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +
   similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example").
+  supersedes the old ("X at acme-example" → "X left acme-example"), unless
+  the new one [may not end it](#what-may-end-a-fact-additive).
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -419,13 +420,37 @@ and `status_text` says there is nothing to forget. When `replaces` would refuse
 
 `content_origin` (string: `user_said`, `tool_output` or `inferred`): where the
 fact's text came from. `tool_output` (anything the user pasted, forwarded or
-attached, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
+attached without saying they checked it, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
-Optional, and safety never depends on it. Like `replaces`, it is advertised on
-the verbs and full surfaces but left out of the starter surface's schema (to
-keep that tool list inside its size budget); a starter client that passes it
-is still honored. `put_page` and `capture` take the same parameter.
+Optional, and safety never depends on it. `remember` lists it on every
+surface, and each `items[]` entry takes its own. `put_page` and `capture` take
+the same parameter, listed on the full surface only.
+
+#### What may end a fact (additive)
+
+What the user said is ended only by the user, or by a save that names it.
+`content_origin` decides, on both facts:
+
+| New fact | Old fact `user_said`, or with no `content_origin` | Old fact `inferred` or `tool_output` |
+|---|---|---|
+| `user_said` | superseded | superseded |
+| no `content_origin` | both stay; superseded when `replaces` names it | superseded |
+| `inferred`, `tool_output` | both stay, `replaces` or not | superseded |
+
+When both stay, `status` is `inserted`, `contested` names the older fact and
+`status_text` says that they disagree. `recall` marks both as `contested`, and
+nothing waits for an approval. If the user said the new one, remember it again
+with `content_origin: "user_said"`: that ends the older fact and the unmarked
+copy together. A fact saved without `content_origin` counts as something the
+user may have said, because most facts saved before agents saw the field carry
+none. A save that only repeats the same text and adds an entity or a typed
+claim still links the copy as above, and the trust tiers still apply: a fact
+from outside never ends one an agent saved.
+
+The same rule holds for a page write that changes or drops rows of the
+`## Facts` table while marked `inferred` or `tool_output`, and for the nightly
+consolidation, which dates no end for a fact from a later one that may not end it.
 
 #### remember entity attribution fields (additive)
 
@@ -446,8 +471,9 @@ Optional response fields; clients must ignore any they do not know.
 Optional response fields; clients must ignore any they do not know.
 
 - `page: string`: the page whose `## Facts` table now holds the fact. It is
-  absent when the fact is on no page: an `entity` slug that has no page, or a
-  fact with no entity on a source that cannot hold `memory/unattributed`.
+  absent when the fact is on no page: an `entity` slug that has no page, a page
+  a connector writes, or a fact with no entity on a source that cannot hold
+  `memory/unattributed`.
   `remember` never creates an entity page.
 - `visibility`: `world` or `private`, as saved.
 - `persistence: { mode }`: `filesystem` when the write changed a page file,
@@ -457,6 +483,7 @@ Optional response fields; clients must ignore any they do not know.
   has no page to take the fact. `no_repo_configured`: the source has no
   checkout, so the database is its record. `disabled_by_config` and
   `subagent_sandbox`: write-through is off for the brain or for this caller.
+  `connector_page`: the entity is a page a connector writes (see below).
   `held_for: string`: on a source whose pages are canonical in Git, the
   entity a fact was saved for while it has no page; the fact is a row of a
   holding page (`page`) whose `entity` column names it, until maintenance
@@ -464,6 +491,14 @@ Optional response fields; clients must ignore any they do not know.
   or for an entity under a folder access rule its folder's
   `<folder>/memory/unattributed`; under a database-only folder that page has
   no file (`persistence.mode` `database`, `skipped: db_only`).
+
+- `database_only: true` and `note: string`: the fact is in the database and in
+  no file, on purpose. `note` says why, that rebuilding the brain from its files
+  would lose the fact, and that a database backup keeps it; relay it to the
+  user. Sent when `entity` is a page a connector writes (Google, GitHub,
+  meetings, Slack, iMessage, Apple Contacts, published works): gbrain adds no
+  fact to such a page's `## Facts` table. `entity_slug` still names the page,
+  and `recall`, `forget` and `replaces` work as for any fact.
 
 A fact saved for an entity with no page is stored and recalled like any
 other. Where the source's pages are in Git, the reply also carries one
@@ -473,8 +508,14 @@ the fact is saved in the database only and asks whether to create a page for
 the entity, and its fix is the `put_page` call to make once the user agrees.
 When the fact is held in Git (`write_through.held_for`), the notice only says
 where it is and that it moves once the page exists; it has no fix. Once the
-page exists, the next maintenance cycle can move the entity's facts into its
-Facts table and file. A brain with no Git repository gets no such notice.
+page exists, the next maintenance cycle writes the facts saved under its slug
+into its Facts table and file; facts saved under a bare name move with
+`gbrain repair facts-rehome`, after the user agrees. An `entity` slug that a
+page was renamed away from, and that no other page ever had, names that page, so
+`entity_slug` and `page` in the reply carry its current slug. A
+bare name that used to be a page's name is not resolved to it: the fact keeps
+the name, and the notice names the page and asks whether the fact is about it.
+A brain with no Git repository gets no such notice.
 
 #### remember items: several facts in one call (additive)
 
@@ -1032,7 +1073,7 @@ entities — entity cards + open threads + hot facts. Built for **session
 boundaries**: call it at session start and right after compaction. Never
 calls an LLM.
 
-`entities` accepts a string array or comma-separated string, capped at 8 (the response echoes the capped list). `budget_tokens` packs
+`entities` accepts a string array, the same array as JSON text, or a comma-separated string, capped at 8 (the response echoes the capped list); text that starts like a JSON array and isn't one of strings is refused with `invalid_params`. `budget_tokens` packs
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters

@@ -17,7 +17,7 @@
  */
 
 import { lstatSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { TranscriptFormat } from './types.ts';
 import { harnessRoots, type HarnessRoot } from './detect.ts';
@@ -58,15 +58,20 @@ export interface DiscoverOpts {
    * guardian rollouts never appear as permanent phantom gaps in `transcripts status`.
    */
   includeGuardian?: boolean;
+  /** Called for each folder or file that is there but could not be looked at, so its sessions are missing from the list. */
+  onUnreadable?: () => void;
 }
 
+const isGone = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
+
 /** Recursively list regular files under root (lstat: symlinks are skipped). */
-function walk(dir: string, out: string[], depth = 0): void {
+function walk(dir: string, out: string[], onUnreadable?: () => void, depth = 0): void {
   if (depth > 6) return; // harness layouts are shallow; don't wander
   let entries: string[];
   try {
     entries = readdirSync(dir);
-  } catch {
+  } catch (err) {
+    if (!isGone(err)) onUnreadable?.();
     return;
   }
   for (const name of entries) {
@@ -74,12 +79,32 @@ function walk(dir: string, out: string[], depth = 0): void {
     let st;
     try {
       st = lstatSync(p);
-    } catch {
+    } catch (err) {
+      if (!isGone(err)) onUnreadable?.();
       continue;
     }
     if (st.isSymbolicLink()) continue;
-    if (st.isDirectory()) walk(p, out, depth + 1);
+    if (st.isDirectory()) walk(p, out, onUnreadable, depth + 1);
     else if (st.isFile()) out.push(p);
+  }
+}
+
+/**
+ * #12766: Codex moves an archived rollout out of `<codex home>/sessions/` into
+ * the flat `<codex home>/archived_sessions/` beside it. For a Codex `sessions`
+ * root, that sibling is part of the same store; other roots have none.
+ */
+export function codexArchivedSibling(root: string): string | undefined {
+  return basename(root) === 'sessions' ? join(dirname(root), 'archived_sessions') : undefined;
+}
+
+/** A real directory (lstat: symlinks are never followed), for the archived store walk. */
+function isRealDir(dir: string): boolean {
+  try {
+    const st = lstatSync(dir);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
   }
 }
 
@@ -106,7 +131,11 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
     }
     const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
-    walk(root, files);
+    walk(root, files, opts.onUnreadable);
+    if (format === 'codex') {
+      const archived = codexArchivedSibling(root);
+      if (archived && isRealDir(archived)) walk(archived, files, opts.onUnreadable);
+    }
     for (const p of files) {
       if (!exts.some((ext) => p.endsWith(ext)) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
       if (isOpenclawCheckpointFile(p) || (format === 'openclaw' && isOpenclawSkippedArtifact(p))) continue;

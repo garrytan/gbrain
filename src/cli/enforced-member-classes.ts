@@ -112,7 +112,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   doctor: 'allowed',
   ...Object.fromEntries([
     'schema', 'bundled-skill', 'skill-resolver', 'skills-loop', 'notices', 'init', 'bench', 'reinit-pglite', 'embeddings', 'pglite-repair',
-    'engine', 'db-repair', 'auth', 'google', 'creds', 'remote', 'connect', 'setup', 'bootstrap', 'backup', 'upgrade',
+    'engine', 'db-repair', 'auth', 'google', 'creds', 'custody', 'remote', 'connect', 'setup', 'bootstrap', 'backup', 'upgrade',
     'post-upgrade', 'check-update', 'self-upgrade', 'integrations', 'providers', 'resolvers', 'integrity', 'publish',
     'check-backlinks', 'frontmatter', 'lint', 'check-resolvable', 'mounts', 'cache', 'routing-eval', 'skillify', 'skillpack',
     'friction', 'claw-test', 'report', 'apply-migrations', 'repair-jsonb', 'skillpack-check', 'compile-context',

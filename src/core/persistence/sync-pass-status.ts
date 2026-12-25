@@ -55,6 +55,8 @@ export interface PassConvergence {
   levels: { heads: number; whole: number; patched: number } | null;
   /** GST-3534: the newest stamp named `commit`, older than the HEAD it saw (`head_seen`), so the next sync owes the newer commits; else null. */
   stamped_behind: { commit: string; head_seen: string } | null;
+  /** Files an older parser read that the newest pass read again after its stamp, or left to the next ones; null when it had none waiting. */
+  reread: { done: number; left: number } | null;
 }
 
 /** The live block of one source's pass row (design §9's field table). `holds` are the incarnation's holds the status read. */
@@ -77,7 +79,7 @@ export async function passConvergence(engine: Pick<BrainEngine, 'executeRaw'>, i
       reserved_usd: o.cost?.reserved_usd ?? null, approved_usd: o.cost?.approved_usd ?? null } : null,
     admission: input.admission, not_converged_streak: o.not_converged_streak ?? 0,
     duration_ms: t.duration_ms, timings_ms: t.timings_ms, last_full_at: o.converged?.last_full_at ?? null, levels: t.levels ?? null,
-    stamped_behind: o.stamped_behind ?? null };
+    stamped_behind: o.stamped_behind ?? null, reread: t.reread ? { done: t.reread.done, left: t.reread.left } : null };
 }
 
 /** GST-2869: the rewrite was the attempt that exhausted a transient hold's retries, so the hold now waits on a person. */

@@ -69,6 +69,8 @@ function safeIdComponent(id: string): string {
 export interface SegmentLedgerEntry {
   hash: string;
   ts: string;
+  /** #10883: one key per turn of the segment, naming the OpenClaw event it came from (null when the event had no id). */
+  turns?: Array<string | null>;
 }
 
 export function segmentHash(text: string): string {
@@ -119,6 +121,11 @@ function stampPart(stamp: string | null | undefined): string {
 /** `<sessionId>.seg-<hash>[.src-<stamp>].txt`; spool writers always pass the stamp. */
 export function segmentFileName(sessionId: string, hash: string, stamp?: string | null): string {
   return `${safeIdComponent(sessionId)}.seg-${hash.replace(/[^0-9a-f]/g, '')}${stampPart(stamp)}.txt`;
+}
+
+/** The stamp `text`'s segment is stored under: one written before its source was known keeps that name, so a repeated compact reads and pays for it once (#13619). */
+export function segmentStamp(dir: string, sessionId: string, text: string, stamp: string): string {
+  return existsSync(join(dir, segmentFileName(sessionId, segmentHash(text), CORPUS_UNRESOLVED_STAMP))) ? CORPUS_UNRESOLVED_STAMP : stamp;
 }
 
 /** The session-end corpus file: `<sessionId>[.src-<stamp>].txt`. */
@@ -270,7 +277,7 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
         !!e && typeof e === 'object' &&
         typeof (e as SegmentLedgerEntry).hash === 'string' &&
         typeof (e as SegmentLedgerEntry).ts === 'string',
-    );
+    ).map(({ turns, ...e }) => (Array.isArray(turns) && turns.every((t) => t === null || typeof t === 'string') ? { ...e, turns } : e));
   } catch {
     return [];
   }
@@ -282,13 +289,13 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * re-appended. Returns the entry's 1-based ordinal (the manifest's `n`).
  * Throws only on write failure — callers treat that as a degraded segment.
  */
-export function appendSegmentLedger(dir: string, sessionId: string, hash: string): number {
+export function appendSegmentLedger(dir: string, sessionId: string, hash: string, turns?: Array<string | null>): number {
   const p = join(dir, ledgerFileName(sessionId));
   if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString() });
+  entries.push({ hash, ts: new Date().toISOString(), ...(turns ? { turns } : {}) });
   replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
@@ -388,7 +395,7 @@ export function readOpenclawBoundaryTail(
   return mapOpenclawEntries(entries, library);
 }
 
-export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
+export type OpenclawBoundaryTail = { turns: WindowTurn[]; turnKeys: Array<string | null>; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
 
 /**
  * #6316: OpenClaw 2026.9.x keeps transcripts in its SQLite store and passes
@@ -417,8 +424,15 @@ export function readOpenclawEventsTail(events: unknown[], opts: { maxBytes?: num
   return mapOpenclawEntries(events.slice(start), library);
 }
 
+/** #10883: the identity of a transcript event across compactions. OpenClaw requires an id on every event; no id, no key. */
+function openclawEventKey(entry: unknown): string | null {
+  const { id, timestamp } = entry as { id?: unknown; timestamp?: unknown };
+  return typeof id === 'string' && id ? createHash('sha256').update(JSON.stringify([id, timestamp ?? null])).digest('hex').slice(0, 16) : null;
+}
+
 function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): OpenclawBoundaryTail | null {
   const turns: WindowTurn[] = [];
+  const turnKeys: Array<string | null> = [];
   const boundaryTurnIndexes: number[] = [];
   // Memorable integration: tool calls stamped with the turn slot they sit at
   // (turns.length BEFORE the line's own turn is pushed — same semantics as the
@@ -445,9 +459,10 @@ function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): Op
     } else if (mapped.kind === 'message') {
       mappedAnything = true;
       turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
+      turnKeys.push(openclawEventKey(entry));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
+  return mappedAnything ? { turns, turnKeys, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
 }
 
 /**

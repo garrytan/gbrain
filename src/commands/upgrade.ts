@@ -28,7 +28,7 @@ import {
   readPackageTarget,
   type TargetFloor,
 } from '../core/bun-floor.ts';
-import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, shimLinked } from './upgrade-windows-shim.ts';
+import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, relinkCloneLauncher, shimLinked } from './upgrade-windows-shim.ts';
 import { printAlphaBinaryFailure, printStableBinaryFailure } from './upgrade-binary-hints.ts';
 import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 export { binaryKeyRecoveryHint } from './upgrade-binary-hints.ts';
@@ -912,7 +912,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // D2: under --json the human lines go to stderr (the guard) and this report is the one document.
   const json = jsonRequested(args);
   const report: PostUpgradeReport = { status: 'ok', warnings: [] };
-
+  const clone = process.platform === 'win32' ? detectBunLink() : null; if (clone) relinkCloneLauncher(clone.repoRoot, bunShimDir(process.env, () => askBunForBinDir()));
   // v0.35.8.0: lay down ~/.gbrain/.gitignore retroactively. Existing users
   // never re-run `gbrain init`, so init-only coverage misses them entirely
   // (codex F-CDX-8). Idempotent + non-clobbering — safe to run every upgrade.
@@ -983,9 +983,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     report.warnings.push(`apply-migrations failed: ${msg}`);
   }
 
-  // v0.28.5 (X1) + GST-7031: ensure pending schema migrations are applied
-  // without replaying DDL a second time when apply-migrations already brought
-  // the schema to head.
+  // v0.28.5 (X1) + GST-7031: apply pending schema migrations, without replaying
+  // DDL a second time when apply-migrations already brought the schema to head.
   try {
     const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema, getDbUrlSource } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
@@ -1002,6 +1001,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
+        await (await import('../core/belief/purge-gate.ts')).sealPurgeRecord(engine).catch(() => undefined); // best effort: a later purge does the same
         await (await import('../core/postgres-engine/vector-halfvec-upgrade.ts')).advancePendingHalfvecOnUpgrade(engine, json, cfgSchema);
 
         // v0.32.3 search-lite mode banner (one-shot, `search.mode_upgrade_notice_shown`).

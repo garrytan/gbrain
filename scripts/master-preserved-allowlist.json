@@ -27,6 +27,402 @@
     "reason": "contributor-gate (fix-wave-gate.yml) runs this check."
   },
   {
+    "path": "test/belief-purge-ledger-source-scope.test.ts",
+    "masterBlob": "40697907ec55ef92993fe7db54992d45fcdefe9b",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/check-getpage-scoped-write.test.ts",
+    "masterBlob": "01dcc84334916d6a4a0b2e9cec0d9c4fcbfa565c",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/code-intel/scope-walker-resolution.test.ts",
+    "masterBlob": "2cd7e79f0ef9361d11c24a218b0074a58abd4fb6",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/conversation-facts-type-allowlist-drift.test.ts",
+    "masterBlob": "51c71e11ddd83e3d684d76de07d265799e8a3d7a",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/doctor-cli-smoke.test.ts",
+    "masterBlob": "6a2bf190f5fa9efe33dac2c6afcae9f388146d89",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/doctor-cycle-phase-scope.test.ts",
+    "masterBlob": "44f17ba2cba1a29009b57167e9e701aefd75f885",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/doctor-frontmatter-partial.test.ts",
+    "masterBlob": "38e09bd8d2a82c90c50cab91dfb514134c58f98d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/doctor-grant-new-ops-fix.test.ts",
+    "masterBlob": "10ebf4ce363dd137e83e8d505d2b47bb9657be4d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/doctor-ranking-extraction.test.ts",
+    "masterBlob": "558af6facd7a75ee7a684b7eeeadfb9d0d07a9a1",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/doctor-v0_41_13_checks.test.ts",
+    "masterBlob": "68ddefd1f9f670fa22126e76c9cf5b2c0fc3db95",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/facts-drain-state-postgres.test.ts",
+    "masterBlob": "3216124600a7666b4245bd6f03258a09f7daf38d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/facts-notability-roundtrip.test.ts",
+    "masterBlob": "6086c485f9a4e589e96615b82324b03f785c7c6a",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/facts-recall-render.test.ts",
+    "masterBlob": "c23f605259750dab37df895f709aff5925001682",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/facts-withdrawal-fingerprint-once.test.ts",
+    "masterBlob": "4ac76c3284d6eab63d10e703a1c8dce25d0e33b0",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/sync-disabled-cycle-window-postgres.test.ts",
+    "masterBlob": "0c48667d3fe9831ff5955d97de3ea86361ea5c25",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/sync-extract-unreadable-links-postgres.test.ts",
+    "masterBlob": "9f3999eaa2074455d827b4eec1c60d4211a3cce0",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/e2e/takes-scorecard-parity.test.ts",
+    "masterBlob": "fad61c365d627d95c65d0e57cfb885d31aaa27ed",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/engine-parity/sync-restored-file-holds.test.ts",
+    "masterBlob": "4b255f9a05bc8eb8750699b02da2499171b22b5d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/engine-writer-migration-doctor.test.ts",
+    "masterBlob": "0893b57592e8d688b02e5913914a4e368b6883b8",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/facts-doctor-shape.test.ts",
+    "masterBlob": "0a0e43945f80ba830099a716dd526ef301859a41",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/facts-reconcile-protect-cli.test.ts",
+    "masterBlob": "b4ee032f7d365fe58d8ad927dae43af3f7548599",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/facts-withdrawal-fingerprint-once.test.ts",
+    "masterBlob": "09ed5a87b202dd3af52e537e329354190f27f931",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-03-04.test.ts",
+    "masterBlob": "5a9f5f1609380bfe2f1a3fcae4a04a1f9335a82c",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-05-06.test.ts",
+    "masterBlob": "c92a601e6b34e3cb9cbe2a68557d61affcc7cff6",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-07-08.test.ts",
+    "masterBlob": "91475058898a4d088553a11b97587df5e35ecff2",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-09-10.test.ts",
+    "masterBlob": "507e2cd95362b465fff571c04142b2958863c727",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-11-12.test.ts",
+    "masterBlob": "82ae3b29eefa9076e16c0f8d7b35d792a6f2cc80",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-13-14.test.ts",
+    "masterBlob": "e21170f829618d75d3444c3050ff72ae35e2fffe",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-15-16.test.ts",
+    "masterBlob": "5b4c155b10c11355b0f853f5c477fc77337c196a",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-17-18.test.ts",
+    "masterBlob": "f77d545804aeb39d8970a578aa1010ce6b373827",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-19-20.test.ts",
+    "masterBlob": "458618e6ca328821904581a4dec7d62fe05f91a7",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-21-22.test.ts",
+    "masterBlob": "a1fb279410f3e3431b085e2e836c06b50a83313a",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-23-24.test.ts",
+    "masterBlob": "b73937a50a26eab94893d32b2733df81405e318b",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-25-26.test.ts",
+    "masterBlob": "b72887b5ef9af3b0d2d36d08ed80331c8d75b461",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-27-28.test.ts",
+    "masterBlob": "e7576921c6ea97f4565d8a29856e2ac74e2012c3",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/large-pages/conversation-facts-property-seeds-29-30.test.ts",
+    "masterBlob": "bb4c9203870641f59e3a69d96045205561a170a9",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/locked-skills-remote-mode-notes.test.ts",
+    "masterBlob": "2825343e732907ed5b7093ad84b721d959d287de",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/part7-facts-member-isolation.test.ts",
+    "masterBlob": "e30590cf83f7710215228bf1cc8bec83229dedd7",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/part7-track2-member-registration.test.ts",
+    "masterBlob": "0329fcd85583bcb3c10f020d658e01fcaa4e63c6",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/performfullsync-source-id.test.ts",
+    "masterBlob": "cdde81b480dfc299fdabc01575ebe4b514a6cad7",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/phase-scope-coverage.test.ts",
+    "masterBlob": "6cfe6137174362da8ccbe2aef1fbd1fd84cc5d21",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/search-compiled-truth-boost-scope.test.ts",
+    "masterBlob": "b957d9db5ac53ca0cf53bf6a0d0563507ed5c175",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/sync-rename-batch.test.ts",
+    "masterBlob": "158bfaf9e9338f26274a6de5d04c101d271251d0",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
+    "path": "test/takes-holder-semantics.test.ts",
+    "masterBlob": "1bdcb9b2c0be1bf77507fa51db56e740ec9b09c0",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "12ed3bb38e7acb97727e638b7b3d446615bb34b7",
+    "reason": "#14328 removes this duplicate test file on purpose; its description names the test that still catches each failure."
+  },
+  {
     "path": "docs/architecture/key-files/core-utilities-2-continued.md",
     "masterBlob": "9dac454c11b5367aa3f0156d1536cedcb615ff86",
     "masterMode": "100644",
@@ -340,5 +736,50 @@
     "headMode": null,
     "masterCommit": "dad5662feec47e904d0e1094d364d2684c6d9226",
     "reason": "#14281 changes this on purpose: the notice about labels that change nothing is gone."
+  },
+  {
+    "path": ".github/workflows/rust-next.yml",
+    "masterBlob": "6b16c0f497fb4c7892d9399185b0719ae586b000",
+    "masterMode": "100644",
+    "headBlob": "bc3c2467af7189ce77dfc10e8411326359e21fce",
+    "headMode": "100644",
+    "masterCommit": "63841be09ec930359af69120d1c2763d54789637",
+    "reason": "#14438 puts this back to its v0.60.886.0 version on purpose until that release is stable."
+  },
+  {
+    "path": "test/scripts/rust-next-workflow.test.ts",
+    "masterBlob": "7877dc5ac57e5086162444da354f854d897210e1",
+    "masterMode": "100644",
+    "headBlob": "c97354ae9179c5d87e0a3a0f256458971bc84849",
+    "headMode": "100644",
+    "masterCommit": "63841be09ec930359af69120d1c2763d54789637",
+    "reason": "#14438 puts this back to its v0.60.886.0 version on purpose until that release is stable."
+  },
+  {
+    "path": ".github/workflows/rust-next.yml",
+    "masterBlob": "bc3c2467af7189ce77dfc10e8411326359e21fce",
+    "masterMode": "100644",
+    "headBlob": "6b16c0f497fb4c7892d9399185b0719ae586b000",
+    "headMode": "100644",
+    "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
+    "reason": "v0.60.886.0 is stable, so this goes back to its #13453 version on purpose. #14438 was temporary."
+  },
+  {
+    "path": "test/scripts/rust-next-workflow.test.ts",
+    "masterBlob": "c97354ae9179c5d87e0a3a0f256458971bc84849",
+    "masterMode": "100644",
+    "headBlob": "7877dc5ac57e5086162444da354f854d897210e1",
+    "headMode": "100644",
+    "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
+    "reason": "v0.60.886.0 is stable, so this goes back to its #13453 version on purpose. #14438 was temporary."
+  },
+  {
+    "path": "changelog.d/rust-next-workflow-as-released.md",
+    "masterBlob": "63163803abeddddb4286c3ebcc973745b497b188",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
+    "reason": "v0.60.886.0 is stable, so the note about the temporary #14438 goes away with it."
   }
 ]

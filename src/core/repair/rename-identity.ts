@@ -48,6 +48,7 @@ import { IDENTITY_DOWNGRADE_OP, IDENTITY_HOLD_RELEASE, MANAGED_REMEDY_UNAVAILABL
   renameIdentityPreviewArgv, settleIdentityDowngrade, withIdentityRemedies, type IdentityDowngrade, type IdentityRemedyDisposition, type IdentityRemedyParts } from '../sync-identity-downgrades.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions } from './core.ts';
 import { assertOriginUnclaimed } from '../persistence/origin-guard.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 const DOCS = 'docs/guides/repair.md#rename-identity';
 /** The restore alternative, named only where the source admits a restore (an unbound Postgres source with a checkout does not). */
@@ -264,11 +265,12 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
       await assertOriginUnclaimed(tx, { sourceId, pageId: oldId, sourcePath: record.to, revive: true });
       // origin-guard-ok: assertOriginUnclaimed above revives and assigns in the same transaction
       await tx.executeRaw('UPDATE pages SET deleted_at = NULL, source_path = $1, updated_at = now() WHERE id = $2', [record.to, oldId]);
-      await movePageIdReferences(tx, provisionalId, oldId);
+      await movePageIdReferences(tx, provisionalId, oldId, { slug: newSlug, text: file.text });
+      await markMovedOn(tx, provisionalId, oldId);
       // The survivor takes the new file's text, so it keeps the events extracted from that text (#13022).
       await moveChronicleGenerations(tx, sourceId, retired, newSlug, { preferMoved: true });
     });
-    const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId });
+    const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId, text: file.text });
     if (imported.slug !== newSlug || imported.error) throw changedSincePreview(record, `the new file did not import onto ${newSlug} (${imported.error ?? imported.slug})`);
     if (!await settleIdentityDowngrade(tx, oldId, 'remedied')) throw changedSincePreview(record, 'its record was settled since the preview');
     return { applied: true, outcome: 'carried', detail: { old_page_id: oldId, from: oldSlug, to: newSlug, retired_page_id: provisionalId, retired_slug: retired,

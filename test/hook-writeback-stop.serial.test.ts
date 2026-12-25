@@ -359,3 +359,51 @@ describe('hook stop — gbrain claude-cli self-capture (#5820)', () => {
     expect((await wbHeartbeats())[0]?.reason).toBe('self_capture');
   });
 });
+
+describe('stop — the banked turn is the request, not what was said while it ran (#12395)', () => {
+  const REQUEST = 'I prefer staging deploys on Tuesday mornings, please set the pipeline up that way.';
+  const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n";
+  const question = 'Which branch should I deploy?';
+  const user = (content: unknown, extra: Record<string, unknown> = {}) => ({ type: 'user', message: { role: 'user', content }, ...extra });
+  const assistant = (content: unknown) => ({ type: 'assistant', message: { role: 'assistant', content } });
+  const toolUse = (name: string, input: unknown) => assistant([{ type: 'tool_use', id: 'tool-1', name, input }]);
+  const toolResult = (content: string, block: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    user([{ type: 'tool_result', tool_use_id: 'tool-1', content, ...block }], extra);
+  const DONE = assistant([{ type: 'text', text: 'The pipeline is set up.' }]);
+
+  const during: Array<[string, Array<Record<string, unknown>>]> = [
+    ['an answer to a question card', [
+      toolUse('AskUserQuestion', { questions: [{ question, options: [{ label: 'staging' }, { label: 'main' }] }] }),
+      toolResult(`User has answered your questions: "${question}"="I always want the staging branch for this customer project". You can now continue with the user's answers in mind.`),
+    ]],
+    ['the reason for a rejected tool call', [
+      toolUse('Bash', { command: 'rm -rf build' }),
+      toolResult(`${REJECTED}I always want the release artifacts kept, only delete the temp folder.`, { is_error: true }, { toolDenialKind: 'user-rejected' }),
+    ]],
+    ['a message queued while the turn ran', [
+      toolUse('Bash', { command: 'make' }),
+      { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'I always want the staging branch, never main.', origin: { kind: 'human' } } },
+      toolResult('ok'),
+    ]],
+  ];
+
+  async function bankedAfter(records: Array<Record<string, unknown>>): Promise<string[]> {
+    writeConfig({ writeback: 'salient' });
+    const root = join(tmp, 'projects-root');
+    mkdirSync(root, { recursive: true });
+    const path = join(root, 'session.jsonl');
+    writeFileSync(path, records.map((r, i) => JSON.stringify({ isSidechain: false, uuid: `r-${i}`, sessionId: 's-wb', timestamp: `2026-09-01T10:00:0${i}.000Z`, ...r })).join('\n') + '\n');
+    expect(await runHook(['stop'], { ...io, transcriptRoot: root, stdin: JSON.stringify({ session_id: 's-wb', transcript_path: path, cwd: tmp }) })).toBe(0);
+    return bankedTexts().map((t) => t.trim());
+  }
+
+  for (const [what, records] of during) {
+    test(what, async () => {
+      expect(await bankedAfter([user(REQUEST), ...records, DONE])).toEqual([REQUEST]);
+    });
+
+    test(`${what}, in the turn before`, async () => {
+      expect(await bankedAfter([user('Set the pipeline up.'), ...records, DONE, user(REQUEST), DONE])).toEqual([REQUEST]);
+    });
+  }
+});
