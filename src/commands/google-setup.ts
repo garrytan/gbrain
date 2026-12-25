@@ -55,10 +55,10 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
 
   // Step 2 (#7073) — probe every requested service before registering anything,
   // so each disabled API or missing scope is named at once instead of one per sync.
+  const servicesIdx = args.findLastIndex(arg => arg === '--services' || arg === '--scopes');
+  const services = servicesIdx !== -1 ? parseServicesCsv(args[servicesIdx + 1] ?? '') : [...ALL_GOOGLE_SERVICES];
   const entry = await vault.get(credentialId(GOOGLE_PROVIDER, account));
   if (entry) {
-    const servicesIdx = args.indexOf('--services');
-    const services = servicesIdx !== -1 ? parseServicesCsv(args[servicesIdx + 1] ?? '') : [...ALL_GOOGLE_SERVICES];
     const { googleIdentityClients, probeGoogleApiAccess } = await import('../core/google/api-access.ts');
     const access = await probeGoogleApiAccess(googleIdentityClients(new GoogleTokenProvider(vault, entry.id), entry.meta.client_id),
       account, services, entry.meta.scopes ?? []);
@@ -86,5 +86,5 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
 
   // Step 3 — register the source + first sync + waiting digest.
   const { runGoogleSetupTail } = await import('./google-setup-tail.ts');
-  await runGoogleSetupTail({ account, json, args });
+  await runGoogleSetupTail({ account, json, args, services });
 }
