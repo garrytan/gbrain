@@ -98,12 +98,12 @@ export async function countStaleFactEmbeddings(engine: Pick<BrainEngine, 'execut
   return { count: Number(row.count), chars: Number(row.chars) };
 }
 
-/** The page's facts that have no current vector under `model`, by id; a withdrawn fact is never listed. */
+/** The page's facts that have no current vector under `model`, newest first; a withdrawn fact is never listed. */
 export async function listPageFactsWithoutEmbedding(engine: Pick<BrainEngine, 'executeRaw'>,
-  opts: { sourceId: string; slug: string; model: string; dims: number; afterId: string; limit: number }): Promise<Array<{ id: string; fact: string; version: string }>> {
+  opts: { sourceId: string; slug: string; model: string; dims: number; beforeId: string | null; limit: number }): Promise<Array<{ id: string; fact: string; version: string }>> {
   return engine.executeRaw(`SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f
-    WHERE f.source_id=$1 AND f.source_markdown_slug=$5 AND f.id>$6::bigint AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}
-    ORDER BY f.id LIMIT $7`, [opts.sourceId, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.slug, opts.afterId, opts.limit]);
+    WHERE f.source_id=$1 AND f.source_markdown_slug=$5 AND ($6::bigint IS NULL OR f.id<$6::bigint) AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}
+    ORDER BY f.id DESC LIMIT $7`, [opts.sourceId, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.slug, opts.beforeId, opts.limit]);
 }
 
 /** Of these embedding effects (persistence_effects ids), the ones whose page has a fact without a current vector. */

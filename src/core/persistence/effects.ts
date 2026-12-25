@@ -684,7 +684,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     `Page ${snapshot.page.slug} in source ${effect.source_id} was saved but cannot be embedded: this brain has no embedding provider. Pages and keyword search keep working; check embedding readiness and ask the user before configuring a paid provider.`,
     { fix: embeddingsFix() });
   if (isEmbedSkipped(snapshot.page.frontmatter)) { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'embed_skip' }); return; }
-  if (!effect.data.source_scan) await embedSavedFacts(engine, config, effect, snapshot.page.slug, signature, opts);
+  if (!effect.data.source_scan) await embedSavedFacts(engine, config, effect, { id: Number(snapshot.page.id), slug: snapshot.page.slug }, signature, opts);
   const segmented = await readSegmentedEmbedPage(engine, { id: snapshot.page.id });
   if (segmented) { await embedSegmentedEffect(engine, config, effect, snapshot, segmented, signature, opts); return; }
   await faultPoint('effect:embedding:page_read', { effectId: effect.id, requestId: effect.request_id, sourceId: effect.source_id });
@@ -825,7 +825,8 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
  * that is busy or unreachable retries the whole effect; any other failure is logged and leaves the facts to
  * `gbrain embed --stale --facts`, because one bad fact must not keep the page itself out of search.
  */
-async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, slug: string, signature: string, opts: EffectWorkerOptions): Promise<void> {
+async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, page: { id: number; slug: string }, signature: string, opts: EffectWorkerOptions): Promise<void> {
+  const { slug } = page;
   const claimLost = () => opError('write_claim_lost', 'The embedding claim changed.',
     `Another worker took over the embedding of ${slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
     { fix: effectStatusFix(effect) });
@@ -834,7 +835,7 @@ async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect
     if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
   };
   try {
-    await embedPageFacts(engine, effect, slug, { signature, signal: opts.signal, embedding: opts.embedding, whileWaiting: renewClaim,
+    await embedPageFacts(engine, effect, page, { signature, signal: opts.signal, embedding: opts.embedding, whileWaiting: renewClaim,
       beforeCall: async () => {
         await renewClaim();
         await assertEmbeddingEffectEnabled(engine, config);

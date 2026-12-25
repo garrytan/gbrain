@@ -14,6 +14,10 @@ import { testBackends } from './helpers/test-backends.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { embedStaleFacts } from '../src/core/embed-facts.ts';
+import { AITransientError } from '../src/core/ai/errors.ts';
+import { attachPartialEmbedProgress } from '../src/core/ai/embed-batch-plan.ts';
+import { embedPageFacts, PAGE_FACTS_PER_EFFECT } from '../src/core/persistence/effect-page-facts.ts';
+import type { PersistenceEffect } from '../src/core/persistence/effect-model.ts';
 import { runAutopilotSearchUpkeep } from '../src/core/maintenance/run.ts';
 import { pageEmbeddingLeaseProbe } from '../src/core/page-embedding-lease.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../src/core/search/embedding-column.ts';
@@ -165,5 +169,69 @@ for (const kind of testBackends()) {
       await save('notes/unreachable', WORLD_PAGE_BODY);
       expect((await facts('notes/unreachable')).map(row => row.embedded)).toEqual([true, true]);
     }, 120_000);
+
+    /** `embedPageFacts` for a saved page as one effect worker runs it, with `embed` in place of the provider. */
+    const embedFacts = async (slug: string, embed: (texts: string[]) => Promise<Float32Array[]>) => {
+      const [page] = await brain.engine.executeRaw<{ id: number; source_id: string; incarnation: string }>(
+        'SELECT p.id, p.source_id, s.incarnation::text AS incarnation FROM pages p JOIN sources s ON s.id=p.source_id WHERE p.slug=$1', [slug]);
+      const model = await brain.engine.getConfig('embedding_model'), dims = await brain.engine.getConfig('embedding_dimensions');
+      return embedPageFacts(brain.engine, { source_id: page!.source_id, source_incarnation: page!.incarnation } as PersistenceEffect, { id: Number(page!.id), slug },
+        { signature: `${model}:${dims}`, embedding: { embed }, beforeCall: async () => {}, whileWaiting: async () => {}, assertOwned: async () => {} });
+    };
+    const vector = async () => {
+      const { dimensions } = await resolveActiveEmbeddingColumnFromEngine(brain.engine);
+      return () => { const v = new Float32Array(dimensions); v[0] = 1; return v; };
+    };
+
+    test('two workers with an effect each for the same page send its facts once', async () => {
+      await saveUnembedded('notes/twice', 'Acme-example signed two saves in a row');
+      const one = await vector();
+      const sent: string[] = [];
+      let release = () => {};
+      const released = new Promise<void>(resolve => { release = resolve; });
+      let waiting = false;
+      pageEmbeddingLeaseProbe.contended = () => { waiting = true; release(); };
+      try {
+        const embed = async (texts: string[]) => { sent.push(...texts); await released; return texts.map(one); };
+        const first = embedFacts('notes/twice', embed);
+        await waitFor(() => sent.length > 0, { timeoutMs: 60_000, label: 'the first worker to call the provider' });
+        const second = embedFacts('notes/twice', async texts => { release(); return embed(texts); });
+        expect(await Promise.all([first, second])).toEqual([2, 0]);
+      } finally { delete pageEmbeddingLeaseProbe.contended; release(); }
+      expect(waiting).toBe(true);
+      expect(sent).toHaveLength(2);
+    }, 120_000);
+
+    test('a call that fails in the middle keeps the vectors it paid for, and the retry sends only the rest', async () => {
+      await saveUnembedded('notes/partial', 'Acme-example paid for the first half');
+      const one = await vector();
+      const sent: string[][] = [];
+      const failure = new AITransientError('rate limited');
+      await expect(embedFacts('notes/partial', async texts => {
+        sent.push(texts);
+        attachPartialEmbedProgress(failure, { vectors: [one(), ...texts.slice(1).map(() => null)], completed: 1 });
+        throw failure;
+      })).rejects.toBe(failure);
+      expect(await embedFacts('notes/partial', async texts => { sent.push(texts); return texts.map(one); })).toBe(1);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual(sent[0]!.slice(1));
+      expect((await facts('notes/partial')).every(fact => fact.embedded && fact.current)).toBe(true);
+    }, 120_000);
+
+    test('a page with more waiting facts than one effect embeds gets its newest ones first and the rest later', async () => {
+      const count = PAGE_FACTS_PER_EFFECT + 1;
+      const row = (i: number) => `| ${i} | Acme-example logged item ${i} | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |`;
+      const body = WORLD_PAGE_BODY.replace(/\| 1 \| Acme-example ships[^\n]*\n\| 2 [^\n]*/, Array.from({ length: count }, (_, i) => row(i + 1)).join('\n'));
+      await brain.engine.setConfig('embedding_disabled', 'true');
+      try { await save('notes/many', body); } finally { await brain.engine.setConfig('embedding_disabled', 'false'); }
+      const one = await vector();
+      const embed = async (texts: string[]) => texts.map(one);
+      expect(await embedFacts('notes/many', embed)).toBe(PAGE_FACTS_PER_EFFECT);
+      const [left] = await brain.engine.executeRaw<{ n: number; newest_left: boolean }>(
+        `SELECT count(*) FILTER (WHERE embedding IS NULL)::int AS n, bool_or(embedding IS NULL AND id=(SELECT max(id) FROM facts WHERE source_markdown_slug='notes/many')) AS newest_left
+           FROM facts WHERE source_markdown_slug='notes/many'`);
+      expect(left).toEqual({ n: 1, newest_left: false });
+      expect(await embedFacts('notes/many', embed)).toBe(1);
+    }, 180_000);
   });
 }
