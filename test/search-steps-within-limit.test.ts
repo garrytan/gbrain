@@ -10,7 +10,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { answerWithinLimit } from '../src/core/postgres-engine/answer-within-limit.ts';
+import { answerWithinLimit, partialTimeout } from '../src/core/postgres-engine/answer-within-limit.ts';
 import { peekChunkFtsRouting } from '../src/core/postgres-engine/chunk-fts-readiness.ts';
 import { KeywordSkippedAfterTimeoutError, KeywordTimeoutNegativeCache } from '../src/core/postgres-engine/keyword-timeout-cache.ts';
 import { USE_CHUNK_FTS_KEY } from '../src/core/search/chunk-fts-config.ts';
@@ -115,6 +115,12 @@ describe('failure lines', () => {
   });
 });
 
+test('the partial statement never gets more time than the owner allowed the step', () => {
+  expect(partialTimeout('8000ms')).toBe('2000ms');
+  expect(partialTimeout('1000ms')).toBe('1000ms');
+  expect(partialTimeout('0')).toBe('2000ms');
+});
+
 test('the planner estimate of the matches decides whether a word is too common for the leading statement', () => {
   const plan = (rows: number) => [{ Plan: { 'Node Type': 'Sort', 'Plan Rows': 1, Plans: [{ 'Subplan Name': 'CTE matched', 'Node Type': 'Limit', 'Plan Rows': rows }] } }];
   expect(leadingMatchesReachCap(plan(50_000), 50_000)).toBe(true);
@@ -135,6 +141,7 @@ if (testBackends().includes('postgres')) {
 
     beforeAll(async () => {
       ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      Object.assign(engine, { leadingMinChunks: 0 });
       const [column] = await engine.executeRaw<{ n: number }>(`SELECT atttypmod AS n FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`);
       dimensions = Number(column.n);
       const prefixes = ['notes', 'originals', 'people', 'daily', 'openclaw/chat', 'media/x'];
@@ -202,6 +209,19 @@ if (testBackends().includes('postgres')) {
       }
       expect(settled.length).toBeGreaterThan(40);
     }, 120_000);
+
+    test('a small brain runs one keyword statement and never the leading one', async () => {
+      Object.assign(engine, { leadingMinChunks: 20_000 });
+      try {
+        await withLate(() => false, async ran => {
+          await engine.searchKeyword('harbor', { limit: 5 });
+          expect(ran.filter(sql => /websearch_to_tsquery/.test(sql))).toHaveLength(1);
+          expect(ran.filter(sql => /WITH ranked_chunks/.test(sql))).toHaveLength(1);
+        });
+      } finally {
+        Object.assign(engine, { leadingMinChunks: 0 });
+      }
+    });
 
     test('keyword rows after a timeout, again while the statement is skipped, and never a hidden page', async () => {
       const everyPage = (sql: string) => /WITH ranked_chunks/.test(sql) || /first_matches AS/.test(sql);

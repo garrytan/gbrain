@@ -3,7 +3,7 @@
  *
  * The first search for a common word has to load tens of thousands of blocks, and a cancelled statement used to leave
  * the step with nothing at all. Now the keyword step first runs the leading statement (`buildLeadingKeywordQuery`),
- * whose rows are final when it proves them so; a word too common for that skips it. Otherwise the full statement gets
+ * whose rows are final when it proves them so; a word too common for that, or a small brain, skips it. Otherwise the full statement gets
  * the rest of the time. A step that runs out of time answers from the leading rows or from the first matches the
  * cancelled statement already loaded, and one that is being skipped after a timeout answers from the leading statement.
  * Both report the answer as incomplete; with no row to show, the caller gets the original timeout or skip. No visibility
@@ -11,12 +11,20 @@
  */
 import { getCode } from '../retry-matcher.ts';
 import { warnOncePerMinute } from '../utils.ts';
+import { parseChunkFtsTimeoutMs } from './chunk-fts-readiness.ts';
 import { isKeywordSkippedAfterTimeout } from './keyword-timeout-cache.ts';
 
 /** How many matches a step ranks once its statement ran out of time; the cancelled one read these first. */
 export const PARTIAL_CANDIDATES = 1_000;
 /** The partial statement's own bound: its blocks are mostly loaded, so it needs little of it. */
 export const PARTIAL_TIMEOUT_MS = 2_000;
+/** Below this many chunks the full statement reads so little that the leading one would only add round trips. */
+export const LEADING_MIN_CHUNKS = 20_000;
+
+/** The partial statement's `statement_timeout`: never longer than the one the owner set for the step. */
+export function partialTimeout(statementTimeout: string): string {
+  return `${Math.min(PARTIAL_TIMEOUT_MS, parseChunkFtsTimeoutMs(statementTimeout) ?? PARTIAL_TIMEOUT_MS)}ms`;
+}
 
 /** The step's time ran out (statement timeout or a spent deadline), as opposed to a cancelled request. */
 export function ranOutOfTime(error: unknown): boolean {
