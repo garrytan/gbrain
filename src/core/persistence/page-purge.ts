@@ -938,7 +938,6 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
   return {
     ...((preparedPurge.derivedSlugs.length && row.worktree_id) || preparedPurge.automaticPhantomPageId !== undefined || preparedPurge.retention ? {
       validate: async (tx: BrainEngine) => {
-        if (preparedPurge.retention) await assertNoOrderedPurgeWaits(tx, row);
         if (preparedPurge.derivedSlugs.length && row.worktree_id) await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
         if (preparedPurge.automaticPhantomPageId !== undefined && await lockedPhantomTombstoneHasResidue(tx, preparedPurge.automaticPhantomPageId, row.source_id)) {
           throw Object.assign(
@@ -948,6 +947,7 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
             { detail: PHANTOM_RESIDUE_HELD_CODE },
           );
         }
+        if (preparedPurge.retention) await assertNoOrderedPurgeWaits(tx, row);
       },
     } : {}),
     ...(preparedPurge.derivedSlugs.length ? {
