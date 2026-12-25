@@ -655,6 +655,8 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/kept-long-page-search.test.ts
+test/kept-pages-back-again.test.ts
 test/kept-pages-by-order.test.ts
 test/kept-pages-erase-paths.test.ts
 test/kept-pages-moved.test.ts
@@ -1116,6 +1118,7 @@ test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
 test/purge-page-folder.test.ts
 test/purge-pending-not-failed-9742.test.ts
+test/purge-preview-binding.test.ts
 test/purge-read-surfaces.test.ts
 test/purge-rederive-concept-hold-9653.test.ts
 test/purge-repeated-after-restore.test.ts
@@ -1416,6 +1419,7 @@ test/think-remote-model.test.ts
 test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
+test/timeline-long-text-before-dash-13877.test.ts
 test/timeline-placement-drift.test.ts
 test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
@@ -1428,6 +1432,7 @@ test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
+test/transcripts-openclaw-long-messages-13413.test.ts
 test/transcripts-reimport-keeps-additions.test.ts
 test/transcripts-resumed-session-pages-12714.test.ts
 test/transcripts-saved-turns-13414.test.ts

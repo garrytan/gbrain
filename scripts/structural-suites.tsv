@@ -181,10 +181,6 @@ test/episodes-schema.test.ts	engineering-event/v1 JSON Schema and portable guide
 test/error-registry-6317-contract.test.ts	#6317 codes are registered with a full envelope	3	readFileSync
 test/error-registry-6317-contract.test.ts	drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix	3	readFileSync
 test/error-registry-6317-contract.test.ts	the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step	1	readFileSync
-test/eval-brainbench-e2e.slow.test.ts	--llm availability gate	1	exec-scan
-test/eval-brainbench-e2e.slow.test.ts	privacy guard violation branches (negative path)	1	exec-scan
-test/eval-brainbench-e2e.slow.test.ts	render-brainbench-delta.ts (the CI step-summary block)	2	exec-scan
-test/eval-brainbench-e2e.slow.test.ts	run-all once-per-sweep semantics (decision 16)	1	exec-scan
 test/eval-capture-db-plane.test.ts	eval.capture set on the DB plane reaches the runtime gate (#1475)	9	source-surface-helper
 test/eval-synthesize-concepts-routing.test.ts	dispatch-layer source pins (routing can’t regress silently)	2	readFileSync,source-surface-helper
 test/eval-synthesize-concepts-routing.test.ts	subprocess smoke — end-to-end routing	1	source-surface-helper
@@ -605,6 +601,7 @@ test/tool-reference.test.ts	docs/mcp/TOOL_REFERENCE.md generator	7	readFileSync
 test/transcription-injection.test.ts	transcription — command injection (#245)	2	readFileSync
 test/trust-write-gate-drift.test.ts	(file-level)	1	readFileSync
 test/unmanaged-push-every-site-gst2456.serial.test.ts	gbrain git commit-push	8	readFileSync
+test/upgrade-clone-packages.test.ts	(file-level)	8	bun-file,readFileSync
 test/upgrade-post-swap-imports.test.ts	#6604 upgrade post-swap tail	3	readFileSync
 test/upgrade-transcript-archive-notice.test.ts	the conversation archive upgrade notice	3	readFileSync
 test/upgrade.serial.test.ts	detectInstallMethod — package-install classification (in-process)	5	readFileSync
