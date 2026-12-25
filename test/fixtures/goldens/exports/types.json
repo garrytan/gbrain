@@ -151,7 +151,7 @@
           "countPendingTextChunks: (pageId: number, column: KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -566,7 +566,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<Array<{ id: string; page_id: number; }>>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; }>>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; slug: string; }>>",
           "listPageStatusByRef: (refs: ReadonlyArray<{ source_id: string; slug: string; }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<Array<{ source_id: string; slug: string; status: unknown; }>>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<PageTimelineReceiptRow[]>",
@@ -1295,13 +1295,15 @@
           "schema_version?: \"1\" | undefined",
           "stale_pages: number",
           "timeline_coverage: number | null",
-          "timeline_coverage_score: number"
+          "timeline_coverage_score: number",
+          "timeline_graded_scope?: \"all_pages\" | \"entity_and_event\" | undefined"
         ],
         "name": "BrainHealth"
       },
       {
         "kind": "interface",
         "members": [
+          "archived_page_count: number",
           "chunk_count: number",
           "embedded_count: number",
           "link_count: number",
@@ -2220,7 +2222,7 @@
           "countPendingTextChunks: (pageId: number, column: KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -2637,7 +2639,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<{ id: string; page_id: number; }[]>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; }[]>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; slug: string; }[]>",
           "listPageStatusByRef: (refs: ReadonlyArray<{ source_id: string; slug: string; }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<Array<{ source_id: string; slug: string; status: unknown; }>>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<PageTimelineReceiptRow[]>",
@@ -5350,7 +5352,7 @@
         "kind": "variable",
         "name": "CANONICAL_PRICING_VERSION",
         "signature": [
-          "\"2026-12-11.v1\""
+          "\"2026-12-23.v1\""
         ]
       },
       {
@@ -5986,7 +5988,7 @@
           "countPendingTextChunks: (pageId: number, column: KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -6401,7 +6403,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<Array<{ id: string; page_id: number; }>>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; }>>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; slug: string; }>>",
           "listPageStatusByRef: (refs: ReadonlyArray<{ source_id: string; slug: string; }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<Array<{ source_id: string; slug: string; status: unknown; }>>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<PageTimelineReceiptRow[]>",
@@ -8445,7 +8447,7 @@
         "kind": "function",
         "name": "extractLinksFromFile",
         "signature": [
-          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; }) => Promise<ExtractedLink[]>"
+          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; slug?: string; }) => Promise<ExtractedLink[]>"
         ]
       },
       {
@@ -8719,7 +8721,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -10820,7 +10822,7 @@
           "countPendingTextChunks: (pageId: number, column: projectionRebuildImpl.KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<accessSetupImpl.PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: factsPurgePlanImpl.PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<factsPurgeImpl.PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -11237,7 +11239,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<trustTierReads.PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<{ id: string; page_id: number; }[]>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; }[]>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; slug: string; }[]>",
           "listPageStatusByRef: (refs: readonly { source_id: string; slug: string; }[], scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<{ source_id: string; slug: string; status: unknown; }[]>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<pagePurgeSweepImpl.PageTimelineReceiptRow[]>",
@@ -12178,6 +12180,7 @@
           "argv?: string[] | undefined",
           "boot_id?: string | null | undefined",
           "command?: string | undefined",
+          "kernel_lock?: string | null | undefined",
           "owner_token?: string | undefined",
           "pid?: number | undefined",
           "pid_ns?: string | null | undefined",
@@ -12323,6 +12326,13 @@
         "name": "processStartTime",
         "signature": [
           "(pid: number) => string | null"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "publishHeldOwner",
+        "signature": [
+          "(dataDir: string, lock: LockHandle) => void"
         ]
       },
       {
@@ -14192,13 +14202,15 @@
           "schema_version?: \"1\" | undefined",
           "stale_pages: number",
           "timeline_coverage: number | null",
-          "timeline_coverage_score: number"
+          "timeline_coverage_score: number",
+          "timeline_graded_scope?: \"all_pages\" | \"entity_and_event\" | undefined"
         ],
         "name": "BrainHealth"
       },
       {
         "kind": "interface",
         "members": [
+          "archived_page_count: number",
           "chunk_count: number",
           "embedded_count: number",
           "link_count: number",

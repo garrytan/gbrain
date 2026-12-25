@@ -130,8 +130,11 @@ export const FOLDER_COVERAGE_SQL = renderFragment(sqlFragment`SELECT * FROM (SEL
  * caller counts it as nothing satisfied and everything covered.
  */
 export async function readFolderAccess(exec: MemberLookupRead, readers: readonly string[]): Promise<FolderAccessRows> {
-  const rules = readers.length ? await exec.executeRaw<FolderRuleRow>(FOLDER_RULES_READABLE_BY_SQL, [[...readers]]) : [];
-  const coverage = await exec.executeRaw<FolderCoverageRow>(FOLDER_COVERAGE_SQL);
+  // #12301: neither takes the other's result, so they go out together: one round trip on every attested or labelled call.
+  const [rules, coverage] = await Promise.all([
+    readers.length ? exec.executeRaw<FolderRuleRow>(FOLDER_RULES_READABLE_BY_SQL, [[...readers]]) : [],
+    exec.executeRaw<FolderCoverageRow>(FOLDER_COVERAGE_SQL),
+  ]);
   return { rules, coverage };
 }
 

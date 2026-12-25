@@ -186,7 +186,7 @@ import { assertEmbeddedEmbedding, embeddedSchemaEmbedding, isEmbeddedEngine } fr
 import { DELETE_BATCH_SIZE, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from './engine-constants.ts';
 import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
-import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
+import { acquireLock, pgliteLockDirFor, publishHeldOwner, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
@@ -1025,6 +1025,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!config.database_path || !lock.acquired) throw new Error('A held-lock open needs a persistent datastore and its held kernel lock');
     if (lock.lockDir !== pgliteLockDirFor(config.database_path)) throw new Error('The held kernel lock does not belong to this datastore');
     if (this._db || this._connectPromise) throw new Error('PGLite engine is already connected or connecting');
+    publishHeldOwner(config.database_path, lock);
     this._adoptedLock = lock;
     return this._connectWithRootRegistration(config, true);
   }
@@ -2998,29 +2999,45 @@ export class PGLiteEngine implements BrainEngine {
     const { rows: [stats] } = await this.db.query(`
       SELECT
         -- v0.26.5: exclude soft-deleted from page_count (mirrors postgres-engine).
+        -- #14127: the unscoped total counts readable pages only — unarchived
+        -- sources. An explicit source scope keeps its own archived pages.
         (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL
+           AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as page_count,
+        (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived)
+           AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as archived_page_count,
         (SELECT count(*) FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-          WHERE ($1::text[] IS NULL OR p.source_id = ANY($1))) as chunk_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as chunk_count,
         -- Keyed on the stored VECTOR, not embedded_at (parity with
         -- postgres-engine): a schema rebuild NULLs every vector without
         -- touching embedded_at.
         (SELECT count(*) FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-          WHERE cc.${colId} IS NOT NULL
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND cc.${colId} IS NOT NULL
             AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as embedded_count,
         -- EXISTS (not JOIN) so a legacy dead link still counts unscoped.
         (SELECT count(*) FROM links l
-          WHERE ($1::text[] IS NULL
+          WHERE ($1::text[] IS NOT NULL
+             OR (NOT EXISTS (SELECT 1 FROM pages pf JOIN sources sf ON sf.id = pf.source_id
+                              WHERE pf.id = l.from_page_id AND sf.archived)
+                 AND NOT EXISTS (SELECT 1 FROM pages pt JOIN sources st ON st.id = pt.source_id
+                                  WHERE pt.id = l.to_page_id AND st.archived)))
+            AND ($1::text[] IS NULL
              OR (EXISTS (SELECT 1 FROM pages pf WHERE pf.id = l.from_page_id AND pf.source_id = ANY($1))
                  AND EXISTS (SELECT 1 FROM pages pt WHERE pt.id = l.to_page_id AND pt.source_id = ANY($1))))) as link_count,
         (SELECT count(DISTINCT t.tag) FROM tags t JOIN pages p ON p.id = t.page_id
-          WHERE ($1::text[] IS NULL OR p.source_id = ANY($1))) as tag_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as tag_count,
         (SELECT count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
-          WHERE ($1::text[] IS NULL OR p.source_id = ANY($1))) as timeline_entry_count
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as timeline_entry_count
     `, [scope]);
 
     const { rows: types } = await this.db.query(
       `SELECT type, count(*)::int as count FROM pages p WHERE p.deleted_at IS NULL
+         AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
          AND ($1::text[] IS NULL OR p.source_id = ANY($1))
        GROUP BY type ORDER BY count DESC`,
       [scope]
@@ -3033,6 +3050,7 @@ export class PGLiteEngine implements BrainEngine {
     const s = stats as Record<string, unknown>;
     return {
       page_count: Number(s.page_count),
+      archived_page_count: Number(s.archived_page_count),
       chunk_count: Number(s.chunk_count),
       embedded_count: Number(s.embedded_count),
       link_count: Number(s.link_count),

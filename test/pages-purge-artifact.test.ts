@@ -165,10 +165,10 @@ describe('managed purge artifact and receipt boundaries', () => {
     expect(readFileSync(file, 'utf8')).toBe(bytes);
     await expect(invoke({ ...params, request_id: randomUUID() })).rejects.toMatchObject({ code: 'revision_conflict' });
   });
-  test('purge preserves unknown tombstone artifact bytes even with explicit force', async () => {
+  test('purge preserves unknown tombstone artifact bytes even with the revision that was shown', async () => {
     const file = await seedPageWithFile(); await engine.softDeletePage(SLUG, { sourceId: 'default' });
     writeFileSync(file, 'Unknown local edit must survive.');
-    const params = { slug: SLUG, purge: true, force: true, request_id: randomUUID() };
+    const params = await parameters({ purge: true });
     expect((await failure(params, 'conflict')).code).toBe('source_changed');
     expect(readFileSync(file, 'utf8')).toBe('Unknown local edit must survive.'); expect(await rowState()).toBe('tombstone');
   });

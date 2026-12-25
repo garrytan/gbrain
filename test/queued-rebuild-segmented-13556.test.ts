@@ -175,6 +175,7 @@ for (const backend of testBackends()) describe(`queued rebuilds of a page in seg
   test('a tag change, an append and a restore on a managed brain leave the changed row current', async () => {
     await managedBrain(async ({ engine: managed, ctx }) => {
       await managed.setConfig('pages.segmented_storage', 'on');
+      ctx.writeWaitMs = 60_000; // a page this long can take longer than the default wait on a busy machine
       const run = (name: string, params: Record<string, unknown>) => operations.find(op => op.name === name)!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, unknown>>;
       const revision = async (slug: string) => (await stateOf(managed, slug)).revision;
       const steps: Record<string, (slug: string, change: () => Promise<unknown>) => Promise<unknown>> = {

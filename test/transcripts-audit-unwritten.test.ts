@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { isCliReadOnlyConnect } from '../src/core/cli-read-only.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import {
+  AUDIT_UNWRITTEN_DEPRECATED,
   parseAuditUnwrittenArgs,
   resolveLocalGbrainMcpServers,
   runTranscriptsAuditUnwritten,
@@ -162,6 +163,7 @@ describe('Slice 2: Stage-1 pre-connect CLI (thin client, live PGLite serve, zero
     expect(resJson.stderr).not.toContain(canaryAsst);
 
     const report = JSON.parse(resJson.stdout) as AuditUnwrittenReport;
+    expect(resJson.stderr).toContain(AUDIT_UNWRITTEN_DEPRECATED);
     expect(report.schema_version).toBe(1);
     expect(report.read_only).toBe(true);
     expect(report.ephemeral).toBe(true);

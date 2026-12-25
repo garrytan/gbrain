@@ -27,7 +27,7 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { TERMINAL_AUDIT_SOURCE, outcomeMarkerSql } from '../src/core/facts/audit-sources.ts';
 import { GUARD_OUTCOME_MARKER_SQL } from '../src/core/facts/insert-guard-schema.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { replayPurgesInRestore, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
+import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, replayPurgesInRestore, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -130,6 +130,8 @@ for (const backend of testBackends()) {
     }, 120_000);
     afterAll(async () => { resetGateway(); __setEmbedTransportForTests(null); await template?.dispose(); await pglite?.disconnect(); rmSync(home, { recursive: true, force: true }); });
     beforeEach(async () => {
+      // Each case gets a new brain, so the record of purges starts anew too.
+      for (const file of [PURGE_MIRROR_FILE, PURGE_LAST_FILE]) rmSync(join(home, '.gbrain', file), { force: true });
       if (pglite) { engine = pglite; await disposePersistenceConsumer(engine); await resetPgliteState(pglite); }
       else { const c = await template!.clone(); engine = c.engine; close = c.close; }
       configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
@@ -211,7 +213,7 @@ for (const backend of testBackends()) {
         expect(done.subject).toBe('*');
         expect(done.stores.find((s: any) => s.store === 'facts')).toMatchObject({ status: 'deleted', removed: 1 });
         expect(done.residuals.find((s: any) => s.store === 'facts_other_scope')).toBeUndefined();
-        expect(['committed', 'complete']).toContain(done.completion);
+        expect([10, 19]).toContain(done.exit_code);
         expect(await outcomeRows()).toEqual(before);
         expect(await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id='default' AND fact=$1 AND NOT ${outcomeMarkerSql('facts')}`, [marker])).toHaveLength(0);
         const [tombstones] = await engine.executeRaw<{ n: number | string }>(`SELECT count(*)::int AS n FROM fact_purges WHERE source_id='default' AND subject='*' AND fact_hash=gbrain_fact_fingerprint($1)`, [marker]);
@@ -231,13 +233,13 @@ for (const backend of testBackends()) {
       await extract(['meetings/run-1', 'meetings/notes'], [KEPT, 'EXTRACTION_COMPLETE'], { n: 0 });
       const before = await outcomeRows();
       expect(before).toHaveLength(2);
-      const [claim] = await engine.executeRaw<{ visibility: string; fact_hash: string }>(`SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash FROM facts
+      const [claim] = await engine.executeRaw<{ id: number; visibility: string; fact_hash: string }>(`SELECT id::int AS id, visibility, gbrain_fact_fingerprint(fact) AS fact_hash FROM facts
         WHERE source_id='default' AND fact='EXTRACTION_COMPLETE' AND NOT ${outcomeMarkerSql('facts')}`);
       const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
       const request = randomUUID();
       const lines: PurgeMirrorLine[] = [
         { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'fact', recorded_at: new Date().toISOString(),
-          purge_epoch: 1, facts: [{ fact_hash: claim!.fact_hash, visibility: claim!.visibility, subject: '*' }], takes: [], lifetimes: [] },
+          purge_epoch: 1, facts: [{ fact_hash: claim!.fact_hash, visibility: claim!.visibility, subject: '*' }], takes: [], lifetimes: [], fact_ids: [claim!.id] },
         { kind: 'committed', request, recorded_at: new Date().toISOString() },
       ];
       const result = await engine.transaction(tx => replayPurgesInRestore(tx, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), restoreId: randomUUID() }));

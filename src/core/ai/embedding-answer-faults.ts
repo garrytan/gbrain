@@ -2,7 +2,8 @@
  * Two provider faults that used to be paid for again on every run (#12110).
  *
  * A vector of another width than the brain's cannot be stored, and no other text gets a better one: `EmbeddingWidthError`
- * tells a bulk run to stop, and the gateway remembers it, so the next file, page or batch of claims is not sent.
+ * tells a bulk run to stop, and the gateway remembers it, so the next file, page or batch of claims is not sent. A model
+ * that has answered with the right width is not that case: an odd answer from it fails only its own request.
  *
  * A vector with a NaN or infinite coordinate arrives as `null` (or as a bare `NaN` token, or `1e999`), because JSON has no
  * such number. The AI SDK then rejects the whole answer. `recoverEmbeddingAnswer` reads it again, so only that input is
@@ -50,11 +51,11 @@ export type WidthChecks = Map<string, WidthCheck>;
 
 /**
  * Send one document request that is already admitted. While the model's width is unknown, it goes out alone and the
- * requests beside it wait for its answer, `FIRST_ANSWER_WAIT_MS` at most; after a wrong width (`wrongWidth` names it), the next ones are refused here
- * without being sent until the pause is over. A query is always sent: it is one input.
+ * requests beside it wait for its answer, `FIRST_ANSWER_WAIT_MS` at most; after an answer with no vector of the right width from a model that never
+ * gave one, the next ones are refused here without being sent until the pause is over. A query is always sent: it is one input.
  */
 export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputType: string | undefined, signal: AbortSignal | undefined,
-  send: () => Promise<T>, wrongWidth: (answer: T) => EmbeddingWidthError | undefined): Promise<T> {
+  send: () => Promise<T>, widths: (answer: T) => { fits: boolean; error?: EmbeddingWidthError }): Promise<T> {
   if (inputType === 'query') return send();
   const check = checks.get(key) ?? {};
   checks.set(key, check);
@@ -64,15 +65,25 @@ export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputTy
   if (!check.right && !check.asking) check.asking = { answered: new Promise<void>(resolve => { settled = resolve; }), since: Date.now() };
   try {
     const answer = await send();
-    let error: EmbeddingWidthError | undefined;
+    let seen: { fits: boolean; error?: EmbeddingWidthError };
     // An answer that can't be read says nothing about the width; the caller refuses it with its own message.
-    try { error = wrongWidth(answer); } catch { return answer; }
-    check.right = !error;
-    check.wrong = error && { error, until: Date.now() + WRONG_WIDTH_PAUSE_MS };
+    try { seen = widths(answer); } catch { return answer; }
+    check.right ||= seen.fits;
+    check.wrong = seen.error && !check.right ? { error: seen.error, until: Date.now() + WRONG_WIDTH_PAUSE_MS } : undefined;
     return answer;
   } finally {
     if (settled) { check.asking = undefined; settled(); }
   }
+}
+
+/** What a wrong-width answer is thrown as: it ends a bulk run only while the model has never fitted. */
+export function widthFailure(checks: WidthChecks, key: string, error: EmbeddingWidthError): AIConfigError {
+  return checks.get(key)?.right ? new AIConfigError(error.message, error.fix) : error;
+}
+
+/** A new configuration may have repaired a wrong width, so that is asked again. That a model has fitted is kept. */
+export function forgetWrongWidths(checks: WidthChecks): void {
+  for (const [key, check] of checks) if (!check.right) checks.delete(key);
 }
 
 function answeredOrGivenUp(asking: { answered: Promise<void>; since: number }, signal: AbortSignal | undefined): Promise<void> {

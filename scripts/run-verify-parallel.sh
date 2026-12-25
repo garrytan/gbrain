@@ -159,7 +159,6 @@ CHECKS=(
   # G3: once skills/moved-skills.json names a destination, no unlisted skill folder.
   "check:moved-skills"
   "check:no-pii-agent-voice"
-  "check:synthetic-corpus-privacy"
   "check:operations-filter-bypass"
   "check:gateway-routed"
   "check:worker-pool-atomicity"

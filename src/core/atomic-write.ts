@@ -220,6 +220,7 @@ export function copyStagedExclusiveFallback(
   }
 
   let copied = false;
+  let written = 0;
   try {
     if (opts.mode !== null && process.platform !== 'win32') {
       try {
@@ -238,9 +239,11 @@ export function copyStagedExclusiveFallback(
       while ((bytesRead = readSync(srcFd, chunk, 0, chunk.length, null)) > 0) {
         let off = 0;
         while (off < bytesRead) {
+          if (fstatSync(dstFd).size !== written) throw new Error(`atomic-copy: another program just wrote ${destPath}`);
           const n = writeSync(dstFd, chunk, off, bytesRead - off);
           if (n <= 0) throw new Error(`atomic-copy: short write at offset ${off}/${bytesRead}`);
           off += n;
+          written += n;
         }
       }
       fsyncSync(dstFd);
@@ -249,13 +252,50 @@ export function copyStagedExclusiveFallback(
       closeSync(srcFd);
     }
   } finally {
-    closeSync(dstFd);
-    if (!copied) {
-      try {
-        unlinkSync(destPath);
-      } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
-      }
+    try {
+      if (!copied) removeOwnFile(destPath, dstFd, stagedPath, written);
+    } finally {
+      closeSync(dstFd);
     }
+  }
+}
+
+/** Deletes the file that is open as `fd` while it holds just the first `written` bytes of `stagedPath`, but nothing another program wrote. */
+function removeOwnFile(path: string, fd: number, stagedPath: string, written: number): void {
+  const own = fstatSync(fd, { bigint: true });
+  const isOwn = (at: string): boolean => {
+    const now = lstatSync(at, { bigint: true });
+    return now.dev === own.dev && now.ino === own.ino && now.size === BigInt(written) && startsWithFile(stagedPath, at, written);
+  };
+  const movedTo = atomicStagingPath(path);
+  try {
+    if (!isOwn(path)) return;
+    renameSync(path, movedTo);
+  } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
+    return;
+  }
+  if (!isOwn(movedTo)) throw new Error(`atomic-copy: another program just wrote ${path}. That file is now ${movedTo}`);
+  unlinkSync(movedTo);
+}
+
+function startsWithFile(wholePath: string, startPath: string, length: number): boolean {
+  const whole = openSync(wholePath, 'r');
+  try {
+    const start = openSync(startPath, 'r');
+    try {
+      const a = Buffer.allocUnsafe(64 * 1024), b = Buffer.allocUnsafe(64 * 1024);
+      for (let at = 0; at < length;) {
+        const want = Math.min(a.length, length - at);
+        const got = readSync(start, a, 0, want, at);
+        if (got <= 0 || readSync(whole, b, 0, got, at) !== got || !a.subarray(0, got).equals(b.subarray(0, got))) return false;
+        at += got;
+      }
+      return true;
+    } finally {
+      closeSync(start);
+    }
+  } finally {
+    closeSync(whole);
   }
 }
 
