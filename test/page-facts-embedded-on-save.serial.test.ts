@@ -18,6 +18,7 @@ import { AITransientError } from '../src/core/ai/errors.ts';
 import { attachPartialEmbedProgress } from '../src/core/ai/embed-batch-plan.ts';
 import { embedPageFacts, PAGE_FACTS_PER_EFFECT } from '../src/core/persistence/effect-page-facts.ts';
 import type { PersistenceEffect } from '../src/core/persistence/effect-model.ts';
+import { factsTheBackfillLeaves } from '../src/core/facts/embedding-identity.ts';
 import { runAutopilotSearchUpkeep } from '../src/core/maintenance/run.ts';
 import { pageEmbeddingLeaseProbe } from '../src/core/page-embedding-lease.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../src/core/search/embedding-column.ts';
@@ -142,6 +143,26 @@ for (const kind of testBackends()) {
       expect(seen.sent).toBe(1);
       expect((await facts('notes/running')).every(fact => fact.embedded && fact.current)).toBe(true);
     }, 180_000);
+
+    test('a fact backfill leaves alone the facts of every page an embedding effect names, companions included', async () => {
+      const row = 'Acme-example named a companion page';
+      await saveUnembedded('notes/companion', row);
+      const [page] = await brain.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug='notes/companion'");
+      const [fact] = await brain.engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM facts WHERE source_markdown_slug='notes/companion'");
+      const leaves = async (data: Record<string, unknown>) => {
+        let left = new Set<string>();
+        await brain.engine.transaction(async tx => {
+          await tx.executeRaw(`UPDATE persistence_effects SET state='running', data=$1::text::jsonb
+            WHERE id=(SELECT max(id) FROM persistence_effects WHERE kind='embedding' AND source_id='default')`, [JSON.stringify(data)]);
+          left = await factsTheBackfillLeaves(tx, 'default', [fact!.id], false);
+          throw new Error('roll back');
+        }).catch((error: Error) => { if (error.message !== 'roll back') throw error; });
+        return [...left];
+      };
+      expect(await leaves({ targets: [{ slug: 'notes/companion', page_id: Number(page!.id) }] })).toEqual([fact!.id]);
+      expect(await leaves({ page_id: Number(page!.id) })).toEqual([fact!.id]);
+      expect(await leaves({ targets: [{ slug: 'notes/other', page_id: -1 }] })).toEqual([]);
+    }, 120_000);
 
     test('a fact the provider refuses leaves the page itself embedded', async () => {
       const dims = (await resolveActiveEmbeddingColumnFromEngine(brain.engine)).dimensions;

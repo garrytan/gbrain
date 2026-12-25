@@ -124,8 +124,9 @@ export async function factsTheBackfillLeaves(engine: Pick<BrainEngine, 'executeR
   const rows = await engine.executeRaw<{ id: string }>(`SELECT f.id::text AS id FROM facts f
     JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
     WHERE f.source_id=$1 AND f.id=ANY($2::text[]::bigint[]) AND (($3::boolean AND COALESCE(p.frontmatter,'{}'::jsonb) ? 'embed_skip')
-      OR p.id IN (SELECT (e.data->>'page_id')::int FROM persistence_effects e
-        WHERE e.source_id=$1 AND e.kind='embedding' AND e.state IN ('queued','running') AND e.data->>'page_id' IS NOT NULL))`, [sourceId, [...ids], embedSkip]);
+      OR p.id IN (SELECT (page.value->>'page_id')::int FROM persistence_effects e
+        CROSS JOIN LATERAL jsonb_array_elements(jsonb_build_array(e.data) || CASE WHEN jsonb_typeof(e.data->'targets')='array' THEN e.data->'targets' ELSE '[]'::jsonb END) page
+        WHERE e.source_id=$1 AND e.kind='embedding' AND e.state IN ('queued','running') AND page.value->>'page_id' IS NOT NULL))`, [sourceId, [...ids], embedSkip]);
   return new Set(rows.map(row => row.id));
 }
 
