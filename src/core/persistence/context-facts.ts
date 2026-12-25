@@ -18,7 +18,6 @@ import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { withTrustKeep } from './context.ts';
 import { LIMITED_SQL } from './kept-pages.ts';
-import { isMissingSchemaObject } from '../utils.ts';
 
 const RENAMES = `(SELECT source_id, old_slug, new_slug, created_at AS at FROM slug_rename_history
   UNION ALL SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases a WHERE a.notes = 'rename'
@@ -58,14 +57,10 @@ const HELD_BY_LATER = `r.at <= f.created_at AND EXISTS (SELECT 1 FROM pages q CR
 const leftInDoubt = (named: string) => `${CLOSE} FROM pages p, (SELECT source_id, old_slug, new_slug, min(at) AS at FROM ${RENAMES} d GROUP BY source_id, old_slug, new_slug) r
   WHERE ${mayClose()} AND r.source_id = p.source_id AND r.new_slug = ${named} AND ${fromName()} AND NOT ${heldByEarlier('r.old_slug', 'r.new_slug', 'r.at')} AND NOT (${HELD_BY_LATER})`;
 
-type FactTx = Pick<BrainEngine, 'executeRaw' | 'transaction' | 'readTransactionSettings' | 'applyTransactionSettings'>;
+type FactTx = Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>;
 const carryFacts = async <T>(tx: FactTx, sql: string, params: unknown[]): Promise<T[]> => {
-  try {
-    return await withTrustKeep(tx, ['facts'], () => tx.transaction(savepoint => savepoint.executeRaw<T>(sql, params)));
-  } catch (error) {
-    if (!isMissingSchemaObject(error, 'table', ['facts', 'slug_aliases', 'slug_rename_history'])) throw error;
-    return [];
-  }
+  const [here] = await tx.executeRaw<{ every: boolean }>("SELECT bool_and(to_regclass(t) IS NOT NULL) AS every FROM unnest(ARRAY['facts', 'slug_aliases', 'slug_rename_history']) t");
+  return here?.every ? await withTrustKeep(tx, ['facts'], () => tx.executeRaw<T>(sql, params)) : [];
 };
 
 export interface ClaimedFact { id: number; old_slug: string; new_slug: string }
