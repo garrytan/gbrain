@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 370653,
-    "stdoutSha256": "acb808397192ca096aa608baef3005df8e0344f2852545b28777202584d23e53",
+    "stdoutBytes": 370758,
+    "stdoutSha256": "18744550b7d89e3c21bd1b138cd4d0919a52f214f3f1b61f34a7c40465b62582",
     "toolNames": [
       "remember",
       "entity",
@@ -10228,6 +10228,11 @@
             },
             "mode": {
               "description": "'check' (default), 'auto', or 'auto-with-prompt'",
+              "enum": [
+                "check",
+                "auto",
+                "auto-with-prompt"
+              ],
               "type": "string"
             },
             "target_score": {

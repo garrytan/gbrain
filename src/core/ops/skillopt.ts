@@ -39,13 +39,14 @@ import { hookSessionCwd } from '../session-cwd.ts';
 // unless the caller has run_protected_onboard. Filtered items appear in
 // the response with status='skipped_missing_scope' so the caller knows
 // what they would have gotten with the right grants.
+const ONBOARD_MODES = ['check', 'auto', 'auto-with-prompt'] as const;
 const run_onboard: Operation = {
   name: 'run_onboard',
   idempotent: false,
   outputRedaction: 'no_stored_text',
   description: 'Probe brain health + optionally submit onboard remediations. Admin scope required. Protected handlers (LLM-bearing) require run_protected_onboard scope ADDITIONALLY.',
   params: {
-    mode: { type: 'string', description: "'check' (default), 'auto', or 'auto-with-prompt'" },
+    mode: { type: 'string', enum: [...ONBOARD_MODES], description: "'check' (default), 'auto', or 'auto-with-prompt'" },
     target_score: { type: 'number', description: 'Target brain_score (default 90)' },
     max_usd: { type: 'number', description: 'USD cap for the auto modes. Auto modes need this or yes=true.' },
     yes: { type: 'boolean', description: "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted." },
@@ -53,10 +54,10 @@ const run_onboard: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const mode = typeof p.mode === 'string' ? p.mode : 'check';
-    if (mode !== 'check' && mode !== 'auto' && mode !== 'auto-with-prompt') {
+    const mode = (p.mode ?? 'check') as (typeof ONBOARD_MODES)[number];
+    if (!ONBOARD_MODES.includes(mode)) {
       throw invalidParam(ctx, 'run_onboard', 'mode', 'Unknown onboarding mode. Choose check, auto or auto-with-prompt.',
-        { choices: ['check', 'auto', 'auto-with-prompt'], example: 'check' });
+        { choices: [...ONBOARD_MODES], example: 'check' });
     }
     const targetScore = typeof p.target_score === 'number' ? p.target_score : 90;
     let maxUsd = typeof p.max_usd === 'number' ? p.max_usd : undefined;

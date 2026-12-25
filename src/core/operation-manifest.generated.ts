@@ -9392,6 +9392,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "mode": {
         "type": "string",
+        "enum": [
+          "check",
+          "auto",
+          "auto-with-prompt"
+        ],
         "description": "'check' (default), 'auto', or 'auto-with-prompt'"
       },
       "target_score": {
