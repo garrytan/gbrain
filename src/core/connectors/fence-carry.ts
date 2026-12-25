@@ -1,4 +1,4 @@
-/** Carrying gbrain's own fences into a connector re-render (shared by the unmanaged Google and meetings sweeps). */
+/** Carrying what the brain added to a connector page into its re-render (shared by every unmanaged connector). */
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import type { StoredBody } from '../facts/file-body-guard.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
@@ -27,7 +27,8 @@ export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN,
  * `extract_facts` expired its facts. Carry them the same way: a render that brings its own fence owns it, and a stored
  * fence the render cannot carry verbatim (below the timeline sentinel, duplicated, unbalanced, unparseable) refuses
  * `connector_fence_below_timeline` instead of expiring its rows.
- * Also carries GBrain owner-attached transcript fences (`owner-transcript`) with strict precedence over provider captions.
+ * Also carries GBrain owner-attached transcript fences (`owner-transcript`) with strict precedence over provider captions,
+ * and the page's timeline: no connector renders one, so every line in it was added on the brain.
  */
 export async function carryStoredFences(sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<string> {
   if (!existing) return markdown;
@@ -45,6 +46,8 @@ export async function carryStoredFences(sourceId: string, slug: string, relPath:
   if (hasOwnerTranscriptFence(existing.compiled_truth)) {
     out = carryOwnerTranscriptFence(existing, out, relPath);
   }
+  const timeline = existing.timeline?.trim();
+  if (timeline && !parseMarkdown(out, relPath).timeline?.trim()) out = `${out.trimEnd()}\n\n<!-- timeline -->\n\n${timeline}\n`;
   return out;
 }
 
