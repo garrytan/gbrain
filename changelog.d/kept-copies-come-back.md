@@ -9,6 +9,6 @@ important: data-loss
 - A page over 1 MiB that you bring back with `gbrain pages kept restore` can be found by search again. If a restored page is already missing from search, save it under a new name: `gbrain get <page> > page.md`, then `gbrain put <new-name> --file page.md`.
 - A long page comes back after `gbrain forget <id> --purge` cut a claim out of its copy. Before, the restore failed.
 - A restore that stopped halfway is no longer listed as done, and the next `gbrain pages kept restore <id>` finishes it.
-- A page restored under another name with `--to` no longer points to its old file, and names it had before a rename lead to it again.
+- A page restored under another name with `--to` no longer points to its old file.
 
 Contributed by @DaCal90.

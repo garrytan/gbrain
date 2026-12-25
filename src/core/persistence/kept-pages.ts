@@ -107,6 +107,8 @@ async function copyPages(tx: BrainEngine, ids: readonly number[]): Promise<void>
     SELECT p.source_id, p.slug, p.id, p.deleted_at, (NOT ${privacyPartSql('p')} OR ${privacyAliasSql('p')} OR ${LIMITED_SQL}), ${LIMITED_SQL}
     FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NOT NULL RETURNING id`, [[...ids]])).map(row => Number(row.id));
   if (kept.length !== ids.length) throw new Error(`Only ${kept.length} of ${ids.length} deleted pages could be read, so none was erased.`);
+  // A page that was only half back goes again, so the older, fuller copy it came from was never restored.
+  await tx.executeRaw('UPDATE kept_pages k SET restored_at = NULL FROM pages p WHERE p.id = ANY($1::int[]) AND p.id = k.page_id AND p.source_id = k.source_id AND p.deleted_at = k.restored_at', [[...ids]]);
   for (const [tbl, data, from] of COPIED) {
     await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT k.id, '${tbl}', ${data} FROM kept_pages k ${from} WHERE k.id = ANY($1::bigint[])`, [kept]);
   }
@@ -210,8 +212,9 @@ export async function closeKeptDerived(tx: Sql, purged: readonly DerivationRef[]
 
 /** A restore puts the rows back first and opens the page second. True where the second step never happened: the page is still deleted, as the first step left it. */
 const HALFWAY_SQL = 'EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)';
-export const restoreStopped = async (engine: Sql, id: number, slug: string): Promise<boolean> =>
-  (await engine.executeRaw('SELECT 1 FROM kept_pages k JOIN pages p ON p.id = k.page_id AND p.source_id = k.source_id WHERE k.id = $1 AND p.slug = $2 AND p.deleted_at = k.restored_at', [id, slug])).length > 0;
+/** The name of the page such a restore left behind, null when there is none. */
+export const stoppedAt = async (engine: Sql, id: number): Promise<string | null> =>
+  (await engine.executeRaw<{ slug: string }>('SELECT p.slug FROM kept_pages k JOIN pages p ON p.id = k.page_id AND p.source_id = k.source_id WHERE k.id = $1 AND p.deleted_at = k.restored_at', [id]))[0]?.slug ?? null;
 
 /** How many copies the brain holds; 0 on a database from before they existed. */
 export async function countKeptPages(engine: Sql, sourceId: string | null = null): Promise<number> {
@@ -314,7 +317,6 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     await putPageRows(tx, keptId, 'timeline_entries', was);
   })));
   await putRows(tx, keptId, 'raw_data', page, { omit: ['id'] });
-  await putRows(tx, keptId, 'slug_aliases', { canonical_slug: slug }, { omit: ['id'], where: `NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = k.data->>'source_id' AND p.slug = k.data->>'alias_slug')` });
   await putRows(tx, keptId, 'page_label_guards', page);
   await putRows(tx, keptId, 'guest_marks', page);
   await putRows(tx, keptId, 'guest_promotions', { guest_page_id: pageId }, { omit: ['id'] });

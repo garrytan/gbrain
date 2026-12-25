@@ -3,7 +3,7 @@
  *
  * 1. Protects: a source that holds only copies is not called empty; the stored file a copy needs is not overwritten by the
  *    next page of that name; a restore that stopped halfway is finished by the next try; a long page comes back after a
- *    purge cut a claim out of its copy; under another name a page forgets its old file; the page's old names come back.
+ *    purge cut a claim out of its copy; under another name a page forgets its old file, and its old names stay gone.
  * 2. Fails when: copies or a file they need go without a word, or a copy can no longer be brought back.
  * 3. Real seams: delete_page, runCycle, the pages command, purge_fact, file_upload; managed writing on and off, PGLite and Postgres.
  */
@@ -45,6 +45,19 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('an upload works where the copies cannot be read', async at => {
+    const dir = mkdtempSync(join(tmpdir(), 'kept-files-')), file = join(dir, 'plan.txt');
+    try {
+      at.ctx.config = { ...at.ctx.config, storage: { backend: 'local', bucket: 'example', localPath: join(dir, 'store') } } as never;
+      writeFileSync(file, 'loose');
+      const upload = () => at.call('file_upload', { path: file });
+      await upload();
+      await at.raw(() => at.engine.executeRaw('ALTER TABLE kept_page_rows RENAME TO kept_page_rows_elsewhere'));
+      await upload();
+      expect(await at.engine.executeRaw('SELECT page_id FROM files')).toEqual([{ page_id: null }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('a restore that stopped halfway is not called restored, and the next try finishes it', async at => {
     await at.put(PAGE, note('The plan.'));
     const copy = await erase(at), file = join(at.root, `${PAGE}.md`);
@@ -55,10 +68,18 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await block(true);
     await expect(at.cli('kept', 'restore', String(copy.id))).rejects.toThrow();
     expect((await at.cli('kept', PAGE)).kept[0].restored_at).toBeNull();
+    // Its attachments are bound to the page that is half back: under another name it would come back without them.
+    await expect(at.cli('kept', 'restore', String(copy.id), '--to', 'notes/plan-old')).rejects.toThrow('stopped halfway at notes/plan');
     await block(false);
+    // The cleanup takes a page that stays half back too; the first copy is still the full one.
+    await at.raw(async () => { for (const sql of ["UPDATE kept_pages SET restored_at = restored_at - interval '4 days'", 'UPDATE pages p SET deleted_at = k.restored_at FROM kept_pages k WHERE k.page_id = p.id']) await at.engine.executeRaw(sql); });
+    await at.night();
+    const copies = (await at.cli('kept', PAGE)).kept;
+    expect(copies.map((k: { restored_at: string | null }) => k.restored_at)).toEqual([null, null]);
+    expect(copies[1].id).toBe(copy.id);
     expect(await at.cli('kept', 'restore', String(copy.id))).toMatchObject({ slug: PAGE });
     expect((await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('The plan.');
-    expect((await at.cli('kept', PAGE)).kept[0].restored_at).not.toBeNull();
+    expect((await at.cli('kept', PAGE)).kept[1].restored_at).not.toBeNull();
   });
 
   it('a long page comes back after a purge cut a claim out of its copy', async at => {
@@ -78,7 +99,8 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(body!.text).not.toContain('QX7731');
   });
 
-  it('under another name a page forgets its old file, and its old names come back', async at => {
+  // An old name that led to the page again would open what was made from another page of that name, private and erased since.
+  it('under another name a page forgets its old file, and its old names stay gone', async at => {
     await at.put(PAGE, note('The plan.'));
     const id = await at.id(PAGE), uri = `file://${join(at.root, `${PAGE}.md`)}`;
     await at.raw(async () => {
@@ -89,6 +111,6 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await at.cli('kept', 'restore', String(copy.id), '--to', 'notes/plan-old');
     const [page] = await at.engine.executeRaw<{ source_uri: string | null }>("SELECT source_uri FROM pages WHERE slug = 'notes/plan-old' AND deleted_at IS NULL");
     expect(page!.source_uri).not.toBe(uri);
-    expect(await at.engine.executeRaw("SELECT canonical_slug FROM slug_aliases WHERE alias_slug = 'notes/first-name'")).toEqual([{ canonical_slug: 'notes/plan-old' }]);
+    expect(await at.engine.executeRaw("SELECT canonical_slug FROM slug_aliases WHERE alias_slug = 'notes/first-name'")).toEqual([]);
   });
 }
