@@ -267,6 +267,7 @@ export async function admitConvertedDocumentFile(
     ingested_via: DOCUMENT_IMPORT_AUTHOR,
     remote: false,
     expectedBaseRevision: observedRevision,
+    replacesPage: true,
     holdNoncanonicalPrivate: true,
     writeGate: {
       tier: 'external_untrusted',

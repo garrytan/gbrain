@@ -28,7 +28,7 @@ import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
-import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
+import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
@@ -38,6 +38,8 @@ import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
+import { FACT_WITHDRAWN_MESSAGE } from '../facts/withdrawal.ts';
+import { refusedFence } from '../fence-repair/refusal.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { transientDatabaseFailure, transientInterruption } from '../persistence/transient-retry.ts';
@@ -300,7 +302,12 @@ export interface LoopsExtractResult {
   commitments: number;
   decisions: number;
   loop_ids: number[];
+  /** Commitments saved as loops whose fact was refused (#13337); absent when every fact was saved. */
+  facts_not_saved?: UnsavedFact[];
 }
+
+/** The page a fact was for (null when it names none), and why it isn't saved: a fence location or an error code, never the fact's text. `request_id`: the write was accepted and can still save it. */
+export interface UnsavedFact { page: string | null; why: string; request_id?: string }
 
 /**
  * A TRANSIENT outcome (provider unavailable, truncated or malformed model
@@ -428,6 +435,7 @@ async function projectCommitmentFact(
     counterpartyRef: string | null;
     derivation: Awaited<ReturnType<typeof deriveTrust>>;
     gateCfg: Awaited<ReturnType<typeof derivedGateConfig>>;
+    notSaved: UnsavedFact[];
   },
 ): Promise<number | null> {
   try {
@@ -456,8 +464,22 @@ async function projectCommitmentFact(
     }
     console.warn(`[loops_extract] fact projection failed slug=${opts.slug} source=${opts.sourceId}` +
       ` (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    opts.notSaved.push(...await unsavedFact(engine, opts.sourceId, opts.counterpartyRef, err));
     return null;
   }
+}
+
+/** What the job reports for a fact that isn't saved; nothing for one the user forgot, which is meant to stay out. */
+async function unsavedFact(engine: BrainEngine, sourceId: string, ref: string | null, err: unknown): Promise<UnsavedFact[]> {
+  const { message, code, canonicalCode, name, writeRequest } = (err ?? {}) as { message?: string; code?: unknown; canonicalCode?: string; name?: string; writeRequest?: { request_id: string } };
+  if (message === FACT_WITHDRAWN_MESSAGE) return [];
+  const [{ resolveEntitySlugWithSource }, { factsRefusalAttribution }] = await Promise.all([import('../entities/resolve.ts'), import('../persistence/facts-maintenance.ts')]);
+  const target = factsRefusalAttribution(err)?.target_slug;
+  const resolved = ref && !target ? await resolveEntitySlugWithSource(engine, sourceId, ref).catch(() => null) : null; // silent-read-ok: the fact is reported as not saved either way; only the page name is missing
+  const page = target ?? (resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null);
+  const errorCode = canonicalCode ?? (typeof code === 'string' ? code : undefined);
+  if (errorCode === 'write_pending' && writeRequest) return [{ page, why: errorCode, request_id: writeRequest.request_id }];
+  return [{ page, why: refusedFence(page ?? '', { error_code: errorCode, error_message: message })[0]?.where ?? errorCode ?? name ?? 'error' }];
 }
 
 async function writePendingLoopLinks(
@@ -628,7 +650,7 @@ export async function runLoopsExtract(
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
   // Its facts and takes fences stay out (trust/hidden-inputs.ts): others can list the loops of a page they can read.
-  const fullBody = stripProtectedFencesForLlmExtraction(page.compiled_truth ?? '');
+  const fullBody = clipLongMessages(stripProtectedFencesForLlmExtraction(page.compiled_truth ?? ''));
   const bodyTruncated = fullBody.length > 12_000 || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;
@@ -721,6 +743,7 @@ export async function runLoopsExtract(
   const gateCfg = await derivedGateConfig(engine);
   const pendingUpserts: PendingLoopUpsert[] = [];
   const pendingLinks: PendingLoopLink[] = [];
+  const notSaved: UnsavedFact[] = [];
 
   for (const c of extraction.commitments) {
     rethrowIfAborted(signal, 'loops_extract aborted');
@@ -737,6 +760,7 @@ export async function runLoopsExtract(
       counterpartyRef,
       derivation,
       gateCfg,
+      notSaved,
     });
 
     // Counterparty page: high-confidence resolutions only, own source first
@@ -829,5 +853,6 @@ export async function runLoopsExtract(
     commitments: extraction.commitments.length,
     decisions: extraction.decisions_pending.length,
     loop_ids: loopIds,
+    ...(notSaved.length ? { facts_not_saved: notSaved } : {}),
   };
 }

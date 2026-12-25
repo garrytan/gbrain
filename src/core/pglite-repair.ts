@@ -361,13 +361,13 @@ export function recordRepairAttempt(
   else writeRepairSidecar(dataDir, sidecar);
 }
 
-function closeEpisode(dataDir: string, sidecar: RepairSidecar): void {
+function closeEpisode(dataDir: string, sidecar: RepairSidecar, prune = true): void {
   const first = sidecar.episodeBackupPath;
   if (!sidecar.sibling) resolveBackups(dataDir, sidecar);
   sidecar.episodeStartedAt = null;
   sidecar.episodeBackupPath = null;
   writeRepairSidecar(dataDir, sidecar);
-  pruneRepairBackups(dataDir, first);
+  if (prune) pruneRepairBackups(dataDir, first);
 }
 
 /**
@@ -377,11 +377,12 @@ function closeEpisode(dataDir: string, sidecar: RepairSidecar): void {
  * episode backup could be reused over much newer data). Cheap no-op when no
  * sidecar exists. Called by PGLiteEngine.connect() on every non-repaired
  * success and by the seam's 'repaired' arm via recordRepairAttempt.
+ * `prune: false` (an open nobody asked for) deletes no older backup.
  */
-export function closeRepairEpisodeIfOpen(dataDir: string): void {
+export function closeRepairEpisodeIfOpen(dataDir: string, prune = true): void {
   try {
     const sidecar = readRepairSidecar(dataDir);
-    if (sidecar.episodeStartedAt !== null) closeEpisode(dataDir, sidecar);
+    if (sidecar.episodeStartedAt !== null) closeEpisode(dataDir, sidecar, prune);
   } catch { /* best-effort */ }
 }
 

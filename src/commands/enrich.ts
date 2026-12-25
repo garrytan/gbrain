@@ -637,7 +637,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     // An accepted write still publishes: the record stays until the page has changed.
     if (acceptedPendingReceipt(error)) throw error;
     // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
-    if (isCheckoutRefreshRefusal(error) || (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error))) {
+    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error) && !isCheckoutRefreshRefusal(error)) {
       await end();
       throw error;
     }

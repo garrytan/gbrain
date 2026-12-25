@@ -1,21 +1,40 @@
 import postgres from '#postgres'
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from './db-guard.ts';
+import { forgetPostgresTemplates, migratedPostgresTemplate } from './postgres-template.ts';
+
+/** The rows a fresh schema fills with random ids and the current time; a copy of the template gets its own. */
+async function renewBrainIdentity(engine:PostgresEngine):Promise<void> {
+  await engine.executeRaw(`WITH brain AS (UPDATE persistence_brain SET brain_id=gen_random_uuid(), writer_version_cutoff=now()),
+      source AS (UPDATE sources SET incarnation=gen_random_uuid(), created_at=now()),
+      skills AS (UPDATE shared_skill_state SET token_secret=$1, serving_epoch=gen_random_uuid()),
+      backfill AS (UPDATE config SET value=$2 WHERE key='trust.backfill_completed_at')
+    UPDATE op_checkpoints SET completed_keys=jsonb_build_array(jsonb_build_object('cutoff', now()::text)), updated_at=now()
+      WHERE op='managed-connector-migration' AND fingerprint='v2-cutoff'`, [randomBytes(32).toString('hex'), new Date().toISOString()]);
+  await engine.executeRaw('UPDATE trust_policy_state SET generation=0, bumped_at=now()');
+}
 
 /**
  * Permanent receipt IDs deliberately survive source deletion; use a fresh test brain.
+ * The database is a copy of a migrated template (postgres-template.ts) with its own brain identity, so no test waits for the migrations.
  * `collation: 'C'` creates it with code-point text order (LC_COLLATE 'C') whatever the server's default collation is.
  */
 export async function isolatedPersistencePostgres(databaseUrl:string, connectionStyle:'instance'|'module'='instance', poolSize=4, opts:{collation?:'C'}={}):Promise<{engine:PostgresEngine;databaseUrl:string;close:()=>Promise<void>}> {
   assertSafeE2eDatabaseUrl(databaseUrl);
   const database=`gbrain_test_persistence_${randomUUID().replace(/-/g,'')}`;
   const admin=postgres(databaseUrl,{max:1,prepare:false});
-  await admin.unsafe(opts.collation==='C' ? `CREATE DATABASE ${database} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C'` : `CREATE DATABASE ${database}`);
+  const copy=async()=>admin.unsafe(`CREATE DATABASE ${database} TEMPLATE ${await migratedPostgresTemplate(databaseUrl,opts)}`);
+  try {await copy();}
+  catch(error){
+    if((error as {code?:string}).code!=='3D000'){await admin.end();throw error;}
+    forgetPostgresTemplates(); // another process dropped it for its age
+    await copy();
+  }
   const url=new URL(databaseUrl);url.pathname=`/${database}`;
   const engine=new PostgresEngine();
   const close=async()=>{await engine.disconnect();await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`);await admin.end();};
-  try {await engine.connect({database_url:url.toString(),poolSize:connectionStyle==='module'?undefined:poolSize});await engine.initSchema();return{engine,databaseUrl:url.toString(),close};}
+  try {await engine.connect({database_url:url.toString(),poolSize:connectionStyle==='module'?undefined:poolSize});await engine.initSchema({ifNeeded:true});await renewBrainIdentity(engine);return{engine,databaseUrl:url.toString(),close};}
   catch(error){await close();throw error;}
 }
 
