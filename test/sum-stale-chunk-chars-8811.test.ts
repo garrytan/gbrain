@@ -79,5 +79,12 @@ for (const kind of testBackends()) {
       expect(await engine.countStaleChunks({ signature: CURRENT })).toBe(7);
       expect(await engine.countStaleChunks({ signature: CURRENT, includeNullSignature: true })).toBe(8);
     });
+
+    test('countStaleChunks counts each half once, within the source it is given', async () => {
+      expect(await engine.countStaleChunks()).toBe(4);
+      expect(await engine.countStaleChunks({ sourceId: 'default' })).toBe(3);
+      expect(await engine.countStaleChunks({ signature: CURRENT, sourceId: 'source-b' })).toBe(2);
+      expect(await engine.countStaleChunks({ signature: CURRENT, includeNullSignature: true, sourceId: 'default' })).toBe(6);
+    });
   });
 }
