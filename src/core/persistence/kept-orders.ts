@@ -5,10 +5,12 @@
  */
 import { loadConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
-import type { DerivationRef } from '../facts/derivation-inputs.ts';
+import { declareWriteSource } from '../engine-sql/facts-purge.ts';
+import { DERIVATION_EDGE_LIMIT, derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import type { WriteRequest } from './model.ts';
 import { redactKeptClaims } from './kept-claims.ts';
 import { closeKeptDerived, dropKeptPages } from './kept-pages.ts';
+import { declarePersistenceProtocol } from './protocol.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 interface Walked { id: number; inputs: readonly DerivationRef[]; derived: readonly DerivationRef[] }
@@ -36,10 +38,19 @@ export async function noteErased(tx: Sql, sourceId: string, pages: readonly Walk
   };
 }
 
-async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ id: number; slug: string; page_id: number }>): Promise<string[]> {
+/** `hideFor`: the request of a purge that also hides every live page made from its page (page-purge.ts). The cleanup leaves the pages that stand on their own open. */
+async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ id: number; slug: string; page_id: number }>, hideFor?: string): Promise<string[]> {
   if (!kept.length) return [];
   const rows = await tx.executeRaw<{ tbl: string; data: { refs?: string[]; claim?: string } }>(`SELECT tbl, data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[]) AND tbl IN ('erased_refs', 'erased_claims')`, [kept.map(copy => Number(copy.id))]);
-  await closeKeptDerived(tx, rows.flatMap(row => row.data.refs ?? []).map(ref => { const at = ref.indexOf(':'); return { table: ref.slice(0, at), id: ref.slice(at + 1) } as unknown as DerivationRef; }));
+  const refs: DerivationRef[] = rows.flatMap(row => row.data.refs ?? []).map(ref => { const at = ref.indexOf(':'); return { table: ref.slice(0, at), id: ref.slice(at + 1) }; });
+  if (hideFor) {
+    const { rows: derived } = await derivedRowsFrom(tx, refs, { limit: DERIVATION_EDGE_LIMIT });
+    await declarePersistenceProtocol(tx);
+    await declareWriteSource((sql, params) => tx.executeRaw(sql, params), sourceId);
+    await hideDerivedRows(tx, derived, { sourceId, requestId: hideFor, reason: 'explicit page purge' });
+    refs.push(...derived);
+  }
+  await closeKeptDerived(tx, refs);
   await redactKeptClaims(tx, sourceId, rows.flatMap(row => row.data.claim ?? []));
   // Each matched copy takes only older ones of its page or name along, and those whose text the page had last. A page written at the name since, live or copied, isn't part of the order.
   const matched = `unnest($2::text[], $3::bigint[], $4::bigint[]) AS m(slug, page_id, id)`, params = [sourceId, kept.map(copy => copy.slug), kept.map(copy => Number(copy.page_id)), kept.map(copy => Number(copy.id))];
@@ -66,7 +77,7 @@ export async function settleOrderedRequest(tx: BrainEngine, row: WriteRequest, c
     || typeof intent.expected_revision !== 'string' || !['page_not_found', 'revision_conflict', 'page_identity_changed'].includes(code)
     || !(await tx.executeRaw<{ there: boolean }>("SELECT to_regclass('kept_pages') IS NOT NULL AS there"))[0]?.there) return [];
   return settle(tx, row.source_id, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND k.page_id = $4 AND ${GONE}
-    AND EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND r.data->>'knowledge_revision' = $3) FOR UPDATE`, [row.source_id, row.slug, intent.expected_revision, row.page_id]));
+    AND EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND r.data->>'knowledge_revision' = $3) FOR UPDATE`, [row.source_id, row.slug, intent.expected_revision, row.page_id]), intent.retention === true ? undefined : row.id);
 }
 
 /** After a bulk ordered purge: the copies of those of the pages it chose that a cleanup erased first, by name and by the delete it saw. */

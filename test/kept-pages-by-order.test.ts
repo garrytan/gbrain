@@ -147,7 +147,12 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1 AND source_markdown_slug = $2', [CLAIM, PERSON]);
     await made(at, { table: 'pages', id: await at.id(dependent) }, { table: 'pages', id });
     await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id });
-    await at.remove(dependent);
+    // A page that stands on its own stays open when a cleanup erases what it was made from. A purge of that one page hides it, whoever erases first.
+    const live = 'notes/made-live', viaLive = 'notes/made-from-live';
+    for (const slug of [live, viaLive]) await at.put(slug, note(`Also made from the plan, as ${slug}.`));
+    await made(at, { table: 'pages', id: await at.id(live) }, { table: 'pages', id });
+    await made(at, { table: 'pages', id: await at.id(viaLive) }, { table: 'pages', id: await at.id(live) });
+    for (const slug of [dependent, viaLive]) await at.remove(slug);
     await at.night();
     expect(await at.copies(dependent)).toMatchObject([{ closed: false, limited: false }]);
     await at.remove(PAGE);
@@ -163,7 +168,12 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await (managed ? run() : at.raw(run));
     expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
     const copies = await at.copies();
-    expect(copies).toMatchObject([{ slug: dependent, closed: true, limited: true }]);
+    const single = name === 'gbrain delete --purge';
+    expect(copies.find(copy => copy.slug === dependent)).toMatchObject({ closed: true, limited: true });
+    expect(copies.find(copy => copy.slug === viaLive)).toMatchObject({ closed: single, limited: single });
+    expect(copies).toHaveLength(2);
+    expect(await engine.executeRaw('SELECT p.deleted_at IS NOT NULL AS hidden, n.reason FROM pages p LEFT JOIN needs_rederive n ON n.derived_table = $2 AND n.derived_id = p.id::text WHERE p.slug = $1', [live, 'pages']))
+      .toEqual([single ? { hidden: true, reason: 'explicit page purge' } : { hidden: false, reason: null }]);
     expect(JSON.stringify(copies)).not.toContain('QX7731');
   });
 
