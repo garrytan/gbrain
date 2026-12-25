@@ -82,7 +82,7 @@ import { savedKeySnapshot, syncSavedProviderKeys, withAllowedSavedKeys } from '.
 import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
-import { askWidthFirst, recoverEmbeddingAnswer } from './embedding-answer-faults.ts';
+import { askWidthFirst, forgetWrongWidths, recoverEmbeddingAnswer, widthFailure } from './embedding-answer-faults.ts';
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
@@ -493,7 +493,7 @@ export function configureGateway(config: AIGatewayConfig): void {
   setThinkingOffBaseUrls(config.base_urls);
   processState.modelCache.clear();
   clearQueryEmbedCache();
-  processState.shrink.clear(); processState.widthChecks.clear();
+  processState.shrink.clear(); forgetWrongWidths(processState.widthChecks);
   // A (re)configure is a new env snapshot: a key that appeared or vanished
   // since the last no_key audit row deserves a fresh once-per-process row.
   processState.noKeyNoticed.clear();
@@ -688,7 +688,7 @@ async function resolveModelsFrom(reader: GatewaySettings, cfg = requireConfig(),
   // A saved key can be replaced or removed while the reads above run, so keep the env the gateway has now.
   processState.config = { ...resolved, env: processState.config?.env ?? cfg.env };
   setGatewayModelSource('expansion', expansion.full, expansionSource); setGatewayModelSource('chat', chat.full, chatSource);
-  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear(); processState.widthChecks.clear();
+  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear(); forgetWrongWidths(processState.widthChecks);
   if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error);
   return processState.config;
 }
@@ -1826,7 +1826,7 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    }).catch(error => recoverEmbeddingAnswer(error, texts.length) as never)), answer => wrongWidth(fitted(answer))), embedUsage, err => !sent || unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
+    }).catch(error => recoverEmbeddingAnswer(error, texts.length) as never)), answer => { const got = fitted(answer); return { fits: got.some(e => e?.length === expectedDims), error: wrongWidth(got) }; }), embedUsage, err => !sent || unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
@@ -1855,7 +1855,7 @@ async function embedSubBatch(
 
     const embeddings = fitted(result);
     const widthError = wrongWidth(embeddings);
-    if (widthError) throw widthError;
+    if (widthError) throw widthFailure(gw().widthChecks, `${servedModel}:${expectedDims}`, widthError);
 
     recordSubBatchSuccess(recipe);
     return embeddings.map((e: number[]) => new Float32Array(e));

@@ -358,7 +358,7 @@ export const grokAdapter: TranscriptAdapter = {
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push(library.keep(mapped.message));
+      if (mapped.kind === 'message') messages.push(library.keep({ ...mapped.message, position: messages.length }));
     }
 
     const fromPath = identityFromPath(path);
@@ -397,6 +397,8 @@ export const grokAdapter: TranscriptAdapter = {
           cwd,
           model: summary.model,
           startedAt: startedAt || messages[0].timestamp || undefined,
+          ...(Number.isFinite(st.mtimeMs) ? { lastActiveAt: st.mtime.toISOString() } : {}),
+          ...(summary.createdAt ? { createdAt: summary.createdAt } : {}),
           raw: {
             session_id: sessionId,
             cwd: cwd ?? null,

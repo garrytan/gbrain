@@ -948,11 +948,12 @@ function isRustNext(config) {
 }
 
 // src/core/degraded-marker.ts
-var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR;
+var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR, DEGRADED_REOPEN;
 var init_degraded_marker = __esm(() => {
   DEGRADED_STATE = Symbol.for("gbrain.degraded.state");
   DEGRADED_ON_RECOVER = Symbol.for("gbrain.degraded.onRecover");
   DEGRADED_LAST_ERROR = Symbol.for("gbrain.degraded.lastError");
+  DEGRADED_REOPEN = Symbol.for("gbrain.degraded.reopen");
 });
 
 // src/core/engine-root.ts
@@ -1913,8 +1914,34 @@ function nullUnlessCapabilityRefusal(err) {
 }
 var CODE = "engine_capability_missing";
 // src/core/migrate-pending.ts
+function noteSchemaVersion(engine, version) {
+  const recorded = engineKey(engine);
+  recorded[SCHEMA_VERSION_SEEN] = Number.isInteger(version) ? version : undefined;
+  if (recorded[SCHEMA_VERSION_AT_CONNECT] === undefined && Number.isInteger(version))
+    recorded[SCHEMA_VERSION_AT_CONNECT] = version;
+}
 function schemaVersionSeen(engine) {
   return engineKey(engine)[SCHEMA_VERSION_SEEN];
+}
+async function recordSchemaVersionIfKnown(engine, since = 1) {
+  if (typeof engine.getConfig !== "function")
+    return;
+  try {
+    const raw = await engine.getConfig("version");
+    if (raw == null)
+      return;
+    const trimmed = String(raw).trim();
+    if (!/^\d+$/.test(trimmed))
+      return;
+    const version = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(version) || version < since)
+      return;
+    noteSchemaVersion(engine, version);
+    return version;
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return;
+  }
 }
 var SCHEMA_VERSION_SEEN, SCHEMA_VERSION_AT_CONNECT;
 var init_migrate_pending = __esm(() => {
@@ -5470,6 +5497,13 @@ function closesFence(s, start, end, opener) {
   return true;
 }
 function pushInlineCodeRanges(s, start, end, out) {
+  const lastRun = new Map;
+  for (let at = s.indexOf("`", start);at !== -1 && at < end; at = s.indexOf("`", at)) {
+    const from = at;
+    while (at < end && s[at] === "`")
+      at++;
+    lastRun.set(at - from, from);
+  }
   let k = start;
   while (k < end) {
     k = s.indexOf("`", k);
@@ -5482,7 +5516,7 @@ function pushInlineCodeRanges(s, start, end, out) {
     let escaped = 0;
     for (let b = k - 1;b >= start && s[b] === "\\"; b--)
       escaped++;
-    if (escaped % 2 === 1) {
+    if (escaped % 2 === 1 || lastRun.get(len) < run) {
       k = run;
       continue;
     }
@@ -5954,6 +5988,96 @@ function chronicleOriginNotVisibleSql(p, snapshotFilterSql, declaredLineageSql) 
     WHERE NOT ${snapshotFilterSql("chronicle_origin")} OR ${declaredLineageSql("chronicle_origin")}))`;
 }
 
+// src/core/facts/provenance-slug-sql.ts
+function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
+  const pol = `${aliasPrefix}pol`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
+  const t = `${aliasPrefix}t`;
+  const pol = `${aliasPrefix}p`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  const list = tables.map((n) => `'${n}'`).join(",");
+  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+function factProvenanceSlugSql(f) {
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
+}
+function factDerivationInputPagesExistSql(alias = "elig_di_any") {
+  return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;
+}
+function factDerivationInputPageMatchSql(diAlias, pageAlias) {
+  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
+}
+function factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, opts) {
+  const join = opts?.leftJoin ? "LEFT JOIN" : "JOIN";
+  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
+}
+function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "elig_rn", extraGuardSql, includeRlsGuard = true) {
+  const prov = factProvenanceSlugSql(factAlias);
+  const guard = extraGuardSql ? `${extraGuardSql} AND ` : "";
+  return [
+    ...includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : [],
+    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
+    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
+  ];
+}
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+var init_provenance_slug_sql = __esm(() => {
+  PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
+  FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
+  SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
+  DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql("derivation_inputs", "elig_di");
+  SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql("slug_aliases", "elig_sa");
+  SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql("slug_rename_history", "elig_srh");
+  RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["slug_aliases", "slug_rename_history"], "elig_rn");
+  ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_ox");
+  FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["fact_withdrawals", "needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fp");
+  FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fr");
+  ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["access_rules", "access_pending_coverage", "access_policy_state"], "elig_ac");
+});
+
+// src/core/access/closed-lineage.ts
+function madeRows(closed) {
+  const edge = `cl_d.derived_table || ':' || cl_d.derived_id`;
+  const first = Object.entries(INPUT_SOURCES).map(([table, [join, source]]) => `SELECT ${edge} FROM derivation_inputs cl_d ${join}
+        WHERE cl_d.input_table = '${table}' AND (${source} IS NULL OR ${source} IN (${closed}))`);
+  return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
+        UNION ALL `)}
+        UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
+        WHERE COALESCE(CASE ${KIND} WHEN 'pages' THEN (SELECT cl_p.source_id FROM pages cl_p WHERE cl_p.id = ${number(ID)}) WHEN 'facts' THEN (SELECT cl_f.source_id FROM facts cl_f WHERE cl_f.id = ${number(ID)}) END, '') NOT IN (${closed})
+      UNION SELECT cl_n.k FROM cl_made cl_m CROSS JOIN LATERAL (
+        SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table = ${KIND} AND cl_d.input_id = ${ID}
+        UNION ALL SELECT ${edge} FROM pages cl_p JOIN derivation_inputs cl_d ON cl_d.input_table = 'pages' AND cl_d.input_id = cl_p.source_id || ':' || cl_p.slug WHERE ${KIND} = 'pages' AND cl_p.id = ${number(ID)}
+        UNION ALL SELECT 'pages:' || cl_p.id FROM facts cl_f JOIN pages cl_p ON cl_p.source_id = cl_f.source_id AND cl_p.slug = cl_f.source_markdown_slug WHERE ${KIND} = 'facts' AND cl_f.id = ${number(ID)}
+        UNION ALL SELECT 'pages:' || cl_t.page_id FROM takes cl_t WHERE ${KIND} = 'takes' AND cl_t.id = ${number(ID)}
+        UNION ALL SELECT 'pages:' || cl_e.page_id FROM timeline_entries cl_e WHERE ${KIND} = 'timeline_entries' AND cl_e.id = ${number(ID)}) cl_n(k))`;
+}
+function madeFromClosedSourceSql(table, alias, closedSources = MARKED) {
+  return `(EXISTS (${closedSources}) AND (NOT (${READABLE}) OR '${table}:' || ${alias}.id IN (${madeRows(closedSources)}
+    SELECT k FROM cl_made)))`;
+}
+function notMadeFromClosedSourceSql(access, table, alias) {
+  return access && (access.liveFolderCoverage && !access.nothingClosed || access.folderCoverage.some((c) => c.prefix === "")) ? ` AND NOT ${madeFromClosedSourceSql(table, alias)}` : "";
+}
+var MARKED = `SELECT source_id FROM access_pending_coverage WHERE prefix = '' AND detail -> 'purge_replay' IS NOT NULL`, READABLE, number = (text) => `(CASE WHEN ${text} ~ '^[0-9]{1,18}$' THEN ${text}::bigint END)`, INPUT, KIND = `split_part(cl_m.k, ':', 1)`, ID = `substr(cl_m.k, strpos(cl_m.k, ':') + 1)`, INPUT_SOURCES;
+var init_closed_lineage = __esm(() => {
+  init_provenance_slug_sql();
+  READABLE = `gbrain_owner_only_reads_complete('derivation_inputs', 'r') AND gbrain_owner_only_reads_complete('slug_rename_history', 'r') AND ${tablesReadableUnderRlsSql(["facts", "takes", "timeline_entries"], "elig_cl", { allowRestrictive: true })}`;
+  INPUT = number("cl_d.input_id");
+  INPUT_SOURCES = {
+    pages: [`LEFT JOIN pages cl_p ON cl_p.id::text = cl_d.input_id LEFT JOIN pages cl_s ON cl_s.source_id || ':' || cl_s.slug = cl_d.input_id
+        LEFT JOIN slug_rename_history cl_h ON cl_h.source_id || ':' || cl_h.old_slug = cl_d.input_id`, "COALESCE(cl_p.source_id, CASE WHEN cl_h.old_slug IS NULL THEN cl_s.source_id END)"],
+    facts: [`LEFT JOIN facts cl_f ON cl_f.id = ${INPUT}`, "cl_f.source_id"],
+    takes: [`LEFT JOIN takes cl_t ON cl_t.id = ${INPUT} LEFT JOIN pages cl_p ON cl_p.id = cl_t.page_id`, "cl_p.source_id"],
+    timeline_entries: [`LEFT JOIN timeline_entries cl_e ON cl_e.id = ${INPUT} LEFT JOIN pages cl_p ON cl_p.id = cl_e.page_id`, "cl_p.source_id"]
+  };
+});
+
 // src/core/derived-state-maintainers.ts
 function requireMaintainerPoliciesSql(table, commands, pad = "  ", hint) {
   return [
@@ -6304,59 +6428,6 @@ var JSONB_PARAM;
 var init_executor = __esm(() => {
   JSONB_PARAM = Symbol("gbrain.engine-sql.jsonb");
 });
-// src/core/facts/provenance-slug-sql.ts
-function tableReadableUnderRlsSql(table, aliasPrefix, opts) {
-  const pol = `${aliasPrefix}pol`;
-  const r = `${aliasPrefix}r`;
-  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
-  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
-}
-function tablesReadableUnderRlsSql(tables, aliasPrefix, opts) {
-  const t = `${aliasPrefix}t`;
-  const pol = `${aliasPrefix}p`;
-  const r = `${aliasPrefix}r`;
-  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
-  const list = tables.map((n) => `'${n}'`).join(",");
-  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
-}
-function factProvenanceSlugSql(f) {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
-  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
-}
-function factDerivationInputPagesExistSql(alias = "elig_di_any") {
-  return `EXISTS (SELECT 1 FROM derivation_inputs ${alias} WHERE ${alias}.derived_table = 'facts' AND ${alias}.input_table = 'pages' LIMIT 1)`;
-}
-function factDerivationInputPageMatchSql(diAlias, pageAlias) {
-  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
-}
-function factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, opts) {
-  const join = opts?.leftJoin ? "LEFT JOIN" : "JOIN";
-  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
-}
-function factRenamedOriginPageArmsSql(factAlias, pageAlias, pageCond, prefix = "elig_rn", extraGuardSql, includeRlsGuard = true) {
-  const prov = factProvenanceSlugSql(factAlias);
-  const guard = extraGuardSql ? `${extraGuardSql} AND ` : "";
-  return [
-    ...includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : [],
-    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
-    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`
-  ];
-}
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
-var init_provenance_slug_sql = __esm(() => {
-  PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
-  FACTS_READABLE_SQL = tableReadableUnderRlsSql("facts", "elig_ft", { allowRestrictive: true });
-  SOURCES_READABLE_SQL = tableReadableUnderRlsSql("sources", "elig_src", { allowRestrictive: true });
-  DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql("derivation_inputs", "elig_di");
-  SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql("slug_aliases", "elig_sa");
-  SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql("slug_rename_history", "elig_srh");
-  RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["slug_aliases", "slug_rename_history"], "elig_rn");
-  ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_ox");
-  FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["fact_withdrawals", "needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fp");
-  FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["needs_rederive", "derivation_inputs", "slug_aliases", "slug_rename_history"], "elig_fr");
-  ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(["access_rules", "access_pending_coverage", "access_policy_state"], "elig_ac");
-});
-
 // src/core/quarantine.ts
 function quarantineFilterFragment(pageAlias) {
   return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
@@ -6495,7 +6566,7 @@ function accessAllowedForAllSql(pageAlias, identities, satisfied, derived = fals
   return `(${readers} AND ${folderRulesAllowedSql(pageAlias, satisfied, derived)} AND ${originAllowedSql(pageAlias)}${ownerOnly})`;
 }
 function ownerOnlyAllowedSql(pageAlias, access) {
-  return access.owner ? "" : ` AND NOT ${ownerOnlyPageSql(pageAlias, ownerOnlyForm(readSchemaVersion()))}`;
+  return `${access.owner ? "" : ` AND NOT ${ownerOnlyPageSql(pageAlias, ownerOnlyForm(readSchemaVersion()))}`}${notMadeFromClosedSourceSql(callerAccessStore.getStore(), "pages", pageAlias)}`;
 }
 function folderRulesAllowedSql(alias, satisfied, derived = false) {
   const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
@@ -6641,6 +6712,9 @@ function privateSnapshotFilterFragment(alias) {
 function readSchemaVersion() {
   const { remotePolicy } = currentCallerAccess();
   return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
+}
+function currentOwnerOnlyForm() {
+  return ownerOnlyForm(readSchemaVersion());
 }
 function scopedSchemaVersion() {
   const scoped = engineScopeStore.getStore();
@@ -6804,6 +6878,7 @@ var init_private_visibility = __esm(() => {
   init_folder_rules();
   init_facts_fence();
   init_basename_dirs();
+  init_closed_lineage();
   init_owner_only();
   init_provenance_slug_sql();
   init_config_values();
@@ -9118,6 +9193,35 @@ var init_entity_salience = __esm(() => {
   PURE_HIRAGANA_RE = /^[぀-ゟ]+$/u;
 });
 
+// src/core/ai/defaults.ts
+var init_defaults = () => {};
+
+// src/core/embedded-engine.ts
+function processHoldsEmbeddedEngines() {
+  return openEmbeddedEngines > 0;
+}
+var records, openEmbeddedEngines = 0;
+var init_embedded_engine = __esm(() => {
+  init_engine_key();
+  init_defaults();
+  init_contract();
+  init_engine_scope_store();
+  records = new WeakMap;
+  setEmbeddedKeyResolver((engine) => records.has(engineKey(engine)) ? engineKey(engine) : undefined, processHoldsEmbeddedEngines);
+});
+
+// src/core/engine-scope.ts
+function withEngineScope(engine, fn) {
+  return engineScopeStore.run(engine, fn);
+}
+var init_engine_scope = __esm(() => {
+  init_embedded_engine();
+  init_engine_key();
+  init_engine_scope_store();
+  init_read_only_state();
+  init_engine_scope_store();
+});
+
 // src/core/engine-errors.ts
 var TrustFloorError;
 var init_engine_errors = __esm(() => {
@@ -9543,6 +9647,33 @@ var init_link_validity = __esm(() => {
   OFF_VALUES = new Set(["off", "false", "0", "no", "disabled"]);
 });
 
+// src/core/engine-sql/old-slug-facts.ts
+var RENAME_RECORDS, SAVED_BEFORE_PAGE_TOOK_SLUG, ONLY_ONE_PAGE_HAD_SLUG;
+var init_old_slug_facts = __esm(() => {
+  init_basename_dirs();
+  init_private_visibility();
+  init_utils();
+  init_fragment();
+  RENAME_RECORDS = sqlFragment`(SELECT source_id, alias_slug AS old_slug, canonical_slug AS new_slug, created_at AS at FROM slug_aliases
+  UNION SELECT source_id, old_slug, new_slug, created_at FROM slug_rename_history)`;
+  SAVED_BEFORE_PAGE_TOOK_SLUG = sqlFragment`EXISTS (
+  SELECT 1 FROM (SELECT p.slug AS slug, 'infinity'::timestamptz AS left_at
+      UNION ALL SELECT o.old_slug, max(o.at) FROM ${RENAME_RECORDS} o WHERE o.source_id = p.source_id AND o.new_slug = p.slug AND o.old_slug <> p.slug GROUP BY o.old_slug) held
+    CROSS JOIN LATERAL (SELECT max(r.at) AS left_by_other FROM ${RENAME_RECORDS} r
+      WHERE r.source_id = p.source_id AND r.old_slug = held.slug AND r.new_slug <> p.slug AND r.at <= held.left_at) other
+   WHERE other.left_by_other IS NOT NULL AND f.created_at < COALESCE(
+     GREATEST((SELECT max(h.at) FROM ${RENAME_RECORDS} h WHERE h.source_id = p.source_id AND h.new_slug = p.slug AND h.old_slug <> p.slug
+         AND h.at >= other.left_by_other AND h.at < held.left_at),
+       CASE WHEN p.created_at >= other.left_by_other THEN p.created_at END),
+     CASE WHEN held.left_at < 'infinity' THEN held.left_at END,
+     (SELECT max(v.snapshot_at) FROM page_versions v WHERE v.page_id = p.id AND v.is_deleted AND v.snapshot_at >= other.left_by_other),
+     p.updated_at))`;
+  ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
+  AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
+  AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
+  AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
+});
+
 // src/core/engine-capabilities.ts
 function capabilitiesForEngineKind(kind) {
   const caps = new Set(ENGINE_CAPABILITIES.filter((c) => !ENGINE_SPECIFIC.has(c)));
@@ -9646,6 +9777,7 @@ var init_resolve = __esm(() => {
   init_quarantine();
   init_date_bounds();
   init_link_validity();
+  init_old_slug_facts();
   init_legacy_part5_surface();
   init_utils();
   init_private_visibility();
@@ -10525,6 +10657,7 @@ __export(exports_secret_scan, {
   SCAN_ALLOW_FILENAME: () => SCAN_ALLOW_FILENAME,
   SCAN_MAX_FILE_BYTES: () => SCAN_MAX_FILE_BYTES,
   TRANSCRIPT_LANE_SCAN_OPTS: () => TRANSCRIPT_LANE_SCAN_OPTS,
+  VENDOR_ECHO_PATTERNS: () => VENDOR_ECHO_PATTERNS,
   applyRedaction: () => applyRedaction,
   correctedEntropy: () => correctedEntropy,
   createScanWork: () => createScanWork,
@@ -11149,7 +11282,7 @@ function startEchoSweep(text, dict) {
     next[k] = text.indexOf(values[k]);
   return { values, tokens, next };
 }
-function applyRedaction(plan) {
+function applyRedaction(plan, spans) {
   const { text, claimed, echoValues } = plan;
   if (claimed.length === 0 && echoValues.size === 0)
     return text;
@@ -11185,6 +11318,7 @@ function applyRedaction(plan) {
           parts.push(text.slice(at, bestPos));
         parts.push(tokens[best]);
         at = bestPos + values[best].length;
+        spans?.push([bestPos, at, echoValues.get(values[best])]);
       }
     }
     if (at < to)
@@ -11197,6 +11331,7 @@ function applyRedaction(plan) {
     if (c.abs > cur)
       emitGap(cur, c.abs);
     parts.push(`<REDACTED:${c.pattern}>`);
+    spans?.push([Math.max(cur, c.abs), c.end, c.pattern]);
     cur = c.end;
   }
   emitGap(cur, text.length);
@@ -11399,7 +11534,7 @@ var BUNDLED, VALID_NAME;
 var init_schema_pack_resolver = __esm(() => {
   init_js_yaml();
   init_config();
-  BUNDLED = { "company-brain": { name: "company-brain", extends: "gbrain-base-v2", page_types: [{ name: "company", primitive: "entity", aliases: ["yc-company", "org", "people-org", "organization", "startup", "business"] }, { name: "customer", primitive: "entity" }, { name: "competitor", primitive: "entity" }, { name: "supplier", primitive: "entity" }, { name: "distributor", primitive: "entity" }, { name: "decision", primitive: "temporal" }, { name: "weekly", primitive: "temporal" }, { name: "extracted-facts", primitive: "annotation" }, { name: "sales", primitive: "concept" }, { name: "strategy", primitive: "concept" }, { name: "product", primitive: "concept" }, { name: "brand", primitive: "concept" }, { name: "ops", primitive: "concept" }, { name: "finance", primitive: "concept" }, { name: "runbook", primitive: "concept" }] }, "gbrain-base-v2": { name: "gbrain-base-v2", extends: null, page_types: [{ name: "person", primitive: "entity", aliases: ["people", "contact", "individual", "founder", "partner", "partner-profile"] }, { name: "company", primitive: "entity", aliases: ["yc-company", "product", "org", "people-org", "organization", "startup", "business"] }, { name: "account", primitive: "entity", aliases: ["crm"] }, { name: "media", primitive: "media", aliases: ["article", "video", "essay", "book", "podcast", "blog-post", "youtube-video", "podcast-episode"] }, { name: "tweet", primitive: "media", aliases: ["tweet-single", "tweet-thread", "tweet-bundle", "tweet-stub", "twitter-post"] }, { name: "social-digest", primitive: "temporal", aliases: ["social-digest-daily", "social-digest-monthly"] }, { name: "analysis", primitive: "media", aliases: ["pricing-analysis", "hiring-analysis", "market-analysis", "competitive-analysis", "research", "organization-research"] }, { name: "atom", primitive: "annotation", aliases: ["atom-extraction", "atom-manual", "atom-lore", "content-atom", "lore"] }, { name: "concept", primitive: "concept", aliases: ["concept-stub", "definition"] }, { name: "source", primitive: "media", aliases: ["sources/article", "source/article", "transcript", "ref"] }, { name: "deal", primitive: "temporal", aliases: ["investment", "term-sheet"] }, { name: "email", primitive: "temporal", aliases: ["email-thread"] }, { name: "slack", primitive: "temporal", aliases: ["slack-message", "slack-thread"] }, { name: "meeting", primitive: "temporal" }, { name: "conversation", primitive: "temporal" }, { name: "writing", primitive: "media", aliases: ["draft", "post-draft"] }, { name: "project", primitive: "concept", aliases: ["initiative", "workstream"] }, { name: "note", primitive: "concept", aliases: ["memo", "anecdote", "insight", "principle", "framework"] }, { name: "event", primitive: "temporal" }, { name: "diary", primitive: "temporal" }, { name: "facts", primitive: "annotation" }, { name: "rule", primitive: "annotation" }, { name: "household", primitive: "annotation" }, { name: "agent_policy", primitive: "annotation" }, { name: "agent_action", primitive: "annotation" }, { name: "question", primitive: "annotation" }, { name: "code", primitive: "media" }, { name: "extract_receipt", primitive: "annotation" }, { name: "stored-object", primitive: "annotation" }] }, "gbrain-base": { name: "gbrain-base", extends: null, page_types: [{ name: "writing", primitive: "media" }, { name: "analysis", primitive: "media" }, { name: "guide", primitive: "media" }, { name: "hardware", primitive: "media" }, { name: "architecture", primitive: "media" }, { name: "concept", primitive: "concept" }, { name: "person", primitive: "entity" }, { name: "company", primitive: "entity" }, { name: "deal", primitive: "temporal" }, { name: "yc", primitive: "entity" }, { name: "civic", primitive: "entity" }, { name: "project", primitive: "concept" }, { name: "source", primitive: "media" }, { name: "media", primitive: "media" }, { name: "email", primitive: "temporal" }, { name: "slack", primitive: "temporal" }, { name: "imessage", primitive: "temporal" }, { name: "calendar-event", primitive: "temporal" }, { name: "note", primitive: "concept" }, { name: "meeting", primitive: "temporal" }, { name: "conversation", primitive: "temporal" }, { name: "atom", primitive: "annotation" }, { name: "event", primitive: "temporal" }, { name: "diary", primitive: "temporal" }, { name: "code", primitive: "media" }, { name: "image", primitive: "media" }, { name: "synthesis", primitive: "annotation" }, { name: "facts", primitive: "annotation" }, { name: "household", primitive: "annotation" }, { name: "rule", primitive: "annotation" }, { name: "agent_policy", primitive: "annotation" }, { name: "agent_action", primitive: "annotation" }, { name: "question", primitive: "annotation" }, { name: "extract_receipt", primitive: "annotation" }] }, "gbrain-creator": { name: "gbrain-creator", extends: "gbrain-base", page_types: [{ name: "atom", primitive: "concept" }] }, "gbrain-engineer": { name: "gbrain-engineer", extends: "gbrain-base", borrow_from: [{ pack: "gbrain-base", types: ["code", "project"] }], page_types: [{ name: "learning", primitive: "annotation" }] }, "gbrain-everything": { name: "gbrain-everything", extends: "gbrain-investor", borrow_from: [{ pack: "gbrain-creator", types: ["atom"] }, { pack: "gbrain-engineer", types: ["learning"] }], page_types: [] }, "gbrain-investor": { name: "gbrain-investor", extends: "gbrain-base", borrow_from: [{ pack: "gbrain-base", types: ["deal", "person", "company", "yc"] }], page_types: [{ name: "thesis", primitive: "concept" }, { name: "bet_resolution_log", primitive: "temporal" }] }, "gbrain-recommended": { name: "gbrain-recommended", extends: "gbrain-base", page_types: [{ name: "deal", primitive: "temporal" }, { name: "meeting", primitive: "temporal" }, { name: "concept", primitive: "concept" }, { name: "project", primitive: "entity" }, { name: "source", primitive: "media" }, { name: "daily", primitive: "temporal" }, { name: "personal", primitive: "annotation" }, { name: "civic", primitive: "entity" }, { name: "original", primitive: "concept" }, { name: "place", primitive: "entity" }, { name: "trip", primitive: "temporal" }, { name: "writing", primitive: "media" }] } };
+  BUNDLED = { "company-brain": { name: "company-brain", extends: "gbrain-base-v2", page_types: [{ name: "company", primitive: "entity", aliases: ["yc-company", "org", "people-org", "organization", "startup", "business"] }, { name: "customer", primitive: "entity" }, { name: "competitor", primitive: "entity" }, { name: "supplier", primitive: "entity" }, { name: "distributor", primitive: "entity" }, { name: "decision", primitive: "temporal" }, { name: "weekly", primitive: "temporal" }, { name: "extracted-facts", primitive: "annotation" }, { name: "sales", primitive: "concept" }, { name: "strategy", primitive: "concept" }, { name: "product", primitive: "concept" }, { name: "brand", primitive: "concept" }, { name: "ops", primitive: "concept" }, { name: "finance", primitive: "concept" }, { name: "runbook", primitive: "concept" }] }, "gbrain-base-v2": { name: "gbrain-base-v2", extends: null, page_types: [{ name: "person", primitive: "entity", aliases: ["people", "contact", "individual", "founder", "partner", "partner-profile"] }, { name: "company", primitive: "entity", aliases: ["yc-company", "product", "org", "people-org", "organization", "startup", "business"] }, { name: "account", primitive: "entity", aliases: ["crm"] }, { name: "media", primitive: "media", aliases: ["article", "video", "essay", "book", "podcast", "blog-post", "youtube-video", "podcast-episode"] }, { name: "tweet", primitive: "media", aliases: ["tweet-single", "tweet-thread", "tweet-bundle", "tweet-stub", "twitter-post"] }, { name: "social-digest", primitive: "temporal", aliases: ["social-digest-daily", "social-digest-monthly"] }, { name: "analysis", primitive: "media", aliases: ["pricing-analysis", "hiring-analysis", "market-analysis", "competitive-analysis", "research", "organization-research"] }, { name: "atom", primitive: "annotation", aliases: ["atom-extraction", "atom-manual", "atom-lore", "content-atom", "lore"] }, { name: "concept", primitive: "concept", aliases: ["concept-stub", "definition"] }, { name: "source", primitive: "media", aliases: ["sources/article", "source/article", "transcript", "ref"] }, { name: "deal", primitive: "temporal", aliases: ["investment", "term-sheet"] }, { name: "email", primitive: "temporal", aliases: ["email-thread"] }, { name: "slack", primitive: "temporal", aliases: ["slack-message", "slack-thread"] }, { name: "imessage", primitive: "temporal" }, { name: "meeting", primitive: "temporal" }, { name: "conversation", primitive: "temporal" }, { name: "writing", primitive: "media", aliases: ["draft", "post-draft"] }, { name: "project", primitive: "concept", aliases: ["initiative", "workstream"] }, { name: "note", primitive: "concept", aliases: ["memo", "anecdote", "insight", "principle", "framework"] }, { name: "event", primitive: "temporal" }, { name: "diary", primitive: "temporal" }, { name: "facts", primitive: "annotation" }, { name: "rule", primitive: "annotation" }, { name: "household", primitive: "annotation" }, { name: "agent_policy", primitive: "annotation" }, { name: "agent_action", primitive: "annotation" }, { name: "question", primitive: "annotation" }, { name: "code", primitive: "media" }, { name: "extract_receipt", primitive: "annotation" }, { name: "stored-object", primitive: "annotation" }, { name: "image", primitive: "media" }, { name: "synthesis", primitive: "annotation" }] }, "gbrain-base": { name: "gbrain-base", extends: null, page_types: [{ name: "writing", primitive: "media" }, { name: "analysis", primitive: "media" }, { name: "guide", primitive: "media" }, { name: "hardware", primitive: "media" }, { name: "architecture", primitive: "media" }, { name: "concept", primitive: "concept" }, { name: "person", primitive: "entity" }, { name: "company", primitive: "entity" }, { name: "deal", primitive: "temporal" }, { name: "yc", primitive: "entity" }, { name: "civic", primitive: "entity" }, { name: "project", primitive: "concept" }, { name: "source", primitive: "media" }, { name: "media", primitive: "media" }, { name: "email", primitive: "temporal" }, { name: "slack", primitive: "temporal" }, { name: "imessage", primitive: "temporal" }, { name: "calendar-event", primitive: "temporal" }, { name: "note", primitive: "concept" }, { name: "meeting", primitive: "temporal" }, { name: "conversation", primitive: "temporal" }, { name: "atom", primitive: "annotation" }, { name: "event", primitive: "temporal" }, { name: "diary", primitive: "temporal" }, { name: "code", primitive: "media" }, { name: "image", primitive: "media" }, { name: "synthesis", primitive: "annotation" }, { name: "facts", primitive: "annotation" }, { name: "household", primitive: "annotation" }, { name: "rule", primitive: "annotation" }, { name: "agent_policy", primitive: "annotation" }, { name: "agent_action", primitive: "annotation" }, { name: "question", primitive: "annotation" }, { name: "extract_receipt", primitive: "annotation" }] }, "gbrain-creator": { name: "gbrain-creator", extends: "gbrain-base", page_types: [{ name: "atom", primitive: "concept" }] }, "gbrain-engineer": { name: "gbrain-engineer", extends: "gbrain-base", borrow_from: [{ pack: "gbrain-base", types: ["code", "project"] }], page_types: [{ name: "learning", primitive: "annotation" }] }, "gbrain-everything": { name: "gbrain-everything", extends: "gbrain-investor", borrow_from: [{ pack: "gbrain-creator", types: ["atom"] }, { pack: "gbrain-engineer", types: ["learning"] }], page_types: [] }, "gbrain-investor": { name: "gbrain-investor", extends: "gbrain-base", borrow_from: [{ pack: "gbrain-base", types: ["deal", "person", "company", "yc"] }], page_types: [{ name: "thesis", primitive: "concept" }, { name: "bet_resolution_log", primitive: "temporal" }] }, "gbrain-recommended": { name: "gbrain-recommended", extends: "gbrain-base", page_types: [{ name: "deal", primitive: "temporal" }, { name: "meeting", primitive: "temporal" }, { name: "concept", primitive: "concept" }, { name: "project", primitive: "entity" }, { name: "source", primitive: "media" }, { name: "daily", primitive: "temporal" }, { name: "personal", primitive: "annotation" }, { name: "civic", primitive: "entity" }, { name: "original", primitive: "concept" }, { name: "place", primitive: "entity" }, { name: "trip", primitive: "temporal" }, { name: "writing", primitive: "media" }] } };
   VALID_NAME = /^[a-z0-9._-]+$/;
 });
 
@@ -12384,7 +12519,8 @@ var init_actor_model = __esm(() => {
     "household_mark",
     "log_action",
     "policy_reserve",
-    "correct"
+    "correct",
+    "save_scoped_correction"
   ]);
 });
 
@@ -12517,10 +12653,111 @@ var init_speaker_owner = __esm(() => {
   SPEAKER_OWNER_CONNECTOR_KINDS = CONNECTOR_AUTHOR_KINDS.filter((kind) => kind !== "meetings");
 });
 
+// src/core/text-scan.ts
+function checkLimit() {
+  if (limit && performance.now() > limit.stopAt)
+    throw new TextScanLimitError(limit.ms);
+}
+function step() {
+  if (limit && (++steps & 63) === 0)
+    checkLimit();
+}
+function finder(text, what) {
+  let asked = 0;
+  let at = -1;
+  const re = typeof what === "string" ? null : new RegExp(what.source, "g");
+  return (from) => {
+    step();
+    if (at >= from && asked <= from)
+      return at;
+    asked = from;
+    if (re) {
+      re.lastIndex = from;
+      at = re.exec(text)?.index ?? NONE;
+    } else {
+      const found = text.indexOf(what, from);
+      at = found === -1 ? NONE : found;
+    }
+    return at;
+  };
+}
+function* matchesAt(text, pattern, findStart) {
+  const re = new RegExp(pattern.source, pattern.flags.replace("g", "y"));
+  let from = 0;
+  while (from < text.length) {
+    step();
+    const start = findStart(from);
+    if (start === -1)
+      return;
+    re.lastIndex = start;
+    const match = re.exec(text);
+    if (match)
+      yield match;
+    from = match ? start + match[0].length : start + 1;
+  }
+}
+var TextScanLimitError, limit = null, steps = 0, NONE, TAIL = "(.+?)\\s*$", RestOfLine, restOfLine = (line) => new RestOfLine(line);
+var init_text_scan = __esm(() => {
+  TextScanLimitError = class TextScanLimitError extends Error {
+    name = "TextScanLimitError";
+    code = "unreadable_item";
+    constructor(ms) {
+      super(`Reading this page's text took more than ${ms} ms, so it was stopped. Its links are unfinished and the earlier ones were kept.`);
+    }
+  };
+  NONE = Number.POSITIVE_INFINITY;
+  RestOfLine = class RestOfLine extends RegExp {
+    head;
+    constructor(line) {
+      super(line);
+      if (!line.source.startsWith("^") || !line.source.endsWith(TAIL))
+        throw new Error(`not a rest-of-line pattern: ${line.source}`);
+      this.head = new RegExp(line.source.slice(0, -TAIL.length), line.flags);
+    }
+    exec(text) {
+      const start = this.head.exec(text);
+      if (!start)
+        return null;
+      const rest = text.slice(start[0].length).trimEnd();
+      if (rest === "")
+        return super.exec(text);
+      if (/[\r\n\u2028\u2029]/.test(rest))
+        return null;
+      start.push(rest);
+      start[0] = text;
+      return start;
+    }
+  };
+});
+
+// src/core/prose-patterns.ts
+var MD_IMAGE_RE, MD_LINK_RE, markupMatches = (regex, opener) => (text) => {
+  const nextClose = finder(text, "](");
+  const nextOpen = finder(text, opener);
+  const nextEnd = finder(text, ")");
+  return matchesAt(text, regex, (from) => {
+    for (let close = nextClose(from);close !== NONE && nextEnd(close) !== NONE; close = nextClose(close + 1)) {
+      const open = nextOpen(Math.max(from, text.lastIndexOf("]", close - 1) + 1));
+      if (open < close)
+        return open;
+    }
+    return -1;
+  });
+}, imageMatches, linkMatches;
+var init_prose_patterns = __esm(() => {
+  init_text_scan();
+  MD_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
+  MD_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
+  imageMatches = markupMatches(MD_IMAGE_RE, "![");
+  linkMatches = markupMatches(MD_LINK_RE, "[");
+});
+
 // src/core/content-sanity.ts
 var DEFAULT_BYTES_WARN = 50000, BUILT_IN_JUNK_PATTERNS;
 var init_content_sanity = __esm(() => {
   init_page_size_policy();
+  init_prose_patterns();
+  init_text_scan();
   BUILT_IN_JUNK_PATTERNS = Object.freeze([
     {
       name: "cloudflare_attention_required",
@@ -12638,9 +12875,13 @@ var init_markdown_code = __esm(() => {
 });
 
 // src/core/timeline-citations.ts
+var TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN;
 var init_timeline_citations = __esm(() => {
   init_fence_scan();
   init_markdown_code();
+  init_text_scan();
+  TIMELINE_LINE_RE = restOfLine(/^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/);
+  TIMELINE_LINE_RE_CN = restOfLine(/^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/);
 });
 
 // src/core/conversation-parser/builtins.ts
@@ -13814,6 +14055,9 @@ var init_session_mark = __esm(() => {
   FILE_PATH_RE = /^(?:\/|~|[A-Za-z]:[\\/])/;
 });
 
+// src/core/transcripts/archive-message-id.ts
+var init_archive_message_id = () => {};
+
 // src/core/transcripts/types.ts
 function utcTimestamp(v) {
   if (typeof v !== "string")
@@ -13827,6 +14071,7 @@ var TRANSCRIPT_JSONL_HARD_CAP, TRANSCRIPT_EXPORT_JSON_HARD_CAP, HARNESS_FORMATS;
 var init_types3 = __esm(() => {
   init_sync();
   init_session_mark();
+  init_archive_message_id();
   TRANSCRIPT_JSONL_HARD_CAP = 50 * 1024 * 1024;
   TRANSCRIPT_EXPORT_JSON_HARD_CAP = 200 * 1024 * 1024;
   HARNESS_FORMATS = new Set([
@@ -14361,35 +14606,6 @@ var init_write_gate_store = __esm(() => {
   FROM write_gate_holds`;
 });
 
-// src/core/ai/defaults.ts
-var init_defaults = () => {};
-
-// src/core/embedded-engine.ts
-function processHoldsEmbeddedEngines() {
-  return openEmbeddedEngines > 0;
-}
-var records, openEmbeddedEngines = 0;
-var init_embedded_engine = __esm(() => {
-  init_engine_key();
-  init_defaults();
-  init_contract();
-  init_engine_scope_store();
-  records = new WeakMap;
-  setEmbeddedKeyResolver((engine) => records.has(engineKey(engine)) ? engineKey(engine) : undefined, processHoldsEmbeddedEngines);
-});
-
-// src/core/engine-scope.ts
-function withEngineScope(engine, fn) {
-  return engineScopeStore.run(engine, fn);
-}
-var init_engine_scope = __esm(() => {
-  init_embedded_engine();
-  init_engine_key();
-  init_engine_scope_store();
-  init_read_only_state();
-  init_engine_scope_store();
-});
-
 // src/core/facts/private-fact-pages.ts
 function factOnMemberPageSql(f) {
   const member = (expr) => `left(${expr}, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}'`;
@@ -14492,6 +14708,7 @@ var init_member_facts = __esm(() => {
   init_private_visibility();
   init_facts_fence();
   init_folder_rules();
+  init_closed_lineage();
   init_owner_only();
   init_sql();
   init_engine_scope();
@@ -14745,7 +14962,7 @@ async function readPageSnapshot(query, slug, opts) {
   }
   return readSnapshotStatement(query, slug, opts);
 }
-async function readSnapshotStatement(query, slug, opts) {
+async function readSnapshotStatement(query, slug, opts, timelineLeadOut) {
   const params = [slug];
   const filters = [];
   if (opts?.sourceIds?.length) {
@@ -14816,6 +15033,10 @@ async function readSnapshotStatement(query, slug, opts) {
   if (!isSegmentedPage(page)) {
     page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ""), withdrawals);
     page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ""), withdrawals);
+  }
+  if (timelineLeadOut) {
+    const rawLead = isSegmentedPage(page) ? String(row.timeline_lead ?? "") : page.timeline ?? "";
+    timelineLeadOut.lead = isSegmentedPage(page) ? (await overlayCanonicalBodies(query, "", rawLead, withdrawals, { sourceId: page.source_id, marker: globalPurges, withdrawalMarker: globalWithdrawals })).timeline : rawLead;
   }
   return {
     page,
@@ -15063,6 +15284,7 @@ __export(exports_retrieval_reflex, {
   renderPointerBlock: () => renderPointerBlock,
   renderPointerLine: () => renderPointerLine,
   resolveEntitiesToPointers: () => resolveEntitiesToPointers,
+  resolveKnownPages: () => resolveKnownPages,
   safeSynopsis: () => safeSynopsis,
   surnamePushEnabled: () => surnamePushEnabled
 });
@@ -15085,8 +15307,9 @@ function surnamePushEnabled() {
   return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
 }
 async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}) {
-  if (!candidates.length)
-    return null;
+  return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
+}
+async function resolveInScope(engine, sourceId, candidates, opts) {
   const maxPointers = opts.maxPointers ?? DEFAULT_MAX_POINTERS;
   const priorLc = (opts.priorContextText ?? "").toLowerCase();
   const lexicalArms = opts.lexicalArms !== false;
@@ -15356,6 +15579,18 @@ async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}
   }));
   return { pointers, text: renderPointerBlock(pointers) };
 }
+async function resolveKnownPages(engine, sourceId, slugs, opts = {}) {
+  return withEngineScope(engine, () => knownPagesInScope(engine, sourceId, slugs, opts));
+}
+async function knownPagesInScope(engine, sourceId, slugs, opts) {
+  const rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: "floor" }, { kind: "slugs", slugs });
+  const trust = await gatePointerCandidates(engine, rows, opts);
+  const shown = rows.filter((r) => trust.has(pageKey(r)));
+  if (!shown.length)
+    return null;
+  const overlaid = await overlaidBoundedRows(engine, shown, { excludePrivate: true });
+  return { text: "", pointers: shown.map((r, i) => ({ display: r.title, slug: r.slug, source_id: r.source_id, synopsis: safeSynopsis(overlaid[i]), arm: "slug-suffix", confidence: ARM_CONFIDENCE["slug-suffix"], ...trust.get(pageKey(r)) })) };
+}
 async function gatePointerCandidates(engine, resolved, opts) {
   const policy = opts.eligibility ?? await proactiveEligibility({ engine }, "retrieval_reflex");
   const verdicts = await pageActivationVerdicts(engine, resolved.map((r) => ({ source_id: r.source_id, slug: r.slug })), policy).catch(nullUnlessCapabilityRefusal);
@@ -15438,6 +15673,7 @@ function logDeliveredReflexPointers(engine, pointers) {
 }
 var PREFIX_SQL, DEFAULT_MAX_POINTERS = 3, SYNOPSIS_MAX = 160, PURE_CJK_RE, WEAK_TITLE_ENTITY_TYPES, ARM_CONFIDENCE, SURNAME_PUSH_CONFIDENCE = 0.72, GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
 var init_retrieval_reflex = __esm(() => {
+  init_engine_scope();
   init_config();
   init_registry();
   init_activation();
@@ -16583,14 +16819,7 @@ function envSafeDirectories(source = process.env) {
   return values;
 }
 function safeDirectoryEnv(values) {
-  if (!values.length)
-    return {};
-  const env = { GIT_CONFIG_COUNT: String(values.length) };
-  values.forEach((value, i) => {
-    env[`GIT_CONFIG_KEY_${i}`] = "safe.directory";
-    env[`GIT_CONFIG_VALUE_${i}`] = value;
-  });
-  return env;
+  return values.length ? configEnv(values.map((value) => ["safe.directory", value])) : {};
 }
 function gitChildEnv(extra = {}, source = process.env) {
   const env = {};
@@ -16598,9 +16827,16 @@ function gitChildEnv(extra = {}, source = process.env) {
     if (!DROPPED.has(key) && !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key))
       env[key] = value;
   }
-  return { ...env, ...safeDirectoryEnv(envSafeDirectories(source)), ...extra };
+  return { ...env, ...configEnv([...envSafeDirectories(source).map((value) => ["safe.directory", value]), DURABLE_WRITES]), ...extra };
 }
-var GIT_LOCAL_ENV_VARS, GIT_PATHSPEC_ENV_VARS, DROPPED;
+var GIT_LOCAL_ENV_VARS, GIT_PATHSPEC_ENV_VARS, DROPPED, configEnv = (entries) => {
+  const env = { GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  return env;
+}, DURABLE_WRITES;
 var init_git_env = __esm(() => {
   GIT_LOCAL_ENV_VARS = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -16622,6 +16858,7 @@ var init_git_env = __esm(() => {
   ];
   GIT_PATHSPEC_ENV_VARS = ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
   DROPPED = new Set([...GIT_LOCAL_ENV_VARS, ...GIT_PATHSPEC_ENV_VARS]);
+  DURABLE_WRITES = ["core.fsync", "all"];
 });
 
 // src/core/bun-start-flags.ts
@@ -22926,8 +23163,10 @@ __export(exports_reflex, {
   getDirectPostgresEngine: () => getDirectPostgresEngine,
   isPostgres: () => isPostgres,
   lexicalArmsEnabled: () => lexicalArmsEnabled,
+  pagesStillShown: () => pagesStillShown,
   reflexEnabled: () => reflexEnabled,
   renderReflexAddition: () => renderReflexAddition,
+  shownPageKey: () => shownPageKey,
   volunteerEnabled: () => volunteerEnabled,
   warmReflex: () => warmReflex,
   windowTurnCount: () => windowTurnCount
@@ -23051,9 +23290,63 @@ async function buildReflexAdditionWithMeta(params) {
       }
     }
     writeHeartbeat(cfg, pointers.length + volunteered.length);
-    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded };
+    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded, pages: [...pointers, ...volunteered].map(shownPage) };
   } catch {
     return { text: null, degraded: true };
+  }
+}
+function shownPage(p) {
+  return {
+    slug: p.slug,
+    source_id: p.source_id,
+    display: p.display,
+    synopsis: p.synopsis,
+    ...p.matchedNorm ? { matchedNorm: p.matchedNorm } : {},
+    ...p.trust_tier ? { trust_tier: p.trust_tier } : {}
+  };
+}
+async function pagesStillShown(params, pages) {
+  const wanted = [...new Map(pages.map((p) => [shownPageKey(p), p])).values()];
+  const found = new Map;
+  if (!wanted.length)
+    return found;
+  try {
+    const cfg = loadConfig();
+    const direct = !params.resolveEntities && isPostgres(cfg);
+    let failed = false;
+    const ask = async (group, queries, slugs) => {
+      const candidates = slugs ? [] : group.flatMap(queries).filter(Boolean).map((query) => ({ display: query, query }));
+      if (!candidates.length && !slugs)
+        return;
+      const r = await resolveWithStatus({ ...params, currentUserText: "", priorContextText: "" }, cfg, candidates, {
+        maxPointers: direct ? candidates.length * 10 : VOLUNTEER_MAX_PAGES_CAP * 2,
+        suppression: "slug-only",
+        lexicalArms: false,
+        probe: "volunteer",
+        ...slugs ? { slugs } : {},
+        onDegraded: () => {
+          failed = true;
+        }
+      }, PAGE_CHECK_TIMEOUT_MS);
+      if (r.degraded || failed)
+        throw new Error("page check unavailable");
+      for (const p of r.block?.pointers ?? [])
+        found.set(shownPageKey(p), shownPage(p));
+    };
+    const askAll = async (list, size, queries) => {
+      for (let i = 0;i < list.length; i += size)
+        await ask(list.slice(i, i + size), queries);
+    };
+    const done = await withTimeoutSentinel((async () => {
+      if (!params.resolveEntities)
+        await ask(wanted, () => [], wanted.map((p) => p.slug));
+      await askAll(wanted.filter((p) => !found.has(shownPageKey(p))), direct ? wanted.length : VOLUNTEER_MAX_PAGES_CAP, (p) => [p.slug.slice(p.slug.lastIndexOf("/") + 1)]);
+      const missing = wanted.filter((p) => !found.has(shownPageKey(p)));
+      await askAll(missing, direct ? wanted.length : 1, (p) => [p.display, p.matchedNorm ?? ""]);
+    })(), PAGE_CHECK_TIMEOUT_MS);
+    return done === TIMEOUT_SENTINEL ? null : found;
+  } catch {
+    return null;
   }
 }
 async function buildReflexAddition(params) {
@@ -23074,7 +23367,7 @@ function renderReflexAddition(pointerText, volunteered) {
   return lines.join(`
 `);
 }
-async function resolveWithStatus(params, cfg, candidates, opts) {
+async function resolveWithStatus(params, cfg, candidates, opts, ipcTimeoutMs) {
   if (params.resolveEntities) {
     return { block: await params.resolveEntities(candidates, opts), degraded: false };
   }
@@ -23082,7 +23375,7 @@ async function resolveWithStatus(params, cfg, candidates, opts) {
     const sock = resolveSocketPathForConfig(cfg);
     if (!sock)
       return { block: null, degraded: true };
-    const r = await resolveViaIpc(sock, { candidates, ...opts });
+    const r = await resolveViaIpc(sock, { candidates, ...opts }, ipcTimeoutMs ? { timeoutMs: ipcTimeoutMs } : {});
     return r === IPC_UNAVAILABLE ? { block: null, degraded: true } : { block: r, degraded: false };
   }
   if (isPostgres(cfg)) {
@@ -23091,8 +23384,9 @@ async function resolveWithStatus(params, cfg, candidates, opts) {
       return { block: null, degraded: true };
     const { resolveSourceId } = await loadContextModule("src/core/source-resolver.ts", () => Promise.resolve().then(() => (init_source_resolver(), exports_source_resolver)));
     const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
+    const eligibility = await proactiveEligibility({ engine }, "context_engine");
     return {
-      block: await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, "context_engine") }),
+      block: opts.slugs ? await resolveKnownPages(engine, sourceId, opts.slugs, { eligibility }) : await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility }),
       degraded: false
     };
   }
@@ -23112,32 +23406,44 @@ async function getDirectPostgresEngine(cfg) {
   return getPostgresEngine(cfg);
 }
 async function getPostgresEngine(cfg) {
-  if (_pgEngine)
-    return _pgEngine;
-  if (Date.now() < _pgFailedUntil)
+  const engine = await connectPostgresEngine(cfg);
+  if (engine && schemaVersionSeen(engine) === undefined)
+    await recordSchemaVersionIfKnown(engine, OWNER_ONLY_READ_MODE_SINCE);
+  return engine;
+}
+async function connectPostgresEngine(cfg) {
+  const url = cfg?.database_url;
+  if (_pg?.url !== url)
+    disposeReflex();
+  const conn = _pg ??= { url, engine: null, pending: null, failedUntil: 0 };
+  if (conn.engine)
+    return conn.engine;
+  if (Date.now() < conn.failedUntil)
     return null;
-  if (_pgPending)
-    return _pgPending;
-  _pgPending = (async () => {
+  return conn.pending ??= (async () => {
     try {
       const { createEngine } = await loadContextModule("src/core/engine-factory.ts", () => Promise.resolve().then(() => (init_openclaw_slim_postgres(), exports_openclaw_slim_postgres)));
       const engineConfig = {
         engine: "postgres",
-        database_url: cfg?.database_url,
-        database_path: cfg?.database_path
+        database_url: url,
+        database_path: cfg?.database_path,
+        poolSize: 4
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
-      _pgEngine = engine;
+      if (_pg !== conn) {
+        await engine.disconnect();
+        return null;
+      }
+      conn.engine = engine;
       return engine;
     } catch {
-      _pgFailedUntil = Date.now() + 60000;
+      conn.failedUntil = Date.now() + 60000;
       return null;
     } finally {
-      _pgPending = null;
+      conn.pending = null;
     }
   })();
-  return _pgPending;
 }
 function warmReflex() {
   try {
@@ -23147,15 +23453,11 @@ function warmReflex() {
   } catch {}
 }
 async function disposeReflex() {
-  const e = _pgEngine;
-  _pgEngine = null;
-  _pgPending = null;
-  _pgFailedUntil = 0;
-  if (e) {
-    try {
-      await e.disconnect();
-    } catch {}
-  }
+  const old = _pg;
+  _pg = null;
+  try {
+    await old?.engine?.disconnect();
+  } catch {}
 }
 function writeHeartbeat(cfg, count) {
   try {
@@ -23166,11 +23468,13 @@ function writeHeartbeat(cfg, count) {
 `);
   } catch {}
 }
-var DEFAULT_WINDOW_TURNS = 4, TIMEOUT_MS = 1500, MIN_VOLUNTEER_BUDGET_MS = 50, TIMEOUT_SENTINEL, _pgEngine = null, _pgPending = null, _pgFailedUntil = 0;
+var DEFAULT_WINDOW_TURNS = 4, TIMEOUT_MS = 1500, MIN_VOLUNTEER_BUDGET_MS = 50, TIMEOUT_SENTINEL, PAGE_CHECK_TIMEOUT_MS = 2500, shownPageKey = (p) => `${p.source_id}\x00${p.slug}`, _pg = null;
 var init_reflex = __esm(() => {
   init_registry();
   init_labels();
   init_config();
+  init_owner_only();
+  init_migrate_pending();
   init_read_deadline();
   init_entity_salience();
   init_retrieval_reflex();
@@ -23567,6 +23871,7 @@ __export(exports_core_memory, {
   applyCoreSensitivity: () => applyCoreSensitivity,
   coreChars: () => coreChars,
   coreMarking: () => coreMarking,
+  coreMembersDigest: () => coreMembersDigest,
   coreNoticeLine: () => coreNoticeLine,
   corePriority: () => corePriority,
   coreRevision: () => coreRevision,
@@ -23779,6 +24084,11 @@ async function listCorePages(exec, opts = {}) {
   }
   return pages;
 }
+async function coreMembersDigest(engine, sourceIds) {
+  const [row] = await withEngineScope(engine, () => engine.executeRaw(`SELECT md5(string_agg(p.id::text, ',' ORDER BY p.id)) AS digest FROM pages p
+      WHERE p.deleted_at IS NULL AND p.frontmatter @> $2::text::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql("p", currentOwnerOnlyForm())}`, [[...sourceIds], '{"always_load": true}']));
+  return row?.digest ?? "none";
+}
 function sessionCoreSources(sessionSourceId, allowed) {
   const wanted = [...new Set(["default", sessionSourceId || "default"])];
   return allowed ? wanted.filter((s) => allowed.includes(s)) : wanted;
@@ -23857,6 +24167,7 @@ var init_core_memory = __esm(() => {
   init_engine_scope();
   init_remote_body();
   init_private_visibility();
+  init_owner_only();
   init_quarantine();
   init_tier();
   init_registry();
@@ -24307,9 +24618,27 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     return null;
   if (!await learningTablePresent(engine))
     return null;
-  const [row] = await engine.executeRaw(`SELECT count(*)::int AS n, count(*) FILTER (WHERE kind IN (${list2(QUESTION_KINDS)}))::int AS q,
-            (array_agg(run_id::text ORDER BY created_at DESC, id DESC))[1] AS run_id
-       FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz`, [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()]);
+  const params = [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86400000).toISOString()];
+  const [waiting] = await engine.executeRaw(`SELECT 1 FROM learning_items WHERE source_id = $1 AND state = 'pending' AND shown_at IS NULL AND created_at >= $2::timestamptz LIMIT 1`, params);
+  if (!waiting)
+    return null;
+  const [row] = await engine.executeRaw(`WITH li AS MATERIALIZED (SELECT * FROM learning_items li WHERE li.source_id = $1 AND li.state = 'pending'
+        AND li.shown_at IS NULL AND li.created_at >= $2::timestamptz)
+     SELECT count(*)::int AS n, count(*) FILTER (WHERE li.kind IN (${list2(QUESTION_KINDS)}))::int AS q,
+            (array_agg(li.run_id::text ORDER BY li.created_at DESC, li.id DESC))[1] AS run_id
+       FROM li
+      WHERE CASE li.kind
+        WHEN 'fact_added' THEN EXISTS (SELECT 1 FROM facts f WHERE f.id = li.target_id AND ${liveFact("f")})
+        WHEN 'you_wrote' THEN EXISTS (SELECT 1 FROM facts f WHERE f.id = li.target_id AND ${liveFact("f")})
+        WHEN 'conflict_found' THEN EXISTS (SELECT 1 FROM decide_proposals d
+          JOIN facts n ON n.id = d.new_fact_id AND n.source_id = d.source_id
+          JOIN facts o ON o.id = d.old_fact_id AND o.source_id = d.source_id
+          WHERE d.id = li.target_id AND d.status = 'pending' AND ${liveFact("n")} AND ${liveFact("o")})
+        WHEN 'promise_found' THEN EXISTS (SELECT 1 FROM open_loops l WHERE l.id = li.target_id AND l.status = 'open'
+          AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug AND lp.deleted_at IS NOT NULL)))
+        WHEN 'page_filled' THEN EXISTS (SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = li.target_id AND p.deleted_at IS NULL)
+        WHEN 'duplicate_to_confirm' THEN TRUE
+        ELSE FALSE END`, params, { jitOff: true });
   const count = Number(row?.n ?? 0);
   if (!count || !row?.run_id)
     return null;
@@ -24319,12 +24648,14 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
     count,
     questions,
     run_id: row.run_id,
-    text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} last night; want them?" and, if they say yes, call the learned tool.`
+    text: `[gbrain] Nightly learning: the brain has ${things} to show the user${questions ? ` (${questions} need a yes or no)` : ""}. ` + `Say "I learned ${things} since we last talked; want them?" and, if they say yes, call the learned tool.`
   };
 }
-var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", ");
+var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", "), liveFact = (alias) => `${alias}.expired_at IS NULL AND (${alias}.valid_until IS NULL OR ${alias}.valid_until > now())
+  AND ${projectionEligibleSql("facts", alias, undefined)}`;
 var init_push = __esm(() => {
   init_engine_capabilities();
+  init_sql();
   init_kinds();
 });
 
@@ -24658,7 +24989,7 @@ var init_contract2 = __esm(() => {
 });
 
 // src/core/context/corpus-marks.ts
-import { createHash as createHash15, randomInt } from "node:crypto";
+import { createHash as createHash16, randomInt } from "node:crypto";
 import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
   try {
@@ -24701,7 +25032,7 @@ function copyToFreeName(file, copy) {
 }
 function keepCopy(file, label) {
   const bytes = readFileSync16(file);
-  const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+  const stem = `${file}.${label}-${createHash16("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     if (copyToFreeName(file, copy))
@@ -24898,6 +25229,7 @@ var init_write_promise_ops = __esm(() => {
     "unpurge_page",
     "capture",
     "correct",
+    "save_scoped_correction",
     "memory_write",
     "memory_propose",
     "extract_facts",
@@ -24938,6 +25270,7 @@ var init_write_promise_ops = __esm(() => {
     "purge_fact",
     "delete_page",
     "correct",
+    "save_scoped_correction",
     "takes_supersede",
     "takes_remove",
     "takes_resolve",
@@ -25125,7 +25458,7 @@ var init_claude_code_jsonl = __esm(() => {
 });
 
 // src/core/voice-ref/identity.ts
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 function isVoiceRef(value) {
   return typeof value === "string" && VOICE_REF_RE.test(value);
 }
@@ -25241,7 +25574,7 @@ function makeVoiceRef(origin) {
     topic_id: parsed.topic_id ?? null,
     message_id: parsed.message_id
   });
-  return VOICE_REF_PREFIX + createHash16("sha256").update(canonical).digest("hex");
+  return VOICE_REF_PREFIX + createHash17("sha256").update(canonical).digest("hex");
 }
 function readCandidateOrigins(source) {
   const out = [];
@@ -25874,6 +26207,7 @@ __export(exports_corpus_segments, {
   seatFileName: () => seatFileName,
   segmentFileName: () => segmentFileName,
   segmentHash: () => segmentHash,
+  segmentStamp: () => segmentStamp,
   selfCaptureSidecarJson: () => selfCaptureSidecarJson,
   sessionCorpusFileName: () => sessionCorpusFileName,
   sessionSourceFileName: () => sessionSourceFileName,
@@ -25884,7 +26218,7 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
@@ -25892,7 +26226,7 @@ function safeIdComponent(id) {
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash17("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash18("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
@@ -25914,6 +26248,9 @@ function stampPart(stamp) {
 }
 function segmentFileName(sessionId, hash, stamp) {
   return `${safeIdComponent(sessionId)}.seg-${hash.replace(/[^0-9a-f]/g, "")}${stampPart(stamp)}.txt`;
+}
+function segmentStamp(dir, sessionId, text, stamp) {
+  return existsSync16(join20(dir, segmentFileName(sessionId, segmentHash(text), CORPUS_UNRESOLVED_STAMP))) ? CORPUS_UNRESOLVED_STAMP : stamp;
 }
 function sessionCorpusFileName(sessionId, stamp) {
   return `${safeIdComponent(sessionId)}${stampPart(stamp)}.txt`;
@@ -26090,7 +26427,7 @@ function readOpenclawEventsTail(events, opts = {}) {
 }
 function openclawEventKey(entry) {
   const { id, timestamp } = entry;
-  return typeof id === "string" && id ? createHash17("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
+  return typeof id === "string" && id ? createHash18("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
 }
 function mapOpenclawEntries(entries, library) {
   const turns = [];
@@ -26770,7 +27107,7 @@ var init_corpus_source = __esm(() => {
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
@@ -26811,7 +27148,7 @@ function homeSeat(dir) {
   } catch {
     real = resolve9(dir);
   }
-  return `home-${createHash18("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash19("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -26870,7 +27207,7 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
@@ -27091,7 +27428,7 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash19("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash20("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
@@ -27302,6 +27639,78 @@ async function stampGuestNotes(_ctx, result) {
 var unused_dynamic_stub_default;
 var init_unused_dynamic_stub = __esm(() => {
   unused_dynamic_stub_default = {};
+});
+
+// src/core/context/session-speaker.ts
+var exports_session_speaker = {};
+__export(exports_session_speaker, {
+  DETECTED_PRINCIPAL: () => DETECTED_PRINCIPAL,
+  bankAsSpeaker: () => bankAsSpeaker,
+  speakerOf: () => speakerOf
+});
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
+function readSpeakerSidecar(dir, sessionId) {
+  try {
+    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
+    return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
+  if (readSpeakerSidecar(dir, sessionId))
+    return;
+  const record = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
+  const file = join24(dir, speakerFileName(sessionId));
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
+}
+function corpusFileSpeaker(full) {
+  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
+  return sidecar ? { principal: sidecar.principal } : undefined;
+}
+function speakerOf(full) {
+  const speaker = corpusFileSpeaker(full);
+  return speaker ? { speaker } : {};
+}
+function sessionHasCorpusFiles(dir, sessionId) {
+  const id = speakerFileName(sessionId).slice(0, -SPEAKER_SIDECAR_SUFFIX.length);
+  try {
+    return readdirSync6(dir).some((name) => name.endsWith(".txt") && corpusFileSessionId(name) === id);
+  } catch {
+    return false;
+  }
+}
+function bankAsSpeaker(dir, sessionId, speaker, harness) {
+  if (speaker.kind === "skip")
+    return { bank: "skip", reason: "capture_opt_out", reasons: [] };
+  const recorded = readSpeakerSidecar(dir, sessionId);
+  if (speaker.kind === "owner")
+    return { bank: true, reasons: recorded ? ["speaker_mismatch"] : [] };
+  const reasons = speaker.invalid ? ["speaker_label_invalid"] : [];
+  if (!recorded && sessionHasCorpusFiles(dir, sessionId))
+    return { bank: "failed", reason: "speaker_mismatch", reasons };
+  if (recorded && recorded.principal !== speaker.principal)
+    reasons.push("speaker_mismatch");
+  try {
+    writeSpeakerSidecar(dir, sessionId, speaker, harness);
+  } catch {
+    return { bank: "failed", reason: "speaker_write_failed", reasons };
+  }
+  return { bank: true, reasons };
+}
+var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT_MAX_BYTES, REMOTE_CONTROL_SUBCOMMANDS;
+var init_session_speaker = __esm(() => {
+  init_spawn();
+  init_corpus_marks();
+  init_corpus_segments();
+  LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+  RESERVED = new Set(["off", "owner"]);
+  ANCESTRY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
+  REMOTE_CONTROL_SUBCOMMANDS = new Set(["remote-control", "rc", "remote", "sync", "bridge"]);
 });
 
 // src/core/context/session-state.ts
@@ -27545,78 +27954,6 @@ var init_session_state = __esm(() => {
   init_utils();
 });
 
-// src/core/context/session-speaker.ts
-var exports_session_speaker = {};
-__export(exports_session_speaker, {
-  DETECTED_PRINCIPAL: () => DETECTED_PRINCIPAL,
-  bankAsSpeaker: () => bankAsSpeaker,
-  speakerOf: () => speakerOf
-});
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
-import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
-function readSpeakerSidecar(dir, sessionId) {
-  try {
-    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
-    return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
-  if (readSpeakerSidecar(dir, sessionId))
-    return;
-  const record = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
-  const file = join24(dir, speakerFileName(sessionId));
-  if (!isOwnMark(file))
-    throw new Error("the user has a file with this name");
-  replaceFile(file, JSON.stringify(record) + `
-`);
-}
-function corpusFileSpeaker(full) {
-  const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
-  return sidecar ? { principal: sidecar.principal } : undefined;
-}
-function speakerOf(full) {
-  const speaker = corpusFileSpeaker(full);
-  return speaker ? { speaker } : {};
-}
-function sessionHasCorpusFiles(dir, sessionId) {
-  const id = speakerFileName(sessionId).slice(0, -SPEAKER_SIDECAR_SUFFIX.length);
-  try {
-    return readdirSync6(dir).some((name) => name.endsWith(".txt") && corpusFileSessionId(name) === id);
-  } catch {
-    return false;
-  }
-}
-function bankAsSpeaker(dir, sessionId, speaker, harness) {
-  if (speaker.kind === "skip")
-    return { bank: "skip", reason: "capture_opt_out", reasons: [] };
-  const recorded = readSpeakerSidecar(dir, sessionId);
-  if (speaker.kind === "owner")
-    return { bank: true, reasons: recorded ? ["speaker_mismatch"] : [] };
-  const reasons = speaker.invalid ? ["speaker_label_invalid"] : [];
-  if (!recorded && sessionHasCorpusFiles(dir, sessionId))
-    return { bank: "failed", reason: "speaker_mismatch", reasons };
-  if (recorded && recorded.principal !== speaker.principal)
-    reasons.push("speaker_mismatch");
-  try {
-    writeSpeakerSidecar(dir, sessionId, speaker, harness);
-  } catch {
-    return { bank: "failed", reason: "speaker_write_failed", reasons };
-  }
-  return { bank: true, reasons };
-}
-var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT_MAX_BYTES, REMOTE_CONTROL_SUBCOMMANDS;
-var init_session_speaker = __esm(() => {
-  init_spawn();
-  init_corpus_marks();
-  init_corpus_segments();
-  LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-  RESERVED = new Set(["off", "owner"]);
-  ANCESTRY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
-  REMOTE_CONTROL_SUBCOMMANDS = new Set(["remote-control", "rc", "remote", "sync", "bridge"]);
-});
-
 // src/core/facts/ttl-parse.ts
 function parseDurationShorthandMs(raw) {
   const dur = raw.trim().match(DURATION_RE);
@@ -27647,12 +27984,123 @@ var init_ttl_parse = __esm(() => {
 });
 
 // src/core/facts/noise-scrubber-config.ts
-var AGENT_NOISE_SCRUBBER_KEY = "facts.agent_noise_scrubber", EXTRACT_CRON_JOBS_KEY = "facts.extract_cron_jobs", NOISE_SCRUBBER_DUAL_PLANE_KEYS;
+var exports_noise_scrubber_config = {};
+__export(exports_noise_scrubber_config, {
+  resolveNoiseScrubberConfig: () => resolveNoiseScrubberConfig,
+  resolveNoiseScrubberConfigFromFile: () => resolveNoiseScrubberConfigFromFile
+});
+function parseNoiseScrubberMode(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "on" || normalized === "off" || normalized === "shadow")
+    return normalized;
+  return null;
+}
+function parseExtractCronJobs(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed)
+    return null;
+  if (trimmed === "none")
+    return { kind: "none", raw: "none" };
+  if (trimmed === "all")
+    return { kind: "all", raw: "all" };
+  const parts = trimmed.split(",").map((s) => s.trim());
+  if (parts.some((p) => p.length === 0))
+    return null;
+  const jobs = [];
+  const seen = new Set;
+  for (const p of parts) {
+    if (p === "none" || p === "all")
+      return null;
+    if (!CRON_JOB_SLUG_RE.test(p))
+      return null;
+    if (!seen.has(p)) {
+      seen.add(p);
+      jobs.push(p);
+    }
+  }
+  if (jobs.length === 0)
+    return null;
+  return { kind: "allowlist", jobs, raw: jobs.join(",") };
+}
+function resolveMode(stored, env) {
+  const envRaw = env[AGENT_NOISE_SCRUBBER_ENV];
+  if (typeof envRaw === "string" && envRaw.trim().length > 0) {
+    const parsedEnv = parseNoiseScrubberMode(envRaw);
+    if (parsedEnv)
+      return { mode: parsedEnv, modeValid: true, fromEnv: true };
+  }
+  if (stored == null || typeof stored === "string" && stored.trim() === "") {
+    return { mode: DEFAULT_NOISE_SCRUBBER_MODE, modeValid: true, fromEnv: false };
+  }
+  const parsed = parseNoiseScrubberMode(stored);
+  if (parsed)
+    return { mode: parsed, modeValid: true, fromEnv: false };
+  return { mode: DEFAULT_NOISE_SCRUBBER_MODE, modeValid: false, fromEnv: false };
+}
+function resolveCronPolicy(stored) {
+  if (stored == null || typeof stored === "string" && stored.trim() === "") {
+    return { extractCronJobs: DEFAULT_EXTRACT_CRON_JOBS, cronJobsValid: true };
+  }
+  const parsed = parseExtractCronJobs(stored);
+  if (parsed)
+    return { extractCronJobs: parsed, cronJobsValid: true };
+  return { extractCronJobs: DEFAULT_EXTRACT_CRON_JOBS, cronJobsValid: false };
+}
+function defaultEnv(env) {
+  return env ?? process.env;
+}
+function resolveNoiseScrubberConfigFromFile(fileCfg, env) {
+  const m = resolveMode(fileCfg?.facts?.agent_noise_scrubber, defaultEnv(env));
+  const c = resolveCronPolicy(fileCfg?.facts?.extract_cron_jobs);
+  return { ...m, ...c };
+}
+async function resolveNoiseScrubberConfig(engine, env) {
+  const resolvedEnv = defaultEnv(env);
+  if (!engine) {
+    return { ...resolveMode(null, resolvedEnv), ...resolveCronPolicy(null) };
+  }
+  let dbMode = null;
+  let dbCron = null;
+  let modeReadError = false;
+  let cronReadError = false;
+  const [modeRes, cronRes] = await Promise.allSettled([
+    engine.getConfig(AGENT_NOISE_SCRUBBER_KEY),
+    engine.getConfig(EXTRACT_CRON_JOBS_KEY)
+  ]);
+  if (modeRes.status === "fulfilled")
+    dbMode = modeRes.value;
+  else {
+    rethrowCapabilityRefusal(modeRes.reason);
+    modeReadError = true;
+  }
+  if (cronRes.status === "fulfilled")
+    dbCron = cronRes.value;
+  else {
+    rethrowCapabilityRefusal(cronRes.reason);
+    cronReadError = true;
+  }
+  const resolvedMode = resolveMode(dbMode, resolvedEnv);
+  const effectiveModeReadError = modeReadError && !resolvedMode.fromEnv;
+  return {
+    ...resolvedMode,
+    ...resolveCronPolicy(dbCron),
+    ...effectiveModeReadError ? { modeReadError: true } : {},
+    ...cronReadError ? { cronReadError: true } : {},
+    ...effectiveModeReadError || cronReadError ? { readError: true } : {}
+  };
+}
+var AGENT_NOISE_SCRUBBER_KEY = "facts.agent_noise_scrubber", EXTRACT_CRON_JOBS_KEY = "facts.extract_cron_jobs", AGENT_NOISE_SCRUBBER_ENV = "GBRAIN_AGENT_NOISE_SCRUBBER", NOISE_SCRUBBER_DUAL_PLANE_KEYS, DEFAULT_NOISE_SCRUBBER_MODE = "on", DEFAULT_EXTRACT_CRON_JOBS, CRON_JOB_SLUG_RE;
 var init_noise_scrubber_config = __esm(() => {
   NOISE_SCRUBBER_DUAL_PLANE_KEYS = new Set([
     AGENT_NOISE_SCRUBBER_KEY,
     EXTRACT_CRON_JOBS_KEY
   ]);
+  DEFAULT_EXTRACT_CRON_JOBS = { kind: "none", raw: "none" };
+  CRON_JOB_SLUG_RE = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/;
 });
 
 // src/core/facts/writeback-config.ts
@@ -27767,7 +28215,7 @@ var init_writeback_config = __esm(() => {
 });
 
 // src/core/context/corpus-turns.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 function parseCorpusTurns(raw) {
   const starts = [];
   if (raw.startsWith(`[user]
@@ -27823,7 +28271,7 @@ function parseCorpusTurns(raw) {
   }
   return turns;
 }
-var sha2562 = (text) => createHash20("sha256").update(text).digest("hex");
+var sha2562 = (text) => createHash21("sha256").update(text).digest("hex");
 var init_corpus_turns = __esm(() => {
   init_pasted_content();
 });
@@ -27834,7 +28282,7 @@ __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
   recordCaptureIfOff: () => recordCaptureIfOff
 });
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename9 } from "node:path";
@@ -27844,7 +28292,7 @@ function brainIdentity() {
   try {
     resolved = realpathSync8(dir);
   } catch {}
-  return createHash21("sha256").update(resolved).digest("hex").slice(0, 24);
+  return createHash22("sha256").update(resolved).digest("hex").slice(0, 24);
 }
 function readRecord(path) {
   let raw;
@@ -28878,21 +29326,23 @@ async function coreTrustIdentityWithPolicy(engine, sourceId = "default") {
       loadContextModule("src/core/context/compiled-withdrawal-digest.ts", () => Promise.resolve().then(() => (init_compiled_withdrawal_digest(), exports_compiled_withdrawal_digest)))
     ]);
     const sources = coreMod.sessionCoreSources(sourceId);
-    const [proactive, brainRef, wdDigest] = await Promise.all([
+    const [proactive, brainRef, wdDigest, members] = await Promise.all([
       genMod.proactiveCacheIdentity({ engine }, "core_delivery"),
       brainMod.readBrainRef(engine),
-      digestMod.readCoreWithdrawalDigest(engine, sources)
+      digestMod.readCoreWithdrawalDigest(engine, sources),
+      coreMod.coreMembersDigest(engine, sources)
     ]);
     if (!proactive.identity)
       return null;
     return {
-      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? "none"}/sources=${sources.join(",")}/${proactive.identity}/wd=${wdDigest}`,
+      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? "none"}/sources=${sources.join(",")}/${proactive.identity}/wd=${wdDigest}/pages=${members}`,
       policy: proactive.policy
     };
   } catch {
     return null;
   }
 }
+var coreTrustOf = (identity) => identity?.replace(/\/pages=[^/]*$/, "") ?? null;
 async function learnedLineFromEngine(engine, sourceId) {
   try {
     const { learnedPushLine } = await loadContextModule("src/core/learning/push.ts", () => Promise.resolve().then(() => (init_push(), exports_push)));
@@ -28996,8 +29446,8 @@ function buildOpenClawCoreLane(opts) {
       activeLogger.warn(`[gbrain] OpenClaw core memory fetch timed out after ${opts.timeoutMs}ms; skipping core block for this turn${suffix}. Check database or pooler latency.`);
     } catch {}
   }
-  async function fetchCore(sessionId, memoIdentity) {
-    const wantAtRisk = !atRiskShown.has(sessionId ?? "default");
+  async function fetchCore(sessionId, memoIdentity, recheckAtRisk) {
+    const wantAtRisk = recheckAtRisk || !atRiskShown.has(sessionId ?? "default");
     let timedOut = false;
     const deadlineHit = () => timedOut;
     const work = opts.fetcher ? opts.fetcher(sessionId, memoIdentity).catch(() => null) : (async () => {
@@ -29071,9 +29521,9 @@ function buildOpenClawCoreLane(opts) {
     }
     return res;
   }
-  async function getCore(sessionId) {
+  async function getCore(sessionId, recheckAtRisk = false) {
     const live = memo && nowFn() - memo.at < CORE_MEMO_TTL_MS ? memo : null;
-    const refresh = await fetchCore(sessionId, live?.identity ?? null);
+    const refresh = await fetchCore(sessionId, live?.identity ?? null, recheckAtRisk);
     if (refresh === null || refresh.kind === "unchanged" && (!isV2CoreIdentity(refresh.identity) || refresh.identity !== live?.identity)) {
       memo = null;
       return { value: { text: "", pressure: null }, identity: null, failed: true };
@@ -29089,13 +29539,13 @@ function buildOpenClawCoreLane(opts) {
     memo = v2Identity ? { at: nowFn(), identity: v2Identity, value: refresh.value } : null;
     return { value: refresh.value, identity: v2Identity, failed: false };
   }
-  async function buildParts({ sessionId, messages, tokenBudget, availableTools }) {
+  async function buildParts({ sessionId, messages, tokenBudget, availableTools, recheckAtRisk }) {
     const estimatedTokens = estimateMessageTokens(messages);
     let core = { text: "", pressure: null };
     let identity = null;
     let failed = false;
     try {
-      const res = await getCore(sessionId);
+      const res = await getCore(sessionId, recheckAtRisk);
       core = res.value;
       identity = res.identity;
       failed = res.failed;
@@ -29123,7 +29573,7 @@ function buildOpenClawCoreLane(opts) {
       warned.add(key);
       dynamicNotices.push(pressureNotice(Math.min(99, Math.round(estimatedTokens / window * 100))));
     }
-    return { coreText, identity, dynamicNotices, failed };
+    return { coreText, identity, dynamicNotices, atRisk: core.atRisk ?? null, failed };
   }
   const lane = {
     parts: buildParts,
@@ -32313,744 +32763,10 @@ class TurnTailCoordinator {
 
 // src/core/context/assemble-turn.ts
 init_config();
-init_contract_envelope();
-function resolveContextEngineBoundedMemory(configured) {
-  const raw = readMemoryMomentEnvRaw(BOUNDED_MEMORY_FLAG_ENV);
-  const envExplicit = typeof raw === "string" && raw.trim() !== "" ? !isEnvDisabled(raw) && isConfigTruthy(raw) : null;
-  if (envExplicit === false)
-    return { enabled: false };
-  if (configured) {
-    if (configured.enabled === undefined && envExplicit === true) {
-      return { ...configured, enabled: true };
-    }
-    return configured;
-  }
-  if (envExplicit !== true)
-    return;
-  return { enabled: true };
-}
-function makeDegradedAssembleBoundedMemory(stage = "assemble_turn_bounded_memory", code = "store_unavailable") {
-  const baseBudgets = resolveBudgets("assemble_turn");
-  return {
-    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
-    surface: "assemble_turn",
-    outcome: "degraded_empty",
-    provenance_envelope: TURN_CONTEXT_ENVELOPE,
-    silence_reason: null,
-    access: {
-      outcome: "authorized",
-      visibility_ceiling: "world",
-      fail_closed: true,
-      world_only_push_preserved: true
-    },
-    coverage: {
-      status: "degraded",
-      empty_means_never_told: false,
-      failures: [
-        {
-          code,
-          stage,
-          reason: "provider_error",
-          observable: true,
-          affects_completeness: true
-        }
-      ],
-      freshness_as_of: new Date().toISOString()
-    },
-    budgets: {
-      ...baseBudgets,
-      used_added_tokens: 0,
-      used_optional_associations: 0,
-      timed_out_optional_work: false
-    },
-    items: [],
-    text_block: ""
-  };
-}
-function makeDefaultAssembleBoundedMemory(signals) {
-  const failures = [];
-  if (signals.coreFailed) {
-    failures.push({
-      code: "store_unavailable",
-      stage: "assemble_turn_core",
-      reason: "provider_error",
-      observable: true,
-      affects_completeness: true
-    });
-  }
-  if (signals.reflexDegraded) {
-    failures.push({
-      code: "store_unavailable",
-      stage: "assemble_turn_reflex",
-      reason: "provider_error",
-      observable: true,
-      affects_completeness: true
-    });
-  }
-  const baseBudgets = resolveBudgets("assemble_turn");
-  const degraded = failures.length > 0;
-  return {
-    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
-    surface: "assemble_turn",
-    outcome: degraded ? "degraded_empty" : "silent",
-    provenance_envelope: TURN_CONTEXT_ENVELOPE,
-    silence_reason: degraded ? null : "no_authorized_candidates",
-    access: {
-      outcome: "authorized",
-      visibility_ceiling: "world",
-      fail_closed: true,
-      world_only_push_preserved: true
-    },
-    coverage: {
-      status: degraded ? "degraded" : "complete",
-      empty_means_never_told: false,
-      failures,
-      freshness_as_of: new Date().toISOString()
-    },
-    budgets: {
-      ...baseBudgets,
-      used_added_tokens: 0,
-      used_optional_associations: 0,
-      timed_out_optional_work: false
-    },
-    items: [],
-    text_block: ""
-  };
-}
-async function enforceWorldOnlyAssembleBoundedMemory(res, project) {
-  if (res.outcome === "opaque_unknown") {
-    return { response: makeOpaqueUnknownResponse({ surface: "assemble_turn" }), strippedPrivate: false };
-  }
-  const ceilingViolated = res.access.visibility_ceiling !== "world" || res.access.world_only_push_preserved === false;
-  const rawItems = Array.isArray(res.items) ? res.items : [];
-  await Promise.resolve().then(() => init_contract2());
-  const worldItems = [];
-  let droppedItem = false;
-  for (const item of rawItems) {
-    const clean = sanitizeBoundedMemoryItem(item, {
-      visibilityCeiling: "world",
-      includeQuarantined: false,
-      project
-    });
-    if (clean)
-      worldItems.push(clean);
-    else
-      droppedItem = true;
-  }
-  const stripped = droppedItem || ceilingViolated;
-  const safeReceiptHook = res.receipt_hook ? {
-    ephemeral: res.receipt_hook.ephemeral,
-    stage: "selected",
-    ...res.receipt_hook.turn_receipt_id !== undefined ? { turn_receipt_id: res.receipt_hook.turn_receipt_id } : {},
-    selected_item_ids: res.outcome === "items" ? worldItems.map((item) => item.id) : [],
-    authorized_candidate_count: res.outcome === "items" ? worldItems.length : 0
-  } : undefined;
-  const worldAccess = {
-    outcome: "authorized",
-    visibility_ceiling: "world",
-    fail_closed: true,
-    world_only_push_preserved: true
-  };
-  if (res.outcome !== "items") {
-    return {
-      strippedPrivate: stripped || rawItems.length > 0 || Boolean(res.text_block),
-      response: {
-        ...res,
-        surface: "assemble_turn",
-        access: worldAccess,
-        budgets: {
-          ...res.budgets,
-          used_added_tokens: 0,
-          used_optional_associations: 0
-        },
-        items: [],
-        text_block: "",
-        ...safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}
-      }
-    };
-  }
-  if (worldItems.length === 0) {
-    const hasFailures = Array.isArray(res.coverage?.failures) && res.coverage.failures.length > 0;
-    return {
-      strippedPrivate: stripped,
-      response: {
-        schema_version: res.schema_version,
-        surface: "assemble_turn",
-        outcome: hasFailures ? "degraded_empty" : "silent",
-        provenance_envelope: res.provenance_envelope,
-        silence_reason: hasFailures ? null : "no_authorized_candidates",
-        access: worldAccess,
-        coverage: hasFailures ? { ...res.coverage, status: "degraded" } : res.coverage,
-        budgets: {
-          ...res.budgets,
-          used_added_tokens: 0,
-          used_optional_associations: 0
-        },
-        items: [],
-        text_block: "",
-        ...safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}
-      }
-    };
-  }
-  const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
-  const usedOptional = worldItems.filter((item) => item.selection_signals?.is_optional_association === true).length;
-  return {
-    strippedPrivate: stripped,
-    response: {
-      schema_version: res.schema_version,
-      surface: "assemble_turn",
-      outcome: "items",
-      provenance_envelope: res.provenance_envelope,
-      silence_reason: null,
-      access: worldAccess,
-      coverage: res.coverage,
-      budgets: {
-        ...res.budgets,
-        used_added_tokens: Math.ceil(safeTextBlock.length / 4),
-        used_optional_associations: usedOptional
-      },
-      items: worldItems,
-      text_block: safeTextBlock,
-      ...safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}
-    }
-  };
-}
-function isWorldSafeBoundedMemoryText(bm) {
-  if (!bm || bm.outcome !== "items" || bm.items.length === 0 || typeof bm.text_block !== "string" || !bm.text_block) {
-    return false;
-  }
-  if (bm.access.outcome !== "authorized")
-    return false;
-  if (bm.access.visibility_ceiling !== "world" || !bm.access.world_only_push_preserved)
-    return false;
-  return bm.items.every((item) => item.scope.visibility === "world");
-}
-function isBoundedMemoryCacheable(bm) {
-  if (!bm)
-    return true;
-  if (bm.outcome === "opaque_unknown")
-    return false;
-  if (bm.access.visibility_ceiling !== "world" || bm.access.world_only_push_preserved === false)
-    return false;
-  if (bm.items.some((item) => item.scope.visibility !== "world"))
-    return false;
-  if (bm.coverage.status === "complete")
-    return true;
-  return bm.coverage.status === "partial" && bm.coverage.failures.length > 0 && bm.coverage.failures.every((f) => f.code === "budget_trimmed");
-}
-async function resolveAssembleBoundedMemory(opts, signals) {
-  if (opts?.enabled !== true) {
-    return { response: null, failed: false };
-  }
-  if (!opts.buildBoundedMemory) {
-    const res = makeDefaultAssembleBoundedMemory(signals);
-    return { response: res, failed: res.outcome === "degraded_empty" };
-  }
-  try {
-    const normalizedProject = typeof opts.project === "string" && opts.project.trim() ? opts.project.trim() : null;
-    const raw = await opts.buildBoundedMemory({ project: normalizedProject });
-    if (!raw)
-      return { response: null, failed: false };
-    const { response, strippedPrivate } = await enforceWorldOnlyAssembleBoundedMemory(raw, normalizedProject);
-    return { response, failed: strippedPrivate };
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    return { response: makeDegradedAssembleBoundedMemory(), failed: true };
-  }
-}
-function resolveCurrentPromptText(params) {
-  if (typeof params.currentPrompt === "string" && params.currentPrompt.trim()) {
-    return params.currentPrompt;
-  }
-  const last = params.effectiveMessages[params.effectiveMessages.length - 1];
-  if (!last || last.role !== "user")
-    return null;
-  if (typeof last.content === "string" && last.content.trim())
-    return last.content;
-  if (Array.isArray(last.content)) {
-    const parts = last.content.map((part) => part && typeof part === "object" && typeof part.text === "string" ? part.text : "").filter(Boolean);
-    if (parts.length > 0)
-      return parts.join(" ");
-  }
-  return null;
-}
-function estimateWrappedTailTokens(rawTail) {
-  const wrapped = formatEphemeralTurnTail(rawTail);
-  return wrapped ? Math.ceil(wrapped.length / 4) : 0;
-}
-function buildFrozenPrefix(parts) {
-  const out = [];
-  if (parts.coreText)
-    out.push(parts.coreText);
-  if (parts.settledCheckpointBlock)
-    out.push(parts.settledCheckpointBlock);
-  if (parts.memoryAddition)
-    out.push(parts.memoryAddition);
-  return out.join(`
+init_reflex();
 
-`);
-}
-function recordCoreIdentity(map, key, identity) {
-  if (!identity)
-    return;
-  if (!map.has(key) && map.size >= 64) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined)
-      map.delete(oldest);
-  }
-  map.set(key, identity);
-}
-function computeRawTranscriptDigest(messages) {
-  if (messages.length === 0)
-    return "0";
-  return `${computePreTurnHistoryDigest(messages.slice(0, -1))}|${computePreTurnHistoryDigest(messages)}`;
-}
-function buildCoordinatorPartitionKey(workspaceDir, partition) {
-  return [
-    workspaceDir,
-    partition.brainId,
-    partition.sourceIncarnation,
-    partition.readerScope,
-    partition.surface,
-    partition.sessionId,
-    String(partition.withdrawalVersion)
-  ].join("\x00");
-}
-function buildPreBuildPartition(params, scope, deliveryMode) {
-  const sessionPartitionId = params.checkpointSid ?? (params.sessionKey?.trim() || params.sessionId || "default");
-  const withdrawalVersion = currentWithdrawalVersion();
-  const knownCoreId = params.lastCoreIdentityBySession.get(sessionPartitionId) ?? null;
-  const fileConfig = loadConfigFileOnly();
-  const brainPartition = deriveTurnMemoryBrainPartition({
-    workspaceDir: params.workspaceDir,
-    coreIdentity: knownCoreId,
-    config: fileConfig
-  });
-  const bmProjTag = typeof params.boundedMemory?.project === "string" && params.boundedMemory.project.trim() ? `:p=${encodeURIComponent(params.boundedMemory.project.trim())}` : "";
-  const bmFlagTag = params.boundedMemory?.enabled === true ? `:bm1${bmProjTag}` : ":bm0";
-  const partition = {
-    brainId: brainPartition.brainId,
-    sourceIncarnation: brainPartition.sourceIncarnation,
-    readerScope: `owner:${scope.sessionClass}:${scope.agentId ?? "default"}`,
-    surface: (deliveryMode === "model_request" ? "openclaw-model-request" : "openclaw-prompt-build") + bmFlagTag,
-    sessionId: sessionPartitionId,
-    withdrawalVersion
-  };
-  return {
-    sessionPartitionId,
-    withdrawalVersion,
-    knownCoreId,
-    fileConfig,
-    brainPartition,
-    partition,
-    partitionKey: buildCoordinatorPartitionKey(params.workspaceDir, partition)
-  };
-}
-async function assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt = 0) {
-  const coordinator = params.tailCoordinator;
-  const explicitTurnId = extractExplicitTurnId({
-    turnId: params.turnId,
-    runtimeContext: params.runtimeContext,
-    messages: params.effectiveMessages
-  });
-  const {
-    sessionPartitionId,
-    withdrawalVersion,
-    knownCoreId,
-    fileConfig,
-    brainPartition,
-    partition,
-    partitionKey: preBuildPartitionKey
-  } = buildPreBuildPartition(params, scope, deliveryMode);
-  const preserved = coordinator.getPreservedMidTurnTail({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-    turnId: explicitTurnId,
-    hasPrompt: params.hasCurrentPrompt,
-    hasInBandUserMessage,
-    messageCount: preTurnMessageCount,
-    historyDigest,
-    rawMessageCount,
-    rawHistoryDigest,
-    partitionKey: preBuildPartitionKey
-  });
-  if (preserved) {
-    coordinator.armPreservedRetryRebind({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-    const foldingBudget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
-    const assembledMessages = params.foldMessages(params.messages, foldingBudget);
-    return {
-      messages: assembledMessages,
-      estimatedTokens: estimateMessageTokens(assembledMessages),
-      ...preserved.frozenPrefix ? { systemPromptAddition: preserved.frozenPrefix } : {},
-      ...params.boundedMemory?.enabled === true && preserved.boundedMemory ? { bounded_memory: preserved.boundedMemory } : {}
-    };
-  }
-  const checkpointState = params.checkpointSid ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: false, pending: false })) : { block: null, settled: true, pending: false };
-  const memoryAddition = params.buildMemoryAddition();
-  const bundle = await params.turnMemory.getOrBuild({
-    turnId: explicitTurnId,
-    partition,
-    bypassCache: params.hasHostResolver,
-    build: async () => {
-      const contextBlock = params.buildLiveContextBlock();
-      const coreParts = await params.buildCoreParts(params.messages, params.tokenBudget);
-      const reflexRes = await params.buildReflex(params.effectiveMessages);
-      const bmResolved = await resolveAssembleBoundedMemory(params.boundedMemory, {
-        coreFailed: coreParts.failed,
-        reflexDegraded: Boolean(reflexRes.degraded),
-        reflexHasText: Boolean(reflexRes.text?.trim())
-      });
-      const boundedMemory = bmResolved.response;
-      const backupNote = params.readBackupNote();
-      const finalBrainPartition = coreParts.identity ? deriveTurnMemoryBrainPartition({
-        workspaceDir: params.workspaceDir,
-        coreIdentity: coreParts.identity,
-        config: fileConfig
-      }) : brainPartition;
-      const resolvedPartition = {
-        ...partition,
-        brainId: finalBrainPartition.brainId,
-        sourceIncarnation: finalBrainPartition.sourceIncarnation
-      };
-      const partitionKey = buildCoordinatorPartitionKey(params.workspaceDir, resolvedPartition);
-      const freshOneShotNotices = [...coreParts.dynamicNotices];
-      if (backupNote)
-        freshOneShotNotices.push(backupNote);
-      const identityUnverifiable = coreParts.failed || knownCoreId !== null && coreParts.identity === null;
-      const carriedNotices = identityUnverifiable ? [] : coordinator.getPendingOneShotNotices({
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        turnId: explicitTurnId,
-        hasPrompt: params.hasCurrentPrompt,
-        messageCount: preTurnMessageCount,
-        historyDigest,
-        rawMessageCount,
-        rawHistoryDigest,
-        prompt: currentPrompt,
-        partitionKey
-      });
-      const mergedOneShotNotices = [];
-      for (const notice of [...carriedNotices, ...freshOneShotNotices]) {
-        if (notice && !mergedOneShotNotices.includes(notice))
-          mergedOneShotNotices.push(notice);
-      }
-      const dynamicParts = [contextBlock, ...mergedOneShotNotices];
-      if (checkpointState.block && !checkpointState.settled)
-        dynamicParts.push(checkpointState.block);
-      if (reflexRes.text)
-        dynamicParts.push(reflexRes.text);
-      if (isWorldSafeBoundedMemoryText(boundedMemory))
-        dynamicParts.push(boundedMemory.text_block);
-      if (Boolean(reflexRes.text?.trim()) && !dynamicParts.some((part) => part.includes(PROACTIVE_CONTEXT_VERIFICATION_CUE))) {
-        dynamicParts.push(PROACTIVE_CONTEXT_VERIFICATION_CUE);
-      }
-      const dynamicTail = dynamicParts.join(`
-
-`);
-      const estimatedTailTokens = estimateWrappedTailTokens(dynamicTail);
-      const coreIdChanged = Boolean(coreParts.identity && knownCoreId && coreParts.identity !== knownCoreId);
-      if (boundedMemory?.outcome !== "opaque_unknown") {
-        recordCoreIdentity(params.lastCoreIdentityBySession, sessionPartitionId, coreParts.identity);
-      }
-      const cacheable = !params.hasHostResolver && !coreParts.failed && !reflexRes.degraded && !checkpointState.pending && !coreIdChanged && !bmResolved.failed && isBoundedMemoryCacheable(boundedMemory);
-      return {
-        value: {
-          frozenCoreText: coreParts.coreText,
-          coreIdentity: coreParts.identity,
-          dynamicTail,
-          estimatedTailTokens,
-          oneShotNotices: mergedOneShotNotices,
-          partitionKey,
-          ...boundedMemory ? { boundedMemory } : {}
-        },
-        cacheable,
-        resolvedPartition
-      };
-    }
-  });
-  if (bundle.boundedMemory?.outcome === "opaque_unknown") {
-    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-    const opaqueMessages = params.foldMessages(params.messages, params.tokenBudget);
-    return {
-      messages: opaqueMessages,
-      estimatedTokens: estimateMessageTokens(opaqueMessages),
-      bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" })
-    };
-  }
-  const foldingBudget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - bundle.estimatedTailTokens) : undefined;
-  const assembledMessages = params.foldMessages(params.messages, foldingBudget);
-  if (currentWithdrawalVersion() !== withdrawalVersion) {
-    if (attempt < 1) {
-      return assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
-    }
-    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-    return {
-      messages: assembledMessages,
-      estimatedTokens: estimateMessageTokens(assembledMessages)
-    };
-  }
-  const frozenPrefix = buildFrozenPrefix({
-    coreText: bundle.frozenCoreText,
-    settledCheckpointBlock: checkpointState.settled ? checkpointState.block : null,
-    memoryAddition
-  });
-  coordinator.stageTurnTail({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-    turnId: explicitTurnId,
-    preTurnMessageCount,
-    preTurnHistoryDigest: historyDigest,
-    rawMessageCount,
-    rawHistoryDigest,
-    prompt: currentPrompt,
-    hasPrompt: params.hasCurrentPrompt,
-    frozenPrefix,
-    partitionKey: bundle.partitionKey,
-    dynamicTail: bundle.dynamicTail,
-    estimatedTailTokens: bundle.estimatedTailTokens,
-    pendingOneShotNotices: bundle.oneShotNotices,
-    withdrawalVersion,
-    expectedMode: deliveryMode,
-    ...bundle.boundedMemory ? { boundedMemory: bundle.boundedMemory } : {}
-  });
-  return {
-    messages: assembledMessages,
-    estimatedTokens: estimateMessageTokens(assembledMessages),
-    ...frozenPrefix ? { systemPromptAddition: frozenPrefix } : {},
-    ...bundle.boundedMemory ? { bounded_memory: bundle.boundedMemory } : {}
-  };
-}
-async function assembleTurn(input) {
-  let params = input;
-  if (params.removeLostLibraryText) {
-    const [messages, effectiveMessages] = await params.removeLostLibraryText(params.checkpointSid, [params.messages, params.effectiveMessages]);
-    params = { ...params, messages, effectiveMessages };
-  }
-  const factoryRec = params.defaultAgentId ? { agentId: params.defaultAgentId } : undefined;
-  const effectiveSessionKey = (typeof params.sessionKey === "string" && params.sessionKey.trim() ? params.sessionKey.trim() : undefined) ?? (typeof params.defaultSessionKey === "string" && params.defaultSessionKey.trim() ? params.defaultSessionKey.trim() : undefined);
-  const scopeSignals = readScopeContextFromRecords(factoryRec, params.runtimeContext, params.scopeParams);
-  let scope = classifySessionOwnerScope({
-    sessionKey: effectiveSessionKey,
-    sessionId: params.sessionId,
-    ...scopeSignals,
-    policy: params.sessionScopePolicy
-  });
-  if (scope.ownerBrainAllowed && params.defaultSessionKey && effectiveSessionKey && params.defaultSessionKey.trim().toLowerCase() !== effectiveSessionKey.toLowerCase()) {
-    const factoryScope = classifySessionOwnerScope({
-      sessionKey: params.defaultSessionKey,
-      sessionId: params.sessionId,
-      ...scopeSignals,
-      policy: params.sessionScopePolicy
-    });
-    if (!factoryScope.ownerBrainAllowed)
-      scope = factoryScope;
-  }
-  if (!scope.ownerBrainAllowed) {
-    params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-    const opaqueField = params.boundedMemory?.enabled === true ? { bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" }) } : {};
-    if (scope.reason === "agent_excluded") {
-      return {
-        messages: params.messages,
-        estimatedTokens: estimateMessageTokens(params.messages),
-        ...opaqueField
-      };
-    }
-    const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
-    return {
-      messages: assembledMessages,
-      estimatedTokens: estimateMessageTokens(assembledMessages),
-      ...opaqueField
-    };
-  }
-  const mode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
-  if (mode === "tail_ephemeral" && params.tailCoordinator) {
-    const explicitTurnId = extractExplicitTurnId({
-      turnId: params.turnId,
-      runtimeContext: params.runtimeContext,
-      messages: params.effectiveMessages
-    });
-    const trailingUserMessage = params.messages.length > 0 && params.messages[params.messages.length - 1]?.role === "user";
-    const hasInBandUserMessage = Boolean(params.includesCurrentPrompt) || !params.hasCurrentPrompt && trailingUserMessage;
-    const preTurnMessages = hasInBandUserMessage ? params.messages.slice(0, -1) : params.messages;
-    const preTurnMessageCount = preTurnMessages.length;
-    const historyDigest = computePreTurnHistoryDigest(preTurnMessages);
-    const rawMessageCount = params.messages.length;
-    const rawHistoryDigest = computeRawTranscriptDigest(params.messages);
-    const currentPrompt = resolveCurrentPromptText(params);
-    const currentMode = params.tailCoordinator.effectiveMode({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey
-    });
-    const preCheckPartitionKey = currentMode !== "legacy" ? buildPreBuildPartition(params, scope, currentMode).partitionKey : null;
-    const preserved = preCheckPartitionKey !== null ? params.tailCoordinator.getPreservedMidTurnTail({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      turnId: explicitTurnId,
-      hasPrompt: params.hasCurrentPrompt,
-      hasInBandUserMessage,
-      messageCount: preTurnMessageCount,
-      historyDigest,
-      rawMessageCount,
-      rawHistoryDigest,
-      partitionKey: preCheckPartitionKey
-    }) : null;
-    const deliveryMode = preserved ? currentMode : params.tailCoordinator.checkPreviousTurnLiveness({ sessionId: params.sessionId, sessionKey: params.sessionKey }, explicitTurnId, {
-      hasPrompt: params.hasCurrentPrompt,
-      messageCount: preTurnMessageCount,
-      historyDigest,
-      rawMessageCount,
-      rawHistoryDigest,
-      prompt: currentPrompt
-    });
-    if (deliveryMode !== "legacy") {
-      return assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt);
-    }
-    params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-  }
-  const buildLegacy = async (attempt) => {
-    const wdVer = currentWithdrawalVersion();
-    const contextBlock = params.buildLiveContextBlock();
-    const checkpointState = params.checkpointSid ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: true })) : { block: null, settled: true };
-    const memoryAddition = params.buildMemoryAddition();
-    const reflexRes = await params.buildReflex(params.effectiveMessages);
-    const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
-    const coreParts = await params.buildCoreParts(assembledMessages, params.tokenBudget);
-    const bmResolved = await resolveAssembleBoundedMemory(params.boundedMemory, {
-      coreFailed: coreParts.failed,
-      reflexDegraded: Boolean(reflexRes.degraded),
-      reflexHasText: Boolean(reflexRes.text?.trim())
-    });
-    const boundedMemory = bmResolved.response;
-    if (currentWithdrawalVersion() !== wdVer) {
-      if (attempt < 1)
-        return buildLegacy(attempt + 1);
-      return {
-        messages: assembledMessages,
-        estimatedTokens: estimateMessageTokens(assembledMessages)
-      };
-    }
-    if (boundedMemory?.outcome === "opaque_unknown") {
-      params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-      return {
-        messages: assembledMessages,
-        estimatedTokens: estimateMessageTokens(assembledMessages),
-        bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" })
-      };
-    }
-    const parts = [
-      contextBlock,
-      ...coreParts.coreText ? [coreParts.coreText] : [],
-      ...coreParts.dynamicNotices
-    ];
-    if (checkpointState.block)
-      parts.push(checkpointState.block);
-    if (memoryAddition)
-      parts.push(memoryAddition);
-    if (reflexRes.text)
-      parts.push(reflexRes.text);
-    if (isWorldSafeBoundedMemoryText(boundedMemory))
-      parts.push(boundedMemory.text_block);
-    const backupNote = params.readBackupNote();
-    if (backupNote)
-      parts.push(backupNote);
-    return {
-      messages: assembledMessages,
-      estimatedTokens: estimateMessageTokens(assembledMessages),
-      systemPromptAddition: parts.join(`
-
-`),
-      ...boundedMemory ? { bounded_memory: boundedMemory } : {}
-    };
-  };
-  return buildLegacy(0);
-}
-// src/core/continuity/turn1-reader.ts
-import { dirname as dirname8, join as join18, resolve as resolve8 } from "node:path";
-var CONTINUITY_TURN1_LEAF_SCHEMA = "gbrain.continuity.turn1.v1";
-var DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
-function resolveDotfileSourceIdFromFs(startDir, io) {
-  if (!startDir || typeof startDir !== "string" || !startDir.trim())
-    return null;
-  let dir = resolve8(startDir);
-  for (let depth = 0;depth < 64; depth++) {
-    const candidate = join18(dir, ".gbrain-source");
-    try {
-      const st = io.lstatSync(candidate);
-      if (st.isFile() && !st.isSymbolicLink() && (st.mode & 2) === 0) {
-        const line = io.readFileSync(candidate, "utf8").trim().split(`
-`)[0]?.trim() ?? "";
-        if (DOTFILE_SOURCE_ID_RE.test(line))
-          return line;
-      }
-    } catch {}
-    const parent = dirname8(dir);
-    if (parent === dir)
-      break;
-    dir = parent;
-  }
-  return null;
-}
-var CONTINUITY_TURN1_LEAF_MAX_BYTES = 2048;
-function clampUtf8(text, maxBytes) {
-  if (Buffer.byteLength(text, "utf8") <= maxBytes)
-    return text;
-  if (maxBytes <= 3)
-    return "";
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes - 3)
-      lo = mid;
-    else
-      hi = mid - 1;
-  }
-  return `${text.slice(0, lo)}...`;
-}
-function continuityTurn1SnapshotCandidatePaths(gbrainHome) {
-  if (!gbrainHome || typeof gbrainHome !== "string")
-    return [];
-  return [
-    join18(gbrainHome, "integrations", "continuity", "turn1-envelope.json"),
-    join18(gbrainHome, ".gbrain", "integrations", "continuity", "turn1-envelope.json")
-  ];
-}
-function parseTurn1ContinuitySnapshotBlock(rawJson, opts = {}) {
-  if (!rawJson || typeof rawJson !== "string")
-    return null;
-  try {
-    const parsed = JSON.parse(rawJson);
-    if (!parsed || parsed.schema !== CONTINUITY_TURN1_LEAF_SCHEMA)
-      return null;
-    if (parsed.envelope?.status !== "active")
-      return null;
-    if (opts.ownerId && parsed.owner_id !== opts.ownerId)
-      return null;
-    if (opts.sourceId && parsed.source_id !== opts.sourceId)
-      return null;
-    if (typeof parsed.rendered_block !== "string" || parsed.rendered_block.trim().length === 0)
-      return null;
-    const cap = Math.max(256, Math.min(opts.maxBytes ?? CONTINUITY_TURN1_LEAF_MAX_BYTES, CONTINUITY_TURN1_LEAF_MAX_BYTES));
-    return clampUtf8(parsed.rendered_block, cap);
-  } catch {
-    return null;
-  }
-}
-function readTurn1ContinuityBlockFromFs(gbrainHome, io, opts = {}) {
-  for (const candidate of continuityTurn1SnapshotCandidatePaths(gbrainHome)) {
-    if (!io.existsSync(candidate))
-      continue;
-    try {
-      return parseTurn1ContinuitySnapshotBlock(io.readFileSync(candidate, "utf8"), opts);
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-// src/core/context-engine.ts
-init_load_warning();
+// src/core/context/kept-turns.ts
+import { createHash as createHash15 } from "node:crypto";
 
 // src/core/context/prior-context.ts
 var CATALOG_TOOL_NAMES = new Set([
@@ -33730,7 +33446,1031 @@ function getPriorContextText(messages) {
 `).slice(-20000);
 }
 
+// src/core/context/kept-turns.ts
+function sendsReturnedMessagesToClaude(p) {
+  return p.runtimeSettings?.executionHost?.id === "openclaw-embedded" && /claude/i.test(p.runtimeSettings.model?.resolved || p.model || "");
+}
+var SESSION_CAP = 64;
+var SENT_CAP = 16384;
+var REMOVED_REASONING_TEXT = "[assistant reasoning omitted]";
+var hash = (s) => createHash15("sha256").update(s).digest("hex").slice(0, 32);
+
+class KeptTurnStore {
+  sessions = new Map;
+  sent = new Set;
+  get(key) {
+    const found = this.sessions.get(key) ?? { turns: [], core: null, dead: [], running: false, unconfirmed: [], systemText: "", withdrawalVersion: 0 };
+    this.sessions.delete(key);
+    this.sessions.set(key, found);
+    if (this.sessions.size > SESSION_CAP)
+      this.sessions.delete(this.sessions.keys().next().value);
+    return found;
+  }
+  strip(messages) {
+    const out = messages.filter((m) => {
+      const text = ownText(m);
+      return text === null || !this.sent.has(hash(text));
+    });
+    return out.length === messages.length ? messages : out;
+  }
+  remember(text) {
+    const digest = hash(text);
+    this.sent.delete(digest);
+    this.sent.add(digest);
+    if (this.sent.size > SENT_CAP)
+      this.sent.delete(this.sent.values().next().value);
+  }
+  revoke(key, messages) {
+    const session = this.sessions.get(key);
+    if (!session)
+      return messages;
+    const digests = historyDigests(messages);
+    session.running = false;
+    dropRewritten(session, digests);
+    killPending(session, digests);
+    if (session.turns.length || session.core)
+      forgetAll(session, digests);
+    return placeKept(this, session, messages);
+  }
+}
+var CORE_UPDATE_LINE = "Core memory was edited during this conversation. This is how it reads now; it replaces the earlier version:";
+var PART_ORDER = ["liveContext", "core", "notices", "atRisk", "checkpoint", "reflex"];
+function renderKeptTurn(session, turn) {
+  const newest = turn === session.turns[session.turns.length - 1];
+  const shown = PART_ORDER.filter((name) => newest || !session.unconfirmed.includes(name));
+  return formatEphemeralTurnTail(shown.flatMap((name) => name === "core" && turn.parts.core ? `${CORE_UPDATE_LINE}
+
+${turn.parts.core}` : turn.parts[name] ?? []).filter(Boolean).join(`
+
+`));
+}
+function ownText(message) {
+  const c = message?.content;
+  if (message?.role !== "user" || !Array.isArray(c) || c.length !== 1)
+    return null;
+  const text = c[0]?.text;
+  return typeof text === "string" ? text : null;
+}
+function historyDigests(messages) {
+  const out = [""];
+  for (const m of messages) {
+    const callId = m?.toolCallId ?? m?.tool_call_id;
+    const body = callId !== undefined ? String(callId) : extractMessageText(m?.content);
+    out.push(hash(`${out[out.length - 1]}\x00${m?.role}\x00${body}`));
+  }
+  return out;
+}
+function dropRewritten(session, digests) {
+  const bad = session.turns.findIndex((t) => digests[t.at] !== t.before || t.through !== undefined && digests[t.at + 1] !== t.through);
+  if (bad >= 0) {
+    session.turns.splice(bad);
+    if (session.deadFrom !== undefined)
+      session.deadFrom = 0;
+  }
+  for (const t of session.turns)
+    t.through ??= digests[t.at + 1];
+  if (session.dead.some((d) => digests[d.to] !== d.through))
+    killThinking(session, 0, digests, true);
+}
+var promptDigest = (prompt) => hash((prompt ?? "").replace(/\r\n/g, `
+`).trim());
+function standing(session, name) {
+  for (let i = session.turns.length - 1;i >= 0; i--)
+    if (session.turns[i].parts[name])
+      return session.turns[i].parts[name];
+  return;
+}
+function takeOut(session, turn, name, digests) {
+  delete turn.parts[name];
+  if (name === "reflex")
+    turn.pages = [];
+  killThinking(session, turn.at, digests);
+}
+function killThinking(session, from, digests, replace = false) {
+  const to = digests.length - 1;
+  if (session.running || from >= to)
+    session.deadFrom = Math.min(session.deadFrom ?? from, from);
+  const kept = replace ? [] : session.dead.filter((d) => d.from < from);
+  session.dead = from < to ? [...kept, { from, to, through: digests[to] }] : kept;
+}
+function killPending(session, digests) {
+  const from = session.deadFrom;
+  session.deadFrom = undefined;
+  if (from !== undefined)
+    killThinking(session, from, digests);
+}
+function forgetAll(session, digests) {
+  killThinking(session, 0, digests);
+  session.turns = [];
+  session.core = null;
+  session.systemText = "";
+}
+var isThinking = (block) => /^(redacted_)?thinking$/.test(String(block?.type));
+function placeKept(store, session, messages) {
+  const byIndex = new Map(session.turns.map((t) => [t.at, t]));
+  const out = [];
+  for (let i = 0;i <= messages.length; i++) {
+    const turn = byIndex.get(i);
+    const text = turn ? renderKeptTurn(session, turn) : "";
+    if (text) {
+      store.remember(text);
+      out.push({ role: "user", content: [{ type: "text", text }], timestamp: turn.createdAt });
+    }
+    const m = messages[i];
+    if (m === undefined)
+      continue;
+    if (m.role === "assistant" && Array.isArray(m.content) && m.content.some(isThinking) && session.dead.some((d) => i >= d.from && i < d.to)) {
+      const rest = m.content.filter((b) => !isThinking(b));
+      out.push({ ...m, content: rest.length ? rest : [{ type: "text", text: REMOVED_REASONING_TEXT }] });
+    } else
+      out.push(m);
+  }
+  return out;
+}
+function keptTokens(session) {
+  return session.turns.reduce((sum, t) => sum + Math.ceil(renderKeptTurn(session, t).length / 4), 0);
+}
+
+// src/core/context/assemble-turn.ts
+init_contract_envelope();
+function resolveContextEngineBoundedMemory(configured) {
+  const raw = readMemoryMomentEnvRaw(BOUNDED_MEMORY_FLAG_ENV);
+  const envExplicit = typeof raw === "string" && raw.trim() !== "" ? !isEnvDisabled(raw) && isConfigTruthy(raw) : null;
+  if (envExplicit === false)
+    return { enabled: false };
+  if (configured) {
+    if (configured.enabled === undefined && envExplicit === true) {
+      return { ...configured, enabled: true };
+    }
+    return configured;
+  }
+  if (envExplicit !== true)
+    return;
+  return { enabled: true };
+}
+function makeDegradedAssembleBoundedMemory(stage = "assemble_turn_bounded_memory", code = "store_unavailable") {
+  const baseBudgets = resolveBudgets("assemble_turn");
+  return {
+    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+    surface: "assemble_turn",
+    outcome: "degraded_empty",
+    provenance_envelope: TURN_CONTEXT_ENVELOPE,
+    silence_reason: null,
+    access: {
+      outcome: "authorized",
+      visibility_ceiling: "world",
+      fail_closed: true,
+      world_only_push_preserved: true
+    },
+    coverage: {
+      status: "degraded",
+      empty_means_never_told: false,
+      failures: [
+        {
+          code,
+          stage,
+          reason: "provider_error",
+          observable: true,
+          affects_completeness: true
+        }
+      ],
+      freshness_as_of: new Date().toISOString()
+    },
+    budgets: {
+      ...baseBudgets,
+      used_added_tokens: 0,
+      used_optional_associations: 0,
+      timed_out_optional_work: false
+    },
+    items: [],
+    text_block: ""
+  };
+}
+function makeDefaultAssembleBoundedMemory(signals) {
+  const failures = [];
+  if (signals.coreFailed) {
+    failures.push({
+      code: "store_unavailable",
+      stage: "assemble_turn_core",
+      reason: "provider_error",
+      observable: true,
+      affects_completeness: true
+    });
+  }
+  if (signals.reflexDegraded) {
+    failures.push({
+      code: "store_unavailable",
+      stage: "assemble_turn_reflex",
+      reason: "provider_error",
+      observable: true,
+      affects_completeness: true
+    });
+  }
+  const baseBudgets = resolveBudgets("assemble_turn");
+  const degraded = failures.length > 0;
+  return {
+    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+    surface: "assemble_turn",
+    outcome: degraded ? "degraded_empty" : "silent",
+    provenance_envelope: TURN_CONTEXT_ENVELOPE,
+    silence_reason: degraded ? null : "no_authorized_candidates",
+    access: {
+      outcome: "authorized",
+      visibility_ceiling: "world",
+      fail_closed: true,
+      world_only_push_preserved: true
+    },
+    coverage: {
+      status: degraded ? "degraded" : "complete",
+      empty_means_never_told: false,
+      failures,
+      freshness_as_of: new Date().toISOString()
+    },
+    budgets: {
+      ...baseBudgets,
+      used_added_tokens: 0,
+      used_optional_associations: 0,
+      timed_out_optional_work: false
+    },
+    items: [],
+    text_block: ""
+  };
+}
+async function enforceWorldOnlyAssembleBoundedMemory(res, project) {
+  if (res.outcome === "opaque_unknown") {
+    return { response: makeOpaqueUnknownResponse({ surface: "assemble_turn" }), strippedPrivate: false };
+  }
+  const ceilingViolated = res.access.visibility_ceiling !== "world" || res.access.world_only_push_preserved === false;
+  const rawItems = Array.isArray(res.items) ? res.items : [];
+  await Promise.resolve().then(() => init_contract2());
+  const worldItems = [];
+  let droppedItem = false;
+  for (const item of rawItems) {
+    const clean = sanitizeBoundedMemoryItem(item, {
+      visibilityCeiling: "world",
+      includeQuarantined: false,
+      project
+    });
+    if (clean)
+      worldItems.push(clean);
+    else
+      droppedItem = true;
+  }
+  const stripped = droppedItem || ceilingViolated;
+  const safeReceiptHook = res.receipt_hook ? {
+    ephemeral: res.receipt_hook.ephemeral,
+    stage: "selected",
+    ...res.receipt_hook.turn_receipt_id !== undefined ? { turn_receipt_id: res.receipt_hook.turn_receipt_id } : {},
+    selected_item_ids: res.outcome === "items" ? worldItems.map((item) => item.id) : [],
+    authorized_candidate_count: res.outcome === "items" ? worldItems.length : 0
+  } : undefined;
+  const worldAccess = {
+    outcome: "authorized",
+    visibility_ceiling: "world",
+    fail_closed: true,
+    world_only_push_preserved: true
+  };
+  if (res.outcome !== "items") {
+    return {
+      strippedPrivate: stripped || rawItems.length > 0 || Boolean(res.text_block),
+      response: {
+        ...res,
+        surface: "assemble_turn",
+        access: worldAccess,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: 0,
+          used_optional_associations: 0
+        },
+        items: [],
+        text_block: "",
+        ...safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}
+      }
+    };
+  }
+  if (worldItems.length === 0) {
+    const hasFailures = Array.isArray(res.coverage?.failures) && res.coverage.failures.length > 0;
+    return {
+      strippedPrivate: stripped,
+      response: {
+        schema_version: res.schema_version,
+        surface: "assemble_turn",
+        outcome: hasFailures ? "degraded_empty" : "silent",
+        provenance_envelope: res.provenance_envelope,
+        silence_reason: hasFailures ? null : "no_authorized_candidates",
+        access: worldAccess,
+        coverage: hasFailures ? { ...res.coverage, status: "degraded" } : res.coverage,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: 0,
+          used_optional_associations: 0
+        },
+        items: [],
+        text_block: "",
+        ...safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}
+      }
+    };
+  }
+  const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
+  const usedOptional = worldItems.filter((item) => item.selection_signals?.is_optional_association === true).length;
+  return {
+    strippedPrivate: stripped,
+    response: {
+      schema_version: res.schema_version,
+      surface: "assemble_turn",
+      outcome: "items",
+      provenance_envelope: res.provenance_envelope,
+      silence_reason: null,
+      access: worldAccess,
+      coverage: res.coverage,
+      budgets: {
+        ...res.budgets,
+        used_added_tokens: Math.ceil(safeTextBlock.length / 4),
+        used_optional_associations: usedOptional
+      },
+      items: worldItems,
+      text_block: safeTextBlock,
+      ...safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}
+    }
+  };
+}
+function isWorldSafeBoundedMemoryText(bm) {
+  if (!bm || bm.outcome !== "items" || bm.items.length === 0 || typeof bm.text_block !== "string" || !bm.text_block) {
+    return false;
+  }
+  if (bm.access.outcome !== "authorized")
+    return false;
+  if (bm.access.visibility_ceiling !== "world" || !bm.access.world_only_push_preserved)
+    return false;
+  return bm.items.every((item) => item.scope.visibility === "world");
+}
+function isBoundedMemoryCacheable(bm) {
+  if (!bm)
+    return true;
+  if (bm.outcome === "opaque_unknown")
+    return false;
+  if (bm.access.visibility_ceiling !== "world" || bm.access.world_only_push_preserved === false)
+    return false;
+  if (bm.items.some((item) => item.scope.visibility !== "world"))
+    return false;
+  if (bm.coverage.status === "complete")
+    return true;
+  return bm.coverage.status === "partial" && bm.coverage.failures.length > 0 && bm.coverage.failures.every((f) => f.code === "budget_trimmed");
+}
+async function resolveAssembleBoundedMemory(opts, signals) {
+  if (opts?.enabled !== true) {
+    return { response: null, failed: false };
+  }
+  if (!opts.buildBoundedMemory) {
+    const res = makeDefaultAssembleBoundedMemory(signals);
+    return { response: res, failed: res.outcome === "degraded_empty" };
+  }
+  try {
+    const normalizedProject = typeof opts.project === "string" && opts.project.trim() ? opts.project.trim() : null;
+    const raw = await opts.buildBoundedMemory({ project: normalizedProject });
+    if (!raw)
+      return { response: null, failed: false };
+    const { response, strippedPrivate } = await enforceWorldOnlyAssembleBoundedMemory(raw, normalizedProject);
+    return { response, failed: strippedPrivate };
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return { response: makeDegradedAssembleBoundedMemory(), failed: true };
+  }
+}
+function resolveCurrentPromptText(params) {
+  if (typeof params.currentPrompt === "string" && params.currentPrompt.trim()) {
+    return params.currentPrompt;
+  }
+  const last = params.effectiveMessages[params.effectiveMessages.length - 1];
+  if (!last || last.role !== "user")
+    return null;
+  if (typeof last.content === "string" && last.content.trim())
+    return last.content;
+  if (Array.isArray(last.content)) {
+    const parts = last.content.map((part) => part && typeof part === "object" && typeof part.text === "string" ? part.text : "").filter(Boolean);
+    if (parts.length > 0)
+      return parts.join(" ");
+  }
+  return null;
+}
+function estimateWrappedTailTokens(rawTail) {
+  const wrapped = formatEphemeralTurnTail(rawTail);
+  return wrapped ? Math.ceil(wrapped.length / 4) : 0;
+}
+function buildFrozenPrefix(parts) {
+  const out = [];
+  if (parts.coreText)
+    out.push(parts.coreText);
+  if (parts.settledCheckpointBlock)
+    out.push(parts.settledCheckpointBlock);
+  if (parts.memoryAddition)
+    out.push(parts.memoryAddition);
+  return out.join(`
+
+`);
+}
+function recordCoreIdentity(map, key, identity) {
+  if (!identity)
+    return;
+  if (!map.has(key) && map.size >= 64) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined)
+      map.delete(oldest);
+  }
+  map.set(key, identity);
+}
+function computeRawTranscriptDigest(messages) {
+  if (messages.length === 0)
+    return "0";
+  return `${computePreTurnHistoryDigest(messages.slice(0, -1))}|${computePreTurnHistoryDigest(messages)}`;
+}
+function buildCoordinatorPartitionKey(workspaceDir, partition) {
+  return [
+    workspaceDir,
+    partition.brainId,
+    partition.sourceIncarnation,
+    partition.readerScope,
+    partition.surface,
+    partition.sessionId,
+    String(partition.withdrawalVersion)
+  ].join("\x00");
+}
+function buildPreBuildPartition(params, scope, deliveryMode) {
+  const sessionPartitionId = params.checkpointSid ?? (params.sessionKey?.trim() || params.sessionId || "default");
+  const withdrawalVersion = currentWithdrawalVersion();
+  const knownCoreId = params.lastCoreIdentityBySession.get(sessionPartitionId) ?? null;
+  const fileConfig = loadConfigFileOnly();
+  const brainPartition = deriveTurnMemoryBrainPartition({
+    workspaceDir: params.workspaceDir,
+    coreIdentity: knownCoreId,
+    config: fileConfig
+  });
+  const bmProjTag = typeof params.boundedMemory?.project === "string" && params.boundedMemory.project.trim() ? `:p=${encodeURIComponent(params.boundedMemory.project.trim())}` : "";
+  const bmFlagTag = params.boundedMemory?.enabled === true ? `:bm1${bmProjTag}` : ":bm0";
+  const partition = {
+    brainId: brainPartition.brainId,
+    sourceIncarnation: brainPartition.sourceIncarnation,
+    readerScope: `owner:${scope.sessionClass}:${scope.agentId ?? "default"}`,
+    surface: (deliveryMode === "model_request" ? "openclaw-model-request" : "openclaw-prompt-build") + bmFlagTag,
+    sessionId: sessionPartitionId,
+    withdrawalVersion
+  };
+  return {
+    sessionPartitionId,
+    withdrawalVersion,
+    knownCoreId,
+    fileConfig,
+    brainPartition,
+    partition,
+    partitionKey: buildCoordinatorPartitionKey(params.workspaceDir, partition)
+  };
+}
+async function assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt = 0) {
+  const coordinator = params.tailCoordinator;
+  const explicitTurnId = extractExplicitTurnId({
+    turnId: params.turnId,
+    runtimeContext: params.runtimeContext,
+    messages: params.effectiveMessages
+  });
+  const {
+    sessionPartitionId,
+    withdrawalVersion,
+    knownCoreId,
+    fileConfig,
+    brainPartition,
+    partition,
+    partitionKey: preBuildPartitionKey
+  } = buildPreBuildPartition(params, scope, deliveryMode);
+  const preserved = coordinator.getPreservedMidTurnTail({
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    turnId: explicitTurnId,
+    hasPrompt: params.hasCurrentPrompt,
+    hasInBandUserMessage,
+    messageCount: preTurnMessageCount,
+    historyDigest,
+    rawMessageCount,
+    rawHistoryDigest,
+    partitionKey: preBuildPartitionKey
+  });
+  if (preserved) {
+    coordinator.armPreservedRetryRebind({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    const foldingBudget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
+    const assembledMessages = params.foldMessages(params.messages, foldingBudget);
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages),
+      ...preserved.frozenPrefix ? { systemPromptAddition: preserved.frozenPrefix } : {},
+      ...params.boundedMemory?.enabled === true && preserved.boundedMemory ? { bounded_memory: preserved.boundedMemory } : {}
+    };
+  }
+  const checkpointState = params.checkpointSid ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: false, pending: false })) : { block: null, settled: true, pending: false };
+  const memoryAddition = params.buildMemoryAddition();
+  const bundle = await params.turnMemory.getOrBuild({
+    turnId: explicitTurnId,
+    partition,
+    bypassCache: params.hasHostResolver,
+    build: async () => {
+      const contextBlock = params.buildLiveContextBlock();
+      const coreParts = await params.buildCoreParts(params.messages, params.tokenBudget);
+      const reflexRes = await params.buildReflex(params.effectiveMessages);
+      const bmResolved = await resolveAssembleBoundedMemory(params.boundedMemory, {
+        coreFailed: coreParts.failed,
+        reflexDegraded: Boolean(reflexRes.degraded),
+        reflexHasText: Boolean(reflexRes.text?.trim())
+      });
+      const boundedMemory = bmResolved.response;
+      const backupNote = params.readBackupNote();
+      const finalBrainPartition = coreParts.identity ? deriveTurnMemoryBrainPartition({
+        workspaceDir: params.workspaceDir,
+        coreIdentity: coreParts.identity,
+        config: fileConfig
+      }) : brainPartition;
+      const resolvedPartition = {
+        ...partition,
+        brainId: finalBrainPartition.brainId,
+        sourceIncarnation: finalBrainPartition.sourceIncarnation
+      };
+      const partitionKey = buildCoordinatorPartitionKey(params.workspaceDir, resolvedPartition);
+      const freshOneShotNotices = [...coreParts.dynamicNotices];
+      if (backupNote)
+        freshOneShotNotices.push(backupNote);
+      const identityUnverifiable = coreParts.failed || knownCoreId !== null && coreParts.identity === null;
+      const carriedNotices = identityUnverifiable ? [] : coordinator.getPendingOneShotNotices({
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        turnId: explicitTurnId,
+        hasPrompt: params.hasCurrentPrompt,
+        messageCount: preTurnMessageCount,
+        historyDigest,
+        rawMessageCount,
+        rawHistoryDigest,
+        prompt: currentPrompt,
+        partitionKey
+      });
+      const mergedOneShotNotices = [];
+      for (const notice of [...carriedNotices, ...freshOneShotNotices]) {
+        if (notice && !mergedOneShotNotices.includes(notice))
+          mergedOneShotNotices.push(notice);
+      }
+      const dynamicParts = [contextBlock, ...mergedOneShotNotices];
+      if (checkpointState.block && !checkpointState.settled)
+        dynamicParts.push(checkpointState.block);
+      if (reflexRes.text)
+        dynamicParts.push(reflexRes.text);
+      if (isWorldSafeBoundedMemoryText(boundedMemory))
+        dynamicParts.push(boundedMemory.text_block);
+      if (Boolean(reflexRes.text?.trim()) && !dynamicParts.some((part) => part.includes(PROACTIVE_CONTEXT_VERIFICATION_CUE))) {
+        dynamicParts.push(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+      }
+      const dynamicTail = dynamicParts.join(`
+
+`);
+      const estimatedTailTokens = estimateWrappedTailTokens(dynamicTail);
+      const coreIdChanged = Boolean(coreParts.identity && knownCoreId && coreParts.identity !== knownCoreId);
+      if (boundedMemory?.outcome !== "opaque_unknown") {
+        recordCoreIdentity(params.lastCoreIdentityBySession, sessionPartitionId, coreParts.identity);
+      }
+      const cacheable = !params.hasHostResolver && !coreParts.failed && !reflexRes.degraded && !checkpointState.pending && !coreIdChanged && !bmResolved.failed && isBoundedMemoryCacheable(boundedMemory);
+      return {
+        value: {
+          frozenCoreText: coreParts.coreText,
+          coreIdentity: coreParts.identity,
+          dynamicTail,
+          estimatedTailTokens,
+          oneShotNotices: mergedOneShotNotices,
+          partitionKey,
+          ...boundedMemory ? { boundedMemory } : {}
+        },
+        cacheable,
+        resolvedPartition
+      };
+    }
+  });
+  if (bundle.boundedMemory?.outcome === "opaque_unknown") {
+    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    const opaqueMessages = params.foldMessages(params.messages, params.tokenBudget);
+    return {
+      messages: opaqueMessages,
+      estimatedTokens: estimateMessageTokens(opaqueMessages),
+      bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" })
+    };
+  }
+  const foldingBudget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - bundle.estimatedTailTokens) : undefined;
+  const assembledMessages = params.foldMessages(params.messages, foldingBudget);
+  if (currentWithdrawalVersion() !== withdrawalVersion) {
+    if (attempt < 1) {
+      return assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
+    }
+    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages)
+    };
+  }
+  const frozenPrefix = buildFrozenPrefix({
+    coreText: bundle.frozenCoreText,
+    settledCheckpointBlock: checkpointState.settled ? checkpointState.block : null,
+    memoryAddition
+  });
+  coordinator.stageTurnTail({
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    turnId: explicitTurnId,
+    preTurnMessageCount,
+    preTurnHistoryDigest: historyDigest,
+    rawMessageCount,
+    rawHistoryDigest,
+    prompt: currentPrompt,
+    hasPrompt: params.hasCurrentPrompt,
+    frozenPrefix,
+    partitionKey: bundle.partitionKey,
+    dynamicTail: bundle.dynamicTail,
+    estimatedTailTokens: bundle.estimatedTailTokens,
+    pendingOneShotNotices: bundle.oneShotNotices,
+    withdrawalVersion,
+    expectedMode: deliveryMode,
+    ...bundle.boundedMemory ? { boundedMemory: bundle.boundedMemory } : {}
+  });
+  return {
+    messages: assembledMessages,
+    estimatedTokens: estimateMessageTokens(assembledMessages),
+    ...frozenPrefix ? { systemPromptAddition: frozenPrefix } : {},
+    ...bundle.boundedMemory ? { bounded_memory: bundle.boundedMemory } : {}
+  };
+}
+var MAX_CORE_UPDATES = 3;
+var keptSessionKey = (p) => `${p.workspaceDir}\x00${p.sessionId || p.sessionKey || ""}`;
+function onlyAdds(before, after) {
+  const now = new Set(after.split(`
+`));
+  return before.split(`
+`).every((line) => now.has(line) || /\/[\d,]+ chars$/.test(line));
+}
+function settleCore(session, core, digests) {
+  const updates = session.turns.filter((t) => t.parts.core).length;
+  const newest = standing(session, "core") ?? session.core?.text;
+  const sameTrust = core.identity !== null && coreTrustOf(core.identity) === coreTrustOf(session.core?.identity);
+  if (session.core && core.coreText === newest && (sameTrust || updates === 0)) {
+    session.core.identity = core.identity;
+    return;
+  }
+  const adds = session.core !== null && sameTrust && onlyAdds(newest ?? "", core.coreText);
+  if (adds && !session.running && session.turns.length > 0 && updates < MAX_CORE_UPDATES)
+    return core.coreText;
+  for (const t of session.turns)
+    delete t.parts.core;
+  if (session.core && !adds)
+    killThinking(session, 0, digests);
+  session.core = { text: core.coreText, identity: core.identity };
+  return;
+}
+function confirmKept(session, core, shown, digests, at) {
+  const unconfirmed = new Set(core.failed ? ["core", "atRisk"] : []);
+  if (shown === null)
+    unconfirmed.add("reflex");
+  const slugs = [];
+  let removed = 0;
+  const remove = (turn, name) => {
+    takeOut(session, turn, name, digests);
+    removed++;
+  };
+  for (const turn of session.turns) {
+    const sameTrust = turn.identity !== null && coreTrustOf(turn.identity) === coreTrustOf(core.identity);
+    if (turn.parts.atRisk && !core.failed && turn.parts.atRisk !== core.atRisk)
+      remove(turn, "atRisk");
+    if (!turn.parts.reflex || shown === null)
+      continue;
+    const now = turn.pages.map((p) => shown.get(shownPageKey(p)));
+    const edited = turn.pages.map((p, i) => now[i]?.synopsis !== p.synopsis);
+    if (turn.pages.some((p, i) => !now[i] || now[i].trust_tier !== p.trust_tier))
+      remove(turn, "reflex");
+    else if (edited.includes(true) && core.failed)
+      unconfirmed.add("reflex");
+    else if (edited.includes(true) && !sameTrust)
+      remove(turn, "reflex");
+    else if (turn.at < at)
+      slugs.push(...turn.pages.filter((_, i) => !edited[i]).map((p) => p.slug));
+  }
+  session.unconfirmed = [...unconfirmed];
+  return { slugs, removed };
+}
+async function assembleKept(params, handedBack, attempt = 0) {
+  const store = params.keptTurns;
+  const session = store.get(keptSessionKey(params));
+  params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+  const version = currentWithdrawalVersion();
+  const history = params.messages;
+  const digests = historyDigests(history);
+  const inBand = Boolean(params.includesCurrentPrompt) || !params.hasCurrentPrompt && history[history.length - 1]?.role === "user";
+  const at = inBand ? history.length - 1 : history.length;
+  const prompt = promptDigest(resolveCurrentPromptText(params));
+  const last = session.turns[session.turns.length - 1];
+  const running = handedBack && (!(params.hasCurrentPrompt || inBand) || last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === "toolResult"));
+  session.running = running;
+  dropRewritten(session, digests);
+  if (!running)
+    killPending(session, digests);
+  if (!running || !session.core || session.withdrawalVersion !== version) {
+    const [core, shown] = await Promise.all([
+      params.buildCoreParts(history, params.tokenBudget, session.turns.some((t) => t.parts.atRisk)),
+      params.pagesStillShown?.(session.turns.flatMap((t) => t.pages)) ?? null
+    ]);
+    const { slugs, removed } = confirmKept(session, core, shown, digests, at);
+    if (!running)
+      session.turns = session.turns.filter((t) => t.at < at);
+    if (running && last) {
+      for (const name of session.unconfirmed)
+        if (last.parts[name])
+          takeOut(session, last, name, digests);
+    }
+    if (removed)
+      params.warn?.(`[gbrain] took ${removed} earlier context block(s) out of a running chat because the brain no longer shows them; Claude loses its thinking from there on once.`);
+    const coreUpdate = core.failed ? undefined : settleCore(session, core, digests);
+    const memoryAddition = params.buildMemoryAddition();
+    session.systemText = [core.failed ? "" : session.core?.text, memoryAddition].filter(Boolean).join(`
+
+`);
+    if (!running) {
+      const checkpoint = params.checkpointSid ? (await params.getCheckpointState(params.checkpointSid).catch(() => null))?.block : null;
+      const liveContext = params.buildLiveContextBlock();
+      const reflex = await params.buildReflex(params.effectiveMessages, slugs);
+      const atRisk = core.atRisk && core.dynamicNotices.includes(core.atRisk) ? core.atRisk : undefined;
+      const backupNote = params.readBackupNote();
+      const notices = [...core.dynamicNotices.filter((n) => n !== atRisk), ...backupNote ? [backupNote] : []];
+      const parts = {
+        ...liveContext !== standing(session, "liveContext") ? { liveContext } : {},
+        ...coreUpdate ? { core: coreUpdate } : {},
+        ...notices.length ? { notices } : {},
+        ...atRisk ? { atRisk } : {},
+        ...checkpoint && checkpoint !== standing(session, "checkpoint") ? { checkpoint } : {},
+        ...reflex.text?.trim() ? { reflex: `${reflex.text}
+
+${PROACTIVE_CONTEXT_VERIFICATION_CUE}` } : {}
+      };
+      session.turns.push({
+        at,
+        before: digests[at],
+        prompt,
+        createdAt: Date.now(),
+        parts,
+        pages: parts.reflex ? reflex.pages ?? [] : [],
+        identity: core.identity
+      });
+    }
+    session.withdrawalVersion = version;
+  }
+  const raced = currentWithdrawalVersion() !== version;
+  if (raced && attempt < 1)
+    return assembleKept(params, handedBack, attempt + 1);
+  if (raced)
+    forgetAll(session, digests);
+  const budget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - keptTokens(session)) : undefined;
+  const messages = placeKept(store, session, params.foldMessages(history, budget));
+  return {
+    messages,
+    estimatedTokens: estimateMessageTokens(messages),
+    ...session.systemText ? { systemPromptAddition: session.systemText } : {}
+  };
+}
+async function assembleTurn(input) {
+  let params = input;
+  if (params.keptTurns)
+    params = { ...params, messages: params.keptTurns.strip(params.messages), effectiveMessages: params.keptTurns.strip(params.effectiveMessages) };
+  const handedBack = params.messages !== input.messages;
+  if (params.removeLostLibraryText) {
+    const [messages, effectiveMessages] = await params.removeLostLibraryText(params.checkpointSid, [params.messages, params.effectiveMessages]);
+    params = { ...params, messages, effectiveMessages };
+  }
+  const factoryRec = params.defaultAgentId ? { agentId: params.defaultAgentId } : undefined;
+  const effectiveSessionKey = (typeof params.sessionKey === "string" && params.sessionKey.trim() ? params.sessionKey.trim() : undefined) ?? (typeof params.defaultSessionKey === "string" && params.defaultSessionKey.trim() ? params.defaultSessionKey.trim() : undefined);
+  const scopeSignals = readScopeContextFromRecords(factoryRec, params.runtimeContext, params.scopeParams);
+  let scope = classifySessionOwnerScope({
+    sessionKey: effectiveSessionKey,
+    sessionId: params.sessionId,
+    ...scopeSignals,
+    policy: params.sessionScopePolicy
+  });
+  if (scope.ownerBrainAllowed && params.defaultSessionKey && effectiveSessionKey && params.defaultSessionKey.trim().toLowerCase() !== effectiveSessionKey.toLowerCase()) {
+    const factoryScope = classifySessionOwnerScope({
+      sessionKey: params.defaultSessionKey,
+      sessionId: params.sessionId,
+      ...scopeSignals,
+      policy: params.sessionScopePolicy
+    });
+    if (!factoryScope.ownerBrainAllowed)
+      scope = factoryScope;
+  }
+  if (!scope.ownerBrainAllowed) {
+    if (params.keptTurns)
+      params = { ...params, messages: params.keptTurns.revoke(keptSessionKey(params), params.messages) };
+    params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    const opaqueField = params.boundedMemory?.enabled === true ? { bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" }) } : {};
+    if (scope.reason === "agent_excluded") {
+      return {
+        messages: params.messages,
+        estimatedTokens: estimateMessageTokens(params.messages),
+        ...opaqueField
+      };
+    }
+    const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages),
+      ...opaqueField
+    };
+  }
+  const mode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
+  if (mode === "tail_ephemeral" && params.keptTurns && params.keepTurns && params.boundedMemory?.enabled !== true)
+    return assembleKept(params, handedBack);
+  if (mode === "tail_ephemeral" && params.tailCoordinator) {
+    const explicitTurnId = extractExplicitTurnId({
+      turnId: params.turnId,
+      runtimeContext: params.runtimeContext,
+      messages: params.effectiveMessages
+    });
+    const trailingUserMessage = params.messages.length > 0 && params.messages[params.messages.length - 1]?.role === "user";
+    const hasInBandUserMessage = Boolean(params.includesCurrentPrompt) || !params.hasCurrentPrompt && trailingUserMessage;
+    const preTurnMessages = hasInBandUserMessage ? params.messages.slice(0, -1) : params.messages;
+    const preTurnMessageCount = preTurnMessages.length;
+    const historyDigest = computePreTurnHistoryDigest(preTurnMessages);
+    const rawMessageCount = params.messages.length;
+    const rawHistoryDigest = computeRawTranscriptDigest(params.messages);
+    const currentPrompt = resolveCurrentPromptText(params);
+    const currentMode = params.tailCoordinator.effectiveMode({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey
+    });
+    const preCheckPartitionKey = currentMode !== "legacy" ? buildPreBuildPartition(params, scope, currentMode).partitionKey : null;
+    const preserved = preCheckPartitionKey !== null ? params.tailCoordinator.getPreservedMidTurnTail({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      turnId: explicitTurnId,
+      hasPrompt: params.hasCurrentPrompt,
+      hasInBandUserMessage,
+      messageCount: preTurnMessageCount,
+      historyDigest,
+      rawMessageCount,
+      rawHistoryDigest,
+      partitionKey: preCheckPartitionKey
+    }) : null;
+    const deliveryMode = preserved ? currentMode : params.tailCoordinator.checkPreviousTurnLiveness({ sessionId: params.sessionId, sessionKey: params.sessionKey }, explicitTurnId, {
+      hasPrompt: params.hasCurrentPrompt,
+      messageCount: preTurnMessageCount,
+      historyDigest,
+      rawMessageCount,
+      rawHistoryDigest,
+      prompt: currentPrompt
+    });
+    if (deliveryMode !== "legacy") {
+      return assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt);
+    }
+    params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+  }
+  const buildLegacy = async (attempt) => {
+    const wdVer = currentWithdrawalVersion();
+    const contextBlock = params.buildLiveContextBlock();
+    const checkpointState = params.checkpointSid ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: true })) : { block: null, settled: true };
+    const memoryAddition = params.buildMemoryAddition();
+    const reflexRes = await params.buildReflex(params.effectiveMessages);
+    const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
+    const coreParts = await params.buildCoreParts(assembledMessages, params.tokenBudget);
+    const bmResolved = await resolveAssembleBoundedMemory(params.boundedMemory, {
+      coreFailed: coreParts.failed,
+      reflexDegraded: Boolean(reflexRes.degraded),
+      reflexHasText: Boolean(reflexRes.text?.trim())
+    });
+    const boundedMemory = bmResolved.response;
+    if (currentWithdrawalVersion() !== wdVer) {
+      if (attempt < 1)
+        return buildLegacy(attempt + 1);
+      return {
+        messages: assembledMessages,
+        estimatedTokens: estimateMessageTokens(assembledMessages)
+      };
+    }
+    if (boundedMemory?.outcome === "opaque_unknown") {
+      params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+      return {
+        messages: assembledMessages,
+        estimatedTokens: estimateMessageTokens(assembledMessages),
+        bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" })
+      };
+    }
+    const parts = [
+      contextBlock,
+      ...coreParts.coreText ? [coreParts.coreText] : [],
+      ...coreParts.dynamicNotices
+    ];
+    if (checkpointState.block)
+      parts.push(checkpointState.block);
+    if (memoryAddition)
+      parts.push(memoryAddition);
+    if (reflexRes.text)
+      parts.push(reflexRes.text);
+    if (isWorldSafeBoundedMemoryText(boundedMemory))
+      parts.push(boundedMemory.text_block);
+    const backupNote = params.readBackupNote();
+    if (backupNote)
+      parts.push(backupNote);
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages),
+      systemPromptAddition: parts.join(`
+
+`),
+      ...boundedMemory ? { bounded_memory: boundedMemory } : {}
+    };
+  };
+  return buildLegacy(0);
+}
+// src/core/continuity/turn1-reader.ts
+import { dirname as dirname8, join as join18, resolve as resolve8 } from "node:path";
+var CONTINUITY_TURN1_LEAF_SCHEMA = "gbrain.continuity.turn1.v1";
+var DOTFILE_SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+function resolveDotfileSourceIdFromFs(startDir, io) {
+  if (!startDir || typeof startDir !== "string" || !startDir.trim())
+    return null;
+  let dir = resolve8(startDir);
+  for (let depth = 0;depth < 64; depth++) {
+    const candidate = join18(dir, ".gbrain-source");
+    try {
+      const st = io.lstatSync(candidate);
+      if (st.isFile() && !st.isSymbolicLink() && (st.mode & 2) === 0) {
+        const line = io.readFileSync(candidate, "utf8").trim().split(`
+`)[0]?.trim() ?? "";
+        if (DOTFILE_SOURCE_ID_RE.test(line))
+          return line;
+      }
+    } catch {}
+    const parent = dirname8(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return null;
+}
+var CONTINUITY_TURN1_LEAF_MAX_BYTES = 2048;
+function clampUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes)
+    return text;
+  if (maxBytes <= 3)
+    return "";
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes - 3)
+      lo = mid;
+    else
+      hi = mid - 1;
+  }
+  return `${text.slice(0, lo)}...`;
+}
+function continuityTurn1SnapshotCandidatePaths(gbrainHome) {
+  if (!gbrainHome || typeof gbrainHome !== "string")
+    return [];
+  return [
+    join18(gbrainHome, "integrations", "continuity", "turn1-envelope.json"),
+    join18(gbrainHome, ".gbrain", "integrations", "continuity", "turn1-envelope.json")
+  ];
+}
+function parseTurn1ContinuitySnapshotBlock(rawJson, opts = {}) {
+  if (!rawJson || typeof rawJson !== "string")
+    return null;
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || parsed.schema !== CONTINUITY_TURN1_LEAF_SCHEMA)
+      return null;
+    if (parsed.envelope?.status !== "active")
+      return null;
+    if (opts.ownerId && parsed.owner_id !== opts.ownerId)
+      return null;
+    if (opts.sourceId && parsed.source_id !== opts.sourceId)
+      return null;
+    if (typeof parsed.rendered_block !== "string" || parsed.rendered_block.trim().length === 0)
+      return null;
+    const cap = Math.max(256, Math.min(opts.maxBytes ?? CONTINUITY_TURN1_LEAF_MAX_BYTES, CONTINUITY_TURN1_LEAF_MAX_BYTES));
+    return clampUtf8(parsed.rendered_block, cap);
+  } catch {
+    return null;
+  }
+}
+function readTurn1ContinuityBlockFromFs(gbrainHome, io, opts = {}) {
+  for (const candidate of continuityTurn1SnapshotCandidatePaths(gbrainHome)) {
+    if (!io.existsSync(candidate))
+      continue;
+    try {
+      return parseTurn1ContinuitySnapshotBlock(io.readFileSync(candidate, "utf8"), opts);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 // src/core/context-engine.ts
+init_load_warning();
 init_session_cwd();
 var _sdkLoaded = false;
 var _delegateCompactionToRuntime;
@@ -34251,15 +34991,22 @@ async function rung3SegmentHold(fullPath, name) {
     return "already_ingested";
   const failing = readCorpusFailure(fullPath);
   if (!failing)
-    return null;
+    return (await (await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub))).readCorpusProgress(fullPath))?.windows_done ? "windows_pending" : null;
   return corpusFailureStopped(failing) ? "corpus_window_dead_lettered" : "corpus_window_backoff";
 }
-async function rung3Counted(engine, fullPath, name, incarnation, signal, run) {
-  const windows = await Promise.resolve().then(() => (init_unused_dynamic_stub(), {}));
+async function rung3ReadWindow(engine, fullPath, sessionId, source, scrubberMode, overBudget, signal) {
+  await Promise.resolve().then(() => init_unused_dynamic_stub());
   const { extractionConfigFingerprint } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
-  const key = await corpusFrontierKey(fullPath, name) ?? "unreadable@0";
-  const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  return extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run);
+  const { runNextCorpusWindow } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
+  const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
+  return runNextCorpusWindow(fullPath, {
+    overBudget,
+    signal,
+    scrubberMode,
+    source,
+    failures: { fingerprint: await extractionConfigFingerprint(engine).catch(() => null) },
+    extract: (text) => runFactsPipeline(text, { engine, sourceId: source.id, sessionId, source: "hook:compact", ...speaker, mode: "inline", remote: false, abortSignal: signal })
+  });
 }
 async function rung3WriterHeld(engine, sourceId) {
   try {
@@ -34399,7 +35146,8 @@ function createGBrainContextEngine(ctx) {
       return { status: "skipped", reason: "empty_window" };
     await Promise.resolve().then(() => init_config());
     const cfg = loadConfig();
-    const { root, dir, stamp, source } = await (await Promise.resolve().then(() => (init_corpus_source(), exports_corpus_source))).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: "openclaw" });
+    const { root, dir, stamp: opened, source } = await (await Promise.resolve().then(() => (init_corpus_source(), exports_corpus_source))).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: "openclaw" });
+    const stamp = segmentStamp(dir, sessionId, rendered.text, opened);
     const segName = (hash) => segmentFileName(sessionId, hash, stamp);
     if (isOpenClawSubagentKey(params.sessionKey) || isOpenClawSubagentKey(params.sessionTarget?.sessionKey)) {
       const speaker = await Promise.resolve().then(() => (init_session_speaker(), {}));
@@ -34495,36 +35243,26 @@ function createGBrainContextEngine(ctx) {
         return { status: "banked", reason: "writer_coordinator_required" };
       if (deadlineHit())
         return { status: "banked", reason: "deadline" };
-      await Promise.resolve().then(() => init_unused_dynamic_stub());
-      const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
+      const scrubber = await (await Promise.resolve().then(() => (init_noise_scrubber_config(), exports_noise_scrubber_config))).resolveNoiseScrubberConfig(pg);
+      if (scrubber.modeReadError)
+        return { status: "banked", reason: "noise_config_read_error" };
       const abort = new AbortController;
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => {
         if (deadlineHit())
           abort.abort();
       }, 250);
-      let r, refused;
+      let run;
       try {
-        ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
-          engine: pg,
-          sourceId,
-          sessionId,
-          source: "hook:compact",
-          ...speaker,
-          mode: "inline",
-          remote: false,
-          abortSignal: abort.signal
-        })));
+        run = await rung3ReadWindow(pg, fullPath, sessionId, { id: sourceId, incarnation: fileSource.incarnation }, scrubber.mode, deadlineHit, abort.signal);
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
       }
-      if (abort.signal.aborted)
-        return { status: "banked", reason: "aborted" };
-      if (r.skipped_reason === "chat_unavailable")
-        return { status: "banked", reason: "extract_skipped_chat_unavailable" };
-      if (refused)
-        return { status: "banked", reason: "facts_refused" };
+      const unread = abort.signal.aborted ? "aborted" : (await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub))).UNREAD_WINDOW_REASONS[run.status];
+      if (unread)
+        return { status: "banked", reason: unread };
+      const r = run.result;
       const verified = [];
       for (const slug of r.entity_slugs) {
         try {
@@ -34541,6 +35279,8 @@ function createGBrainContextEngine(ctx) {
           n: ordinal
         });
       }
+      if (run.status !== "complete")
+        return { status: "harvested", links: verified, reason: "windows_pending" };
       const { writeFileSync: wfs } = await import("node:fs");
       wfs(fullPath + CORPUS_INGESTED_SUFFIX, JSON.stringify({
         ingested_at: new Date().toISOString(),
@@ -34622,18 +35362,24 @@ ${c}` : base;
             return;
           }
         },
-        buildReflex: (eff) => buildReflexAdditionWithMeta({
+        keptTurns: ctx.keptTurns,
+        keepTurns: sendsReturnedMessagesToClaude(scopeParams),
+        pagesStillShown: (pages) => pagesStillShown({ workspaceDir, resolveEntities: ctx.resolveEntities }, pages),
+        warn: (message) => ctx.logger?.warn(message),
+        buildReflex: (eff, shownSlugs = []) => buildReflexAdditionWithMeta({
           workspaceDir,
-          currentUserText: getLastUserText(eff),
-          priorContextText: getPriorContextText(eff),
+          resolveEntities: ctx.resolveEntities,
           windowTurns: getWindowTurns(eff),
-          resolveEntities: ctx.resolveEntities
+          currentUserText: getLastUserText(eff),
+          priorContextText: [getPriorContextText(eff), ...shownSlugs].join(`
+`)
         }),
-        buildCoreParts: (coreMsgs, budget) => activeCoreLane().parts({
+        buildCoreParts: (coreMsgs, budget, recheckAtRisk) => activeCoreLane().parts({
           sessionId: checkpointSid,
           messages: coreMsgs,
           tokenBudget: budget,
-          availableTools: normalizedTools
+          availableTools: normalizedTools,
+          recheckAtRisk
         }),
         readBackupNote: readBackupNoticeLine,
         foldMessages: (foldMsgs, budget) => assembleMessagesWithFolding({
@@ -34996,6 +35742,7 @@ function register(api) {
   if (tailCoordinator && hookCaps.initialMode !== "legacy") {
     registerTailEphemeralHooks(api, tailCoordinator, hookCaps, sessionScopePolicy, isExcluded);
   }
+  const keptTurns = new KeptTurnStore;
   const factory = (ctx = {}) => {
     const workspaceDir = ctx.workspaceDir ?? configuredWorkspace;
     if (isExcluded([ctx], workspaceDir)) {
@@ -35049,6 +35796,7 @@ function register(api) {
       defaultAgentId: typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId.trim() : undefined,
       defaultSessionKey: typeof ctx.sessionKey === "string" && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
+      keptTurns,
       logger: api.logger
     });
   };

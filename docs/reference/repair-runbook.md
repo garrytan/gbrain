@@ -3291,6 +3291,27 @@ gained a page, lost its target or whose facts changed since the preview reports
 the target is merged rather than copied. It writes the database only; no page is
 rewritten.
 
+`old_slug_reused` lists facts of a slug that two pages have had
+(`people/robert-example` was renamed, then someone else's page took that slug),
+and facts under an old slug whose page was deleted and written again. Nothing
+records which page such a fact is about, so gbrain writes it to neither, keeps it
+active and never moves it. The line gives the fact ids and a page they may be
+about, and says how many an older version already wrote into that page's Facts
+table. Ask the user which page each fact is about:
+
+- **The page it is listed under:** save it there again with
+  `remember --replaces <fact id>`, reworded to name who it is about. The new fact
+  goes into the page's file and the old one is superseded in the same write.
+  Without the rewording `remember` answers that the fact is a duplicate and
+  nothing changes; do not forget the fact then, it is the only copy.
+- **Another page:** save it under that page, check that the reply gives another
+  fact id, then `forget` the old id.
+
+gbrain never moves a fact by its name on its own (#13121): a page that appears
+later may be about someone else of that name. `gbrain doctor` (`fence_integrity`)
+counts the facts a page answers to now and names this repair. After the apply, the
+next maintenance cycle writes the moved facts into the pages' files.
+
 <a id="facts-home"></a>
 ### Facts of a strict source with no Git home
 
@@ -5686,7 +5707,7 @@ the install check found:
   `shell-hooks-allowlist.json`).
 - `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
   Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
-  by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
+  by 0.60.877.0 to 0.60.882.0 looks for `bun` on that PATH, which has no
   `~/.bun/bin`. Upgrading gbrain does not change an installed hook; run `fix.argv`
   once. If you had pasted that hook under your own `hooks:` section, setup prints
   the new entry instead; put it in place of the old one.
@@ -5698,6 +5719,14 @@ the install check found:
 
 For Hermes, `gbrain doctor` can also show `unverified`, without a warning: the
 hook was edited, so gbrain did not run it.
+
+With several Hermes homes, `gbrain doctor` checks each one this brain has set up,
+and also the current one (`HERMES_HOME`, else `~/.hermes`) when it holds a gbrain
+hook this brain did not write. `details.turn_hooks` has one entry per home, with
+the `config.yaml` it read as `source`. A repair for a home other than the current
+one starts with `env HERMES_HOME=<that home>`; run it as printed. Doctor does not
+search the disk: for a home it does not list, run it with `HERMES_HOME` set to that
+home.
 
 Run `fix.argv` (it re-runs the install that writes the hook), then check
 with the harness's own command:

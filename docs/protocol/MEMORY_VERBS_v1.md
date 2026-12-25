@@ -114,7 +114,7 @@ have no per-client row: they serve the server-resolved surface directly.
 
 ## The verbs
 
-### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, session_id?, limit?, …) — read
+### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, until?, session_id?, limit?, …) — read
 
 Retrieve saved facts and (with `query`) budget-packed page snippets.
 
@@ -129,6 +129,12 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   which also returns undated facts saved inside the window. It composes with
   `entity` and `session_id` in the same query, before the per-arm limit. An
   unparseable value is rejected with `invalid_params`.
+- `until` (additive): the last day of a period, in the same date forms as
+  `query`. The pages dated from `since` to `until` come first and the normal
+  results fill the rest of `limit`. The facts then come back as if no period was
+  given, each with its own `valid_from`: a fact from before the period can still
+  hold in it. A call that searches no pages, or the supersession log, is refused
+  with `invalid_params`.
 - `limit` is a PER-ARM cap (facts and search results each).
 - `question`: optional string (at most 2,000 characters). The FACTS arm then
   returns active facts (every fact, expired and superseded included, with
@@ -508,8 +514,14 @@ the fact is saved in the database only and asks whether to create a page for
 the entity, and its fix is the `put_page` call to make once the user agrees.
 When the fact is held in Git (`write_through.held_for`), the notice only says
 where it is and that it moves once the page exists; it has no fix. Once the
-page exists, the next maintenance cycle can move the entity's facts into its
-Facts table and file. A brain with no Git repository gets no such notice.
+page exists, the next maintenance cycle writes the facts saved under its slug
+into its Facts table and file; facts saved under a bare name move with
+`gbrain repair facts-rehome`, after the user agrees. An `entity` slug that a
+page was renamed away from, and that no other page ever had, names that page, so
+`entity_slug` and `page` in the reply carry its current slug. A
+bare name that used to be a page's name is not resolved to it: the fact keeps
+the name, and the notice names the page and asks whether the fact is about it.
+A brain with no Git repository gets no such notice.
 
 #### remember items: several facts in one call (additive)
 

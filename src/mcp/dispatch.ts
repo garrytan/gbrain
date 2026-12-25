@@ -45,7 +45,7 @@ import { dateLabelLine } from '../core/search/date-labels.ts';
 import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, recallInteropNotices, wantsTranscriptHint } from '../core/interop-notices.ts';
 import { degradedStampFor, degradedStampLine, emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY, type DegradedStamp } from '../core/degraded-stamp.ts';
 import { assertUnscopedReadReachesPages } from '../core/sources-not-readable.ts';
-import { accessPolicyNotices } from '../core/access/policy-notice.ts';
+import { accessPolicyNotices, closedSourceNotices } from '../core/access/policy-notice.ts';
 import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { takePostUpgradeMcpNotice } from '../core/post-upgrade-notice.ts';
@@ -236,6 +236,7 @@ export interface DispatchOpts {
    * 'http', and an unset marker is treated as non-local, fail-closed.
    */
   transport?: OperationContext['transport'];
+  /** 'cli': the caller is this host's command line behind another transport marker (the owner's socket), so it runs a fix's command itself. */ fixesFor?: 'cli';
   /** The transport's inbound frame cap (OperationContext.inboundFrameBytes). */
   inboundFrameBytes?: number;
   /** false: a read the brain host makes with a member's key to prove what it reads (gbrain household template --status), never logged as that member's read. */
@@ -666,8 +667,7 @@ export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyErro
  * call it. Preapprovals never apply over MCP (they are a CLI consent path).
  */
 export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
-  const transport = opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http';
-  const surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
+  const transport = opts.fixesFor ?? (opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http'), surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
   const byName = new Map(operations.map(op => [op.name, op]));
   // A1: CLI fixes name the served brain and the request's source (ids only; the HTTP pass strips paths).
   const brain = servedBrainId();
@@ -1441,7 +1441,7 @@ async function dispatchResolvedCall(
       : await op.handler(ctx, safeParams))), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
     if (result && typeof result === 'object' && (result as { bounded_memory?: { outcome?: string } }).bounded_memory?.outcome === 'opaque_unknown') { earlyMeta?.catch(() => undefined); return assembleToolResult({ name, result, batchError: false, evidence: () => [], tail: undefined, opts, params: safeParams }, result, [], [], {}, undefined); } // silent-read-ok: discard earlyMeta on opaque_unknown
     notices.push(...paidOffNotices());
-    if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
+    const closed = await closedSourceNotices(engine, ctx); notices.push(...closed); if (!closed.length && emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write is invalidated on every transport; #6696 (A4) capacity notices ride the receipt.
     if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
     // [E4] verb success metrics: budget drops + entity hit/miss when present.
@@ -1462,7 +1462,7 @@ async function dispatchResolvedCall(
     // consumers read the same facts from _meta.retrieval below.
     const emptyBlock = Array.isArray(result) && result.length === 0 && responseMeta.retrieval
       ? buildEmptyRetrievalBlock(responseMeta.retrieval) : null;
-    if (emptyBlock && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
+    if (emptyBlock && !closed.length && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
     // Cat 40 (#5932) evidence blocks (type-filter notice, other names, saved facts) are retrieval
     // data, not advice: they stay plain extra text blocks right after content[0], as measured.
     const evidence = (retrieval: unknown) => retrievalNoticeBlocks(result, retrieval, name).slice(emptyBlock ? 1 : 0);
@@ -1470,7 +1470,7 @@ async function dispatchResolvedCall(
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
     if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
       { config: ctx.config, transport: dispatchRenderContext(opts).transport, binding: ctx.explicitReadBinding, rerankDegradedCalls }));
-    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx), ...await hiddenContentNotices(engine, name, result, ctx, opts));
+    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx, closed.length > 0), ...await hiddenContentNotices(engine, name, result, ctx, opts));
     // Monthly backup-coverage: one AGGREGATE notice per process (counts only —
     // never a local path or source id). The refresher runs on the stdio
     // transport ONLY — the WP1/D7 locality axis localOnly ops use; 'http' or
@@ -1513,7 +1513,7 @@ async function dispatchResolvedCall(
   } catch (thrown: unknown) {
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
     const e = identityLookupUnavailable(thrown) ?? thrown;
-    logVerb(false);
+    logVerb(false); if (!notices.some(n => n.code === 'source_closed')) notices.push(...await closedSourceNotices(engine, ctx));
     if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
     // Agent contract v1 (A1): every failure — OperationError, classified DB
     // access errors, uncaught throws — goes through the one total normaliser,

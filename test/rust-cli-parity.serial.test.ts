@@ -295,8 +295,17 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
         const json = parseJson(run.stdout);
         return normalize(json === undefined ? `${run.stdout}\n${run.stderr}` : json, pathsOf(brain));
       };
-      const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain) };
-      const got = { exitCode: rust.exitCode, json: asJson(rust, brains.rust) };
+      const refJson = asJson(ref, refBrain);
+      const gotJson = asJson(rust, brains.rust);
+      let wantJson = refJson;
+      if (args[0] === 'stats' && !args.includes('--by')) {
+        // The old Rust engine has no archived_page_count: #14127 isn't fixed there.
+        expect((refJson as Record<string, unknown>).archived_page_count).toBe(0);
+        const { archived_page_count: _archived, ...rest } = refJson as Record<string, unknown>;
+        wantJson = rest;
+      }
+      const want = { exitCode: ref.exitCode, json: wantJson };
+      const got = { exitCode: rust.exitCode, json: gotJson };
       const equal = got.exitCode === want.exitCode && same(got.json, want.json);
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });

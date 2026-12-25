@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
+import { markExistingRecord, PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
 import { checkPurgeMirror } from '../src/commands/doctor/checks/purge-mirror.ts';
 
 const SLUG = 'notes/purged-mirror-example';
@@ -50,8 +50,12 @@ describe('doctor purge_mirror', () => {
     expect(warned.message).toContain(join(empty, PURGE_MIRROR_FILE));
     expect(JSON.stringify(warned)).not.toContain(SLUG);
     expect(JSON.stringify(warned)).not.toContain(request);
-    const held = await checkPurgeMirror(engine, home([{ kind: 'intent', request, request_id: randomUUID(), source_id: 'default', scope: 'page', recorded_at: new Date().toISOString() },
-      { kind: 'committed', request, recorded_at: new Date().toISOString() }]));
+    const whole = home([{ kind: 'intent', request, request_id: randomUUID(), source_id: 'default', scope: 'page', recorded_at: new Date().toISOString() },
+      { kind: 'committed', request, recorded_at: new Date().toISOString() }]);
+    const uncounted = await checkPurgeMirror(engine, whole);
+    expect(uncounted).toMatchObject({ status: 'warn', details: { uncounted: true }, fix: { argv: ['gbrain', 'post-upgrade'] } });
+    expect(await markExistingRecord(engine, whole)).toBe(true);
+    const held = await checkPurgeMirror(engine, whole);
     expect(held.status).toBe('ok');
     expect(held.details).toMatchObject({ recent: 1, missing: 0 });
   });

@@ -1,7 +1,8 @@
 /**
  * A session file the conversation archive cannot read, or can read only in part, does not stop a run, but the run, the
- * archive status and doctor say how many there are: a harness deletes its own session files after a while. Synthetic
- * sessions in sparse files, so nothing large is written. PGLite.
+ * archive status and doctor say how many there are: a harness deletes its own session files after a while. Claude Code
+ * and Codex files have a limit only when transcripts.archive.max_bytes sets one below 50 MiB. Synthetic sessions in
+ * sparse files, so nothing large is written. PGLite.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { checkTranscriptArchiveFreshness } from '../src/commands/doctor/checks/t
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ARCHIVE_MAINTENANCE_KEY } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileReader } from '../src/core/transcripts/archive-readers.ts';
-import { ARCHIVE_TIMEZONE_KEY, archiveStatus, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_MAX_BYTES_KEY, ARCHIVE_TIMEZONE_KEY, archiveStatus, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import type { TranscriptFormat } from '../src/core/transcripts/types.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
@@ -31,6 +32,7 @@ beforeEach(async () => {
   await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
   await engine.setConfig('brain.audience', 'personal');
   await engine.setConfig(ARCHIVE_MAINTENANCE_KEY, JSON.stringify({ at: NOW.toISOString(), runner: 'serve', status: 'ok', written: 0, held: 0, errors: [] }));
+  await engine.setConfig(ARCHIVE_MAX_BYTES_KEY, '40mb');
   await setArchiveEnabled(engine, true);
   dir = mkdtempSync(join(tmpdir(), 'archive-unread-'));
   return () => rmSync(dir, { recursive: true, force: true });
@@ -98,5 +100,18 @@ describe('session files the archive does not read completely', () => {
     const check = await checkTranscriptArchiveFreshness(engine, { readers: [reader('claude-code')], nowMs: NOW.getTime() });
     expect(check.status).toBe('ok');
     expect(check.message).toContain('up to date');
+  }, 60_000);
+
+  test('are reported for a harness whose files are read whole, over 50 MiB without any setting', async () => {
+    await engine.executeRaw('DELETE FROM config WHERE key = $1', [ARCHIVE_MAX_BYTES_KEY]);
+    mkdirSync(join(dir, 'openclaw'));
+    const path = join(dir, 'openclaw', 'long.jsonl');
+    writeFileSync(path, JSON.stringify({ type: 'session', version: 3, id: 'long', timestamp: '2026-11-10T08:00:00.000Z', cwd: '/repo' }) + '\n');
+    truncateSync(path, OVER);
+    const openclaw = [fileReader({ format: 'openclaw', root: join(dir, 'openclaw'), extension: '.jsonl' })];
+    const run = await runTranscriptArchive(engine, { mode: 'run', now: new Date(), readers: openclaw });
+    expect(run.unread).toEqual({ openclaw: { skipped: 1, cut: 0 } });
+    const check = await checkTranscriptArchiveFreshness(engine, { readers: openclaw, nowMs: Date.now() });
+    expect(check.message).toContain('openclaw: 1 session is missing or incomplete in the archive (1 could not be read; a session file over 50 MiB is not read completely)');
   }, 60_000);
 });

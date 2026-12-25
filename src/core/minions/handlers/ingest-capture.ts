@@ -507,7 +507,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // whole write rolls back (null) and the stored result is returned. The FK retry's first transaction rolls its record back too.
     const importAs = async (sid: string | undefined) => {
       try {
-        return await importFromContent(engine, slug, effectiveContent, { ...importOpts, sourceId: sid, ...(checkedRevision !== undefined ? { expectedBaseRevision: checkedRevision } : {}), ...(appliedKey || unpaid ? { beforeCommit: async (tx: BrainEngine) => {
+        return await importFromContent(engine, slug, effectiveContent, { ...importOpts, replacesPage: true, sourceId: sid, ...(checkedRevision !== undefined ? { expectedBaseRevision: checkedRevision } : {}), ...(appliedKey || unpaid ? { beforeCommit: async (tx: BrainEngine) => {
           if (appliedKey && !await recordAppliedCapture(tx, appliedKey, sid ?? 'default', slug, captured('imported', 0))) throw new CaptureAlreadyApplied();
           if (!unpaid) return;
           const page = await tx.getPage(normalizeSlug(slug), { sourceId: sid ?? 'default' });

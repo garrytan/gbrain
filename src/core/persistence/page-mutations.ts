@@ -564,6 +564,11 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+/** The digest a repeated request_id must have. delete_page leaves `force` out of a purge; an earlier version's request has it. */
+function repeatedDigest(prior: WriteRequest, sourceId: string, operation: string, callerIntent: Record<string, unknown>, purging: boolean): string {
+  const digest = (intent: Record<string, unknown>) => intentDigest({ operation, sourceId, slug: prior.slug, callerIntent: intent });
+  return purging && prior.digest === digest({ ...callerIntent, force: true }) ? prior.digest : digest(callerIntent);
+}
 /** A local job that resends exactly its own write gets the receipt although the page is private by now (a dream child saves such pages itself): it holds only what the job sent. */
 const resendsOwnWrite = (ctx: OperationContext, prior: WriteRequest, digest: string): boolean =>
   ctx.viaSubagent === true && !ctx.auth && prior.authority.restrictedNamespace === true && !prior.authority.delegated && prior.digest === digest;
@@ -675,10 +680,10 @@ export async function preparePageAdmission(ctx: OperationContext,
     const reason = admitChangeReason(p.reason);
     if (reason === null) delete p.reason; else p.reason = reason;
   } else delete p.reason;
-  const callerIntent = { ...p };
-  delete callerIntent.request_id;
+  const { request_id: _request, ...callerIntent } = p;
+  const purging = input.operation === 'delete_page' && p.purge === true && p.retention === undefined;
   if (prior) {
-    const digest = intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent }), check = { pageVisibility: !resendsOwnWrite(ctx, prior, digest) };
+    const digest = repeatedDigest(prior, sourceId, input.operation, callerIntent, purging), check = { pageVisibility: !resendsOwnWrite(ctx, prior, digest) };
     await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug, check);
     await authorizeStoredRequest(ctx.engine, prior, false, check);
     assertReplayIntent(prior, digest);
@@ -687,6 +692,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.
   const storedKey = EXISTING_PAGE_OPERATIONS.includes(input.operation) && typeof p.slug === 'string' ? await storedWriteSlug(ctx.engine, sourceId, p.slug, normalizeSlug(p.slug)) : null;
   if (input.operation === 'delete_page') assertPurgeParams(p, ctx.remote);
+  if (purging) await (await import('../belief/purge-gate.ts')).assertPagePurgeStarts(ctx.engine, sourceId, requestId, p);
   if (guest && input.operation === 'delete_page' && ctx.remote !== false && typeof p.slug === 'string') await refuseRemoteGuestDelete(ctx.engine, sourceId, storedKey ?? normalizeSlug(p.slug), principal);
   if (!source || source.archived) {
     throw new OperationError('source_changed', 'The write source is not active.',
@@ -701,11 +707,9 @@ export async function preparePageAdmission(ctx: OperationContext,
   let slug = storedKey ?? (typeof p.slug === 'string' ? normalizeSlug(p.slug) : '');
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
     ? await (await import('./takes-prepare.ts')).normalizeTakesIntent(ctx,p) : { ...p };
-  delete intent.request_id;
-  if (!input.documentImport) dropDocumentImportClaim(intent);
+  delete intent.request_id; if (!input.documentImport) dropDocumentImportClaim(intent);
   if (input.operation === 'capture') {
-    const type = await validateCaptureContent(ctx, p.content, p.type);
-    const rawCaptureContent = p.content as string;
+    const type = await validateCaptureContent(ctx, p.content, p.type), rawCaptureContent = p.content as string;
     if (!slug) {
       slug = defaultSlug(normalizeForHash(rawCaptureContent), new Date(), type);
       if (ctx.auth?.boundSlugPrefixes?.length) slug = `${normalizeSlugPrefix(ctx.auth.boundSlugPrefixes[0]).replace(/\/$/, '')}/${slug}`;

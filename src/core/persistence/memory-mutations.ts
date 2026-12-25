@@ -8,7 +8,7 @@ import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
+import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, slugOutsideCallerFence, validatePageSlug } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
@@ -43,6 +43,8 @@ import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
 import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -449,20 +451,30 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
   }
 }
 
+/** #13121: the one page this caller may read that had the bare name `key` before it was renamed, for the notice; the name is never resolved to it. */
+async function pageRenamedFromName(ctx: OperationContext, sourceId: string, key: string): Promise<string | null> {
+  if (!ctx.emitNotice || key.includes('/') || !callerCanReadWriteSource(ctx, sourceId)) return null;
+  const [page, ...others] = await readSlugRedirect(ctx.engine, sourceId, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${key}`));
+  if (!page || others.length || slugOutsideCallerFence(ctx, page)) return null;
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const found = await resolveEntitySlugWithSource(ctx.engine, sourceId, page, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), forCaller: true });
+  return found?.source === 'exact_page' && found.slug === page ? page : null;
+}
+
 const DUPLICATE_LOOKUP_MS = 2_000;
 const CANCEL_GRACE_MS = 250;
 
 async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T, opts: { replay?: boolean } = {}): Promise<T> {
   const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown; fact?: unknown; member_page?: unknown } | null;
   if (row.authority.heldFor) ctx.emitNotice?.(entityPageMissingNotice(row.source_id, row.authority.heldFor,
-    { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }));
+    { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }, await pageRenamedFromName(ctx, row.source_id, row.authority.heldFor)));
   if ((response.write_through as { skipped?: unknown } | undefined)?.skipped === 'entity_page_missing' && typeof intent?.entity_slug === 'string') {
     const binding = await getWorktreeBinding(ctx.engine, row.source_id);
     const root = binding?.local_path || await ctx.engine.readSourceLocalPath(row.source_id)
       || (row.source_id === 'default' ? await ctx.engine.getConfig('sync.repo_path') : null);
     // The checkout itself must be the repository: a folder that merely sits under one (a home directory kept in Git) is not.
     if (binding?.canonical_git === true || binding?.git_durability === 'enabled' || root && isGitCheckoutRoot(root)) {
-      ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug));
+      ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug, undefined, await pageRenamedFromName(ctx, row.source_id, intent.entity_slug)));
     }
   }
   const savedStatus = response.status;
@@ -516,8 +528,10 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
 
 /**
  * #7248: an explicit entity names its page. A reference with a folder keeps
- * the lenient resolution (an existing page, else that exact slug for a page
- * not written yet); a folder-less one must resolve to exactly one readable
+ * the lenient resolution (an existing page, the page renamed away from that
+ * slug, else that exact slug for a page not written yet), and a page this
+ * caller may not read, or a new slug outside its write prefixes, is never
+ * named: its fact keeps the slug it was given (#13121); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
  * `./notes.md` has no folder either. A name no page resembles keeps its
@@ -525,9 +539,9 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
  */
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
   const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
-  const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
+  const { entityReferenceCandidates, resolveEntityForCaller, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  if (entity.includes('/')) return (await resolveEntityForCaller(ctx.engine, sourceId, entity, { excludePrivate, acceptRename: slug => !slugOutsideCallerFence(ctx, slug) }))!;
   const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
   const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });

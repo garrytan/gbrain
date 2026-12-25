@@ -220,24 +220,40 @@ async function outcomesKey(engine: BrainEngine, sourceId: string): Promise<strin
   return row ? connectorStateKey(sourceId, row.incarnation) : null;
 }
 
+/** The outcome of an eligible revision that was not read yet. */
+export const LOOPS_UNREAD = 'unread';
+
 /**
- * Records one page revision's extraction outcome in one statement (no race
- * with the sync lease holder), pruning entries older than the extraction
- * window so the row stays bounded.
+ * Records page revisions' extraction outcomes in one statement (no race with
+ * the sync lease holder), pruning entries older than the extraction window so
+ * the row stays bounded. A job never replaces a newer revision's entry. What a
+ * sweep saw replaces no answer and no mute, unless the thread got newer
+ * mail; a label that changed does replace what an older label decided.
  */
-export async function recordLoopsExtractOutcome(engine: BrainEngine, sourceId: string, slug: string,
-  entry: { rev: number; outcome: string; catchup: boolean }): Promise<void> {
+async function recordOutcomes(engine: BrainEngine, sourceId: string, entries: Record<string, Omit<LoopsExtractOutcome, 'at'>>, fromSweep: boolean): Promise<void> {
   const key = await outcomesKey(engine, sourceId);
   if (!key) return;
-  const value = JSON.stringify({ ...entry, at: new Date().toISOString() });
+  const at = new Date().toISOString();
+  const value = JSON.stringify(Object.fromEntries(Object.entries(entries).map(([slug, entry]) => [slug, { ...entry, at }])));
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'outcomes',jsonb_build_object($3::text,$4::text::jsonb))))
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'outcomes',$3::text::jsonb)))
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'outcomes',
       COALESCE((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e
-        WHERE e.key<>$3::text AND (e.value->>'at')::timestamptz > now() - ($5::text || ' days')::interval),'{}'::jsonb)
-      || jsonb_build_object($3::text,$4::text::jsonb))), updated_at=now()`,
-  [LOOPS_OUTCOMES_OP, key, slug, value, String(LOOPS_EXTRACT_WINDOW_DAYS + 1)]);
+        WHERE (e.value->>'at')::timestamptz > now() - ($4::text || ' days')::interval),'{}'::jsonb)
+      || COALESCE((SELECT jsonb_object_agg(n.key,CASE WHEN e.key IS NULL OR (e.value->>'rev')::numeric < (n.value->>'rev')::numeric
+            OR CASE WHEN $5::boolean THEN e.value->>'outcome' NOT IN ('extracted','skipped:suppressed')
+              ELSE (e.value->>'rev')::numeric = (n.value->>'rev')::numeric END
+            THEN n.value ELSE e.value END)
+        FROM jsonb_each($3::text::jsonb) n LEFT JOIN jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e ON e.key=n.key),'{}'::jsonb))), updated_at=now()`,
+  [LOOPS_OUTCOMES_OP, key, value, String(LOOPS_EXTRACT_WINDOW_DAYS + 1), fromSweep]);
 }
+
+export const recordLoopsExtractOutcome = (engine: BrainEngine, sourceId: string, slug: string, entry: { rev: number; outcome: string; catchup: boolean }): Promise<void> =>
+  recordOutcomes(engine, sourceId, { [slug]: entry }, false);
+
+/** What a sweep decided about the threads it landed: `unread`, or `skipped:ineligible_<reason>`. */
+export const recordSweepVerdicts = (engine: BrainEngine, sourceId: string, verdicts: Map<string, { rev: number; outcome: string }>): Promise<void> =>
+  recordOutcomes(engine, sourceId, Object.fromEntries([...verdicts].map(([slug, v]) => [slug, { ...v, catchup: false }])), true);
 
 export async function readLoopsExtractOutcomes(engine: BrainEngine, sourceId: string): Promise<Record<string, LoopsExtractOutcome>> {
   const key = await outcomesKey(engine, sourceId);

@@ -31,7 +31,7 @@ import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
   /** The config each connected engine was opened with; read by startup completion and makeContext. */
-  SELECTED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>;
+  SELECTED_CONFIG_BY_ENGINE: Pick<WeakMap<BrainEngine, GBrainConfig>, 'get'> & { set(engine: BrainEngine, config: GBrainConfig): unknown };
   /** Migrations, retired-marker cleanup and the DB-plane config merge after the connect. */
   completeStartup(engine: BrainEngine, opts?: EngineConnectOptions): Promise<void>;
 }
@@ -85,6 +85,8 @@ export interface EngineConnectOptions {
    * against a non-closing live serve.
    */
   liveServeWaitMs?: number;
+  /** A waiting server opens the brain on its own: leave a damaged write-ahead log to an open somebody asked for. */
+  unasked?: boolean;
 }
 
 export function resolveLiveServeWaitMs(defaultMs: number, env?: NodeJS.ProcessEnv): number {
@@ -712,7 +714,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
       void unreachable;
     }
   }
-  const engineConfig = !opts.oneShotRead ? toEngineConfig(effectiveConfig)
+  const engineConfig = !opts.oneShotRead ? { ...toEngineConfig(effectiveConfig), ...(opts.unasked ? { pglite_wal_repair: false } : {}) }
     : effectiveConfig.engine === 'pglite' ? { ...toEngineConfig(effectiveConfig), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
     : { ...toEngineConfig(effectiveConfig), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
   const engine = readOnly

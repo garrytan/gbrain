@@ -532,9 +532,9 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
 gbrain sources list [--json]   List all sources with page counts + federation state.
 gbrain sources archive <id> [--dry-run|--preview] [--json]
                                Soft-delete: hide from search and from every read
-                               (API tokens included), keep data for a TTL
-                               grace window. Prefer this over `remove`.
-gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
+                               (API tokens included); its data stays stored until
+                               you purge it. Prefer this over `remove`.
+gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
                                `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
                                permanently deletes a specific archived source or all expired archives
                                (and tears down local durability hooks/cron) —
@@ -793,10 +793,11 @@ Two details that are easy to miss:
   `gbrain sync --include-gitignored` — it forces a full filesystem walk so
   periodic syncs see ignored/untracked syncable content the git-object walk
   skips (`gbrain import <dir> --include-gitignored` is the one-shot import
-  equivalent). Doctor's `multi_source_drift` advice names this case:
+  equivalent). A managed brain refuses the flag: commit the file there. Doctor's `multi_source_drift` advice names this case:
   a slug stuck at `default` whose file is untracked won't be recreated by a
-  plain re-sync, so reach for the flag (or commit the file) before any
-  delete step.
+  plain re-sync, so reach for the flag (or commit the file). The page at
+  `default` stays after the re-sync, and doctor doesn't tell you to delete it:
+  its links, timeline, facts and history may exist nowhere else.
 - **`--force` registers the source anyway**, skipping the check. Use this if
   you're registering a path before an automated pipeline gets around to
   `git init`-ing it. GBrain never auto-`git init`s a `--path` source for
