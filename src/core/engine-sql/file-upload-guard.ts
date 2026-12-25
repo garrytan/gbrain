@@ -253,17 +253,18 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
     : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
 }
 
-/** False too where the login can't look: a database from before the copies, or a restricted role. */
-async function keptCopyNeeds(exec: RawExec, storagePath: string): Promise<boolean> {
-  const [table] = await exec.executeRaw<{ readable: boolean | null }>("SELECT has_table_privilege(to_regclass('kept_page_rows'), 'SELECT') AS readable");
-  return table?.readable === true && (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [storagePath])).length > 0;
+/** A login that can't see the copies gets a no for a page's file: overwriting it could lose the last one. A database from before the copies has none. */
+async function keptCopyNeeds(exec: RawExec, row: FileUploadOwnerRow, storagePath: string): Promise<boolean> {
+  const [table] = await exec.executeRaw<{ readable: boolean }>(`SELECT has_table_privilege(t, 'SELECT') AND NOT row_security_active(t) AS readable FROM to_regclass('kept_page_rows') AS t WHERE t IS NOT NULL`);
+  if (!table?.readable) return table !== undefined && row.page_slug !== null;
+  return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [storagePath])).length > 0;
 }
 
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
   const row = await readFileUploadOwner(exec, target.storagePath);
   const owner = classifyFileUploadOwnership(row, target);
   // Without a write owner the row outlives its erased page, and the owner's copy of that page still needs the stored file.
-  if (row && owner.kind === 'owned' && row.page_id === null && await keptCopyNeeds(exec, target.storagePath)) {
+  if (row && owner.kind === 'owned' && row.page_id === null && await keptCopyNeeds(exec, row, target.storagePath)) {
     return { kind: 'conflict', row, error: storagePathExistsError(target.storagePath) };
   }
   return owner;

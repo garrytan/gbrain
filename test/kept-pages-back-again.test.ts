@@ -8,10 +8,12 @@
  * 3. Real seams: delete_page, runCycle, the pages command, purge_fact, file_upload; managed writing on and off, PGLite and Postgres.
  */
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { assessDestructiveImpact, checkDestructiveConfirmation } from '../src/core/destructive-guard.ts';
+import { inspectFileUploadOwnership } from '../src/core/engine-sql/file-upload-guard.ts';
 import { keptBrain, note, PAGE, PERSON, type KeptBrain } from './helpers/kept-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -39,6 +41,16 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
       const copy = await erase(at);
       await at.put(PAGE, note('Another plan.'));
       expect(await upload('another file').then(() => 'uploaded', (error: Error) => error.message)).toContain('nothing was uploaded');
+      // A login that can't see the copies may not overwrite a page's file either; other files stay its own.
+      const role = `kept_blind_${randomUUID().slice(0, 8)}`, path = `${PAGE}/plan.txt`;
+      const target = { storagePath: path, sourceId: 'default', pageSlug: PAGE as string | null, targetPageId: await at.id(PAGE), filename: 'plan.txt', remote: false };
+      const kind = async (pageSlug: string | null) => (await at.raw(() => at.engine.transaction(async tx => {
+        for (const sql of [`CREATE ROLE ${role} BYPASSRLS`, `GRANT SELECT ON files, pages TO ${role}`, ...(pageSlug ? [] : ['UPDATE files SET page_slug = NULL']), `SET LOCAL ROLE ${role}`]) await tx.executeRaw(sql);
+        const { kind } = await inspectFileUploadOwnership(tx, { ...target, pageSlug });
+        for (const sql of ['RESET ROLE', `DROP OWNED BY ${role}`, `DROP ROLE ${role}`, `UPDATE files SET page_slug = '${PAGE}'`]) await tx.executeRaw(sql);
+        return kind;
+      })));
+      expect([await kind(PAGE), await kind(null)]).toEqual(managed ? ['free', 'free'] : ['conflict', 'owned']);
       await at.cli('kept', 'restore', String(copy.id), '--to', 'notes/plan-old');
       expect(await at.engine.executeRaw('SELECT page_slug FROM files')).toEqual([{ page_slug: 'notes/plan-old' }]);
       expect(readFileSync(join(store, PAGE, 'plan.txt'), 'utf8')).toBe('signed, first');

@@ -26,7 +26,7 @@ export async function restoreKeptPage(ctx: OperationContext, id: number, as?: st
   const slug = as ?? kept.slug, sourceId = kept.source_id;
   const half = await stoppedAt(engine, id), stopped = half === slug;
   if (half !== null && !stopped) throw opError('kept_name_in_use', `An earlier restore of this copy stopped halfway at ${half}, and its attachments are there.`,
-    `Nothing was changed. Finish that one first: gbrain pages kept restore ${id}${half === kept.slug ? '' : ` --to ${half}`}. If a file is in its way, move the file.`);
+    `Nothing was changed. Finish that one first: gbrain pages kept restore ${id}${half === kept.slug ? '' : ` --to ${half}`}. If a file is in its way, move the file. After the nightly cleanup has erased that page, 72 hours after it came back, any name works again.`);
   if (!stopped) await assertKeptName(engine, sourceId, slug);
   const { submitPageMutation, validateMutationSlug } = await import('./page-mutations.ts');
   await validateMutationSlug(ctx, 'restore_page', slug, sourceId);
