@@ -6542,8 +6542,2116 @@ var init_owner_only = __esm(() => {
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
 
-// src/core/search/private-visibility.ts
+// src/core/model-id.ts
+var init_model_id = () => {};
+
+// src/core/model-pricing.ts
+function anthro(input, output, cacheReadMult = ANTHROPIC_CACHE_READ_MULT) {
+  return {
+    input,
+    output,
+    cache_read: input * cacheReadMult,
+    cache_write: input * ANTHROPIC_CACHE_WRITE_5M_MULT
+  };
+}
+var ANTHROPIC_LONG_PROMPT_THRESHOLD_TOKENS = 1e5, OPENAI_LONG_PROMPT_THRESHOLD_TOKENS = 272000, ANTHROPIC_CACHE_READ_MULT = 0.1, ANTHROPIC_CACHE_WRITE_5M_MULT = 1.25, ANTHROPIC_CACHE_READ_MULT_OVERRIDES, CANONICAL_PRICING, ROUTER_PRICING_PROVIDERS;
+var init_model_pricing = __esm(() => {
+  init_model_id();
+  ANTHROPIC_CACHE_READ_MULT_OVERRIDES = {
+    "anthropic:claude-fable-5-1": 0.025,
+    "anthropic:claude-fable-5-2": 0.025,
+    "anthropic:claude-opus-5-5": 0.05,
+    "anthropic:claude-sonnet-5-5": 0.05,
+    "anthropic:claude-opus-5-6": 0.05,
+    "anthropic:claude-sonnet-5-6": 0.05
+  };
+  CANONICAL_PRICING = {
+    "anthropic:claude-fable-5": anthro(10, 50),
+    "anthropic:claude-fable-5-1": anthro(10, 50, ANTHROPIC_CACHE_READ_MULT_OVERRIDES["anthropic:claude-fable-5-1"]),
+    "anthropic:claude-fable-5-2": anthro(8, 40, ANTHROPIC_CACHE_READ_MULT_OVERRIDES["anthropic:claude-fable-5-2"]),
+    "anthropic:claude-opus-5-6": anthro(4, 20, ANTHROPIC_CACHE_READ_MULT_OVERRIDES["anthropic:claude-opus-5-6"]),
+    "anthropic:claude-opus-5-5": anthro(4, 20, ANTHROPIC_CACHE_READ_MULT_OVERRIDES["anthropic:claude-opus-5-5"]),
+    "anthropic:claude-opus-5": anthro(5, 25),
+    "anthropic:claude-opus-4-8": anthro(5, 25),
+    "anthropic:claude-opus-4-7": anthro(5, 25),
+    "anthropic:claude-opus-4-6": anthro(5, 25),
+    "anthropic:claude-sonnet-5-6": anthro(2, 10, ANTHROPIC_CACHE_READ_MULT_OVERRIDES["anthropic:claude-sonnet-5-6"]),
+    "anthropic:claude-sonnet-5-5": anthro(2, 10, ANTHROPIC_CACHE_READ_MULT_OVERRIDES["anthropic:claude-sonnet-5-5"]),
+    "anthropic:claude-sonnet-5": anthro(2, 10),
+    "anthropic:claude-sonnet-4-6": anthro(3, 15),
+    "anthropic:claude-haiku-5-5": {
+      ...anthro(0.1, 0.5),
+      long_prompt: { threshold_tokens: ANTHROPIC_LONG_PROMPT_THRESHOLD_TOKENS, ...anthro(0.5, 2.5) }
+    },
+    "anthropic:claude-haiku-4-5": anthro(1, 5),
+    "anthropic:claude-haiku-4-5-20251001": anthro(1, 5),
+    "anthropic:claude-3-5-sonnet-20241022": anthro(3, 15),
+    "anthropic:claude-3-5-haiku-20241022": anthro(0.8, 4),
+    "openai:gpt-4o": { input: 2.5, output: 10 },
+    "openai:gpt-4o-mini": { input: 0.15, output: 0.6 },
+    "openai:gpt-5": { input: 1.25, output: 10, cache_read: 0.125 },
+    "openai:gpt-5.2": { input: 1.75, output: 14, cache_read: 0.175 },
+    "openai:gpt-5.5": {
+      input: 5,
+      output: 30,
+      cache_read: 0.5,
+      long_prompt: { threshold_tokens: OPENAI_LONG_PROMPT_THRESHOLD_TOKENS, input: 10, output: 45, cache_read: 1 }
+    },
+    "openai:gpt-5.6": { input: 5, output: 30 },
+    "openai:gpt-5.6-sol": { input: 5, output: 30 },
+    "openai:gpt-5.6-terra": {
+      input: 2,
+      output: 12,
+      cache_read: 0.2,
+      long_prompt: { threshold_tokens: OPENAI_LONG_PROMPT_THRESHOLD_TOKENS, input: 4, output: 18, cache_read: 0.4 }
+    },
+    "openai:gpt-5.6-luna": { input: 0.2, output: 1.2 },
+    "openai:gpt-6.1-sol": { input: 2, output: 10 },
+    "openai:gpt-6.2-sol": { input: 2, output: 10, cache_read: 0.1 },
+    "openai:gpt-6-astra": { input: 10, output: 50 },
+    "openai:gpt-6.2-astra": { input: 8, output: 40, cache_read: 0.4 },
+    "openai:gpt-6.3-astra": {
+      input: 8,
+      output: 40,
+      cache_read: 0.4,
+      long_prompt: {
+        threshold_tokens: OPENAI_LONG_PROMPT_THRESHOLD_TOKENS,
+        input: 16,
+        output: 60,
+        cache_read: 0.8
+      }
+    },
+    "openai:gpt-6.1-terra": { input: 1, output: 5, cache_read: 0.05 },
+    "openai:gpt-6-luna": { input: 0.1, output: 0.5, cache_read: 0.01 },
+    "google:gemini-1.5-pro": { input: 1.25, output: 5 },
+    "google:gemini-2.0-flash": { input: 0.1, output: 0.4 },
+    "google:gemini-2-flash": { input: 0.1, output: 0.4 },
+    "google:gemini-2.5-flash": { input: 0.3, output: 2.5 },
+    "google:gemini-2.5-flash-lite": { input: 0.1, output: 0.4 },
+    "google:gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cache_read: 0.03 },
+    "google:gemini-3.8-flash": { input: 1.5, output: 7.5, cache_read: 0.15 },
+    "google:gemini-4-hydrogen": { input: 1.5, output: 7.5, cache_read: 0.075, cache_write: 1.875 },
+    "google:gemini-4-carbon": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+    "google:gemini-4-argon": { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+    "google:gemini-4-neon": { input: 3, output: 15, cache_read: 0.15, cache_write: 3.75 },
+    "together:meta-llama/Llama-3.3-70B-Instruct-Turbo": { input: 0.88, output: 0.88 },
+    "deepseek:deepseek-chat": { input: 0.14, output: 0.28 },
+    "deepseek:deepseek-flash": { input: 0.3, output: 1.2, cache_read: 0.006 },
+    "deepseek:deepseek-v4-flash": { input: 0.3, output: 1.2, cache_read: 0.006 },
+    "deepseek:deepseek-v4.1-flash-1017": { input: 0.3, output: 1.2, cache_read: 0.006 },
+    "deepseek:deepseek-v4-pro": { input: 1.32, output: 3.96, cache_read: 0.044 },
+    "xai:grok-4.7": { input: 2, output: 6, cache_read: 0.5 },
+    "meta:muse-spark-1.3": { input: 1.25, output: 4.25, cache_read: 0.15 },
+    "particle:particle-1": { input: 0.25, output: 1 },
+    "particle:particle-ai/particle-1": { input: 0.25, output: 1 },
+    "litellm:z-ai/glm-5.2": { input: 1.4, output: 4.4 },
+    "openrouter:deepseek/deepseek-v4-flash-0731": { input: 0.0152, output: 1.28 },
+    "openrouter:qwen/qwen3.7-flash": { input: 0.03, output: 0.13 },
+    "openrouter:qwen/qwen3.6-plus": { input: 0.325, output: 1.95 }
+  };
+  ROUTER_PRICING_PROVIDERS = new Set(["openrouter", "litellm", "together"]);
+});
+
+// src/core/budget/chat-pricing.ts
+var init_chat_pricing = __esm(() => {
+  init_model_pricing();
+  init_reservation_cost();
+});
+
+// src/core/anthropic-pricing.ts
+var ANTHROPIC_PRICING;
+var init_anthropic_pricing = __esm(() => {
+  init_model_pricing();
+  init_model_id();
+  ANTHROPIC_PRICING = Object.fromEntries(Object.entries(CANONICAL_PRICING).filter(([key]) => key.startsWith("anthropic:")).map(([key, pricing]) => [key.slice("anthropic:".length), pricing]));
+});
+
+// src/core/embedding-pricing.ts
+var init_embedding_pricing = __esm(() => {
+  init_model_id();
+});
+
+// src/core/ai/recipes/openai.ts
+function openaiModelSupportsPromptCache(modelId) {
+  let normalized = modelId.trim().toLowerCase();
+  if (normalized.startsWith("ft:"))
+    normalized = normalized.slice(3).split(":", 1)[0] ?? "";
+  return /^gpt-4o(?:[-.]|$)/.test(normalized) || /^gpt-4\.[15](?:[-.]|$)/.test(normalized) || /^gpt-(?:[5-9]|\d{2,})(?:[-.]|$)/.test(normalized) || /^o[1-9]\d*(?:[-.]|$)/.test(normalized);
+}
+var openai;
+var init_openai = __esm(() => {
+  openai = {
+    id: "openai",
+    name: "OpenAI",
+    tier: "native",
+    implementation: "native-openai",
+    auth_env: {
+      required: ["OPENAI_API_KEY"],
+      optional: ["OPENAI_ORG_ID", "OPENAI_PROJECT"],
+      setup_url: "https://platform.openai.com/api-keys"
+    },
+    touchpoints: {
+      embedding: {
+        models: ["text-embedding-3-large", "text-embedding-3-small"],
+        max_input_tokens: { "text-embedding-3-large": 8191, "text-embedding-3-small": 8191 },
+        default_dims: 1536,
+        dims_options: [256, 512, 768, 1024, 1536, 3072],
+        cost_per_1m_tokens_usd: 0.13,
+        price_last_verified: "2026-04-20",
+        max_batch_tokens: 1e5
+      },
+      expansion: {
+        models: ["gpt-6-luna", "gpt-5.6-luna", "gpt-4o-mini"],
+        cost_per_1m_tokens_usd: 0.1,
+        price_last_verified: "2026-08-29"
+      },
+      chat: {
+        models: ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.2", "gpt-4o-mini"],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: openaiModelSupportsPromptCache,
+        max_context_tokens: 1050000,
+        cost_per_1m_input_usd: 2,
+        cost_per_1m_output_usd: 10,
+        price_last_verified: "2026-11-22"
+      }
+    },
+    setup_hint: "Get an API key at https://platform.openai.com/api-keys, then `export OPENAI_API_KEY=...`"
+  };
+});
+
+// src/core/ai/recipes/google.ts
+function googleSupportsPromptCache(modelId) {
+  const normalized = modelId.trim().toLowerCase();
+  if (!normalized.startsWith("gemini-"))
+    return false;
+  const version = normalized.match(/(?<!\d)\d{1,2}(?:\.\d+)?(?!\d)/);
+  if (version !== null)
+    return Number.parseFloat(version[0]) >= 2.5;
+  return normalized.endsWith("-latest");
+}
+function googleThinkingByDefault(modelId) {
+  const normalized = modelId.trim().toLowerCase();
+  if (GOOGLE_NON_CHAT_RE.test(normalized))
+    return false;
+  return GOOGLE_THINKING_BY_DEFAULT_RE.test(normalized);
+}
+var GOOGLE_NON_CHAT_RE, GOOGLE_THINKING_BY_DEFAULT_RE, google;
+var init_google = __esm(() => {
+  GOOGLE_NON_CHAT_RE = /-(?:image|tts|audio|live|transcribe|computer-use)(?:-|$)/;
+  GOOGLE_THINKING_BY_DEFAULT_RE = /^gemini-(?:2\.5-pro|3(?:\.\d+)?-pro|3\.[78]-flash(?!-lite)|4(?:\.\d+)?-(?:hydrogen|carbon|argon|neon|flash(?!-lite)|pro))(?:-|$)/;
+  google = {
+    id: "google",
+    name: "Google Gemini",
+    tier: "native",
+    implementation: "native-google",
+    auth_env: {
+      required: ["GOOGLE_GENERATIVE_AI_API_KEY"],
+      setup_url: "https://aistudio.google.com/apikey"
+    },
+    touchpoints: {
+      embedding: {
+        models: ["gemini-embedding-001", "gemini-embedding-2"],
+        max_input_tokens: { "gemini-embedding-001": 2048 },
+        default_dims: 768,
+        dims_options: [768, 1536, 3072],
+        cost_per_1m_tokens_usd: 0.15,
+        price_last_verified: "2026-04-20",
+        max_batch_tokens: 20000,
+        max_batch_items: 100,
+        chars_per_token: 4,
+        safety_factor: 0.8
+      },
+      expansion: {
+        models: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
+        cost_per_1m_tokens_usd: 0.3,
+        price_last_verified: "2026-11-19"
+      },
+      chat: {
+        models: [
+          "gemini-3.5-flash-lite",
+          "gemini-2.5-flash-lite",
+          "gemini-4-neon",
+          "gemini-4-carbon",
+          "gemini-4-argon",
+          "gemini-4-hydrogen",
+          "gemini-3.8-flash"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        thinking_by_default: googleThinkingByDefault,
+        supports_prompt_cache: googleSupportsPromptCache,
+        max_context_tokens: 1e6,
+        cost_per_1m_input_usd: 0.3,
+        cost_per_1m_output_usd: 2.5,
+        price_last_verified: "2026-11-19"
+      }
+    },
+    setup_hint: "Get an API key at https://aistudio.google.com/apikey, then `export GOOGLE_GENERATIVE_AI_API_KEY=...`"
+  };
+});
+
+// src/core/ai/recipes/anthropic.ts
+var anthropic;
+var init_anthropic = __esm(() => {
+  anthropic = {
+    id: "anthropic",
+    name: "Anthropic",
+    tier: "native",
+    implementation: "native-anthropic",
+    auth_env: {
+      required: ["ANTHROPIC_API_KEY"],
+      setup_url: "https://console.anthropic.com/settings/keys"
+    },
+    touchpoints: {
+      expansion: {
+        models: ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-sonnet-4-6"],
+        cost_per_1m_tokens_usd: 0.25,
+        price_last_verified: "2026-05-10"
+      },
+      chat: {
+        models: [
+          "claude-fable-5",
+          "claude-fable-5-1",
+          "claude-fable-5-2",
+          "claude-opus-5-6",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-6",
+          "claude-sonnet-5-5",
+          "claude-sonnet-5",
+          "claude-sonnet-4-6",
+          "claude-haiku-5-5",
+          "claude-haiku-4-5-20251001"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: true,
+        model_context_tokens: {
+          "claude-fable-5": 1e6,
+          "claude-fable-5-1": 1e6,
+          "claude-fable-5-2": 1e6,
+          "claude-opus-5-6": 1e6,
+          "claude-opus-5-5": 1e6,
+          "claude-opus-5": 1e6,
+          "claude-sonnet-5-6": 1e6,
+          "claude-sonnet-5-5": 1e6,
+          "claude-sonnet-5": 1e6,
+          "claude-opus-4-8": 1e6,
+          "claude-opus-4-7": 1e6,
+          "claude-opus-4-6": 1e6
+        },
+        max_context_tokens: 200000,
+        cost_per_1m_input_usd: 3,
+        cost_per_1m_output_usd: 15,
+        price_last_verified: "2026-05-10"
+      }
+    },
+    aliases: {
+      "claude-haiku-4-5": "claude-haiku-4-5-20251001",
+      "claude-sonnet-4-6-20250929": "claude-sonnet-4-6"
+    },
+    setup_hint: "Get an API key at https://console.anthropic.com/settings/keys, then `export ANTHROPIC_API_KEY=...`"
+  };
+});
+
+// src/core/ai/recipes/claude-cli.ts
+var claudeCli;
+var init_claude_cli = __esm(() => {
+  claudeCli = {
+    id: "claude-cli",
+    name: "Claude (via CLI)",
+    tier: "native",
+    implementation: "claude-cli",
+    billing: "subscription",
+    auth_env: {
+      required: []
+    },
+    touchpoints: {
+      expansion: {
+        models: [
+          "claude-haiku-5-5",
+          "claude-haiku-4-5-20251001",
+          "claude-fable-5",
+          "claude-fable-5-1",
+          "claude-fable-5-2",
+          "claude-opus-5-6",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-6",
+          "claude-sonnet-5-5",
+          "claude-sonnet-5",
+          "claude-sonnet-4-6"
+        ],
+        cost_per_1m_tokens_usd: 3,
+        price_last_verified: "2026-06-17",
+        default_timeout_ms: 30000
+      },
+      chat: {
+        models: [
+          "claude-fable-5",
+          "claude-fable-5-1",
+          "claude-fable-5-2",
+          "claude-opus-5-6",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-6",
+          "claude-sonnet-5-5",
+          "claude-sonnet-5",
+          "claude-sonnet-4-6",
+          "claude-haiku-5-5",
+          "claude-haiku-4-5-20251001"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: true,
+        max_context_tokens: 200000,
+        cost_per_1m_input_usd: 3,
+        cost_per_1m_output_usd: 15,
+        price_last_verified: "2026-06-17",
+        default_timeout_ms: 30000
+      }
+    },
+    aliases: {
+      "claude-haiku-4-5": "claude-haiku-4-5-20251001",
+      "claude-sonnet-4-6-20250929": "claude-sonnet-4-6",
+      sonnet: "claude-sonnet-5-5",
+      haiku: "claude-haiku-5-5",
+      opus: "claude-opus-5-5"
+    },
+    setup_hint: "Install Claude Code (`claude` CLI) and run `claude` once to log in. " + "Set GBRAIN_CLAUDE_CLI_BIN if the binary is not on PATH."
+  };
+});
+
+// src/core/ai/recipes/zhipu.ts
+var GLM_THINKING_BY_DEFAULT_RE, zhipu;
+var init_zhipu = __esm(() => {
+  GLM_THINKING_BY_DEFAULT_RE = /glm-(?:4\.[5-9]|[5-9])/i;
+  zhipu = {
+    id: "zhipu",
+    name: "Zhipu AI (智谱AI BigModel)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "glm-5.3",
+      "glm-5.3-flash",
+      "glm-5.1",
+      "glm-4.6",
+      "glm-4.5",
+      "embedding-3",
+      "embedding-2"
+    ],
+    base_url_default: "https://open.bigmodel.cn/api/paas/v4",
+    auth_env: {
+      required: ["ZHIPUAI_API_KEY"],
+      setup_url: "https://open.bigmodel.cn/"
+    },
+    touchpoints: {
+      chat: {
+        models: ["glm-5.3", "glm-5.3-flash", "glm-5.1", "glm-4.6", "glm-4.5"],
+        supports_tools: true,
+        thinking_by_default: (modelId) => GLM_THINKING_BY_DEFAULT_RE.test(modelId),
+        supports_subagent_loop: true,
+        supports_prompt_cache: false,
+        max_context_tokens: 128000
+      },
+      embedding: {
+        models: ["embedding-3", "embedding-2"],
+        max_input_tokens: { "embedding-3": 3072, "embedding-2": 512 },
+        default_dims: 1024,
+        dims_options: [256, 512, 1024, 2048],
+        max_batch_tokens: 8192,
+        chars_per_token: 2
+      }
+    },
+    setup_hint: "Get an API key at https://open.bigmodel.cn/, then `export ZHIPUAI_API_KEY=...`. Chat/subagent: use `zhipu:glm-5.1`."
+  };
+});
+
+// src/core/ai/recipes/ollama.ts
+var ollama;
+var init_ollama = __esm(() => {
+  init_zhipu();
+  ollama = {
+    id: "ollama",
+    name: "Ollama (local)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "http://localhost:11434/v1",
+    auth_env: {
+      required: [],
+      optional: ["OLLAMA_BASE_URL", "OLLAMA_API_KEY"],
+      setup_url: "https://ollama.ai"
+    },
+    touchpoints: {
+      embedding: {
+        models: [
+          "nomic-embed-text",
+          "mxbai-embed-large",
+          "all-minilm",
+          "qwen3-embedding:8b",
+          "qwen3-embed-8b",
+          "snowflake-arctic-embed2",
+          "snowflake-arctic-embed-l-v2",
+          "bge-m3"
+        ],
+        model_dims: {
+          "nomic-embed-text": 768,
+          "mxbai-embed-large": 1024,
+          "all-minilm": 384,
+          "qwen3-embedding:8b": 4096,
+          "qwen3-embed-8b": 4096,
+          "snowflake-arctic-embed2": 1024,
+          "snowflake-arctic-embed-l-v2": 1024,
+          "bge-m3": 1024
+        },
+        default_dims: 768,
+        trust_custom_dims: true,
+        cost_per_1m_tokens_usd: 0,
+        price_last_verified: "2026-04-20",
+        no_batch_cap: true
+      },
+      expansion: {
+        models: ["qwen2.5-coder:14b"],
+        cost_per_1m_tokens_usd: 0,
+        price_last_verified: "2026-06-26"
+      },
+      chat: {
+        models: ["qwen2.5-coder:14b"],
+        supports_tools: false,
+        supports_subagent_loop: false,
+        supports_prompt_cache: false,
+        supports_structured_outputs: true,
+        thinking_by_default: (modelId) => GLM_THINKING_BY_DEFAULT_RE.test(modelId) || /^(?:qwen3[0-9]*(?!-coder)(?:[.\-:]|$)|deepseek-r[0-9]|gpt-oss(?:[.\-:]|$)|magistral(?:[.\-:]|$)|phi[0-9]+(?:-mini)?-reasoning)/i.test(modelId),
+        max_context_tokens: 128000,
+        cost_per_1m_input_usd: 0,
+        cost_per_1m_output_usd: 0,
+        price_last_verified: "2026-08-18",
+        default_timeout_ms: 180000
+      }
+    },
+    setup_hint: "Install Ollama from https://ollama.ai, then `ollama pull nomic-embed-text` for embeddings and `ollama pull qwen2.5-coder:14b` for local chat. Start it with `ollama serve`. Custom local model tags are accepted."
+  };
+});
+
+// src/core/ai/openrouter-families.ts
+function openrouterModelSupportsSubagentLoop(modelId) {
+  const id = modelId.trim().toLowerCase();
+  return OPENROUTER_SUBAGENT_FAMILIES.some((family) => id.startsWith(family));
+}
+var OPENROUTER_SUBAGENT_FAMILIES;
+var init_openrouter_families = __esm(() => {
+  OPENROUTER_SUBAGENT_FAMILIES = ["anthropic/", "deepseek/"];
+});
+
+// src/core/ai/recipes/deepseek.ts
+var deepseekReasoningContentCompatFetch = async (input, init) => {
+  const res = await fetch(input, init);
+  try {
+    if (!res.ok)
+      return res;
+    const ctype = res.headers.get("content-type") ?? "";
+    if (!ctype.includes("application/json"))
+      return res;
+    const json = await res.clone().json();
+    const choices = Array.isArray(json?.choices) ? json.choices : [];
+    let modified = false;
+    for (const choice of choices) {
+      const msg = choice?.message;
+      if (!msg)
+        continue;
+      const hasToolCalls = Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+      const content = msg.content;
+      const reasoning = msg.reasoning_content;
+      const contentEmpty = content == null || typeof content === "string" && content.trim() === "";
+      if (!hasToolCalls && contentEmpty && typeof reasoning === "string" && reasoning.trim() !== "") {
+        msg.content = reasoning;
+        modified = true;
+      }
+    }
+    if (!modified)
+      return res;
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(JSON.stringify(json), {
+      status: res.status,
+      statusText: res.statusText,
+      headers
+    });
+  } catch {
+    return res;
+  }
+}, deepseek;
+var init_deepseek = __esm(() => {
+  deepseek = {
+    id: "deepseek",
+    name: "DeepSeek",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "https://api.deepseek.com/v1",
+    auth_env: {
+      required: ["DEEPSEEK_API_KEY"],
+      setup_url: "https://platform.deepseek.com/api_keys"
+    },
+    touchpoints: {
+      expansion: {
+        models: ["deepseek-flash", "deepseek-v4-flash"],
+        cost_per_1m_tokens_usd: 0.3,
+        price_last_verified: "2026-10-05"
+      },
+      chat: {
+        models: ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: true,
+        thinking_by_default: true,
+        max_context_tokens: 1e6,
+        cost_per_1m_input_usd: 0.3,
+        cost_per_1m_output_usd: 1.2,
+        price_last_verified: "2026-10-05"
+      }
+    },
+    setup_hint: "Get an API key at https://platform.deepseek.com/api_keys, then `export DEEPSEEK_API_KEY=...`",
+    compat: { fetch: deepseekReasoningContentCompatFetch }
+  };
+});
+
+// src/core/ai/recipes/openrouter.ts
+function openrouterSupportsPromptCache(modelId) {
+  const normalized = modelId.trim().toLowerCase();
+  if (normalized.startsWith("openai/")) {
+    const upstreamId = normalized.slice("openai/".length).split(":", 1)[0] ?? "";
+    return openaiModelSupportsPromptCache(upstreamId);
+  }
+  if (normalized.startsWith("deepseek/"))
+    return true;
+  if (normalized.startsWith("anthropic/claude-"))
+    return true;
+  return false;
+}
+function openrouterRequiresExplicitPromptCache(modelId) {
+  return modelId.trim().toLowerCase().startsWith("anthropic/claude-");
+}
+function openrouterThinkingByDefault(modelId) {
+  const normalized = modelId.trim().toLowerCase();
+  if (normalized.startsWith("deepseek/") || normalized.startsWith("particle-ai/"))
+    return true;
+  return normalized.startsWith("z-ai/") && GLM_THINKING_BY_DEFAULT_RE.test(normalized);
+}
+function openrouterSupportsSubagentLoop(modelId) {
+  return openrouterModelSupportsSubagentLoop(modelId);
+}
+function withSystemCacheControl(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body))
+    return body;
+  const record = body;
+  const model = typeof record.model === "string" ? record.model : "";
+  if (!openrouterRequiresExplicitPromptCache(model))
+    return body;
+  const messages = Array.isArray(record.messages) ? record.messages : undefined;
+  if (!messages)
+    return body;
+  let idx = -1;
+  for (let i = 0;i < messages.length; i++) {
+    const m = messages[i];
+    if (m && typeof m === "object" && m.role === "system")
+      idx = i;
+  }
+  if (idx === -1)
+    return body;
+  const sys = messages[idx];
+  if (typeof sys.content !== "string" || sys.content.length === 0)
+    return body;
+  const next = messages.slice();
+  next[idx] = {
+    ...sys,
+    content: [{ type: "text", text: sys.content, cache_control: { type: "ephemeral" } }]
+  };
+  return { ...record, messages: next };
+}
+async function rewriteOpenRouterErrorEnvelopeStatus(res) {
+  if (res.status !== 200)
+    return res;
+  if (!(res.headers.get("content-type") ?? "").includes("application/json"))
+    return res;
+  try {
+    const text = await res.clone().text();
+    const error = JSON.parse(text)?.error;
+    const code = error?.code;
+    if (!Number.isInteger(code))
+      return res;
+    if (code !== 429 && (code < 500 || code >= 600))
+      return res;
+    const headers = new Headers(res.headers);
+    if (!headers.has("retry-after")) {
+      const meta = error.metadata;
+      const retryAfter = meta?.retry_after ?? meta?.retryAfter;
+      if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter >= 0) {
+        headers.set("retry-after", String(retryAfter));
+      }
+    }
+    return new Response(text, { status: code, statusText: res.statusText, headers });
+  } catch {
+    return res;
+  }
+}
+var OPENROUTER_CACHE_HEADER = "x-gbrain-anthropic-prompt-cache", openrouterCompatFetch = async (input, init) => {
+  const promote = async (nextInit) => rewriteOpenRouterErrorEnvelopeStatus(await deepseekReasoningContentCompatFetch(input, nextInit));
+  if (!init?.headers)
+    return promote(init);
+  const headers = new Headers(init.headers);
+  if (!headers.has(OPENROUTER_CACHE_HEADER))
+    return promote(init);
+  headers.delete(OPENROUTER_CACHE_HEADER);
+  let body = init.body;
+  if (typeof body === "string") {
+    try {
+      const parsed = JSON.parse(body);
+      const rewritten = withSystemCacheControl(parsed);
+      if (rewritten !== parsed) {
+        body = JSON.stringify(rewritten);
+        headers.delete("content-length");
+      }
+    } catch {}
+  }
+  return promote({ ...init, headers, body });
+}, openrouter;
+var init_openrouter = __esm(() => {
+  init_openrouter_families();
+  init_deepseek();
+  init_openai();
+  init_zhipu();
+  openrouter = {
+    id: "openrouter",
+    name: "OpenRouter",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "anthropic/claude-haiku-4.5",
+      "google/gemini-3-flash-preview",
+      "deepseek/deepseek-chat",
+      "openai/gpt-5.2",
+      "openai/gpt-5.2-chat",
+      "openai/gpt-5.5",
+      "anthropic/claude-sonnet-4.6",
+      "anthropic/claude-opus-4.7",
+      "cohere/rerank-v3.5",
+      "cohere/rerank-4-fast",
+      "cohere/rerank-4-pro",
+      "nvidia/llama-nemotron-rerank-vl-1b-v2:free"
+    ],
+    base_url_default: "https://openrouter.ai/api/v1",
+    auth_env: {
+      required: ["OPENROUTER_API_KEY"],
+      optional: ["OPENROUTER_BASE_URL", "OPENROUTER_REFERER", "OPENROUTER_TITLE"],
+      setup_url: "https://openrouter.ai/settings/keys"
+    },
+    resolveDefaultHeaders(env) {
+      const referer = env.OPENROUTER_REFERER ?? "https://gbrain.ai";
+      const title = env.OPENROUTER_TITLE ?? "gbrain";
+      return {
+        "HTTP-Referer": referer,
+        "X-OpenRouter-Title": title,
+        "X-Title": title
+      };
+    },
+    touchpoints: {
+      embedding: {
+        models: ["openai/text-embedding-3-small"],
+        model_dims: {
+          "openai/text-embedding-3-small": 1536,
+          "openai/text-embedding-3-large": 3072,
+          "qwen/qwen3-embedding-8b": 4096,
+          "bge-m3": 1024,
+          "baai/bge-m3": 1024
+        },
+        default_dims: 0,
+        trust_custom_dims: true,
+        dims_options: [512, 768, 1024, 1536],
+        cost_per_1m_tokens_usd: 0.02,
+        price_last_verified: "2026-05-20",
+        max_batch_tokens: 300000
+      },
+      expansion: {
+        models: [
+          "anthropic/claude-haiku-4.5",
+          "google/gemini-3-flash-preview",
+          "deepseek/deepseek-chat"
+        ],
+        price_last_verified: "2026-05-20"
+      },
+      chat: {
+        models: [
+          "openai/gpt-5.2",
+          "openai/gpt-5.2-chat",
+          "openai/gpt-5.5",
+          "anthropic/claude-haiku-4.5",
+          "anthropic/claude-sonnet-4.6",
+          "anthropic/claude-opus-4.7",
+          "google/gemini-3-flash-preview",
+          "deepseek/deepseek-chat"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: openrouterSupportsSubagentLoop,
+        supports_prompt_cache: openrouterSupportsPromptCache,
+        thinking_by_default: openrouterThinkingByDefault,
+        price_last_verified: "2026-05-20"
+      },
+      reranker: {
+        models: [
+          "cohere/rerank-v3.5",
+          "cohere/rerank-4-fast",
+          "cohere/rerank-4-pro",
+          "nvidia/llama-nemotron-rerank-vl-1b-v2:free"
+        ],
+        default_model: "cohere/rerank-v3.5",
+        cost_per_1m_tokens_usd: 0.001,
+        price_last_verified: "2026-06-13",
+        max_payload_bytes: 5000000,
+        path: "/rerank",
+        default_timeout_ms: 5000
+      }
+    },
+    setup_hint: "Get an API key at https://openrouter.ai/settings/keys, then `export OPENROUTER_API_KEY=...` or set `openrouter_api_key` in ~/.gbrain/config.json and use `openrouter:<provider>/<model>`. Optional overrides: OPENROUTER_BASE_URL (proxy), OPENROUTER_REFERER (attribution URL), OPENROUTER_TITLE (attribution name).",
+    compat: { fetch: openrouterCompatFetch }
+  };
+});
+
+// src/core/ai/recipes/voyage.ts
+var voyage;
+var init_voyage = __esm(() => {
+  voyage = {
+    id: "voyage",
+    name: "Voyage AI",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "voyage-4-nano"
+    ],
+    base_url_default: "https://api.voyageai.com/v1",
+    auth_env: {
+      required: ["VOYAGE_API_KEY"],
+      setup_url: "https://dash.voyageai.com/api-keys"
+    },
+    touchpoints: {
+      embedding: {
+        models: [
+          "voyage-4-large",
+          "voyage-4",
+          "voyage-4-lite",
+          "voyage-4-nano",
+          "voyage-code-4",
+          "voyage-3.5",
+          "voyage-3-large",
+          "voyage-3",
+          "voyage-3-lite",
+          "voyage-code-3",
+          "voyage-finance-2",
+          "voyage-law-2",
+          "voyage-multimodal-3"
+        ],
+        default_model: "voyage-4",
+        default_dims: 1024,
+        cost_per_1m_tokens_usd: 0.12,
+        price_last_verified: "2026-07-28",
+        max_batch_tokens: 120000,
+        chars_per_token: 1,
+        safety_factor: 0.5,
+        supports_multimodal: true,
+        multimodal_models: ["voyage-multimodal-3"]
+      },
+      reranker: {
+        models: ["rerank-2.5", "rerank-2.5-lite", "rerank-3", "rerank-3-lite"],
+        default_model: "rerank-3-lite",
+        path: "/rerank",
+        top_param: "top_k",
+        cost_per_1m_tokens_usd: 0.02,
+        price_last_verified: "2026-10-14",
+        max_payload_bytes: 5000000
+      }
+    },
+    setup_hint: "Get an API key at https://dash.voyageai.com/api-keys, then `export VOYAGE_API_KEY=...`"
+  };
+});
+
+// src/core/ai/recipes/litellm-proxy.ts
+var litellmProxy;
+var init_litellm_proxy = __esm(() => {
+  litellmProxy = {
+    id: "litellm",
+    name: "LiteLLM Proxy (universal)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "http://localhost:4000",
+    auth_env: {
+      required: [],
+      optional: ["LITELLM_BASE_URL", "LITELLM_API_KEY"],
+      setup_url: "https://docs.litellm.ai/docs/proxy/quick_start"
+    },
+    touchpoints: {
+      embedding: {
+        models: [],
+        user_provided_models: true,
+        default_dims: 0,
+        trust_custom_dims: true,
+        cost_per_1m_tokens_usd: undefined,
+        price_last_verified: "2026-04-20",
+        no_batch_cap: true,
+        supports_multimodal: true
+      },
+      expansion: {
+        models: [],
+        cost_per_1m_tokens_usd: undefined,
+        price_last_verified: "2026-06-14"
+      },
+      chat: {
+        models: [],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: false,
+        max_context_tokens: 200000,
+        cost_per_1m_input_usd: undefined,
+        cost_per_1m_output_usd: undefined,
+        price_last_verified: "2026-06-14"
+      }
+    },
+    setup_hint: "Run LiteLLM (https://docs.litellm.ai) in front of any provider; set LITELLM_BASE_URL (include the /v1 suffix if your proxy serves the OpenAI route there, e.g. http://localhost:4000/v1) + pass --embedding-model litellm:<model> and --embedding-dimensions <N>."
+  };
+});
+
+// src/core/ai/recipes/groq.ts
+var groq;
+var init_groq = __esm(() => {
+  groq = {
+    id: "groq",
+    name: "Groq",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "llama-3.1-8b-instant",
+      "llama-3.3-70b-versatile",
+      "gpt-oss-20b",
+      "gpt-oss-120b"
+    ],
+    base_url_default: "https://api.groq.com/openai/v1",
+    auth_env: {
+      required: ["GROQ_API_KEY"],
+      setup_url: "https://console.groq.com/keys"
+    },
+    touchpoints: {
+      expansion: {
+        models: ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
+        price_last_verified: "2026-04-20"
+      },
+      chat: {
+        models: [
+          "llama-3.3-70b-versatile",
+          "llama-3.1-8b-instant",
+          "gpt-oss-20b",
+          "gpt-oss-120b"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: false,
+        max_context_tokens: 131072,
+        cost_per_1m_input_usd: 0.59,
+        cost_per_1m_output_usd: 0.79,
+        price_last_verified: "2026-04-20"
+      }
+    },
+    setup_hint: "Get an API key at https://console.groq.com/keys, then `export GROQ_API_KEY=...`"
+  };
+});
+
+// src/core/ai/recipes/together.ts
+var together;
+var init_together = __esm(() => {
+  together = {
+    id: "together",
+    name: "Together AI",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "Qwen/Qwen2.5-72B-Instruct-Turbo",
+      "deepseek-ai/DeepSeek-V3",
+      "mistralai/Mixtral-8x22B-Instruct-v0.1"
+    ],
+    base_url_default: "https://api.together.xyz/v1",
+    auth_env: {
+      required: ["TOGETHER_API_KEY"],
+      setup_url: "https://api.together.ai/settings/api-keys"
+    },
+    touchpoints: {
+      expansion: {
+        models: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"],
+        price_last_verified: "2026-04-20"
+      },
+      chat: {
+        models: [
+          "Qwen/Qwen2.5-72B-Instruct-Turbo",
+          "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+          "deepseek-ai/DeepSeek-V3",
+          "mistralai/Mixtral-8x22B-Instruct-v0.1"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: false,
+        max_context_tokens: 131072,
+        cost_per_1m_input_usd: 0.88,
+        cost_per_1m_output_usd: 0.88,
+        price_last_verified: "2026-04-20"
+      }
+    },
+    setup_hint: "Get an API key at https://api.together.ai/settings/api-keys, then `export TOGETHER_API_KEY=...`"
+  };
+});
+
+// src/core/ai/probes.ts
+async function probeOpenAICompat(baseUrl, timeoutMs = 1000) {
+  const controller = new AbortController;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(new URL("/v1/models", baseUrl).toString(), {
+      signal: controller.signal,
+      headers: { accept: "application/json" }
+    });
+    if (!res.ok) {
+      clearTimeout(timer);
+      return { reachable: true, models_endpoint_valid: false, error: `HTTP ${res.status}` };
+    }
+    const body = await res.json().catch(() => null);
+    clearTimeout(timer);
+    if (!body || typeof body !== "object") {
+      return { reachable: true, models_endpoint_valid: false, error: "non-JSON response" };
+    }
+    const isList = body.object === "list" && Array.isArray(body.data);
+    const models = isList ? body.data.map((m) => typeof m?.id === "string" ? m.id : "").filter(Boolean) : undefined;
+    return { reachable: true, models_endpoint_valid: isList, models };
+  } catch (e) {
+    clearTimeout(timer);
+    return { reachable: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+async function probeLlamaServer(baseURL) {
+  const url = baseURL ?? process.env.LLAMA_SERVER_BASE_URL ?? "http://localhost:8080/v1";
+  return probeOpenAICompat(url);
+}
+
+// src/core/ai/recipes/llama-server.ts
+var llamaServer;
+var init_llama_server = __esm(() => {
+  llamaServer = {
+    id: "llama-server",
+    name: "llama.cpp llama-server (local)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "http://localhost:8080/v1",
+    auth_env: {
+      required: [],
+      optional: ["LLAMA_SERVER_BASE_URL", "LLAMA_SERVER_API_KEY"],
+      setup_url: "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md"
+    },
+    touchpoints: {
+      embedding: {
+        models: [],
+        user_provided_models: true,
+        default_dims: 0,
+        trust_custom_dims: true,
+        cost_per_1m_tokens_usd: 0,
+        price_last_verified: "2026-05-10",
+        max_batch_items: 32
+      },
+      chat: {
+        models: [],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: true,
+        cost_per_1m_input_usd: 0,
+        cost_per_1m_output_usd: 0,
+        price_last_verified: "2026-08-11"
+      }
+    },
+    async probe(baseURL) {
+      const url = baseURL ?? process.env.LLAMA_SERVER_BASE_URL ?? "http://localhost:8080/v1";
+      const result = await probeLlamaServer(url);
+      if (!result.reachable) {
+        return {
+          ready: false,
+          hint: `llama-server not reachable at ${url}. Start it with \`llama-server --model <path> --alias <id> --jinja --cache-prompt\` (omit --embeddings for chat) or set LLAMA_SERVER_BASE_URL.`
+        };
+      }
+      if (!result.models_endpoint_valid) {
+        return {
+          ready: false,
+          hint: `llama-server reached but /v1/models returned an unexpected shape: ${result.error ?? "unknown"}.`
+        };
+      }
+      return { ready: true };
+    },
+    setup_hint: "Install/build llama.cpp, then `llama-server --model <gguf-path> --alias <id> --jinja --cache-prompt` for chat or add `--embeddings` for embeddings. Set LLAMA_SERVER_BASE_URL for a non-default port."
+  };
+});
+
+// src/core/ai/recipes/lmstudio.ts
+var lmstudio;
+var init_lmstudio = __esm(() => {
+  lmstudio = {
+    id: "lmstudio",
+    name: "LM Studio (local)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "http://localhost:1234/v1",
+    auth_env: {
+      required: [],
+      optional: ["LMSTUDIO_BASE_URL", "LMSTUDIO_API_KEY"],
+      setup_url: "https://lmstudio.ai"
+    },
+    touchpoints: {
+      embedding: {
+        models: [],
+        user_provided_models: true,
+        default_dims: 0,
+        trust_custom_dims: true,
+        cost_per_1m_tokens_usd: 0,
+        price_last_verified: "2026-08-28",
+        no_batch_cap: true
+      }
+    },
+    async probe(baseURL) {
+      const url = baseURL ?? process.env.LMSTUDIO_BASE_URL ?? "http://localhost:1234/v1";
+      const result = await probeOpenAICompat(url);
+      if (!result.reachable) {
+        return {
+          ready: false,
+          hint: `LM Studio not reachable at ${url}. Open LM Studio, load an embedding model, and start the local server (default port 1234), or set LMSTUDIO_BASE_URL.`
+        };
+      }
+      if (!result.models_endpoint_valid) {
+        return {
+          ready: false,
+          hint: `LM Studio reached but /v1/models returned an unexpected shape: ${result.error ?? "unknown"}.`
+        };
+      }
+      return { ready: true };
+    },
+    setup_hint: "Install LM Studio (https://lmstudio.ai), load an embedding model, start the local server (default port 1234). Set --embedding-model lmstudio:<id> + --embedding-dimensions <N>."
+  };
+});
+
+// src/core/ai/recipes/minimax.ts
+var minimaxCompatFetch = async (input, init) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const isEmbeddings = url.includes("/embeddings");
+  if (isEmbeddings && init?.body && typeof init.body === "string") {
+    try {
+      const parsed = JSON.parse(init.body);
+      if (parsed && typeof parsed === "object" && parsed.input !== undefined && parsed.texts === undefined) {
+        parsed.texts = Array.isArray(parsed.input) ? parsed.input : [parsed.input];
+        delete parsed.input;
+        delete parsed.encoding_format;
+        if (parsed.type === undefined)
+          parsed.type = "db";
+        const headers = new Headers(init.headers ?? {});
+        headers.delete("content-length");
+        init = { ...init, body: JSON.stringify(parsed), headers };
+      }
+    } catch {}
+  }
+  const res = await fetch(input, init);
+  if (!isEmbeddings || !res.ok)
+    return res;
+  const ctype = res.headers.get("content-type") ?? "";
+  if (!ctype.toLowerCase().includes("application/json"))
+    return res;
+  try {
+    const json = await res.clone().json();
+    if (!json || typeof json !== "object" || !Array.isArray(json.vectors))
+      return res;
+    const totalTokens = typeof json.total_tokens === "number" ? json.total_tokens : 0;
+    const rewritten = {
+      object: "list",
+      data: json.vectors.map((embedding, index) => ({
+        object: "embedding",
+        embedding,
+        index
+      })),
+      model: typeof json.model === "string" ? json.model : "embo-01",
+      usage: { prompt_tokens: totalTokens, total_tokens: totalTokens }
+    };
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(JSON.stringify(rewritten), {
+      status: res.status,
+      statusText: res.statusText,
+      headers
+    });
+  } catch {
+    return res;
+  }
+}, minimax;
+var init_minimax = __esm(() => {
+  minimax = {
+    id: "minimax",
+    name: "MiniMax (海螺AI)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "embo-01",
+      "MiniMax-M4",
+      "MiniMax-M3",
+      "MiniMax-M2.7",
+      "MiniMax-M2.7-highspeed",
+      "MiniMax-M2.5",
+      "MiniMax-M2.5-highspeed",
+      "MiniMax-M2.1",
+      "MiniMax-M2.1-highspeed",
+      "MiniMax-M2"
+    ],
+    base_url_default: "https://api.minimaxi.com/v1",
+    auth_env: {
+      required: ["MINIMAX_API_KEY"],
+      optional: ["MINIMAX_GROUP_ID"],
+      setup_url: "https://www.minimaxi.com/document/guides/embeddings"
+    },
+    touchpoints: {
+      embedding: {
+        models: ["embo-01"],
+        default_dims: 1536,
+        cost_per_1m_tokens_usd: 0.07,
+        price_last_verified: "2026-05-09",
+        max_batch_tokens: 4096
+      },
+      chat: {
+        models: [
+          "MiniMax-M4",
+          "MiniMax-M3",
+          "MiniMax-M2.7",
+          "MiniMax-M2.7-highspeed",
+          "MiniMax-M2.5",
+          "MiniMax-M2.5-highspeed",
+          "MiniMax-M2.1",
+          "MiniMax-M2.1-highspeed",
+          "MiniMax-M2"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: false
+      }
+    },
+    setup_hint: "Get an API key at https://www.minimaxi.com, then `export MINIMAX_API_KEY=...`",
+    compat: { fetch: minimaxCompatFetch }
+  };
+});
+
+// src/core/ai/recipes/dashscope.ts
+var dashscope;
+var init_dashscope = __esm(() => {
+  dashscope = {
+    id: "dashscope",
+    name: "Alibaba DashScope (灵积)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "text-embedding-v3",
+      "text-embedding-v2",
+      "text-embedding-v1"
+    ],
+    base_url_default: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    auth_env: {
+      required: ["DASHSCOPE_API_KEY"],
+      setup_url: "https://help.aliyun.com/zh/model-studio/getting-started/"
+    },
+    touchpoints: {
+      embedding: {
+        models: ["text-embedding-v3", "text-embedding-v2", "text-embedding-v1"],
+        default_dims: 1024,
+        max_input_tokens: {
+          "text-embedding-v1": 2048,
+          "text-embedding-v2": 2048,
+          "text-embedding-v3": 8192
+        },
+        dims_options: [64, 128, 256, 512, 768, 1024],
+        max_batch_tokens: 8192,
+        max_batch_items: 10,
+        chars_per_token: 2
+      }
+    },
+    setup_hint: "Get an API key at https://help.aliyun.com/zh/model-studio/getting-started/, then `export DASHSCOPE_API_KEY=...`"
+  };
+});
+
+// src/core/ai/recipes/dashscope-rerank.ts
+var dashscopeRerank;
+var init_dashscope_rerank = __esm(() => {
+  dashscopeRerank = {
+    id: "dashscope-rerank",
+    name: "Alibaba DashScope (灵积, reranker)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "qwen3-rerank"
+    ],
+    base_url_default: "https://dashscope-intl.aliyuncs.com/compatible-api/v1",
+    auth_env: {
+      required: ["DASHSCOPE_API_KEY"],
+      setup_url: "https://help.aliyun.com/zh/model-studio/getting-started/"
+    },
+    touchpoints: {
+      reranker: {
+        models: ["qwen3-rerank"],
+        default_model: "qwen3-rerank",
+        max_payload_bytes: 5000000,
+        path: "/reranks",
+        default_timeout_ms: 30000
+      }
+    },
+    setup_hint: "Get an API key at https://help.aliyun.com/zh/model-studio/getting-started/, then " + "`export DASHSCOPE_API_KEY=...` and `gbrain config set search.reranker.model " + "dashscope-rerank:qwen3-rerank`. China-region accounts: `gbrain config set " + "provider_base_urls.dashscope-rerank https://dashscope.aliyuncs.com/compatible-api/v1`."
+  };
+});
+
+// src/core/ai/errors.ts
+var AIServiceError, AIConfigError, CONTENT_POLICY_400_CODES, PER_ITEM_HTTP_STATUSES, BILLING_ERROR_CODES, UNBILLED_REJECTION_PROVIDERS;
+var init_errors = __esm(() => {
+  init_model_id();
+  AIServiceError = class AIServiceError extends Error {
+    cause;
+    apiErrorStatus;
+    status;
+    constructor(message, cause) {
+      super(message);
+      this.cause = cause;
+      this.name = "AIServiceError";
+    }
+  };
+  AIConfigError = class AIConfigError extends AIServiceError {
+    fix;
+    constructor(message, fix, cause) {
+      super(message, cause);
+      this.fix = fix;
+      this.name = "AIConfigError";
+    }
+    savedKeyStopped;
+  };
+  CONTENT_POLICY_400_CODES = new Set(["invalid_prompt", "content_policy_violation", "content_filter", "ResponsibleAIPolicyViolation"]);
+  PER_ITEM_HTTP_STATUSES = new Set([400, 408, 413, 422]);
+  BILLING_ERROR_CODES = new Set(["insufficient_quota", "credit_balance_exhausted", "billing_not_active"]);
+  UNBILLED_REJECTION_PROVIDERS = new Set(["google"]);
+});
+
+// src/core/bun-start-flags.ts
+import { dirname as dirname3, isAbsolute as isAbsolute3, normalize, resolve as resolve2, sep as sep2 } from "path";
+import { fileURLToPath } from "node:url";
+function isOwnScript(file) {
+  if (typeof file !== "string" || !isAbsolute3(file))
+    return false;
+  if (file === process.argv[1])
+    return isGbrainCli(file);
+  return /\.[cm]?[jt]s$/.test(file) && normalize(file).startsWith(srcRoot() + sep2);
+}
+function missingBunStartFlags(execArgv) {
+  return BUN_START_FLAGS.filter((flag) => {
+    const name = nameOf(flag);
+    const last = execArgv.findLast((a) => nameOf(a) === name || name === "--no-env-file" && nameOf(a) === "--env-file");
+    return last === undefined || last === `${name}=`;
+  });
+}
+function bunStartArgs(given) {
+  const missing = missingBunStartFlags(given);
+  return [...missing, ...given.filter((a) => !missing.some((flag) => nameOf(flag) === nameOf(a)))];
+}
+function withBunStartFlags(argv) {
+  const at = argv.findIndex(isBun);
+  if (at === -1)
+    return [...argv];
+  let script = at + 1;
+  while (typeof argv[script] === "string" && /^(?:run$|-)/.test(argv[script]))
+    script++;
+  if (!isOwnScript(argv[script]))
+    return [...argv];
+  return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
+}
+var BUN_START_FLAGS, srcRoot = () => resolve2(dirname3(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
+var init_bun_start_flags = __esm(() => {
+  BUN_START_FLAGS = sep2 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
+});
+
+// src/core/spawn.ts
+import * as childProcess from "node:child_process";
+import { promisify } from "node:util";
+function launch(fn, ...args) {
+  return fn(...args);
+}
+function hidden(options) {
+  const given = options;
+  return { ...given, windowsHide: given?.windowsHide ?? true };
+}
+function command(file, rest) {
+  const [first, second] = rest;
+  const [args, options] = Array.isArray(first) || first == null ? [first ?? [], second] : [[], first];
+  const [program, ...args2] = withBunStartFlags([file, ...args]);
+  return [program, args2, hidden(options)];
+}
+function takeCallback(rest) {
+  return typeof rest[rest.length - 1] === "function" ? [rest.pop()] : [];
+}
+var spawn2 = (file, ...rest) => launch(childProcess.spawn, ...command(file, rest)), spawnSync2 = (file, ...rest) => launch(childProcess.spawnSync, ...command(file, rest)), execFileSync2 = (file, ...rest) => launch(childProcess.execFileSync, ...command(file, rest)), execSync2 = (line, options) => launch(childProcess.execSync, line, hidden(options)), execFile2 = (file, ...rest) => {
+  const callback = takeCallback(rest);
+  return launch(childProcess.execFile, ...command(file, rest), ...callback);
+}, exec2 = (line, ...rest) => {
+  const callback = takeCallback(rest);
+  return launch(childProcess.exec, line, hidden(rest[0]), ...callback);
+}, CLAUDE_BINARY_NAMES;
+var init_spawn = __esm(() => {
+  init_bun_start_flags();
+  Object.defineProperty(execFile2, promisify.custom, {
+    value: (file, ...rest) => launch(promisify(childProcess.execFile), ...command(file, rest))
+  });
+  Object.defineProperty(exec2, promisify.custom, {
+    value: (line, options) => launch(promisify(childProcess.exec), line, hidden(options))
+  });
+  CLAUDE_BINARY_NAMES = new Set(["claude", "claude.exe", "claude.cmd"]);
+});
+
+// src/core/ai/recipes/azure-openai.ts
+function fetchEntraToken() {
+  const now = Date.now();
+  if (_entraToken && now - _entraToken.fetchedAt < ENTRA_TOKEN_TTL_MS) {
+    return _entraToken.token;
+  }
+  let token = "";
+  try {
+    token = execSync2("az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv", { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 30000 }).trim();
+  } catch {
+    throw new AIConfigError("Azure OpenAI (Entra/keyless): could not get an access token via `az account get-access-token`.", 'Run `az login` and ensure your identity has the "Cognitive Services OpenAI User" role on the resource.');
+  }
+  if (!token) {
+    throw new AIConfigError("Azure OpenAI (Entra/keyless): `az account get-access-token` returned an empty token.", "Run `az login` and verify the active subscription owns the Azure OpenAI resource.");
+  }
+  _entraToken = { token, fetchedAt: now };
+  return token;
+}
+function isEntraMode(env) {
+  return env.AZURE_OPENAI_USE_ENTRA === "1";
+}
+var DEFAULT_API_VERSION = "2024-10-21", _entraToken = null, ENTRA_TOKEN_TTL_MS, azureOpenAI;
+var init_azure_openai = __esm(() => {
+  init_errors();
+  init_spawn();
+  ENTRA_TOKEN_TTL_MS = 45 * 60 * 1000;
+  azureOpenAI = {
+    id: "azure-openai",
+    name: "Azure OpenAI",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    auth_env: {
+      required: [
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_DEPLOYMENT"
+      ],
+      optional: ["AZURE_OPENAI_API_KEY", "AZURE_OPENAI_USE_ENTRA", "AZURE_OPENAI_API_VERSION"],
+      setup_url: "https://learn.microsoft.com/en-us/azure/ai-services/openai/quickstart"
+    },
+    touchpoints: {
+      embedding: {
+        models: [
+          "text-embedding-3-large",
+          "text-embedding-3-small",
+          "text-embedding-ada-002"
+        ],
+        default_dims: 1536,
+        dims_options: [256, 512, 768, 1024, 1536, 3072],
+        cost_per_1m_tokens_usd: 0.13,
+        price_last_verified: "2026-05-10",
+        max_batch_tokens: 8192
+      }
+    },
+    resolveAuth(env) {
+      if (isEntraMode(env)) {
+        return { headerName: "Authorization", token: `Bearer ${fetchEntraToken()}` };
+      }
+      return { headerName: "api-key", token: env.AZURE_OPENAI_API_KEY };
+    },
+    resolveOpenAICompatConfig(env) {
+      const endpoint = env.AZURE_OPENAI_ENDPOINT?.replace(/\/+$/, "");
+      const deployment = env.AZURE_OPENAI_DEPLOYMENT;
+      if (!endpoint) {
+        throw new AIConfigError(`Azure OpenAI requires AZURE_OPENAI_ENDPOINT.`, "Find your endpoint at portal.azure.com → Azure OpenAI resource → Keys and Endpoint.");
+      }
+      if (!deployment) {
+        throw new AIConfigError(`Azure OpenAI requires AZURE_OPENAI_DEPLOYMENT.`, "Each Azure OpenAI deployment has its own URL path. Set AZURE_OPENAI_DEPLOYMENT to the deployment name from your Azure portal.");
+      }
+      const apiVersion = env.AZURE_OPENAI_API_VERSION ?? DEFAULT_API_VERSION;
+      const entra = isEntraMode(env);
+      const baseURL = `${endpoint}/openai/deployments/${deployment}`;
+      const wrappedFetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const sep = url.includes("?") ? "&" : "?";
+        const finalUrl = url.includes("api-version=") ? url : `${url}${sep}api-version=${encodeURIComponent(apiVersion)}`;
+        const finalInput = typeof input === "string" || input instanceof URL ? finalUrl : new Request(finalUrl, input);
+        if (entra) {
+          const headers = new Headers(init?.headers ?? (typeof finalInput !== "string" ? finalInput.headers : undefined));
+          headers.set("Authorization", `Bearer ${fetchEntraToken()}`);
+          init = { ...init, headers };
+        }
+        return fetch(finalInput, init);
+      };
+      return { baseURL, fetch: wrappedFetch };
+    },
+    setup_hint: 'Azure portal → Azure OpenAI resource. Set AZURE_OPENAI_ENDPOINT + AZURE_OPENAI_DEPLOYMENT, and either AZURE_OPENAI_API_KEY or keyless Entra auth (`az login` + "Cognitive Services OpenAI User" role; force with AZURE_OPENAI_USE_ENTRA=1). Optionally AZURE_OPENAI_API_VERSION (default 2024-10-21).'
+  };
+});
+
+// src/core/ai/recipes/llama-server-reranker.ts
+var llamaServerReranker;
+var init_llama_server_reranker = __esm(() => {
+  llamaServerReranker = {
+    id: "llama-server-reranker",
+    name: "llama.cpp llama-server (reranker, local)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "http://localhost:8081/v1",
+    auth_env: {
+      required: [],
+      optional: ["LLAMA_SERVER_RERANKER_BASE_URL", "LLAMA_SERVER_RERANKER_API_KEY"],
+      setup_url: "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md"
+    },
+    touchpoints: {
+      reranker: {
+        models: [],
+        default_model: "qwen3-reranker-0.6b",
+        cost_per_1m_tokens_usd: 0,
+        price_last_verified: "2026-05-23",
+        max_payload_bytes: 5000000,
+        path: "/rerank",
+        default_timeout_ms: 30000
+      }
+    },
+    setup_hint: "Build llama.cpp, then `llama-server --model <gguf-path> --alias " + "<short-id> --reranking -b 2048 -ub 2048 --port 8081`. Set -b and -ub " + "explicitly: some builds default the physical batch to 512 tokens and " + "answer longer documents with HTTP 500, which search fails open on. " + "The --alias makes provider:model " + "strings short (without it, /v1/models defaults the id to the gguf file " + "path). Then `gbrain config set search.reranker.model " + "llama-server-reranker:<short-id>` and `gbrain config set " + "provider_base_urls.llama-server-reranker http://<host>:8081/v1`."
+  };
+});
+
+// src/core/ai/recipes/nan.ts
+var nan;
+var init_nan = __esm(() => {
+  nan = {
+    id: "nan",
+    name: "nan.builders (reranker)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "rerank"
+    ],
+    base_url_default: "https://api.nan.builders/v1",
+    auth_env: {
+      required: ["NAN_API_KEY"],
+      setup_url: "https://nan.builders/docs/getting-started"
+    },
+    touchpoints: {
+      reranker: {
+        models: ["rerank"],
+        default_model: "rerank",
+        max_payload_bytes: 5000000,
+        path: "/rerank",
+        default_timeout_ms: 30000
+      }
+    },
+    setup_hint: "Get an API key at https://nan.builders/ (docs: https://nan.builders/docs/getting-started), " + "then `export NAN_API_KEY=...` and `gbrain config set search.reranker.model nan:rerank`."
+  };
+});
+
+// src/core/ai/recipes/moonshot.ts
+var moonshot;
+var init_moonshot = __esm(() => {
+  moonshot = {
+    id: "moonshot",
+    name: "Moonshot AI / Kimi",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "kimi-k2.7-code",
+      "kimi-k2.7-code-highspeed",
+      "kimi-k2.6",
+      "kimi-k2.5"
+    ],
+    base_url_default: "https://api.moonshot.ai/v1",
+    auth_env: {
+      required: ["MOONSHOT_API_KEY"],
+      setup_url: "https://platform.kimi.ai/console/api-keys"
+    },
+    touchpoints: {
+      expansion: {
+        models: ["kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6", "kimi-k2.5"],
+        price_last_verified: "2026-06-23"
+      },
+      chat: {
+        models: ["kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6", "kimi-k2.5"],
+        supports_tools: true,
+        supports_subagent_loop: false,
+        supports_prompt_cache: false,
+        max_context_tokens: 256000,
+        price_last_verified: "2026-06-23"
+      }
+    },
+    setup_hint: "Get an API key at https://platform.kimi.ai/console/api-keys, then `export MOONSHOT_API_KEY=...` and use `moonshot:kimi-k2.7-code`."
+  };
+});
+
+// src/core/ai/recipes/mistral.ts
+var mistral;
+var init_mistral = __esm(() => {
+  mistral = {
+    id: "mistral",
+    name: "Mistral AI",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "ministral-3b-latest",
+      "mistral-small-latest",
+      "mistral-medium-latest",
+      "mistral-large-latest",
+      "ministral-8b-latest",
+      "magistral-small-latest"
+    ],
+    base_url_default: "https://api.mistral.ai/v1",
+    auth_env: {
+      required: ["MISTRAL_API_KEY"],
+      setup_url: "https://console.mistral.ai/api-keys"
+    },
+    touchpoints: {
+      embedding: {
+        models: ["mistral-embed", "mistral-embed-2312"],
+        max_input_tokens: { "mistral-embed": 8192, "mistral-embed-2312": 8192 },
+        default_dims: 1024,
+        cost_per_1m_tokens_usd: 0.1,
+        price_last_verified: "2026-07-19",
+        max_batch_tokens: 65536,
+        chars_per_token: 2,
+        safety_factor: 0.5
+      },
+      expansion: {
+        models: ["ministral-3b-latest", "mistral-small-latest"],
+        price_last_verified: "2026-07-19"
+      },
+      chat: {
+        models: [
+          "mistral-small-latest",
+          "mistral-medium-latest",
+          "mistral-large-latest",
+          "ministral-3b-latest",
+          "ministral-8b-latest",
+          "magistral-small-latest"
+        ],
+        supports_tools: true,
+        supports_subagent_loop: false,
+        supports_prompt_cache: false,
+        max_context_tokens: 262144,
+        price_last_verified: "2026-07-19"
+      }
+    },
+    setup_hint: "Get an API key at https://console.mistral.ai/api-keys, then `export MISTRAL_API_KEY=...` and use `mistral:mistral-embed` (1024 dims) for embeddings. " + "api.mistral.ai is EU-hosted by default without a regional-inference assurance; for EU-pinned inference (1.1x list price) run " + "`gbrain config set provider_base_urls.mistral https://api.eu.mistral.ai/v1` and verify with `gbrain config get provider_base_urls.mistral`."
+  };
+});
+
+// src/core/ai/recipes/nvidia.ts
+var nvidia;
+var init_nvidia = __esm(() => {
+  nvidia = {
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    unpriced_models: [
+      "nvidia/nemotron-3-super-120b-a12b",
+      "nvidia/nv-embedqa-e5-v5",
+      "nvidia/llama-nemotron-embed-1b-v2",
+      "nvidia/nemotron-3-embed-8b",
+      "nvidia/nv-embed-v1",
+      "nvidia/nv-embedcode-7b-v1"
+    ],
+    base_url_default: "https://integrate.api.nvidia.com/v1",
+    auth_env: {
+      required: ["NVIDIA_API_KEY"],
+      setup_url: "https://build.nvidia.com"
+    },
+    aliases: {
+      "nv-embedqa-e5-v5": "nvidia/nv-embedqa-e5-v5",
+      "llama-nemotron-embed-1b-v2": "nvidia/llama-nemotron-embed-1b-v2",
+      "nemotron-3-embed-8b": "nvidia/nemotron-3-embed-8b",
+      "nemotron-3-super": "nvidia/nemotron-3-super-120b-a12b",
+      "nemotron-3-super-120b-a12b": "nvidia/nemotron-3-super-120b-a12b",
+      "nv-embed-v1": "nvidia/nv-embed-v1",
+      "nv-embedcode-7b-v1": "nvidia/nv-embedcode-7b-v1"
+    },
+    touchpoints: {
+      chat: {
+        models: [
+          "nvidia/nemotron-3-super-120b-a12b"
+        ],
+        supports_tools: false,
+        supports_subagent_loop: false,
+        max_context_tokens: 128000,
+        price_last_verified: "2026-05-24"
+      },
+      embedding: {
+        models: [
+          "nvidia/nv-embedqa-e5-v5",
+          "nvidia/llama-nemotron-embed-1b-v2",
+          "nvidia/nemotron-3-embed-8b",
+          "nvidia/nv-embed-v1",
+          "nvidia/nv-embedcode-7b-v1"
+        ],
+        matryoshka: {
+          "nvidia/nemotron-3-embed-8b": { native: 4096, prefixes: [1024, 2048] },
+          "nvidia/nemotron-3-embed-8b-bf16": { native: 4096, prefixes: [1024, 2048] }
+        },
+        default_dims: 1024,
+        dims_options: [1024, 2048, 4096],
+        max_input_tokens: {
+          "nvidia/nv-embedqa-e5-v5": 512
+        },
+        max_batch_tokens: 8192,
+        chars_per_token: 4,
+        safety_factor: 0.75,
+        cost_per_1m_tokens_usd: undefined,
+        price_last_verified: "2026-05-24"
+      }
+    },
+    setup_hint: "Get an API key at https://build.nvidia.com, then `export NVIDIA_API_KEY=...`."
+  };
+});
+
+// src/core/ai/recipes/perplexity.ts
+var perplexity;
+var init_perplexity = __esm(() => {
+  perplexity = {
+    id: "perplexity",
+    name: "Perplexity",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "https://api.perplexity.ai/v1",
+    auth_env: {
+      required: ["PERPLEXITY_API_KEY"],
+      setup_url: "https://www.perplexity.ai/settings/api"
+    },
+    touchpoints: {
+      embedding: {
+        models: ["pplx-embed-v1-0.6b", "pplx-embed-v1-4b"],
+        default_dims: 1024,
+        cost_per_1m_tokens_usd: 0.03,
+        price_last_verified: "2026-07-21",
+        max_batch_tokens: 120000,
+        chars_per_token: 1,
+        safety_factor: 0.5
+      }
+    },
+    setup_hint: "Get an API key at https://www.perplexity.ai/settings/api, then `export PERPLEXITY_API_KEY=...` (re-export PPLX_API_KEY if that is where your key lives)."
+  };
+});
+
+// src/core/ai/recipes/particle.ts
+var particle;
+var init_particle = __esm(() => {
+  particle = {
+    id: "particle",
+    name: "Particle",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "https://api.particle.ai/v1",
+    auth_env: {
+      required: ["PARTICLE_API_KEY"],
+      setup_url: "https://platform.particle.ai"
+    },
+    touchpoints: {
+      expansion: {
+        models: ["particle-1", "particle-ai/particle-1"],
+        cost_per_1m_tokens_usd: 0.25,
+        price_last_verified: "2026-10-31"
+      },
+      chat: {
+        models: ["particle-1", "particle-ai/particle-1"],
+        supports_tools: true,
+        supports_subagent_loop: true,
+        supports_prompt_cache: true,
+        thinking_by_default: true,
+        max_context_tokens: 1048576,
+        cost_per_1m_input_usd: 0.25,
+        cost_per_1m_output_usd: 1,
+        price_last_verified: "2026-10-31"
+      }
+    },
+    setup_hint: "Get an API key at https://platform.particle.ai, then `export PARTICLE_API_KEY=...` and use `particle:particle-1`."
+  };
+});
+
+// src/core/ai/recipes/typesafe.ts
+function typesafeApiKey(env) {
+  for (const name of TYPESAFE_KEY_ENV) {
+    const key = env[name]?.trim();
+    if (key)
+      return { key, from: name };
+  }
+  return null;
+}
+var TYPESAFE_KEY_ENV, typesafe;
+var init_typesafe = __esm(() => {
+  init_errors();
+  TYPESAFE_KEY_ENV = ["TYPESAFE_API_KEY", "JEV_TYPESAFE_API_KEY"];
+  typesafe = {
+    id: "typesafe",
+    name: "TypeSafe (Jev)",
+    tier: "openai-compat",
+    implementation: "openai-compatible",
+    base_url_default: "https://api.typesafe.ai/v1",
+    auth_env: {
+      required: ["TYPESAFE_API_KEY"],
+      optional: ["JEV_TYPESAFE_API_KEY"],
+      setup_url: "https://console.typesafe.ai"
+    },
+    touchpoints: {
+      reranker: {
+        models: ["jev-1.13.0", "jev-latest", "jev-preview"],
+        default_model: "jev-1.13.0",
+        wire_format: "typesafe-systemone",
+        score_semantics: "rubric",
+        path: "/systemone",
+        max_payload_bytes: 1e6,
+        cost_per_1m_tokens_usd: 0.042,
+        price_last_verified: "2026-09-30"
+      },
+      decide: {
+        models: ["jev-1.13.0"],
+        default_model: "jev-1.13.0",
+        aliases: ["jev-latest", "jev-preview"],
+        path: "/systemone",
+        max_payload_bytes: 1e6,
+        max_request_tokens: 64000,
+        max_state_question_tokens: 32000,
+        cost_per_1m_tokens_usd: 0.042,
+        price_last_verified: "2026-09-30"
+      }
+    },
+    resolveAuth(env) {
+      const found = typesafeApiKey(env);
+      if (!found) {
+        throw new AIConfigError("TypeSafe (Jev) requires TYPESAFE_API_KEY (JEV_TYPESAFE_API_KEY is accepted too).", typesafe.setup_hint);
+      }
+      return { headerName: "Authorization", token: `Bearer ${found.key}` };
+    },
+    authPresent(env) {
+      return typesafeApiKey(env) !== null;
+    },
+    setup_hint: "Get an API key at https://console.typesafe.ai, set TYPESAFE_API_KEY, then run " + "`gbrain decide probe`. For reranking: `gbrain decide enable rerank`."
+  };
+});
+
+// src/core/ai/recipes/index.ts
+var ALL, RECIPES;
+var init_recipes = __esm(() => {
+  init_openai();
+  init_google();
+  init_anthropic();
+  init_claude_cli();
+  init_ollama();
+  init_openrouter();
+  init_voyage();
+  init_litellm_proxy();
+  init_deepseek();
+  init_groq();
+  init_together();
+  init_llama_server();
+  init_lmstudio();
+  init_minimax();
+  init_dashscope();
+  init_dashscope_rerank();
+  init_zhipu();
+  init_azure_openai();
+  init_llama_server_reranker();
+  init_nan();
+  init_moonshot();
+  init_mistral();
+  init_nvidia();
+  init_perplexity();
+  init_particle();
+  init_typesafe();
+  ALL = [
+    openai,
+    google,
+    anthropic,
+    claudeCli,
+    ollama,
+    openrouter,
+    voyage,
+    litellmProxy,
+    deepseek,
+    groq,
+    together,
+    llamaServer,
+    llamaServerReranker,
+    lmstudio,
+    minimax,
+    dashscope,
+    dashscopeRerank,
+    zhipu,
+    azureOpenAI,
+    nan,
+    moonshot,
+    mistral,
+    nvidia,
+    perplexity,
+    particle,
+    typesafe
+  ];
+  RECIPES = new Map(ALL.map((r) => [r.id, r]));
+});
+
+// src/core/ai/defaults.ts
+var init_defaults = () => {};
+
+// src/core/ai/model-resolver.ts
+var init_model_resolver = __esm(() => {
+  init_model_id();
+  init_recipes();
+  init_errors();
+  init_defaults();
+});
+
+// src/core/budget/reservation-cost.ts
+var FREE_LOCAL_RERANK_PROVIDERS, FREE_LOCAL_EMBED_PROVIDERS, FREE_LOCAL_CHAT_PROVIDERS, PEAK_RATE_PROVIDERS;
+var init_reservation_cost = __esm(() => {
+  init_chat_pricing();
+  init_anthropic_pricing();
+  init_model_pricing();
+  init_embedding_pricing();
+  init_model_id();
+  init_model_resolver();
+  init_recipes();
+  init_chat_pricing();
+  FREE_LOCAL_RERANK_PROVIDERS = new Set([
+    "llama-server-reranker"
+  ]);
+  FREE_LOCAL_EMBED_PROVIDERS = new Set([
+    "ollama",
+    "llama-server",
+    "lmstudio"
+  ]);
+  FREE_LOCAL_CHAT_PROVIDERS = new Set([
+    "ollama",
+    "llama-server"
+  ]);
+  PEAK_RATE_PROVIDERS = new Set(["deepseek"]);
+});
+// src/core/persistence/types.ts
+function isTerminalWriteState(state) {
+  return state === "committed" || state === "conflict" || state === "failed" || state === "cancelled";
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isWriteDiagnostic(value) {
+  if (!isRecord(value) || !Number.isSafeInteger(value.age_ms) || Number(value.age_ms) < 0 || !WRITE_HEALTH_ASSESSMENTS.includes(value.assessment) || !WRITE_HEALTH_REASONS.includes(value.reason) || !WRITE_HEALTH_ACTIONS.includes(value.next_action))
+    return false;
+  if (value.observed_at !== undefined) {
+    if (typeof value.observed_at !== "string")
+      return false;
+    const utc = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(value.observed_at);
+    if (!utc || !Number.isFinite(Date.parse(value.observed_at)) || new Date(value.observed_at).toISOString() !== `${utc[1]}.${(utc[2] ?? "").padEnd(3, "0")}Z`)
+      return false;
+  }
+  if (value.owner !== undefined) {
+    const owner = value.owner;
+    if (!isRecord(owner) || owner.last_active !== null && (typeof owner.last_active !== "string" || !Number.isFinite(Date.parse(owner.last_active))))
+      return false;
+  }
+  return true;
+}
+function isWriteDeferred(value) {
+  if (!isRecord(value))
+    return false;
+  if (value.refresh_id !== undefined && (typeof value.refresh_id !== "string" || !value.refresh_id))
+    return false;
+  if (value.refresh_state !== undefined && !WORKTREE_REFRESH_STATES.includes(value.refresh_state))
+    return false;
+  if (value.refresh_released !== undefined && typeof value.refresh_released !== "boolean")
+    return false;
+  if (value.refresh_resumed !== undefined && typeof value.refresh_resumed !== "boolean")
+    return false;
+  if (value.pending_import !== undefined && typeof value.pending_import !== "boolean")
+    return false;
+  return true;
+}
+function publicWriteReceipt(receipt) {
+  return {
+    request_id: receipt.request_id,
+    ...receipt.client_request_id !== undefined ? { client_request_id: receipt.client_request_id } : {},
+    state: receipt.state,
+    retry_after_ms: receipt.retry_after_ms,
+    ...receipt.revision !== undefined ? { revision: receipt.revision } : {},
+    ...receipt.compacted !== undefined ? { compacted: receipt.compacted } : {},
+    ...receipt.outcome !== undefined ? { outcome: receipt.outcome } : {},
+    ...receipt.persistence !== undefined ? { persistence: {
+      mode: receipt.persistence.mode,
+      ...receipt.persistence.file_written !== undefined ? { file_written: receipt.persistence.file_written } : {},
+      ...receipt.persistence.git_state !== undefined ? { git_state: receipt.persistence.git_state } : {},
+      ...receipt.persistence.git_commit !== undefined ? { git_commit: receipt.persistence.git_commit } : {},
+      ...receipt.persistence.git_reason !== undefined ? { git_reason: receipt.persistence.git_reason } : {}
+    } } : {},
+    ...receipt.created_at !== undefined ? { created_at: receipt.created_at } : {},
+    ...receipt.updated_at !== undefined ? { updated_at: receipt.updated_at } : {},
+    ...receipt.target !== undefined ? { target: receipt.target } : {},
+    ...!isTerminalWriteState(receipt.state) && isWriteDeferred(receipt.deferred) ? { deferred: {
+      ...receipt.deferred.refresh_id !== undefined ? { refresh_id: receipt.deferred.refresh_id } : {},
+      ...receipt.deferred.refresh_state !== undefined ? { refresh_state: receipt.deferred.refresh_state } : {},
+      ...receipt.deferred.refresh_released !== undefined ? { refresh_released: receipt.deferred.refresh_released } : {},
+      ...receipt.deferred.refresh_resumed === true ? { refresh_resumed: true } : {},
+      ...receipt.deferred.pending_import === true ? { pending_import: true } : {}
+    } } : {},
+    ...!isTerminalWriteState(receipt.state) && isWriteDiagnostic(receipt.diagnostic) ? { diagnostic: {
+      age_ms: receipt.diagnostic.age_ms,
+      assessment: receipt.diagnostic.assessment,
+      reason: receipt.diagnostic.reason,
+      next_action: receipt.diagnostic.next_action,
+      ...receipt.diagnostic.observed_at !== undefined ? { observed_at: receipt.diagnostic.observed_at } : {},
+      ...receipt.diagnostic.owner !== undefined ? { owner: { last_active: receipt.diagnostic.owner.last_active } } : {}
+    } } : {}
+  };
+}
+var WORKTREE_REFRESH_STATES, WRITE_HEALTH_REASONS, WRITE_HEALTH_ASSESSMENTS, WRITE_HEALTH_ACTIONS;
+var init_types2 = __esm(() => {
+  WORKTREE_REFRESH_STATES = [
+    "draining",
+    "fenced",
+    "merged",
+    "syncing",
+    "recovery_required",
+    "completed",
+    "aborted"
+  ];
+  WRITE_HEALTH_REASONS = [
+    "pending",
+    "waiting_on_earlier_write",
+    "database_contention",
+    "writer_busy",
+    "revision_changed_repreparing",
+    "recovery_required",
+    "writer_pool_capacity",
+    "owner_unavailable",
+    "writer_lock_unavailable",
+    "consumer_stopping",
+    "cause_unknown"
+  ];
+  WRITE_HEALTH_ASSESSMENTS = ["pending", "blocked", "stalled"];
+  WRITE_HEALTH_ACTIONS = ["poll", "inspect_owner"];
+});
+
+// src/core/ops/contract.ts
+function provesNotAdmitted(error) {
+  return error instanceof OperationError && notAdmittedWrites.has(error);
+}
+function opError(code, message, suggestion, opts = {}) {
+  const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+  if (opts.legacy_error !== undefined)
+    e.canonical = code;
+  if (opts.reason !== undefined)
+    e.reason = opts.reason;
+  if (opts.why !== undefined)
+    e.why = opts.why;
+  if (opts.fix !== undefined)
+    e.fix = opts.fix;
+  if (opts.detail !== undefined)
+    e.detail = opts.detail;
+  if (opts.retryable !== undefined)
+    e.retryable = opts.retryable;
+  e.contractVersion = 1;
+  return e;
+}
+var wireRenderer = null, OperationError, notAdmittedWrites;
+var init_contract = __esm(() => {
+  init_types2();
+  OperationError = class OperationError extends Error {
+    code;
+    suggestion;
+    docs;
+    detail;
+    protocolVersion;
+    writeRequest;
+    writeError;
+    requestId;
+    reason;
+    why;
+    fix;
+    retryable;
+    notices;
+    fence;
+    fenceIssues;
+    withdrawn;
+    writableSourceIds;
+    syncRefusal;
+    contractVersion;
+    canonical;
+    receiptFields;
+    constructor(code, message, suggestion, docs) {
+      super(message);
+      this.code = code;
+      this.suggestion = suggestion;
+      this.docs = docs;
+      this.name = "OperationError";
+    }
+    get canonicalCode() {
+      return this.canonical ?? this.code;
+    }
+    static bare(code, message, reason) {
+      const e = new OperationError(code, message);
+      e.reason = reason;
+      e.contractVersion = 1;
+      return e;
+    }
+    toJSON() {
+      return {
+        error: this.code,
+        code: this.canonicalCode,
+        message: this.message,
+        suggestion: this.suggestion,
+        docs: this.docs,
+        detail: this.detail,
+        protocol_version: this.protocolVersion,
+        ...this.writeRequest ? { write_request: publicWriteReceipt(this.writeRequest) } : {},
+        ...this.requestId ? { request_id: this.requestId } : {},
+        ...this.writeError ? { write_error: this.writeError } : {},
+        ...this.reason !== undefined ? { reason: this.reason } : {},
+        ...this.why !== undefined ? { why: this.why } : {},
+        ...this.fix ? { fix: wireRenderer ? wireRenderer.fix(this.fix) : this.fix } : {},
+        ...this.notices?.length ? { notices: this.notices.map((n) => wireRenderer ? wireRenderer.notice(n) : n) } : {},
+        ...this.fence ? { fence: this.fence } : {},
+        ...this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {},
+        ...this.withdrawn ? { withdrawn: this.withdrawn } : {},
+        ...this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {},
+        ...this.retryable !== undefined ? { retryable: this.retryable } : {},
+        ...provesNotAdmitted(this) ? { not_admitted: true } : {},
+        ...this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}
+      };
+    }
+  };
+  notAdmittedWrites = new WeakSet;
+});
+
+// src/core/paid-calls-off.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
+var PAID_CALLS_OFF_KEY = "mcp.paid_calls_off", store2;
+var init_paid_calls_off = __esm(() => {
+  init_reservation_cost();
+  init_contract();
+  store2 = new AsyncLocalStorage5;
+});
+
+// src/core/search/private-visibility.ts
+import { AsyncLocalStorage as AsyncLocalStorage6 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
   return `(${pageAlias}.type IN ('atom', 'question') OR (${pageAlias}.type = 'concept' AND ${pageAlias}.frontmatter->>'synthesized_by' IS NOT NULL))`;
 }
@@ -6840,7 +8948,8 @@ async function readRemotePolicyNow(engine) {
       SERVES_DERIVED_KEY,
       SERVES_SINCE_KEY,
       REQUESTER_SCOPE_ENFORCE_KEY,
-      SCHEMA_VERSION_KEY
+      SCHEMA_VERSION_KEY,
+      PAID_CALLS_OFF_KEY
     ]);
     return remotePolicyFrom(Object.fromEntries(rows.map((r) => [r.key, r.value])));
   } catch {
@@ -6862,7 +8971,8 @@ function remotePolicyFrom(config) {
     ownerReadsRestricted: config[OWNER_READS_RESTRICTED_KEY]?.trim() === "1",
     membersReadLineage: config[MEMBERS_READ_LINEAGE_KEY]?.trim() === "1",
     serves: servesPolicyFrom(config),
-    ...Number.isFinite(schemaVersion) ? { schemaVersion } : {}
+    ...Number.isFinite(schemaVersion) ? { schemaVersion } : {},
+    paidCallsOff: config[PAID_CALLS_OFF_KEY] ?? null
   };
 }
 var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
@@ -6883,7 +8993,8 @@ var init_private_visibility = __esm(() => {
   init_provenance_slug_sql();
   init_config_values();
   init_meeting_timeline_access();
-  callerAccessStore = new AsyncLocalStorage5;
+  init_paid_calls_off();
+  callerAccessStore = new AsyncLocalStorage6;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
     confidentiality: ["confidential", "secret", "private", "restricted"]
@@ -7140,7 +9251,7 @@ __export(exports_config, {
   toEngineConfig: () => toEngineConfig
 });
 import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, renameSync } from "fs";
-import { isAbsolute as isAbsolute3, join as join6 } from "path";
+import { isAbsolute as isAbsolute4, join as join6 } from "path";
 import { homedir as homedir3 } from "os";
 function getConfigDir() {
   return configDir();
@@ -7597,7 +9708,7 @@ function configDir() {
   const override = process.env.GBRAIN_HOME;
   if (override && override.trim()) {
     const trimmed = override.trim();
-    if (!isAbsolute3(trimmed)) {
+    if (!isAbsolute4(trimmed)) {
       throw new GBrainError(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`, "Invalid GBRAIN_HOME configuration", "Set GBRAIN_HOME to an absolute parent directory path (without ..), or unset it to use ~/.gbrain.", undefined, "gbrain_home");
     }
     if (trimmed.split(/[\\/]/).includes("..")) {
@@ -8174,199 +10285,6 @@ var init_config = __esm(() => {
     "connectors."
   ];
 });
-// src/core/persistence/types.ts
-function isTerminalWriteState(state) {
-  return state === "committed" || state === "conflict" || state === "failed" || state === "cancelled";
-}
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function isWriteDiagnostic(value) {
-  if (!isRecord(value) || !Number.isSafeInteger(value.age_ms) || Number(value.age_ms) < 0 || !WRITE_HEALTH_ASSESSMENTS.includes(value.assessment) || !WRITE_HEALTH_REASONS.includes(value.reason) || !WRITE_HEALTH_ACTIONS.includes(value.next_action))
-    return false;
-  if (value.observed_at !== undefined) {
-    if (typeof value.observed_at !== "string")
-      return false;
-    const utc = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(value.observed_at);
-    if (!utc || !Number.isFinite(Date.parse(value.observed_at)) || new Date(value.observed_at).toISOString() !== `${utc[1]}.${(utc[2] ?? "").padEnd(3, "0")}Z`)
-      return false;
-  }
-  if (value.owner !== undefined) {
-    const owner = value.owner;
-    if (!isRecord(owner) || owner.last_active !== null && (typeof owner.last_active !== "string" || !Number.isFinite(Date.parse(owner.last_active))))
-      return false;
-  }
-  return true;
-}
-function isWriteDeferred(value) {
-  if (!isRecord(value))
-    return false;
-  if (value.refresh_id !== undefined && (typeof value.refresh_id !== "string" || !value.refresh_id))
-    return false;
-  if (value.refresh_state !== undefined && !WORKTREE_REFRESH_STATES.includes(value.refresh_state))
-    return false;
-  if (value.refresh_released !== undefined && typeof value.refresh_released !== "boolean")
-    return false;
-  if (value.refresh_resumed !== undefined && typeof value.refresh_resumed !== "boolean")
-    return false;
-  if (value.pending_import !== undefined && typeof value.pending_import !== "boolean")
-    return false;
-  return true;
-}
-function publicWriteReceipt(receipt) {
-  return {
-    request_id: receipt.request_id,
-    ...receipt.client_request_id !== undefined ? { client_request_id: receipt.client_request_id } : {},
-    state: receipt.state,
-    retry_after_ms: receipt.retry_after_ms,
-    ...receipt.revision !== undefined ? { revision: receipt.revision } : {},
-    ...receipt.compacted !== undefined ? { compacted: receipt.compacted } : {},
-    ...receipt.outcome !== undefined ? { outcome: receipt.outcome } : {},
-    ...receipt.persistence !== undefined ? { persistence: {
-      mode: receipt.persistence.mode,
-      ...receipt.persistence.file_written !== undefined ? { file_written: receipt.persistence.file_written } : {},
-      ...receipt.persistence.git_state !== undefined ? { git_state: receipt.persistence.git_state } : {},
-      ...receipt.persistence.git_commit !== undefined ? { git_commit: receipt.persistence.git_commit } : {},
-      ...receipt.persistence.git_reason !== undefined ? { git_reason: receipt.persistence.git_reason } : {}
-    } } : {},
-    ...receipt.created_at !== undefined ? { created_at: receipt.created_at } : {},
-    ...receipt.updated_at !== undefined ? { updated_at: receipt.updated_at } : {},
-    ...receipt.target !== undefined ? { target: receipt.target } : {},
-    ...!isTerminalWriteState(receipt.state) && isWriteDeferred(receipt.deferred) ? { deferred: {
-      ...receipt.deferred.refresh_id !== undefined ? { refresh_id: receipt.deferred.refresh_id } : {},
-      ...receipt.deferred.refresh_state !== undefined ? { refresh_state: receipt.deferred.refresh_state } : {},
-      ...receipt.deferred.refresh_released !== undefined ? { refresh_released: receipt.deferred.refresh_released } : {},
-      ...receipt.deferred.refresh_resumed === true ? { refresh_resumed: true } : {},
-      ...receipt.deferred.pending_import === true ? { pending_import: true } : {}
-    } } : {},
-    ...!isTerminalWriteState(receipt.state) && isWriteDiagnostic(receipt.diagnostic) ? { diagnostic: {
-      age_ms: receipt.diagnostic.age_ms,
-      assessment: receipt.diagnostic.assessment,
-      reason: receipt.diagnostic.reason,
-      next_action: receipt.diagnostic.next_action,
-      ...receipt.diagnostic.observed_at !== undefined ? { observed_at: receipt.diagnostic.observed_at } : {},
-      ...receipt.diagnostic.owner !== undefined ? { owner: { last_active: receipt.diagnostic.owner.last_active } } : {}
-    } } : {}
-  };
-}
-var WORKTREE_REFRESH_STATES, WRITE_HEALTH_REASONS, WRITE_HEALTH_ASSESSMENTS, WRITE_HEALTH_ACTIONS;
-var init_types2 = __esm(() => {
-  WORKTREE_REFRESH_STATES = [
-    "draining",
-    "fenced",
-    "merged",
-    "syncing",
-    "recovery_required",
-    "completed",
-    "aborted"
-  ];
-  WRITE_HEALTH_REASONS = [
-    "pending",
-    "waiting_on_earlier_write",
-    "database_contention",
-    "writer_busy",
-    "revision_changed_repreparing",
-    "recovery_required",
-    "writer_pool_capacity",
-    "owner_unavailable",
-    "writer_lock_unavailable",
-    "consumer_stopping",
-    "cause_unknown"
-  ];
-  WRITE_HEALTH_ASSESSMENTS = ["pending", "blocked", "stalled"];
-  WRITE_HEALTH_ACTIONS = ["poll", "inspect_owner"];
-});
-
-// src/core/ops/contract.ts
-function provesNotAdmitted(error) {
-  return error instanceof OperationError && notAdmittedWrites.has(error);
-}
-function opError(code, message, suggestion, opts = {}) {
-  const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
-  if (opts.legacy_error !== undefined)
-    e.canonical = code;
-  if (opts.reason !== undefined)
-    e.reason = opts.reason;
-  if (opts.why !== undefined)
-    e.why = opts.why;
-  if (opts.fix !== undefined)
-    e.fix = opts.fix;
-  if (opts.detail !== undefined)
-    e.detail = opts.detail;
-  if (opts.retryable !== undefined)
-    e.retryable = opts.retryable;
-  e.contractVersion = 1;
-  return e;
-}
-var wireRenderer = null, OperationError, notAdmittedWrites;
-var init_contract = __esm(() => {
-  init_types2();
-  OperationError = class OperationError extends Error {
-    code;
-    suggestion;
-    docs;
-    detail;
-    protocolVersion;
-    writeRequest;
-    writeError;
-    requestId;
-    reason;
-    why;
-    fix;
-    retryable;
-    notices;
-    fence;
-    fenceIssues;
-    withdrawn;
-    writableSourceIds;
-    syncRefusal;
-    contractVersion;
-    canonical;
-    receiptFields;
-    constructor(code, message, suggestion, docs) {
-      super(message);
-      this.code = code;
-      this.suggestion = suggestion;
-      this.docs = docs;
-      this.name = "OperationError";
-    }
-    get canonicalCode() {
-      return this.canonical ?? this.code;
-    }
-    static bare(code, message, reason) {
-      const e = new OperationError(code, message);
-      e.reason = reason;
-      e.contractVersion = 1;
-      return e;
-    }
-    toJSON() {
-      return {
-        error: this.code,
-        code: this.canonicalCode,
-        message: this.message,
-        suggestion: this.suggestion,
-        docs: this.docs,
-        detail: this.detail,
-        protocol_version: this.protocolVersion,
-        ...this.writeRequest ? { write_request: publicWriteReceipt(this.writeRequest) } : {},
-        ...this.requestId ? { request_id: this.requestId } : {},
-        ...this.writeError ? { write_error: this.writeError } : {},
-        ...this.reason !== undefined ? { reason: this.reason } : {},
-        ...this.why !== undefined ? { why: this.why } : {},
-        ...this.fix ? { fix: wireRenderer ? wireRenderer.fix(this.fix) : this.fix } : {},
-        ...this.notices?.length ? { notices: this.notices.map((n) => wireRenderer ? wireRenderer.notice(n) : n) } : {},
-        ...this.fence ? { fence: this.fence } : {},
-        ...this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {},
-        ...this.withdrawn ? { withdrawn: this.withdrawn } : {},
-        ...this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {},
-        ...this.retryable !== undefined ? { retryable: this.retryable } : {},
-        ...provesNotAdmitted(this) ? { not_admitted: true } : {},
-        ...this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}
-      };
-    }
-  };
-  notAdmittedWrites = new WeakSet;
-});
 
 // src/core/trust/tier.ts
 function isTrustTier(value) {
@@ -8549,7 +10467,7 @@ var init_page_shape = __esm(() => {
 });
 
 // src/core/utils.ts
-import { AsyncLocalStorage as AsyncLocalStorage6 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage7 } from "node:async_hooks";
 function readOptionalDate(raw) {
   if (raw === undefined)
     return;
@@ -8659,7 +10577,7 @@ var init_utils = __esm(() => {
   init_embed_skip();
   init_page_shape();
   init_source_id();
-  storedSlugScope = new AsyncLocalStorage6;
+  storedSlugScope = new AsyncLocalStorage7;
   HASH_EPHEMERAL_FRONTMATTER_KEYS = [
     "captured_at",
     "ingested_at",
@@ -9193,9 +11111,6 @@ var init_entity_salience = __esm(() => {
   PURE_HIRAGANA_RE = /^[぀-ゟ]+$/u;
 });
 
-// src/core/ai/defaults.ts
-var init_defaults = () => {};
-
 // src/core/embedded-engine.ts
 function processHoldsEmbeddedEngines() {
   return openEmbeddedEngines > 0;
@@ -9398,19 +11313,6 @@ var init_activation = __esm(() => {
   init_marker();
   init_sql();
 });
-// src/core/model-id.ts
-var init_model_id = () => {};
-
-// src/core/ai/errors.ts
-var CONTENT_POLICY_400_CODES, PER_ITEM_HTTP_STATUSES, BILLING_ERROR_CODES, UNBILLED_REJECTION_PROVIDERS;
-var init_errors = __esm(() => {
-  init_model_id();
-  CONTENT_POLICY_400_CODES = new Set(["invalid_prompt", "content_policy_violation", "content_filter", "ResponsibleAIPolicyViolation"]);
-  PER_ITEM_HTTP_STATUSES = new Set([400, 408, 413, 422]);
-  BILLING_ERROR_CODES = new Set(["insufficient_quota", "credit_balance_exhausted", "billing_not_active"]);
-  UNBILLED_REJECTION_PROVIDERS = new Set(["google"]);
-});
-
 // src/core/sync-failure-ledger.ts
 var MODE_REFUSAL_CODES, EMBEDDING_INFRA_CODES;
 var init_sync_failure_ledger = __esm(() => {
@@ -10307,7 +12209,7 @@ var init_secret_scan_labeled = __esm(() => {
 
 // src/core/secret-scan-allowlist.ts
 import { existsSync as existsSync6, readFileSync as readFileSync5 } from "fs";
-import { join as join7, sep as sep2 } from "path";
+import { join as join7, sep as sep3 } from "path";
 function loadWorkspaceAllowlist(workspaceRoot) {
   try {
     const p = join7(workspaceRoot, SCAN_ALLOW_FILENAME);
@@ -10354,7 +12256,7 @@ function globToRegExp(glob) {
   return compiled;
 }
 function matchesGlob(glob, relPath) {
-  const norm = relPath.split(sep2).join("/");
+  const norm = relPath.split(sep3).join("/");
   if (!glob.includes("/")) {
     const base = norm.slice(norm.lastIndexOf("/") + 1);
     return globToRegExp(glob).test(base);
@@ -10680,7 +12582,7 @@ __export(exports_secret_scan, {
   valueAllowlisted: () => valueAllowlisted
 });
 import { existsSync as existsSync7, readFileSync as readFileSync6, statSync as statSync2 } from "fs";
-import { isAbsolute as isAbsolute4, relative as relative2 } from "path";
+import { isAbsolute as isAbsolute5, relative as relative2 } from "path";
 import { createHash } from "crypto";
 function urlPasswordIsReal(value) {
   const schemeEnd = value.indexOf("://") + 3;
@@ -11222,7 +13124,7 @@ function scanFiles(paths, opts = {}) {
     } catch {
       continue;
     }
-    const rel = opts.workspaceRoot && isAbsolute4(p) ? relative2(opts.workspaceRoot, p) : p;
+    const rel = opts.workspaceRoot && isAbsolute5(p) ? relative2(opts.workspaceRoot, p) : p;
     if (pathAllowlisted(rel, allowlist))
       continue;
     if (looksBinary(p))
@@ -11672,13 +13574,13 @@ async function preferEntityTitleMatches(engine, resolved, rowFor, eligible, slug
 var init_title_matches = () => {};
 
 // src/core/background-work.ts
-import { AsyncLocalStorage as AsyncLocalStorage7 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage8 } from "node:async_hooks";
 function registerBackgroundWorkDrainer(d) {
   drainers.set(d.name, d);
 }
 var responseDeferral, MAX_TIMER_DELAY_MS, drainers, warnedOnce;
 var init_background_work = __esm(() => {
-  responseDeferral = new AsyncLocalStorage7;
+  responseDeferral = new AsyncLocalStorage8;
   MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
   drainers = new Map;
   warnedOnce = new Set;
@@ -12140,10 +14042,10 @@ var init_purge_overlay = __esm(() => {
 });
 
 // src/core/page-state/transactions.ts
-import { AsyncLocalStorage as AsyncLocalStorage8, AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage9, AsyncResource } from "node:async_hooks";
 var callerScope, SCOPE, SELF, PGLITE_STATEMENTS, memos;
 var init_transactions = __esm(() => {
-  callerScope = new AsyncLocalStorage8;
+  callerScope = new AsyncLocalStorage9;
   SCOPE = Symbol("transactionScope");
   SELF = Symbol("composableTransaction");
   PGLITE_STATEMENTS = new Set(["query", "exec", "sql", "listen"]);
@@ -12328,8 +14230,8 @@ var init_preimages = __esm(() => {
 });
 
 // src/core/belief/ledger.ts
-import { AsyncLocalStorage as AsyncLocalStorage9 } from "node:async_hooks";
-var store2, OWNER_EDIT_OPERATIONS;
+import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
+var store3, OWNER_EDIT_OPERATIONS;
 var init_ledger = __esm(() => {
   init_guards();
   init_managed_mode();
@@ -12339,7 +14241,7 @@ var init_ledger = __esm(() => {
   init_lifetimes();
   init_append();
   init_preimages();
-  store2 = new AsyncLocalStorage9;
+  store3 = new AsyncLocalStorage10;
   OWNER_EDIT_OPERATIONS = new Set(["put_page", "edit_page", "takes_update", "takes_resolve"]);
 });
 
@@ -14742,7 +16644,7 @@ function holdReachCte(h) {
 }
 
 // src/core/eligibility/fence-overlay.ts
-import { AsyncLocalStorage as AsyncLocalStorage10 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage11 } from "node:async_hooks";
 function fenceTrustMarker(tier, unconfirmed = false) {
   return compactTrustLabel({ trust_tier: tier, origin: FENCE_TRUST_ORIGIN, ...unconfirmed ? { unconfirmed: true } : {} });
 }
@@ -14839,7 +16741,7 @@ var init_fence_overlay = __esm(() => {
   init_remote_body();
   init_links_fence();
   MARKERS = new Map(TRUST_TIERS.flatMap((tier) => [false, true].map((unconfirmed) => [fenceTrustMarker(tier, unconfirmed), { tier, unconfirmed }])));
-  pendingRows = new AsyncLocalStorage10;
+  pendingRows = new AsyncLocalStorage11;
   factHoldFingerprint = gateHoldFingerprint;
   OVERLAY_SQL_WITH_HOLDS = OVERLAY_SQL(true);
   OVERLAY_SQL_WITHOUT_HOLDS = OVERLAY_SQL(false);
@@ -15815,7 +17717,7 @@ function windowsPipeName(path) {
 import { createHash as createHash4 } from "node:crypto";
 import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync2, mkdirSync as mkdirSync2, realpathSync as realpathSync3 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join10, resolve as resolve2, win32 } from "node:path";
+import { basename as basename3, dirname as dirname4, join as join10, resolve as resolve3, win32 } from "node:path";
 function pipe(path) {
   return process.platform === "win32" && PIPE_PREFIX.test(path);
 }
@@ -15829,16 +17731,16 @@ function uid() {
   return value;
 }
 function canonicalPath(path) {
-  let parent = resolve2(dirname3(path));
+  let parent = resolve3(dirname4(path));
   const suffix = [basename3(path)];
   for (;; ) {
     try {
       return join10(realpathSync3(parent), ...suffix);
     } catch (error) {
-      if (error.code !== "ENOENT" || dirname3(parent) === parent)
+      if (error.code !== "ENOENT" || dirname4(parent) === parent)
         throw error;
       suffix.unshift(basename3(parent));
-      parent = dirname3(parent);
+      parent = dirname4(parent);
     }
   }
 }
@@ -15873,7 +17775,7 @@ function windowsLocalIpcSocketPath(legacyPath, profileDir, canonical) {
   return win32.join(profileDir, ".gbrain", "run", `${kind}-${key}.sock`);
 }
 function fallback(path) {
-  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname3(dirname3(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename3(dirname3(path))) && basename3(path) === "s";
+  return process.platform !== "win32" && [systemRoot(), ...process.platform === "darwin" ? ["/tmp"] : []].includes(dirname4(dirname4(path))) && /^gbi-\d+-[a-f0-9]{64}$/.test(basename3(dirname4(path))) && basename3(path) === "s";
 }
 function missing(error) {
   return error.code === "ENOENT";
@@ -15884,16 +17786,16 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     return windowsPipeName(path);
   if (!fallback(path)) {
     if (createParent) {
-      mkdirSync2(dirname3(path), { recursive: true, mode: 448 });
+      mkdirSync2(dirname4(path), { recursive: true, mode: 448 });
       if (process.platform !== "win32")
-        chmodSync2(dirname3(path), 448);
+        chmodSync2(dirname4(path), 448);
     }
     return path;
   }
   const root = lstatSync2(systemRoot());
   if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== 0 || (root.mode & 18) !== 0 && (root.mode & 512) === 0)
     throw new Error("Unsafe system directory for local IPC.");
-  const parent = dirname3(path);
+  const parent = dirname4(path);
   if (createParent) {
     try {
       mkdirSync2(parent, { mode: 448 });
@@ -15927,11 +17829,11 @@ async function claimLocalIpcBinding(legacyPath) {
     const lock = await tryAcquireNativeIpcMutex(windowsPipeName(socketPath));
     return lock ? { socketPath, release: () => lock.release() } : null;
   }
-  const lock = await tryAcquireNativeLock(`${resolve2(socketPath)}.bind.lock`);
+  const lock = await tryAcquireNativeLock(`${resolve3(socketPath)}.bind.lock`);
   return lock ? {
     socketPath,
     release: () => lock.release(),
-    ...process.platform === "win32" ? { removeStaleWindowsSocket: () => removeNativeWindowsUnixSocket(resolve2(socketPath), lock) } : {}
+    ...process.platform === "win32" ? { removeStaleWindowsSocket: () => removeNativeWindowsUnixSocket(resolve3(socketPath), lock) } : {}
   } : null;
 }
 function isWindowsIpcPipe(path) {
@@ -16012,7 +17914,7 @@ import {
   readFileSync as readFileSync9,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { join as join11, dirname as dirname4 } from "node:path";
+import { join as join11, dirname as dirname5 } from "node:path";
 function resolveSocketPath(dataDir) {
   return localIpcSocketPath(join11(assertValidPgliteDatabasePathForConfig(dataDir), SOCK_NAME));
 }
@@ -16172,7 +18074,7 @@ function ensureIpcSecretAtPath(p) {
     }
   } catch {}
   const secret = randomBytes(32).toString("hex");
-  mkdirSync3(dirname4(p), { recursive: true, mode: 448 });
+  mkdirSync3(dirname5(p), { recursive: true, mode: 448 });
   writeFileSync2(p, secret + `
 `, { mode: 384 });
   try {
@@ -16689,7 +18591,7 @@ var init_sync_dispatch = __esm(() => {
 });
 
 // src/core/sync-dispatch-read.ts
-import { AsyncLocalStorage as AsyncLocalStorage11 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
 function syncDispatchRow(engine, sourceId) {
   const store = scope.getStore();
   if (!store || store.ended || store.engine !== engine)
@@ -16707,7 +18609,7 @@ var scope;
 var init_sync_dispatch_read = __esm(() => {
   init_managed_mode();
   init_sync_dispatch();
-  scope = new AsyncLocalStorage11;
+  scope = new AsyncLocalStorage12;
 });
 
 // src/core/cli-flag-registry.generated.ts
@@ -16859,80 +18761,6 @@ var init_git_env = __esm(() => {
   GIT_PATHSPEC_ENV_VARS = ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
   DROPPED = new Set([...GIT_LOCAL_ENV_VARS, ...GIT_PATHSPEC_ENV_VARS]);
   DURABLE_WRITES = ["core.fsync", "all"];
-});
-
-// src/core/bun-start-flags.ts
-import { dirname as dirname5, isAbsolute as isAbsolute5, normalize, resolve as resolve3, sep as sep3 } from "path";
-import { fileURLToPath } from "node:url";
-function isOwnScript(file) {
-  if (typeof file !== "string" || !isAbsolute5(file))
-    return false;
-  if (file === process.argv[1])
-    return isGbrainCli(file);
-  return /\.[cm]?[jt]s$/.test(file) && normalize(file).startsWith(srcRoot() + sep3);
-}
-function missingBunStartFlags(execArgv) {
-  return BUN_START_FLAGS.filter((flag) => {
-    const name = nameOf(flag);
-    const last = execArgv.findLast((a) => nameOf(a) === name || name === "--no-env-file" && nameOf(a) === "--env-file");
-    return last === undefined || last === `${name}=`;
-  });
-}
-function bunStartArgs(given) {
-  const missing = missingBunStartFlags(given);
-  return [...missing, ...given.filter((a) => !missing.some((flag) => nameOf(flag) === nameOf(a)))];
-}
-function withBunStartFlags(argv) {
-  const at = argv.findIndex(isBun);
-  if (at === -1)
-    return [...argv];
-  let script = at + 1;
-  while (typeof argv[script] === "string" && /^(?:run$|-)/.test(argv[script]))
-    script++;
-  if (!isOwnScript(argv[script]))
-    return [...argv];
-  return [...argv.slice(0, at + 1), ...bunStartArgs(argv.slice(at + 1, script)), ...argv.slice(script)];
-}
-var BUN_START_FLAGS, srcRoot = () => resolve3(dirname5(fileURLToPath(import.meta.url)), ".."), isBun = (program) => typeof program === "string" && /(?:^|[\\/])bun(?:-[a-z0-9-]+)?(?:\.exe)?$/i.test(program), isGbrainCli = (file) => /[\\/]src[\\/]cli\.ts$/.test(file), nameOf = (arg) => arg === "-c" ? "--config" : arg.split("=")[0];
-var init_bun_start_flags = __esm(() => {
-  BUN_START_FLAGS = sep3 === "\\" ? ["--no-env-file", "--config=C:/Windows/NUL", "--tsconfig-override=C:/Windows/NUL"] : ["--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null"];
-});
-
-// src/core/spawn.ts
-import * as childProcess from "node:child_process";
-import { promisify } from "node:util";
-function launch(fn, ...args) {
-  return fn(...args);
-}
-function hidden(options) {
-  const given = options;
-  return { ...given, windowsHide: given?.windowsHide ?? true };
-}
-function command(file, rest) {
-  const [first, second] = rest;
-  const [args, options] = Array.isArray(first) || first == null ? [first ?? [], second] : [[], first];
-  const [program, ...args2] = withBunStartFlags([file, ...args]);
-  return [program, args2, hidden(options)];
-}
-function takeCallback(rest) {
-  return typeof rest[rest.length - 1] === "function" ? [rest.pop()] : [];
-}
-var spawn2 = (file, ...rest) => launch(childProcess.spawn, ...command(file, rest)), spawnSync2 = (file, ...rest) => launch(childProcess.spawnSync, ...command(file, rest)), execFileSync2 = (file, ...rest) => launch(childProcess.execFileSync, ...command(file, rest)), execFile2 = (file, ...rest) => {
-  const callback = takeCallback(rest);
-  return launch(childProcess.execFile, ...command(file, rest), ...callback);
-}, exec2 = (line, ...rest) => {
-  const callback = takeCallback(rest);
-  return launch(childProcess.exec, line, hidden(rest[0]), ...callback);
-}, CLAUDE_BINARY_NAMES;
-var init_spawn = __esm(() => {
-  init_bun_start_flags();
-  Object.defineProperty(execFile2, promisify.custom, {
-    value: (file, ...rest) => launch(promisify(childProcess.execFile), ...command(file, rest))
-  });
-  Object.defineProperty(exec2, promisify.custom, {
-    value: (line, options) => launch(promisify(childProcess.exec), line, hidden(options))
-  });
-  CLAUDE_BINARY_NAMES = new Set(["claude", "claude.exe", "claude.cmd"]);
 });
 
 // src/core/hardened-git.ts
@@ -22517,21 +24345,21 @@ var init_cancellation = __esm(() => {
   init_configuration_error();
 });
 // src/core/request-signal.ts
-import { AsyncLocalStorage as AsyncLocalStorage12 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
 function throwIfRequestAborted() {
-  const signal = store3.getStore();
+  const signal = store4.getStore();
   if (!signal?.aborted)
     return;
   const reason = signal.reason;
   throw new DOMException(reason instanceof Error ? reason.message : "request aborted", "AbortError");
 }
-var store3;
+var store4;
 var init_request_signal = __esm(() => {
-  store3 = new AsyncLocalStorage12;
+  store4 = new AsyncLocalStorage13;
 });
 
 // src/core/search/connection-budget.ts
-import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
 async function holdSearchConnection(fn, signal) {
   const budget = budgets.getStore();
   if (!budget)
@@ -22569,8 +24397,8 @@ async function holdSearchConnection(fn, signal) {
 var budgets, urgency;
 var init_connection_budget = __esm(() => {
   init_request_signal();
-  budgets = new AsyncLocalStorage13;
-  urgency = new AsyncLocalStorage13;
+  budgets = new AsyncLocalStorage14;
+  urgency = new AsyncLocalStorage14;
 });
 
 // src/core/postgres-engine/bounded-statement.ts
@@ -29255,6 +31083,7 @@ var BACKUP_CLI_NAG_SKIP = new Set([
 
 // src/core/context/pressure.ts
 init_gbrain_home();
+init_anthropic();
 var PRESSURE_CONFIG_KEYS = {
   enabled: "memory.pressure.enabled",
   warnRatio: "memory.pressure.warn_ratio",
