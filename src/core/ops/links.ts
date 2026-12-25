@@ -2,6 +2,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { resolveLinksFenceTargets } from '../engine-sql/links-fence-targets.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
@@ -237,8 +238,18 @@ const remove_link: Operation = {
     if (ctx.dryRun) return { dry_run: true, action: 'remove_link', from: p.from, to: p.to };
     const writeSource = ctx.sourceId || 'default';
     await refuseGuestSourceWrite(ctx.engine, writeSource, () => requestPrincipalForContext(ctx), 'remove_link');
-    if (await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, p.from as string)
-      || await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, p.to as string)) return { status: 'ok', removed: 0 };
+    if (ctx.remote !== false) {
+      const rawFrom = String(p.from), rawTo = String(p.to);
+      const normFrom = normalizeSlug(rawFrom), normTo = normalizeSlug(rawTo);
+      const resolvedEndpoints = await resolveLinksFenceTargets(ctx.engine, writeSource, [normFrom, normTo]);
+      const checkSlugs = [...new Set([
+        rawFrom, normFrom, resolvedEndpoints.get(normFrom)?.slug,
+        rawTo, normTo, resolvedEndpoints.get(normTo)?.slug,
+      ].filter((s): s is string => Boolean(s)))];
+      for (const checkSlug of checkSlugs) {
+        if (await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, checkSlug)) return { status: 'ok', removed: 0 };
+      }
+    }
     await primeRelationSemantics(ctx.engine);
     const linkOpts = ctx.sourceId
       ? { fromSourceId: ctx.sourceId, toSourceId: ctx.sourceId }

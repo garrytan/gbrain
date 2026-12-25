@@ -29,11 +29,12 @@ export const connectorFactsSession = (sourceId: string, slug: string) => `connec
 
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null }
 
-export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
+/** `upTo`: the newest fact when the new text was stored, so facts another run read from it stay (facts/owed.ts). */
+export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext; upTo?: string }): Promise<RetireFactsResult> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
   const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts
     WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)
-    ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
+      AND ($5::bigint IS NULL OR id <= $5::bigint) ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern, input.upTo ?? null]);
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {

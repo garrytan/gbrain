@@ -20,6 +20,7 @@ import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { loadSourceSlugAliasesSql } from './engine-sql/meeting-timeline-eligibility.ts';
+import { loadEffectiveScopedSlugAliases } from './engine-sql/links-fence-targets.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
 export interface LinkPageMetadata {
@@ -66,6 +67,7 @@ export function makeIndexedLinkResolver(
   pages: readonly LinkPageMetadata[],
   sourceId: string,
   aliases?: ReadonlyMap<string, string>,
+  scopedAliases?: ReadonlyMap<string, string>,
 ): SlugResolver {
   const inSource = pages.filter(page => page.source_id === sourceId);
   const index = buildSourceLocalReferenceIndex(inSource);
@@ -115,7 +117,11 @@ export function makeIndexedLinkResolver(
       const trimmed = targetSlug.trim();
       if (set.has(trimmed)) return trimmed;
       const slugified = slugifyPath(trimmed);
-      return set.has(slugified) ? slugified : null;
+      if (set.has(slugified)) return slugified;
+      const aliased = scopedAliases?.get(`${targetSourceId}\u0000${trimmed}`)
+        ?? scopedAliases?.get(`${targetSourceId}\u0000${slugified}`)
+        ?? (targetSourceId === sourceId ? (aliases?.get(trimmed) ?? aliases?.get(slugified)) : undefined);
+      return aliased && set.has(aliased) ? aliased : null;
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
@@ -170,9 +176,19 @@ export async function reconcileSourceLinks(
     const metadata = new Map(pages.map(page => [`${page.source_id}\0${page.slug}`, page]));
     const endpoints = indexLinkSources(pages);
     const policy = await loadLinkSourcePolicy(engine, sourceId);
-    const aliases = await loadEffectiveSlugAliases(engine, sourceId);
-    const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
-    const follow = followSlugAliases(aliases, sourceId, slug => metadata.has(`${sourceId}\0${slug}`));
+    const crossSourceAllowed = policy.allowCrossSource || policy.crossSource;
+    const scopedAliases = await loadEffectiveScopedSlugAliases(engine, sourceId, crossSourceAllowed);
+    const aliases = new Map<string, string>();
+    for (const [key, canonical] of scopedAliases) {
+      if (key.startsWith(`${sourceId}\u0000`)) aliases.set(key.slice(sourceId.length + 1), canonical);
+    }
+    const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T => {
+      const targetSrc = c.targetSourceId ?? sourceId;
+      if (targetSrc !== sourceId && !crossSourceAllowed) return c;
+      const canonical = scopedAliases.get(`${targetSrc}\u0000${c.targetSlug}`);
+      return canonical ? { ...c, targetSlug: canonical } : c;
+    };
+    const resolver = makeIndexedLinkResolver(pages, sourceId, aliases, scopedAliases);
     const wantedEnabled = await isWantedPagesEnabled(engine);
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
@@ -189,10 +205,10 @@ export async function reconcileSourceLinks(
       const sourcesOf = makeLinkSourceResolver(page.slug, sourceId, endpoints, policy);
       const linkOpts = { pack: opts.pack, globalBasename: opts.globalBasename, lineGrammar,
         ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
-        targetType: (written: string, source?: string) => {
-          const slug = follow({ targetSlug: written, targetSourceId: source }).targetSlug;
-          const resolved = sourcesOf.resolve({ targetSlug: slug, targetSourceId: source, linkType: '', context: '' });
-          return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${slug}`)?.type : undefined;
+        targetType: (slug: string, source?: string) => {
+          const target = retarget({ targetSlug: slug, targetSourceId: source });
+          const resolved = sourcesOf.resolve({ targetSlug: target.targetSlug, targetSourceId: target.targetSourceId, linkType: '', context: '' });
+          return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${target.targetSlug}`)?.type : undefined;
         } };
       // A segmented body is read block by block, and its temporal inputs with it (the publication never reads it).
       const extracted: PageLinksResult & { temporalBody?: TemporalBody } = isSegmentedPage(page)
@@ -210,7 +226,7 @@ export async function reconcileSourceLinks(
         result.failures.push({ originSlug, code: 'attendance_resolution_incomplete' });
         return result;
       }
-      const rows: LinkBatchInput[] = [], candidates = extracted.candidates.map(follow);
+      const rows: LinkBatchInput[] = [], candidates = extracted.candidates.map(retarget);
       for (const candidate of candidates) {
         const admitted = sourcesOf.admit(candidate);
         if (admitted.ok) { if (!isSelfSupersedesLinkRow(admitted.row)) rows.push(admitted.row); continue; }

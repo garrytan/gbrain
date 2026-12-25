@@ -7,7 +7,7 @@ use crate::{Search, TITLE};
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Change, Chunk, Page};
 use gbrain_records::store::{Error, Result};
-use gbrain_search::Indexes;
+use gbrain_search::{Indexes, Origin};
 use serde_json::{Value, json};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -16,12 +16,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
 const COLUMNS: &str = "search-columns.json";
 const RECORDS: &str = "records.redb";
-/// How long the end of a purge waits for a question or a backup that began before it.
-const PURGE_WAIT: Duration = Duration::from_secs(10);
 
 /// An embedding column's name and its number of dimensions.
 pub type Columns = BTreeMap<String, usize>;
@@ -131,7 +128,7 @@ impl Brain {
             .iter()
             .map(|(name, dims)| (name.as_str(), *dims))
             .collect();
-        let indexes = Indexes::open(&dir.join("search"), records.store().id(), &named).map_err(|e| match e.kind() {
+        let indexes = Indexes::open(&dir.join("search"), records.of(), &named).map_err(|e| match e.kind() {
             std::io::ErrorKind::ResourceBusy => Error::Refused(format!("brain_in_use: {e}")),
             _ => e.into(),
         })?;
@@ -147,12 +144,15 @@ impl Brain {
         Ok(brain)
     }
 
-    /// Fills the lookup, puts what the keyword index lacks, and removes what the store no longer has.
+    /// Fills the lookup, puts what the indexes lack, and removes what the store no longer has.
     fn compare(&self) -> Result<()> {
         let now = self.records.now()?;
         let mut gone = self.indexes.text().pages();
+        let mut from_before = Vec::new();
         for name in self.columns.keys() {
-            gone |= self.indexes.column(name)?.pages();
+            let column = self.indexes.column(name)?;
+            gone |= column.pages();
+            from_before.extend(column.has_old().then_some(name));
         }
         let mut behind = Vec::new();
         now.each_page(|page, row| {
@@ -162,22 +162,31 @@ impl Brain {
             }
             gone.remove(page);
             self.lookup.put(page, &row);
-            if self
+            let is_behind = self
                 .indexes
                 .text()
                 .version(page)
-                .is_none_or(|(lsn, _)| lsn != row.text_lsn)
-            {
-                behind.push((page, row));
+                .is_none_or(|(lsn, _)| lsn != row.text_lsn);
+            // A crash can have left the words on the disk without the vectors.
+            if is_behind || !from_before.is_empty() {
+                behind.push((page, row, is_behind));
             }
             Ok(())
         })?;
-        for (page, row) in behind {
-            self.put_text(page, &row, &now.chunks(u64::from(page))?)?;
+        for (page, row, is_behind) in behind {
+            let chunks = now.chunks(u64::from(page))?;
+            if is_behind {
+                self.put_text(page, &row, &chunks)?;
+            }
+            // They cost money, and a store that was made again has other numbers for the same pages.
+            for name in self.columns.keys().filter(|n| is_behind || from_before.contains(n)) {
+                let made_from: Vec<_> = (0..).zip(chunks.iter().map(|c| Origin::of(name, &c.text))).collect();
+                self.indexes.take_vectors(name, page, row.text_lsn, &made_from)?;
+            }
         }
         self.indexes.purge(&gone.into_iter().collect::<Vec<_>>())?;
         self.indexes.flush()?;
-        self.indexes.checked();
+        self.indexes.checked()?;
         Ok(())
     }
 
@@ -225,8 +234,10 @@ impl Brain {
                 let row = row.ok_or_else(|| Error::Storage("a saved page is gone".into()))?;
                 self.put_text(page as u32, &row, chunks)?;
                 for (name, vectors) in embeddings {
-                    let vectors: Vec<(u32, &[f32])> =
-                        vectors.iter().map(|(n, v)| (*n, v.as_slice())).collect();
+                    let vectors: Vec<(u32, Origin, &[f32])> = vectors
+                        .iter()
+                        .map(|(n, v)| (*n, Origin::of(name, &chunks[*n as usize].text), v.as_slice()))
+                        .collect();
                     self.indexes
                         .put_vectors(name, page as u32, row.text_lsn, &vectors)?;
                 }
@@ -279,11 +290,6 @@ impl Brain {
             }
         }
         Ok(Purged { purged: format!("{source}/{slug}"), deleted_for_good, deleted_before: deleted.len(), were_deleted })
-    }
-
-    /// Takes the text of every purge so far out of the files, and says whether that is done. The store does it by itself too, while it is open.
-    pub fn finish_purges(&self) -> Result<bool> {
-        self.records.0.finish_purges(PURGE_WAIT)
     }
 
     /// For the host only: how many pages and passages are saved, without the deleted ones, and which pages a search can't find yet, or not by their embeddings. Reads the

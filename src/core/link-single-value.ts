@@ -124,17 +124,16 @@ export async function previewSingleValue(engine: BrainEngine, sourceId?: string)
     declared[source] = types;
     const rows = await asOtherReader(engine, () => engine.executeRaw<{ subject: string; link_type: string; to_page_id: number; target: string; last_start: unknown; valid_ranges: string; recorded_at: unknown }>(
       `WITH live AS (
-         SELECT lr.* FROM link_relationships lr
-           JOIN pages f ON f.id = lr.from_page_id JOIN pages t ON t.id = lr.to_page_id
+         SELECT lr.*, f.slug AS subject, t.slug AS target FROM link_relationships lr
+           JOIN pages f ON f.id = lr.from_page_id AND f.deleted_at IS NULL
+           JOIN pages t ON t.id = lr.to_page_id AND t.deleted_at IS NULL
           WHERE ${closureEvidenceSql('lr', 'f', 't')} AND lr.source_id = $1 AND lr.link_type = ANY($2::text[]) AND lr.valid_ranges @> (now() AT TIME ZONE 'UTC')::date
        ), multi AS (
          SELECT from_page_id, link_type FROM live GROUP BY 1, 2 HAVING count(DISTINCT to_page_id) >= 2
        )
-       SELECT f.slug AS subject, l.link_type, l.to_page_id, t.slug AS target, l.last_start, l.valid_ranges::text AS valid_ranges, l.recorded_at
+       SELECT l.subject, l.link_type, l.to_page_id, l.target, l.last_start, l.valid_ranges::text AS valid_ranges, l.recorded_at
          FROM live l JOIN multi m USING (from_page_id, link_type)
-         JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL
-         JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL
-        ORDER BY f.slug, l.link_type, t.slug`,
+        ORDER BY l.subject, l.link_type, l.target`,
       [source, types]));
     const bySubject = new Map<string, typeof rows>();
     for (const r of rows) {

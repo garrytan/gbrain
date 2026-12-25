@@ -5,8 +5,10 @@ use gbrain_records::access::Caller;
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rows::*;
 use gbrain_records::store::{Error, Snapshot};
+use redb::{ReadableDatabase, ReadableTable};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -73,10 +75,10 @@ pub struct Brain {
 impl Brain {
     pub fn new(name: &str) -> Self {
         let dir = Dir::new(name);
-        Self {
-            e: open(&dir.at("brain")),
-            dir,
-        }
+        let e = open(&dir.at("brain"));
+        let b = Self { e, dir };
+        b.save(&open_source("s"));
+        b
     }
     pub fn save(&self, change: &Change) -> Value {
         let done = self.e.commit(change, None);
@@ -124,7 +126,7 @@ pub fn put_text(slug: &str, fields: Value, text: &str) -> Change {
         },
         body: Body {
             truth: text.into(),
-            timeline: String::new(),
+            ..Body::default()
         },
         chunks: vec![Chunk {
             text: text.into(),
@@ -151,6 +153,13 @@ pub fn rename(from: &str, to: &str) -> Change {
     }
 }
 
+/// A source for everybody who is in.
+pub fn open_source(id: &str) -> Change {
+    Change::PutSource(Source {
+        id: id.into(),
+        ..Source::default()
+    })
+}
 pub fn member(id: &str) -> Change {
     Change::PutMember(Member {
         id: id.into(),
@@ -183,6 +192,48 @@ pub fn sees(e: &Engine, who: &str, page: u64) -> bool {
     assert_eq!(read, found, "{who} page {page}");
     read
 }
+/// How often the rows of the brain in this folder hold this. They're read as they are, from a copy of its files.
+pub fn times_in_rows(brain: &Path, text: &str) -> usize {
+    static COPIES: AtomicUsize = AtomicUsize::new(0);
+    let dir = Dir::new(&format!("rows-{}", COPIES.fetch_add(1, Relaxed)));
+    copy_files(brain, &dir.0);
+    open(&dir.0).checkpoint().unwrap();
+    let db = redb::Database::open(dir.at("records.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    assert_eq!(tx.list_tables().unwrap().count(), 5, "read here are 5");
+    let mut n = 0;
+    let mut count = |b: &[u8]| {
+        n += (b.windows(text.len()))
+            .filter(|w| *w == text.as_bytes())
+            .count();
+    };
+    let t = tx.open_table(redb::TableDefinition::<&[u8], &[u8]>::new("rows"));
+    for r in t.unwrap().iter().unwrap() {
+        let (k, v) = r.unwrap();
+        count(k.value());
+        count(v.value());
+    }
+    let t = tx.open_table(redb::TableDefinition::<&[u8], u64>::new("lookup"));
+    for r in t.unwrap().iter().unwrap() {
+        count(r.unwrap().0.value());
+    }
+    let t = tx.open_table(redb::TableDefinition::<u64, &[u8]>::new("access"));
+    for r in t.unwrap().iter().unwrap() {
+        count(r.unwrap().1.value());
+    }
+    let t = tx.open_table(redb::TableDefinition::<&str, u64>::new("counters"));
+    for r in t.unwrap().iter().unwrap() {
+        count(r.unwrap().0.value().as_bytes());
+    }
+    let t = tx.open_table(redb::TableDefinition::<&str, &[u8]>::new("identity"));
+    for r in t.unwrap().iter().unwrap() {
+        let (k, v) = r.unwrap();
+        count(k.value().as_bytes());
+        count(v.value());
+    }
+    n
+}
+
 /// All pages and facts, with what belongs to them.
 pub fn state(e: &Engine) -> String {
     let v = e.store.snapshot().unwrap();

@@ -52,6 +52,11 @@ pub struct Rights {
     /// Those the credential covers.
     sources: Option<BTreeSet<String>>,
 }
+impl Rights {
+    pub(crate) fn is_local(&self) -> bool {
+        self.local
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Person {
     /// `None` for a guest, a group, and a credential that belongs to nobody.
@@ -61,7 +66,7 @@ struct Person {
 }
 
 /// Members, sources and settings at one moment. Small, and always in memory.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Access {
     pub members: BTreeMap<String, Member>,
     pub sources: Vec<Source>,
@@ -118,7 +123,8 @@ impl Access {
         r.local
             || r.sources.as_ref().is_none_or(|s| s.contains(source))
                 && r.who.iter().all(|p| self.covers(p, source))
-                && (!private || r.who.iter().all(|p| self.owns(p, source)))
+                && (!private && self.private_to(source).is_none()
+                    || r.who.iter().all(|p| self.owns(p, source)))
     }
     /// Only the brain's owner gets the answer.
     pub(crate) fn is_for_the_owner(&self, r: &Rights) -> bool {
@@ -134,7 +140,7 @@ impl Access {
         }
     }
     pub(crate) fn is_archived(&self, source: &str) -> bool {
-        self.sources.iter().any(|s| s.id == source && s.archived)
+        self.source(source).is_some_and(|s| s.archived)
     }
     fn owns(&self, p: &Person, source: &str) -> bool {
         let id = p.member.as_ref();
@@ -142,8 +148,11 @@ impl Access {
     }
     /// Whether he reads this source. Without a list of his own, that's all but the brain owner's alone and those that belong to somebody else.
     fn covers(&self, p: &Person, source: &str) -> bool {
+        let Some(s) = self.source(source) else {
+            return false;
+        };
         let named = p.sources.as_ref().map(|s| s.contains(source));
-        let owner_only = self.sources.iter().any(|s| s.id == source && s.owner_only);
+        let owner_only = s.owner_only && s.private_to.is_empty();
         named != Some(false)
             && (self.is_owner(p)
                 || !owner_only
@@ -155,7 +164,25 @@ impl Access {
         p.member.as_ref() == Some(&self.settings.owner)
     }
     fn bound_to(&self, source: &str) -> &[String] {
-        let source = self.sources.iter().find(|s| s.id == source);
-        source.map_or(&[], |s| &s.owners)
+        match self.private_to(source) {
+            Some(who) => std::slice::from_ref(who),
+            None => self.source(source).map_or(&[], |s| &s.owners),
+        }
+    }
+    /// The one person a private source is for.
+    pub(crate) fn private_to(&self, source: &str) -> Option<&String> {
+        let who = &self.source(source)?.private_to;
+        match &**who {
+            "" => None,
+            "owner" => Some(&self.settings.owner),
+            _ => Some(who),
+        }
+    }
+    /// Whether it's for one person alone.
+    pub(crate) fn is_private(&self, source: &str) -> bool {
+        self.private_to(source).is_some()
+    }
+    fn source(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|s| s.id == id)
     }
 }
