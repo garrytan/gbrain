@@ -69,6 +69,8 @@ describe('the preview table', () => {
     'extract --stale --dry-run', 'doctor --fix --dry-run', 'doctor --remediate --dry-run', 'forget 42 --purge --dry-run', 'git commit-push --dry-run', 'git --path /tmp/x commit-push --dry-run', 'git --path scan commit-push --dry-run',
     'jobs prune --dry-run', 'jobs cancel --select stale --dry-run', 'maintain --dry-run', 'maintain --schedule --dry-run', 'mcp expose --dry-run', 'migrate --to postgres --dry-run',
     'pages purge-deleted --dry-run', 'repos purge x --dry-run', 'skillpack reference --all --dry-run', 'sources remove notes --dry-run', 'sources restore notes --dry-run',
+    'sources set-private private-notes --to owner --dry-run', 'sources set-private private-notes --off --dry-run',
+    'forget --purge --status --request-id 0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f --continue --dry-run',
     'sources writer activate --confirm-quiesced --dry-run', 'sources writer transfer prepare notes --dry-run', 'sync --source notes --dry-run', 'takes extract --from-pages --dry-run',
     'transcripts archive run --dry-run', 'trust claim-sources --relower --dry-run', 'upgrade --restart-only --dry-run', 'search modes --reset', 'search dry --dry-run',
   ])('leaves alone: gbrain %s', (line) => {
