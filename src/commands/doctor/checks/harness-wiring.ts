@@ -52,7 +52,7 @@ import { localSetupRecords } from '../../../core/setup/local-receipts.ts';
 import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launcher-lanes.ts';
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
 import { readCodexSetupReceipt } from '../../../core/setup/codex.ts';
-import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, sameLedgerPath, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
+import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, sameLedgerPath, servedAccess, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
 import { voiceHintViews, type VoiceHintView } from '../../setup-voice-hint.ts';
 
 export const HARNESS_SMOKE_TIMEOUT_MS = 15_000;
@@ -440,9 +440,9 @@ export function instructionBlockViews(regs: HarnessRegistration[], plugins = ena
     // Codex reads one global file: once a non-empty AGENTS.override.md appears, a block in AGENTS.md is no longer loaded.
     const live = e.harness === 'codex' ? brainFirstTarget('codex') : undefined;
     const path = live && !('error' in live) && dirname(live.path) === dirname(e.path) ? live.path : e.path;
-    return e.status === 'declined'
-      ? { harness: e.harness, path, state: 'opted_out', from: 'ledger' }
-      : { harness: e.harness, path, state: state(inspectBrainFirst(path, renderBrainFirstBlock(e.harness, e.access)).state), from: 'ledger', access: e.access };
+    if (e.status === 'declined') return { harness: e.harness, path, state: 'opted_out', from: 'ledger' };
+    const access = servedAccess(e.harness, e.access);
+    return { harness: e.harness, path, state: state(inspectBrainFirst(path, renderBrainFirstBlock(e.harness, access)).state), from: 'ledger', access };
   });
   for (const harness of [...regs, ...plugins].map((r) => r.harness)) {
     if (views.some((v) => v.harness === harness) || !isBrainFirstHarness(harness)) continue;

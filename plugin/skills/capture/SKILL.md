@@ -14,6 +14,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"capture this\", \"save this thought\", \"remember this\", \"ingest this into my brain\", \"drop this in the inbox\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # capture — the single ingestion entrypoint
 
 When the user wants to save a thought, an article snippet, a transcript
