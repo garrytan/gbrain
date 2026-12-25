@@ -255,7 +255,12 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
 
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
   const row = await readFileUploadOwner(exec, target.storagePath);
-  return classifyFileUploadOwnership(row, target);
+  const owner = classifyFileUploadOwnership(row, target);
+  // Without a write owner the row outlives its erased page, and the owner's copy of that page still needs the stored file.
+  if (row && owner.kind === 'owned' && row.page_id === null && (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [target.storagePath])).length) {
+    return { kind: 'conflict', row, error: storagePathExistsError(target.storagePath) };
+  }
+  return owner;
 }
 
 export async function claimUnboundFileOwner(
