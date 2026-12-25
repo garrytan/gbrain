@@ -742,12 +742,25 @@ export async function narrowStagedPrivateFacts(
   if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
 }
 
+export class ConversationPageGoneError extends Error {}
+
+/** Hold a page for the rest of the transaction and confirm it is still the one the run read (#11579). */
+export async function holdConversationPage(tx: BrainEngine, sourceId: string, page: { id: number; slug: string }): Promise<void> {
+  await tx.lockPageKeys([{ sourceId, slug: page.slug }]);
+  if ((await tx.getPage(page.slug, { sourceId }))?.id !== page.id) throw new ConversationPageGoneError(`${page.slug} was deleted while its conversation was being read; nothing was stored`);
+}
+
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
   opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
   const segments = opts.segments;
+  // #11579: sections are extracted long before they are published, so the page's privacy is read again here, under its lock.
+  const current = await tx.getPage(slug, { sourceId });
+  if (current && await tightenToStoredPage(tx, sourceId, 'world', current) === 'private') {
+    rows = rows.map(r => (OUTCOME_SOURCES.has(r.source) ? r : { ...r, visibility: 'private' as const }));
+  }
   const activeScope: RelinkCarryActiveScope = segments
     ? segments.relink_carry_all
       ? { kind: 'all' }
