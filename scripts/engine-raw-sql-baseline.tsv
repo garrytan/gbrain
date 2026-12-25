@@ -875,7 +875,7 @@ src/core/persistence/intent-redaction.ts	execute_raw	10
 src/core/persistence/journal.ts	execute_raw	55	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
 src/core/persistence/kept-claims.ts	execute_raw	13	takes purged claims out of the owner's copies of deleted pages, in the purge's own transaction, next to the purge SQL it follows (facts/purge.ts, page-purge.ts)
 src/core/persistence/kept-orders.ts	execute_raw	8	what the nightly cleanup notes in a kept copy, and the copies an ordered purge that came too late drops, next to the kept_page_rows SQL it follows (kept-pages.ts)
-src/core/persistence/kept-pages.ts	execute_raw	38	the owner's copies of deleted pages (kept_pages, kept_page_rows): written, redacted, dropped and put back inside the purge's or restore's own transaction, next to the purge SQL it follows (page-purge.ts, purge-deleted.ts)
+src/core/persistence/kept-pages.ts	execute_raw	41	the owner's copies of deleted pages (kept_pages, kept_page_rows): written, redacted, dropped and put back inside the purge's or restore's own transaction, next to the purge SQL it follows (page-purge.ts, purge-deleted.ts); +3: a page\'s facts put back from the copy (reads and moves rows of the restore\'s own transaction)
 src/core/persistence/kept-restore.ts	execute_raw	1	leftInCopy: one read counts which rows of a kept copy are not on the page that came back
 src/core/persistence/landing-gaps.ts	execute_raw	3
 src/core/persistence/legacy-locks.ts	execute_raw	1

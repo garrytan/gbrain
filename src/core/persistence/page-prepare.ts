@@ -118,6 +118,7 @@ import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type Pr
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
+import { longPageFromCopyWithFacts } from './kept-pages.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, keepsPageTier, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
 import { compareTrust, maxTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
@@ -979,7 +980,8 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       const rebuildOwed = await segmentedRebuildOwed(tx, pageId);
       await tx.createVersion(row.slug, source);
-      await withTrustKeep(tx, ['pages'], () => tx.restorePage(row.slug, source));
+      if (await longPageFromCopyWithFacts(tx, pageId)) await tx.restorePage(row.slug, source);
+      else await withTrustKeep(tx, ['pages'], () => tx.restorePage(row.slug, source));
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
       await sealAppliedPage(tx, pageId, { complete, rebuildOwed });
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);

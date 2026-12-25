@@ -53,7 +53,7 @@ export async function restoreBrain(backend: TestBackend, managed: boolean, run: 
     const at: RestoreBrain = { engine, root, source, git: (...args) => git(root, ...args), raw,
       call: async (name, params, remote = false) => {
         const revision = typeof params.slug === 'string' ? (await engine.readPageSnapshot(params.slug, { sourceId: source, includeDeleted: true }))?.revision : undefined;
-        const result = await operations.find(op => op.name === name)!.handler({ ...ctx, remote, sourceId: source }, { request_id: randomUUID(), ...(revision ? { expected_revision: revision } : {}), ...params });
+        const result = await operations.find(op => op.name === name)!.handler({ ...ctx, writeWaitMs: 60_000, remote, sourceId: source }, { request_id: randomUUID(), ...(revision ? { expected_revision: revision } : {}), ...params });
         if (managed) await settleManagedGitEffects(engine, source);
         return result as Record<string, any>;
       },

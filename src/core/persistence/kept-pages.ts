@@ -21,6 +21,10 @@ import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
 import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
+import { gateInput, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
+import { storedTrustTier } from '../trust/tier.ts';
+import { recordWriteGateReceipt } from '../write-gate-store.ts';
+import { assessFactForGate, type GateFactRow } from '../write-gate.ts';
 import { followRename, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
@@ -264,6 +268,33 @@ async function putPageRows(tx: Sql, keptId: number, tbl: 'takes' | 'timeline_ent
   }
 }
 
+/**
+ * Puts the facts filed in the page's text back with the tier and history they had; restore_page finds them by row number, as
+ * it does within the 72 hours. The write gate's mark on a fact that reads like an instruction isn't in the copy, so it is made
+ * again. Ended facts left at `slug` by a page that is gone give up their row numbers first, or they would keep these out.
+ */
+async function putPageFacts(tx: BrainEngine, keptId: number, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NOT NULL', [sourceId, slug]);
+  const back = await putRows(tx, keptId, 'facts', { source_markdown_slug: slug }, { omit: ['id', 'superseded_by', 'consolidated_at', 'consolidated_into', 'embedded_at', 'embedding_model', 'embedded_text_hash'],
+    data: `k.data || $2::text::jsonb || CASE WHEN k.data->>'entity_slug' = k.data->>'source_markdown_slug' THEN jsonb_build_object('entity_slug', $2::text::jsonb->>'source_markdown_slug') ELSE '{}'::jsonb END`,
+    where: `k.data->>'row_num' IS NOT NULL AND k.data->>'expired_at' IS NULL`, returning: `jsonb_build_object('id', id, 'fact', fact, 'context', context, 'source', source, 'tier', trust_tier)` });
+  if (!back.length) return;
+  const cfg = await loadWriteGateConfig(tx);
+  for (const { id, tier, ...fact } of back as Array<GateFactRow & { id: number; tier: string }>) {
+    const assessment = assessFactForGate(fact, gateInput({ tier: storedTrustTier(tier), origin: null }, null), cfg);
+    if (assessment.verdict !== 'allow') await recordWriteGateReceipt(tx, { targetTable: 'facts', targetId: id, sourceId, assessment: { ...assessment, verdict: 'flag' } });
+  }
+}
+
+/**
+ * Whether the deleted page `pageId` was just put back from a copy, is too long to be read whole and has a facts table: a row
+ * there may have no fact row that says who wrote it, so its restore can't keep the page at the owner's tier.
+ */
+export async function longPageFromCopyWithFacts(tx: Sql, pageId: number): Promise<boolean> {
+  return (await tx.executeRaw(`SELECT 1 FROM kept_pages k JOIN pages p ON p.id = k.page_id AND p.deleted_at = k.restored_at
+    WHERE k.page_id = $1 AND EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.page_id = p.id AND m.staging_id IS NULL AND m.gen_to IS NULL AND m.facts_slots <> '[]'::jsonb) LIMIT 1`, [pageId])).length > 0;
+}
+
 /** Why the copy can't come back at `slug`, checked before anything is submitted and again under the page's lock. */
 export async function assertKeptName(engine: Sql, sourceId: string, slug: string): Promise<void> {
   const [there] = await engine.executeRaw<{ deleted: boolean }>('SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
@@ -315,10 +346,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     await putRows(tx, keptId, 'tags', page, { omit: ['id'] });
     await putPageRows(tx, keptId, 'takes', was);
     await putPageRows(tx, keptId, 'timeline_entries', was);
-    // The facts in the page's text keep their tier and history; restore_page finds them by row number, as it does within the 72 hours.
-    await putRows(tx, keptId, 'facts', { source_markdown_slug: slug }, { omit: ['id', 'superseded_by', 'consolidated_at', 'consolidated_into', 'embedded_at', 'embedding_model', 'embedded_text_hash'],
-      data: `k.data || $2::text::jsonb || CASE WHEN k.data->>'entity_slug' = k.data->>'source_markdown_slug' THEN jsonb_build_object('entity_slug', $2::text::jsonb->>'source_markdown_slug') ELSE '{}'::jsonb END`,
-      where: `k.data->>'row_num' IS NOT NULL AND k.data->>'expired_at' IS NULL` });
+    await putPageFacts(tx, keptId, kept.source_id, slug);
   })));
   await putRows(tx, keptId, 'raw_data', page, { omit: ['id'] });
   await putRows(tx, keptId, 'page_label_guards', page);
