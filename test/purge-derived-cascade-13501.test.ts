@@ -1045,8 +1045,8 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
 
         // 1. Run real purge_fact (needs_rederive reason = 'purge:<token>').
         const { submitPurgeFactMutation } = await import('../src/core/facts/purge.ts');
-        const dryPurge = await submitPurgeFactMutation(ctx, { id: factId, dry_run: true }) as { confirm_token: string };
-        await submitPurgeFactMutation(ctx, { id: factId, confirm: dryPurge.confirm_token, reason: 'user request', request_id: randomUUID() });
+        const dryPurge = await submitPurgeFactMutation(ctx, { id: factId, dry_run: true }) as { confirm_token: string; expected_revision: string };
+        await submitPurgeFactMutation(ctx, { id: factId, confirm: dryPurge.confirm_token, expected_revision: dryPurge.expected_revision, reason: 'user request', request_id: randomUUID() });
 
         // 2. Run explicit --purge on the untestable root ("Canceled").
         const shortSnap = await engine.readPageSnapshot('notes/short-root', { sourceId: 'default' });
