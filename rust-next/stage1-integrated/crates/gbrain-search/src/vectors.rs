@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: &[u8; 8] = b"GBVEC002";
 const HEAD: &str = "head";
-const HEAD_NEW: &str = "head.tmp";
+/// What `slots` holds before the first entry. It's on disk before any vector is, so `vectors` beside an empty `slots` is always a loss, never a
+/// first put that didn't finish.
+const STARTED: &[u8] = &[0];
 const SECTOR: usize = 512;
 /// How many vectors go on from the first step to the second, and from the second to the third. More of either finds more of the true nearest
 /// vectors and takes longer.
@@ -145,54 +147,50 @@ impl Entry {
     }
 }
 
-/// Whether the directory `name` holds a column's index and nothing else, or one that was never finished.
-pub fn is_index(dir: &Dir, name: &str) -> io::Result<bool> {
-    if !dir.is_dir(name)? {
-        return Ok(false);
-    }
-    let dir = dir.inside(name)?;
-    let names = dir.names()?;
-    if !names.iter().all(|n| [HEAD, HEAD_NEW, "slots", "vectors"].contains(&n.as_str())) {
-        return Ok(false);
-    }
-    let mut magic = [0; MAGIC.len()];
-    let known = names.iter().any(|n| n == HEAD) && dir.file(HEAD)?.read_at(&mut magic, 0).is_ok() && magic[..5] == MAGIC[..5];
-    let empty = |n: &str| Ok::<_, io::Error>(!names.iter().any(|m| m == n) || dir.file(n)?.size()? == 0);
-    Ok(known || empty(HEAD)? && empty("slots")? && empty("vectors")?)
-}
-
-/// Removes a column that `is_index` knows. The file it knows it by goes last.
-pub fn remove(dir: &Dir, name: &str) -> io::Result<()> {
-    dir.remove_dir(name, HEAD)
-}
-
 impl Vectors {
-    /// Opens the index, or starts an empty one if the files are missing, unreadable, or belong to another brain or embedding size.
+    /// Opens the index, or starts an empty one. These can be the only copies, so if there are vectors for another brain or embedding size, or
+    /// a damaged `head` leaves that open, or `slots` no longer says whose they are, it refuses and changes nothing.
     pub fn open(dir: &Dir, brain: u128, dims: usize) -> io::Result<Self> {
         let rotation = Rotation::new(dims);
         let mut head = MAGIC.to_vec();
         head.extend_from_slice(&brain.to_le_bytes());
         head.extend_from_slice(&(dims as u32).to_le_bytes());
         let head = seal(head);
-        let mut found = vec![0; head.len()];
-        let known = dir.file(HEAD)?.read_at(&mut found, 0).is_ok() && found == head;
-        let used = dir.file(HEAD)?.size()? > 0 || dir.names()?.iter().any(|n| n == "slots" || n == "vectors");
-        if !known {
-            for name in ["slots", "vectors"] {
-                dir.remove(name)?;
+        let mut found = vec![0; dir.size(HEAD)?.min(64) as usize];
+        if !found.is_empty() && let Err(e) = dir.file(HEAD)?.read_at(&mut found, 0) {
+            if !unreadable(&e) {
+                return Err(e);
             }
-            dir.sync()?;
+            found.clear();
+        }
+        let (vectors, slots) = (dir.size("vectors")?, dir.size("slots")?);
+        if vectors > 0 && slots == 0 || found != head && vectors.max(slots) > STARTED.len() as u64 {
+            let why = match unseal(&found).filter(|b| b.len() == 28) {
+                None => "damaged: its file `head` can't be read".to_owned(),
+                Some(b) if b[..8] != MAGIC[..] => "made by another version".to_owned(),
+                Some(b) if b[8..24] != brain.to_le_bytes() => "made for another brain".to_owned(),
+                Some(_) if found == head => "damaged: its file `slots` is missing or empty".to_owned(),
+                Some(b) => format!("made with {} dimensions, not {dims}", u32_at(b, 24)),
+            };
+            let what = format!("{} holds embeddings and is {why}. None were changed. To start without them, move it elsewhere", dir.path().display());
+            return Err(io::Error::new(ErrorKind::InvalidInput, what));
+        }
+        if found != head {
             dir.replace(HEAD, &head)?;
+        }
+        let file = dir.file("slots")?;
+        if slots == 0 {
+            file.write_at(STARTED, 0)?;
         }
         let index = Self {
             vectors: dir.file("vectors")?,
-            slots: dir.file("slots")?,
+            slots: file,
             known: RwLock::default(),
             blocks: RwLock::default(),
             writer: Mutex::default(),
             upkeep: Mutex::default(),
             unsure: AtomicBool::new(false),
-            damage: AtomicBool::new(used && !known),
+            damage: AtomicBool::new(false),
             rotation,
         };
         dir.sync()?;
@@ -237,7 +235,7 @@ impl Vectors {
 
     fn load(&self) -> io::Result<()> {
         let mut w = self.writer.lock().unwrap();
-        let slots_len = self.slots.size()?;
+        let slots_len = Some(self.slots.size()?).filter(|n| *n != STARTED.len() as u64).unwrap_or(0);
         let mut pages: HashMap<u32, Held> = HashMap::new();
         let mut unused = Vec::new();
         let mut buf = Vec::new();
@@ -479,7 +477,7 @@ impl Vectors {
 
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
         let mut compare = |page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, &mut bytes, &mut v) {
-            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) })),
+            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)), share: 1.0 })),
             Err(e) if !unreadable(&e) => Err(e),
             _ => {
                 self.damage.store(true, SeqCst);

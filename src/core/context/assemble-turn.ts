@@ -5,9 +5,13 @@
  */
 
 import { isConfigTruthy, isEnvDisabled, loadConfigFileOnly } from '../config.ts';
-import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
-import type { ReflexBuildResult } from './reflex.ts';
+import { coreTrustOf, estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
+import { shownPageKey, type ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
+import {
+  dropRewritten, forgetAll, historyDigests, keptTokens, killPending, killThinking, placeKept, promptDigest, standing, takeOut,
+  type KeptParts, type KeptSession, type KeptTurnStore, type PartName, type ShownPage,
+} from './kept-turns.ts';
 import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
@@ -81,8 +85,13 @@ export interface AssembleTurnParams {
   buildLiveContextBlock: () => string;
   getCheckpointState: (sid: string) => Promise<CheckpointState>;
   buildMemoryAddition: () => string | undefined;
-  buildReflex: (effectiveMessages: AssembleAgentMessage[]) => Promise<ReflexBuildResult>;
-  buildCoreParts: (messages: AssembleAgentMessage[], tokenBudget?: number) => Promise<OpenClawCoreParts>;
+  buildReflex: (effectiveMessages: AssembleAgentMessage[], shownSlugs?: readonly string[]) => Promise<ReflexBuildResult>;
+  buildCoreParts: (messages: AssembleAgentMessage[], tokenBudget?: number, recheckAtRisk?: boolean) => Promise<OpenClawCoreParts>;
+  keptTurns?: KeptTurnStore;
+  /** The host sends the returned messages to Claude: each turn's context then stays in its place (kept-turns.ts). */
+  keepTurns?: boolean;
+  pagesStillShown?: (pages: readonly ShownPage[]) => Promise<Map<string, ShownPage> | null>;
+  warn?: (message: string) => void;
   readBackupNote: () => string | null;
   foldMessages: (messages: AssembleAgentMessage[], tokenBudget?: number) => AssembleAgentMessage[];
   /** Removes text of reference libraries this host can no longer read; runs before anything else sees the messages. */
@@ -689,8 +698,141 @@ async function assembleTailEphemeral(
   };
 }
 
+/** After this many additions the newest core memory moves into the system prompt again, so copies don't pile up. */
+const MAX_CORE_UPDATES = 3;
+
+/** By session id alone, so a chat that comes back under another session key is still the same chat. */
+const keptSessionKey = (p: AssembleTurnParams) => `${p.workspaceDir}\0${p.sessionId || p.sessionKey || ''}`;
+
+/** True when every line of the old core memory is still in the new one; the size in its heading may change. */
+function onlyAdds(before: string, after: string): boolean {
+  const now = new Set(after.split('\n'));
+  return before.split('\n').every((line) => now.has(line) || /\/[\d,]+ chars$/.test(line));
+}
+
+/**
+ * Put the current core memory where the model will read it. Additions go into the chat and leave
+ * earlier text alone. When something went away (an edit, a page made private or withdrawn), the
+ * new version replaces every older one, together with the thinking that may repeat it.
+ */
+function settleCore(session: KeptSession, core: OpenClawCoreParts, digests: readonly string[]): string | undefined {
+  const updates = session.turns.filter((t) => t.parts.core).length;
+  const newest = standing(session, 'core') ?? session.core?.text;
+  const sameTrust = core.identity !== null && coreTrustOf(core.identity) === coreTrustOf(session.core?.identity);
+  if (session.core && core.coreText === newest && (sameTrust || updates === 0)) {
+    session.core.identity = core.identity;
+    return undefined;
+  }
+  const adds = session.core !== null && sameTrust && onlyAdds(newest ?? '', core.coreText);
+  if (adds && !session.running && session.turns.length > 0 && updates < MAX_CORE_UPDATES) return core.coreText;
+  for (const t of session.turns) delete t.parts.core;
+  if (session.core && !adds) killThinking(session, 0, digests);
+  session.core = { text: core.coreText, identity: core.identity };
+  return undefined;
+}
+
+/**
+ * Check the brain text of earlier turns against what gbrain would show now. Text it would
+ * no longer show is taken out for good; text it could not check is left out of this turn.
+ * Returns the slugs whose pointers still stand before `at`, where a new question goes.
+ */
+function confirmKept(session: KeptSession, core: OpenClawCoreParts, shown: Map<string, ShownPage> | null, digests: readonly string[], at: number): { slugs: string[]; removed: number } {
+  const unconfirmed = new Set<PartName>(core.failed ? ['core', 'atRisk'] : []);
+  if (shown === null) unconfirmed.add('reflex');
+  const slugs: string[] = [];
+  let removed = 0;
+  const remove = (turn: KeptSession['turns'][number], name: PartName) => { takeOut(session, turn, name, digests); removed++; };
+  for (const turn of session.turns) {
+    const sameTrust = turn.identity !== null && coreTrustOf(turn.identity) === coreTrustOf(core.identity);
+    if (turn.parts.atRisk && !core.failed && turn.parts.atRisk !== core.atRisk) remove(turn, 'atRisk');
+    if (!turn.parts.reflex || shown === null) continue;
+    const now = turn.pages.map((p) => shown.get(shownPageKey(p)));
+    const edited = turn.pages.map((p, i) => now[i]?.synopsis !== p.synopsis);
+    if (turn.pages.some((p, i) => !now[i] || now[i]!.trust_tier !== p.trust_tier)) remove(turn, 'reflex');
+    // An edit leaves the older pointer standing as history. When trust also changed, the edit may be a withdrawal.
+    else if (edited.includes(true) && core.failed) unconfirmed.add('reflex');
+    else if (edited.includes(true) && !sameTrust) remove(turn, 'reflex');
+    else if (turn.at < at) slugs.push(...turn.pages.filter((_, i) => !edited[i]).map((p) => p.slug));
+  }
+  session.unconfirmed = [...unconfirmed];
+  return { slugs, removed };
+}
+
+/**
+ * Claude on OpenClaw's embedded runner: this turn's context becomes its own message in front of
+ * the question and stays there, so no later request changes what earlier thinking was based on.
+ */
+async function assembleKept(params: AssembleTurnParams, handedBack: boolean, attempt = 0): Promise<AssembleTurnResult> {
+  const store = params.keptTurns!;
+  const session = store.get(keptSessionKey(params));
+  params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+  const version = currentWithdrawalVersion();
+  const history = params.messages;
+  const digests = historyDigests(history);
+  const inBand = Boolean(params.includesCurrentPrompt) || (!params.hasCurrentPrompt && history[history.length - 1]?.role === 'user');
+  const at = inBand ? history.length - 1 : history.length;
+  const prompt = promptDigest(resolveCurrentPromptText(params));
+  const last = session.turns[session.turns.length - 1];
+  // Only a question that is being answered hands back what gbrain added; anything else comes from the clean transcript and is checked.
+  const running = handedBack && (!(params.hasCurrentPrompt || inBand)
+    || (last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === 'toolResult')));
+  session.running = running;
+  dropRewritten(session, digests);
+  if (!running) killPending(session, digests);
+
+  if (!running || !session.core || session.withdrawalVersion !== version) {
+    const [core, shown] = await Promise.all([
+      params.buildCoreParts(history, params.tokenBudget, session.turns.some((t) => t.parts.atRisk)),
+      params.pagesStillShown?.(session.turns.flatMap((t) => t.pages)) ?? null,
+    ]);
+    const { slugs, removed } = confirmKept(session, core, shown, digests, at);
+    if (!running) session.turns = session.turns.filter((t) => t.at < at);
+    // A running turn is checked again only after a withdrawal here, so nothing unconfirmed of its own is sent either.
+    if (running && last) for (const name of session.unconfirmed) if (last.parts[name]) takeOut(session, last, name, digests);
+    if (removed) params.warn?.(`[gbrain] took ${removed} earlier context block(s) out of a running chat because the brain no longer shows them; Claude loses its thinking from there on once.`);
+    const coreUpdate = core.failed ? undefined : settleCore(session, core, digests);
+    const memoryAddition = params.buildMemoryAddition();
+    session.systemText = [core.failed ? '' : session.core?.text, memoryAddition].filter(Boolean).join('\n\n');
+
+    if (!running) {
+      const checkpoint = params.checkpointSid ? (await params.getCheckpointState(params.checkpointSid).catch(() => null))?.block : null; // silent-read-ok: a checkpoint is optional; the older text of this chat still stands
+      const liveContext = params.buildLiveContextBlock();
+      const reflex = await params.buildReflex(params.effectiveMessages, slugs);
+      const atRisk = core.atRisk && core.dynamicNotices.includes(core.atRisk) ? core.atRisk : undefined;
+      const backupNote = params.readBackupNote();
+      const notices = [...core.dynamicNotices.filter((n) => n !== atRisk), ...(backupNote ? [backupNote] : [])];
+      const parts: KeptParts = {
+        ...(liveContext !== standing(session, 'liveContext') ? { liveContext } : {}),
+        ...(coreUpdate ? { core: coreUpdate } : {}),
+        ...(notices.length ? { notices } : {}),
+        ...(atRisk ? { atRisk } : {}),
+        ...(checkpoint && checkpoint !== standing(session, 'checkpoint') ? { checkpoint } : {}),
+        ...(reflex.text?.trim() ? { reflex: `${reflex.text}\n\n${PROACTIVE_CONTEXT_VERIFICATION_CUE}` } : {}),
+      };
+      session.turns.push({
+        at, before: digests[at]!, prompt, createdAt: Date.now(), parts, pages: parts.reflex ? reflex.pages ?? [] : [], identity: core.identity,
+      });
+    }
+    session.withdrawalVersion = version;
+  }
+
+  // A withdrawal or purge that landed meanwhile: check everything again once, then send no brain text at all.
+  const raced = currentWithdrawalVersion() !== version;
+  if (raced && attempt < 1) return assembleKept(params, handedBack, attempt + 1);
+  if (raced) forgetAll(session, digests);
+  const budget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - keptTokens(session)) : undefined;
+  const messages = placeKept(store, session, params.foldMessages(history, budget));
+  return {
+    messages,
+    estimatedTokens: estimateMessageTokens(messages),
+    ...(session.systemText ? { systemPromptAddition: session.systemText } : {}),
+  };
+}
+
 export async function assembleTurn(input: AssembleTurnParams): Promise<AssembleTurnResult> {
   let params = input;
+  if (params.keptTurns) params = { ...params, messages: params.keptTurns.strip(params.messages), effectiveMessages: params.keptTurns.strip(params.effectiveMessages) };
+  const handedBack = params.messages !== input.messages;
   if (params.removeLostLibraryText) {
     const [messages, effectiveMessages] = await params.removeLostLibraryText(params.checkpointSid, [params.messages, params.effectiveMessages]);
     params = { ...params, messages: messages!, effectiveMessages: effectiveMessages! };
@@ -722,6 +864,7 @@ export async function assembleTurn(input: AssembleTurnParams): Promise<AssembleT
   }
 
   if (!scope.ownerBrainAllowed) {
+    if (params.keptTurns) params = { ...params, messages: params.keptTurns.revoke(keptSessionKey(params), params.messages) };
     params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     const opaqueField =
       params.boundedMemory?.enabled === true
@@ -743,6 +886,8 @@ export async function assembleTurn(input: AssembleTurnParams): Promise<AssembleT
   }
 
   const mode: PromptCacheMode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
+  // Bounded memory cannot be checked again later, so chats that use it keep the older delivery.
+  if (mode === 'tail_ephemeral' && params.keptTurns && params.keepTurns && params.boundedMemory?.enabled !== true) return assembleKept(params, handedBack);
   if (mode === 'tail_ephemeral' && params.tailCoordinator) {
     const explicitTurnId = extractExplicitTurnId({
       turnId: params.turnId,

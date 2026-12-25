@@ -23,6 +23,9 @@
 # v1.8.0 adds `household`, the type household_add stamps on household records
 # (bills, supplies, birthdays, school deadlines, returns): a non-extractable
 # annotation outside the content taxonomy, set via frontmatter only (#11128).
+# v1.9.0 adds `imessage` (extractable, like `slack` and `email`), `image` and
+# `synthesis` (annotations, as in gbrain-base), and a retype rule for each granular Slack, email and iMessage
+# type, so the catch-all no longer makes those pages plain notes (#13757).
 #
 # STANDALONE pack (D11/F1): NO `extends:` field. Declaring inheritance
 # would compose gbrain-base's 24 types on top of the 16 declared here,
@@ -45,7 +48,7 @@
 
 api_version: gbrain-schema-pack-v1
 name: gbrain-base-v2
-version: 1.8.0
+version: 1.9.0
 description: 15-type DRY/MECE canonical taxonomy + `note` catch-all (16 total). Successor to gbrain-base. Issue #1479.
 gbrain_min_version: 0.42.0
 extends: null
@@ -305,6 +308,15 @@ page_types:
     extractable: true
     expert_routing: false
 
+  # The iMessage source's pages: one page per chat per day.
+  - name: imessage
+    primitive: temporal
+    path_prefixes:
+      - imessage/
+    aliases: []
+    extractable: true
+    expert_routing: false
+
   # #2184 — conversation-shaped types carried over from gbrain-base.
   # The conversation-facts pipeline (ALLOWED_TYPES in
   # src/core/facts/conversation-types.ts) walks pages by these exact
@@ -466,6 +478,21 @@ page_types:
   # A storage shelf card (src/core/storage-manifest/schema.ts): where an
   # archived item is stored and how to restore it. Set via frontmatter only.
   - name: stored-object
+    primitive: annotation
+    path_prefixes: []
+    aliases: []
+    extractable: false
+    expert_routing: false
+
+  # An imported image and a saved `gbrain think` answer. Set via frontmatter only.
+  - name: image
+    primitive: media
+    path_prefixes: []
+    aliases: []
+    extractable: false
+    expert_routing: false
+
+  - name: synthesis
     primitive: annotation
     path_prefixes: []
     aliases: []
@@ -724,6 +751,25 @@ mapping_rules:
     source_slug_from: body_first_link
     target_slug_from:
       frontmatter_field: target
+
+  # The granular types of the Slack, email and iMessage collectors, as in
+  # ALLOWED_TYPE_ALIASES (src/core/facts/conversation-types.ts).
+  - kind: retype
+    from_type: slack-dm-day
+    to_type: slack
+    subtype: dm-day
+  - kind: retype
+    from_type: slack-thread
+    to_type: slack
+    subtype: thread
+  - kind: retype
+    from_type: email-digest
+    to_type: email
+    subtype: digest
+  - kind: retype
+    from_type: imessage-daily
+    to_type: imessage
+    subtype: daily
 
   # D12 catch-all: any type not declared in page_types AND not the
   # target of any prior retype rule gets retyped to `note` with

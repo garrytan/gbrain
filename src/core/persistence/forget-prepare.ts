@@ -344,6 +344,8 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       for (let start = 0; start < pages.length; start += 100) {
         await rebuildPendingPageProjections(committed, 100, { pages: { sourceId, slugs: pages.slice(start, start + 100) } }).catch(() => undefined);
       }
+      const { syncWithdrawalFiles } = await import('../facts/withdrawal-files.ts');
+      await syncWithdrawalFiles(committed, sourceId, null, { write: true });
     } };
   return prepared;
 }

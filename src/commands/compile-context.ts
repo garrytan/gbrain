@@ -18,7 +18,7 @@
  *   openclaw     writes <workspace>/.gbrain/compiled-context.md.
  *
  * Failure posture: read/config errors exit non-zero with NO partial
- * writes (atomicWriteTextFile is the only writer, and it only runs after
+ * writes (openUserFile().write is the only writer, and it only runs after
  * a full successful compile). Scan drops never abort — they are reported
  * on stderr (slug + family + fingerprint; never the matched text) and in
  * the json envelope.
@@ -27,12 +27,14 @@
  * 2 error (usage, config, read failure, damaged markers).
  */
 
-import { existsSync, readFileSync } from 'fs';
-import { join, relative, resolve } from 'path';
+import { randomUUID } from 'crypto';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { basename, dirname, join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
-import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
-import { unreadableFileRefusal } from '../core/managed-block.ts';
+import { scanMarkers, spliceBlock } from '../core/managed-block.ts';
+import { openUserFile } from '../core/user-file.ts';
+import { gbrainPath } from '../core/config.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
 import { formatSensitivityDrop, loadSensitivityConfig, type SensitivityScanConfig } from '../core/context/sensitivity-scan.ts';
@@ -40,13 +42,13 @@ import { resolveSourceId, ALL_SOURCES } from '../core/source-resolver.ts';
 import { homedir } from 'os';
 import { listCorePages, loadCoreBlock } from '../core/core-memory.ts';
 import {
-  COMPILED_BLOCK_BEGIN,
-  COMPILED_BLOCK_END,
-  ensureGitExcluded,
+  COMPILED_BLOCK,
+  compiledHeaderInfo,
   extractManagedBlock,
   formatShellCommand,
   gitRoot,
   isGitTracked,
+  keepOutOfGit,
   readCompiledViewsState,
   updateCompiledCoreRecord,
   type CompiledViewRecord,
@@ -68,7 +70,7 @@ export const COMPILE_TARGETS = ['claude-code', 'codex', 'openclaw', 'codex-globa
 export type CompileTarget = (typeof COMPILE_TARGETS)[number];
 
 /** Managed-block markers for the codex (AGENTS.md) target. Exact-line match. */
-export { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END };
+export { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END } from '../core/context/compiled-core.ts';
 
 /** Default whole-file token budget when the budget flag is omitted. */
 export const DEFAULT_COMPILE_BUDGET = 4000;
@@ -153,52 +155,8 @@ const SPLICE_TARGETS: ReadonlySet<CompileTarget> = new Set(['codex', 'codex-glob
 
 // ── Codex AGENTS.md splice ──────────────────────────────────────────────────
 
-/**
- * Splice the compiled text into the managed block. No markers → append a
- * fresh block at EOF. Exactly one in-order pair → replace the interior.
- * Anything else (duplicates, an orphan, out of order) → THROW: those are
- * hand-edits we must not guess through (findBlock discipline).
- */
-export function spliceCompiledBlock(existing: string, compiled: string): string {
-  const lines = existing.length > 0 ? existing.split('\n') : [];
-  const begins: number[] = [];
-  const ends: number[] = [];
-  lines.forEach((line, i) => {
-    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-    if (clean === COMPILED_BLOCK_BEGIN) begins.push(i);
-    if (clean === COMPILED_BLOCK_END) ends.push(i);
-  });
-  // Neutralize marker-equal lines INSIDE the compiled body (adversarial
-  // review): a page excerpt that is exactly a marker string would land as a
-  // real marker line — the first splice succeeds, and every run after that
-  // sees damaged markers (self-wedge until hand-edit). A leading space keeps
-  // the text visible but fails the exact-line match. Deterministic, so the
-  // check recompile compares like-for-like.
-  const neutralized = compiled
-    .split('\n')
-    .map((l) => {
-      const clean = l.endsWith('\r') ? l.slice(0, -1) : l;
-      return clean === COMPILED_BLOCK_BEGIN || clean === COMPILED_BLOCK_END ? ` ${l}` : l;
-    })
-    .join('\n');
-  const body = neutralized.endsWith('\n') ? neutralized.slice(0, -1) : neutralized;
-  if (begins.length === 0 && ends.length === 0) {
-    const head =
-      existing.length === 0 ? '' : existing.endsWith('\n') ? existing : `${existing}\n`;
-    return `${head}${COMPILED_BLOCK_BEGIN}\n${body}\n${COMPILED_BLOCK_END}\n`;
-  }
-  if (begins.length !== 1 || ends.length !== 1 || begins[0] > ends[0]) {
-    throw new Error(
-      `the gbrain compiled-context markers in this file are damaged ` +
-        `(${begins.length} begin / ${ends.length} end` +
-        `${begins.length === 1 && ends.length === 1 ? ', out of order' : ''}) — ` +
-        `the managed block was hand-edited. Fix the markers (or delete the whole block) and re-run.`,
-    );
-  }
-  const out = [...lines.slice(0, begins[0] + 1), ...body.split('\n'), ...lines.slice(ends[0])];
-  const joined = out.join('\n');
-  return joined.endsWith('\n') ? joined : `${joined}\n`;
-}
+/** Splice the compiled text into the managed block, or append one at EOF; damaged markers throw, and markers in a page excerpt are escaped, so they can't wedge the next run. */
+export const spliceCompiledBlock = (existing: string, compiled: string): string => spliceBlock(COMPILED_BLOCK, existing, compiled);
 
 // ── Paths ───────────────────────────────────────────────────────────────────
 
@@ -225,14 +183,22 @@ export function defaultOutPath(target: CompileTarget, cwd: string): string {
   }
 }
 
-/** Removes the managed block from a splice target, leaving the user's own text. */
+/** Throws for a whole-file target whose file holds text gbrain did not write there: a file of the user's, or gbrain's own that was edited since. */
+function refuseUserText(path: string, target: CompileTarget, text: string, record: CompiledViewRecord | null): void {
+  if (SPLICE_TARGETS.has(target) || !text.trim()) return;
+  const why = !compiledHeaderInfo(text.trimStart()) ? 'was not written by gbrain compile-context'
+    : record?.block_sha256 && blockContentSha256(text) !== record.block_sha256 ? 'was changed after gbrain compile-context wrote it' : null;
+  if (why) {
+    throw new Error(`${path} ${why}, so it was left unchanged: --target ${target} replaces the whole file. ` +
+      `Move your own text to another file and delete this one, pass another path with --out, or use --target codex, which only keeps its own block in the file.`);
+  }
+}
+
+/** Removes the managed block from a splice target, leaving the user's own text; damaged markers throw. */
 export function removeCompiledBlock(existing: string): string {
   const lines = existing.split('\n');
-  const stripCr = (l: string) => (l.endsWith('\r') ? l.slice(0, -1) : l);
-  const begin = lines.findIndex(l => stripCr(l) === COMPILED_BLOCK_BEGIN);
-  const end = lines.findIndex(l => stripCr(l) === COMPILED_BLOCK_END);
-  if (begin === -1 || end < begin) return existing;
-  return [...lines.slice(0, begin), ...lines.slice(end + 1)].join('\n');
+  const block = scanMarkers(COMPILED_BLOCK, lines);
+  return block !== 'absent' ? [...lines.slice(0, block.begin), ...lines.slice(block.end + 1)].join('\n') : existing;
 }
 
 // ── Help ────────────────────────────────────────────────────────────────────
@@ -254,7 +220,8 @@ Flags:
   --check            Recompile in memory and byte-compare against the
                      existing output. Exit 0 same, 1 different, 2 error.
   --include-core     Render always-loaded core memory first, in full. Refused
-                     when the output file is tracked by git.
+                     when git would share the file. A file gbrain writes in
+                     full is added to .git/info/exclude for that.
   --remove-core      Recompile without core (codex-global: remove the block).
   --include-rules    Add your confirmed standing rules after core (gbrain rules).
                      Refused when the output file is tracked by git.
@@ -485,23 +452,23 @@ export async function runCompileContext(
     const outPath = flags.out !== undefined ? resolve(cwd, flags.out) : defaultOutPath(flags.target, cwd);
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const absOutPath = resolve(cwd, outPath);
-    // Core reaches every session that loads this file, so it never goes into a shared (git-tracked) file.
-    // --check is strictly read-only and never edits .git/info/exclude.
-    if ((flags.includeCore || flags.includeRules) && !flags.stdout) {
-      if (flags.target === 'hermes' && !flags.check && !isGitTracked(outPath)) ensureGitExcluded(outPath);
-      if (isGitTracked(outPath)) {
-        process.stderr.write(`compile-context: ${outPath} is tracked by git, so always-loaded core memory and standing rules will not be written into it (they would be committed and shared). `
-          + 'Use a local target (--target claude-code, hermes or codex-global) or --out <untracked path>, or drop --include-core and --include-rules.\n');
-        return EXIT_ERROR;
-      }
-    }
-
     const priorRecord = !flags.stdout
       ? (() => {
         const state = readCompiledViewsState();
         return state.ok ? (state.files.find(r => r.path === absOutPath) ?? null) : null;
       })()
       : null;
+    if (!flags.stdout && !flags.check) refuseUserText(outPath, flags.target, openUserFile(outPath).text, priorRecord);
+
+    // Core reaches every session that loads this file, so it never goes into a shared (git-tracked) file.
+    // --check is strictly read-only and never edits .git/info/exclude; keepOutOfGit below decides for a write.
+    if ((flags.includeCore || flags.includeRules) && !flags.stdout) {
+      if (isGitTracked(outPath)) {
+        process.stderr.write(`compile-context: ${outPath} is tracked by git, so always-loaded core memory and standing rules will not be written into it (they would be committed and shared). `
+          + 'Use a local target (--target claude-code, hermes or codex-global) or --out <untracked path>, or drop --include-core and --include-rules.\n');
+        return EXIT_ERROR;
+      }
+    }
 
     const existingForCheck = flags.check && !flags.stdout && existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
 
@@ -620,18 +587,26 @@ export async function runCompileContext(
 
     // Read current target file RIGHT before splicing/removing (after DB snapshot completes)
     // so concurrent hand-edits saved to AGENTS.md while compiling are never clobbered.
-    const unreadable = unreadableFileRefusal(outPath);
-    if (unreadable) throw unreadable;
-    const existingForWrite = existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
+    const outFile = openUserFile(outPath), existingForWrite = outFile.text;
     if (flags.target === 'codex-global' && flags.removeCore) {
-      if (existingForWrite !== null) atomicWriteTextFile(outPath, removeCompiledBlock(existingForWrite), { freshMode: 0o644 });
-      updateCompiledCoreRecord(outPath, null);
+      const kept = removeCompiledBlock(existingForWrite);
+      if (kept !== existingForWrite) outFile.write(kept);
+      // Without a block here the record may be another target's, whose hash says whether the user edited that file.
+      if (kept !== existingForWrite || priorRecord?.target === 'codex-global') updateCompiledCoreRecord(outPath, null);
       process.stdout.write(flags.json ? `${JSON.stringify(envelope({}))}\n` : `compile-context: removed core memory from ${outPath}\n`);
       return EXIT_OK;
     }
+    refuseUserText(outPath, flags.target, existingForWrite, priorRecord);
     const fileText =
-      SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite ?? '', text) : text;
-    atomicWriteTextFile(outPath, fileText, { freshMode: 0o644 });
+      SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite, text) : text;
+    // Without a recorded hash (another computer, an older gbrain, a damaged ledger) an edit can't be seen, so the old text is kept.
+    const unseen = !SPLICE_TARGETS.has(flags.target) && existingForWrite.trim() && existingForWrite !== fileText && !priorRecord?.block_sha256;
+    const backup = unseen ? gbrainPath('replaced-files', `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}-${basename(outPath)}`) : undefined;
+    const excluded = (flags.includeCore || flags.includeRules) && keepOutOfGit(outFile.path, !SPLICE_TARGETS.has(flags.target));
+    if (backup) mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
+    outFile.write(fileText, backup);
+    if (backup) process.stderr.write(`compile-context: no record of what gbrain last wrote to ${outPath}, so its old text was kept in ${backup}\n`);
+    if (excluded) process.stderr.write(`compile-context: ${outFile.path} holds core memory or standing rules, so it is now listed in this repository's .git/info/exclude and git leaves it alone\n`);
     const emittedBlock = SPLICE_TARGETS.has(flags.target)
       ? (() => {
         const managed = extractManagedBlock(fileText);
@@ -663,7 +638,7 @@ export async function runCompileContext(
     } else {
       process.stdout.write(
         `compile-context: wrote ${meta.entries_used} entr${meta.entries_used === 1 ? 'y' : 'ies'} ` +
-          `(${meta.total_output_tokens} tokens, budget ${meta.requested_budget}) → ${outPath}\n`,
+          `(${meta.total_output_tokens} tokens, budget ${meta.requested_budget}) → ${outPath}${outFile.path === outPath ? '' : ` (${outFile.path})`}\n`,
       );
       if (flags.target === 'claude-code') {
         const rel = relative(cwd, outPath);
