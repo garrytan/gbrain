@@ -2024,7 +2024,7 @@
           "sourceIds?: string[] | undefined",
           "tag?: string | undefined",
           "type?: string | undefined",
-          "updatedAfterKeyset?: { updatedAt: string; slug: string; } | undefined",
+          "updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string; } | undefined",
           "updated_after?: string | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -14944,7 +14944,7 @@
           "sourceIds?: string[] | undefined",
           "tag?: string | undefined",
           "type?: string | undefined",
-          "updatedAfterKeyset?: { updatedAt: string; slug: string; } | undefined",
+          "updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string; } | undefined",
           "updated_after?: string | undefined",
           "where?: FrontmatterWhere | undefined"
         ],

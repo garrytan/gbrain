@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 370029,
-    "stdoutSha256": "cddc91fdc586fc281fd8786890cbd9be8edbf7ecbd0dc022f8b4254c847d406d",
+    "stdoutBytes": 370217,
+    "stdoutSha256": "f0886501bea1417df520de942f09982ccfbb81bc3986d1334ad180bd4d5171a6",
     "toolNames": [
       "remember",
       "entity",
@@ -871,7 +871,7 @@
         "scope": "write"
       },
       {
-        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.",
+        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: offset, or updated_asc + updated_after + updated_after_slug.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -888,6 +888,7 @@
           "type": "string?",
           "updated_after": "string?",
           "updated_after_slug": "string?",
+          "updated_after_source_id": "string?",
           "where": "object?"
         },
         "required_scopes": [],
@@ -944,6 +945,10 @@
             },
             "updated_after_slug": {
               "description": "Last row's slug (with updated_after).",
+              "type": "string"
+            },
+            "updated_after_source_id": {
+              "description": "Last row's source_id (with updated_after_slug).",
               "type": "string"
             },
             "where": {

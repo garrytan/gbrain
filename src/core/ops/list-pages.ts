@@ -9,7 +9,7 @@ import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { isDatetimeInputError } from '../utils.ts';
 import { parseSourceIdParam } from './context.ts';
 import type { Operation } from './contract.ts';
-import { listPagesPagination, listingTruncatedNotice, unusedTypeNotice } from './list-pages-pagination.ts';
+import { listPagesPagination, listingTruncatedNotice, readUpdatedAfterCursor, unusedTypeNotice } from './list-pages-pagination.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { alsoPrefixes } from './slug-params.ts';
@@ -38,6 +38,10 @@ const list_pages: Operation = {
       type: 'string',
       description: "Last row's slug (with updated_after).",
     },
+    updated_after_source_id: {
+      type: 'string', fullSurfaceOnly: true,
+      description: "Last row's source_id (with updated_after_slug).",
+    },
     sort: {
       type: 'string', description: 'Default updated_desc.',
       enum: [...LIST_PAGES_SORT_VALUES],
@@ -56,14 +60,7 @@ const list_pages: Operation = {
     let sort = rawSort && (LIST_PAGES_SORT_VALUES as readonly string[]).includes(rawSort)
       ? (rawSort as ListPagesSort)
       : undefined;
-    const updatedAfter = typeof p.updated_after === 'string' ? p.updated_after : undefined;
-    const updatedAfterSlug = typeof p.updated_after_slug === 'string' ? p.updated_after_slug : undefined;
-    if (updatedAfterSlug !== undefined && updatedAfter === undefined) {
-      throw invalidParam(ctx, 'list_pages', 'updated_after', "list_pages: updated_after_slug requires updated_after (the cursor row's updated_at_iso).", { def: list_pages.params.updated_after, example: '2026-08-11T00:00:00.000000Z' });
-    }
-    const updatedAfterKeyset = updatedAfter !== undefined && updatedAfterSlug !== undefined
-      ? { updatedAt: updatedAfter, slug: updatedAfterSlug }
-      : undefined;
+    const { updatedAfter, updatedAfterKeyset } = readUpdatedAfterCursor(ctx, p, list_pages.params);
     if (updatedAfterKeyset) sort = 'updated_asc';
     const sourceIdParam = parseSourceIdParam(p.source_id, 'list_pages', { allowAll: true });
     const scope = await requestSourceScope(ctx, sourceIdParam, parseSourceIdsParam(ctx, 'list_pages', p.source_ids));
@@ -111,12 +108,12 @@ const list_pages: Operation = {
     if (truncated && isLocal && (requestedLimit === undefined || requestedLimit > limit)) {
       console.error(
         `[list_pages] output truncated at ${limit} rows (default 50). ` +
-        `Pass an explicit limit, page through with ` +
-        `updated_after=<last row's updated_at_iso> + ` +
-        `updated_after_slug=<last row's slug>, or narrow with type/tag.`,
+        `Pass an explicit limit, page through with offset, or narrow with type/tag. ` +
+        `To walk every page, start with sort=updated_asc and pass the last row's updated_at_iso, slug and source_id ` +
+        `as updated_after, updated_after_slug and updated_after_source_id.`,
       );
     }
-    const pagination = listPagesPagination({ truncated, limit, requestedLimit, offset, sort, last: pages[pages.length - 1] });
+    const pagination = listPagesPagination({ truncated, limit, requestedLimit, offset, sort, last: pages[pages.length - 1], oneSource: scope.sourceIds ? scope.sourceIds.length === 1 : scope.sourceId !== undefined });
     ctx.emitResponseMeta?.('pagination', pagination);
     const truncatedNotice = isLocal ? null : listingTruncatedNotice(pagination, p);
     if (truncatedNotice) ctx.emitNotice?.(truncatedNotice);
