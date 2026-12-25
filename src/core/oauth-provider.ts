@@ -13,7 +13,7 @@
  * - Legacy access_tokens fallback for backward compat
  */
 
-import { OAuthGrants, type OAuthTransaction } from './oauth-grants.ts';
+import { OAUTH_ACCESS_TOKEN_PREFIX, OAuthGrants, type OAuthTransaction } from './oauth-grants.ts';
 import { safeHexEqual } from './timing-safe.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Response } from 'express';
@@ -680,6 +680,11 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string, opts?: { touch?: boolean }): Promise<SdkAuthInfo> {
     const tokenHash = hashToken(token);
     const now = Math.floor(Date.now() / 1000);
+    // SELECT * keeps every schema generation readable: pre-v38 rows have no permissions, pre-F3 rows no grant columns, and `scopes` (original
+    // schema) must never drop out of the projection, or normalizeTokenScopes(undefined) would grandfather a scoped token to full admin (ship-review P1).
+    const legacyLookup = (): Promise<Record<string, unknown>[]> => Promise.resolve(this.sql`SELECT * FROM access_tokens WHERE token_hash = ${tokenHash} AND revoked_at IS NULL`);
+    // #12456: a token without the OAuth prefix goes to both tables at once instead of one round trip after the other; the OAuth answer still decides first.
+    const legacyAhead = token.startsWith(OAUTH_ACCESS_TOKEN_PREFIX) ? undefined : legacyLookup(); legacyAhead?.catch(() => {});
 
     // Try OAuth tokens first. JOIN oauth_clients in the same query so
     // verifyAccessToken returns client_name AND source_id in AuthInfo —
@@ -877,15 +882,8 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       }) as SdkAuthInfo;
     }
 
-    // Fallback: legacy access_tokens table (backward compat). SELECT * keeps
-    // every schema generation readable: pre-v38 rows have no permissions,
-    // pre-F3 rows no grant columns, and `scopes` (original schema) must never
-    // drop out of the projection, or normalizeTokenScopes(undefined) would
-    // grandfather a scoped token to full admin (ship-review P1).
-    const legacyRows: Record<string, unknown>[] = await this.sql`
-      SELECT * FROM access_tokens
-      WHERE token_hash = ${tokenHash} AND revoked_at IS NULL
-    `;
+    // Fallback: legacy access_tokens table (backward compat).
+    const legacyRows = await (legacyAhead ?? legacyLookup());
 
     if (legacyRows.length > 0) {
       // For legacy tokens, name = clientId = clientName (single identifier).

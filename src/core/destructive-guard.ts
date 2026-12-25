@@ -1,5 +1,6 @@
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
+import { countKeptPages } from './persistence/kept-pages.ts';
 /**
  * Destructive operation guard — v0.26.5
  *
@@ -61,6 +62,8 @@ export interface DestructiveImpact {
    * read it as `?? 0`.
    */
   factCount?: number;
+  /** Copies of deleted pages the nightly cleanup kept (persistence/kept-pages.ts): they go with the source, and are often the only text left of it. Read as `?? 0`. */
+  keptCount?: number;
   episodeEnrollmentCount?: number;
   episodeEnrollments?: SourceEpisodeEnrollment[];
   /** Human-readable summary line */
@@ -261,12 +264,14 @@ export async function assessDestructiveImpact(
   const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, sourceId);
   const episodeEnrollmentCount = episodeEnrollments.length;
 
+  const keptCount = await countKeptPages(engine, sourceId);
   const parts: string[] = [];
   if (pageCount > 0) parts.push(`${pageCount.toLocaleString()} pages`);
   if (chunkCount > 0) parts.push(`${chunkCount.toLocaleString()} chunks`);
   if (embeddingCount > 0) parts.push(`${embeddingCount.toLocaleString()} embeddings`);
   if (fileCount > 0) parts.push(`${fileCount.toLocaleString()} files`);
   if (factCount > 0) parts.push(`${factCount.toLocaleString()} facts`);
+  if (keptCount > 0) parts.push(`${keptCount.toLocaleString()} kept copies of deleted pages`);
   if (episodeEnrollmentCount > 0) parts.push(`${episodeEnrollmentCount.toLocaleString()} episode enrollment(s)`);
 
   const summary = parts.length > 0
@@ -280,6 +285,7 @@ export async function assessDestructiveImpact(
     chunkCount,
     embeddingCount,
     fileCount,
+    keptCount,
     factCount,
     oauthClientCount,
     episodeEnrollmentCount,
@@ -308,13 +314,13 @@ export function checkDestructiveConfirmation(
   // No data = no risk. Facts gate exactly like pages (cathedral-6): a
   // fact-only source (revoked agent workspace) is data at stake, not empty.
   if (impact.pageCount === 0 && impact.chunkCount === 0 && impact.fileCount === 0
-    && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) {
+    && (impact.factCount ?? 0) === 0 && (impact.keptCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) {
     return null;
   }
 
   if (opts.confirmDestructive) return null;
 
-  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
+  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.keptCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
 
   return (
     `\n${impact.summary}\n\n` +

@@ -197,6 +197,7 @@ test/embedding-bare-model-label-8533.test.ts
 test/embedding-completion-atomic.serial.test.ts
 test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
+test/embeddings-paid-once-12110.serial.test.ts
 test/enforced-member-commit-push.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
 test/enforced-member-refusals.serial.test.ts
@@ -655,6 +656,8 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/kept-long-page-search.test.ts
+test/kept-pages-back-again.test.ts
 test/kept-pages-by-order.test.ts
 test/kept-pages-erase-paths.test.ts
 test/kept-pages-moved.test.ts
@@ -1300,6 +1303,7 @@ test/speaker-owner-transcripts.test.ts
 test/speaker-owner-trust.test.ts
 test/st-write-move-parity.test.ts
 test/stale-plan-heal.test.ts
+test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
