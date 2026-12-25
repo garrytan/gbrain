@@ -75,7 +75,7 @@ fn odd_names_and_bytes_come_through_as_they_are() {
     let names = [
         "a \"quoted\" name.md",
         "J\u{f6}rg/\u{65e5}\u{672c}.md",
-        "Jo\u{308}rg/x.md",
+        "Zoe\u{308}/x.md",
         " lead/-dash.md",
         "*[glob]?.md",
         "deep/er/and/deeper.md",
@@ -100,6 +100,12 @@ fn odd_names_and_bytes_come_through_as_they_are() {
         fs::read(repo.join("pic.bin")).unwrap(),
         [0, 255, 10, 13, 10, 0]
     );
+    if cfg!(target_os = "macos") {
+        // Git itself shows that name in one way only there, and so the file as a new one.
+        let new = git(&repo, &["status", "--porcelain", "-uall"]);
+        assert_eq!(new, "?? \"Zo\\303\\253/x.md\"\n");
+        git(&repo, &["config", "core.precomposeunicode", "false"]);
+    }
     clean(&repo);
     let bad = [
         "",

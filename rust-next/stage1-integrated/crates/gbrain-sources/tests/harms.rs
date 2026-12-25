@@ -638,11 +638,25 @@ fn a_page_that_waits_keeps_its_name_when_the_store_is_made_again() {
 fn names_that_arent_utf8_are_noted_and_stop_nothing() {
     use std::os::unix::ffi::OsStrExt;
     let mut t = start("harms-odd");
-    let odd = [b"caf\xe9.md", b"caf\xe8.md"].map(|b| t.repo().join(std::ffi::OsStr::from_bytes(b)));
-    for at in &odd {
-        std::fs::write(at, "old\n").unwrap();
+    let names = [b"caf\xe9.md", b"caf\xe8.md"];
+    let odd = names.map(|b| t.repo().join(std::ffi::OsStr::from_bytes(b)));
+    // A Mac's disk refuses such names. Git has them there too, from somebody else's commit.
+    let on_disk = odd.each_ref().map(|at| std::fs::write(at, "old\n").is_ok());
+    assert!(cfg!(target_os = "macos") || on_disk == [true, true]);
+    std::fs::write(t.repo().join("old.md"), "old\n").unwrap();
+    let blob = git(&t.repo(), &["hash-object", "-w", "old.md"]);
+    std::fs::remove_file(t.repo().join("old.md")).unwrap();
+    let mut add = std::process::Command::new("git")
+        .current_dir(t.repo())
+        .args(["update-index", "-z", "--index-info"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for name in names {
+        let line = [format!("100644 {}\t", blob.trim()).as_bytes(), name, b"\0"].concat();
+        std::io::Write::write_all(add.stdin.as_mut().unwrap(), &line).unwrap();
     }
-    git(&t.repo(), &["add", "-A"]);
+    assert!(add.wait().unwrap().success());
     git(&t.repo(), &["commit", "-qm", "old names"]);
     t.put("s1", "new.md", Some("new\n"));
     t.commits();
@@ -653,7 +667,9 @@ fn names_that_arent_utf8_are_noted_and_stop_nothing() {
         assert_eq!(t.in_git("new.md").unwrap(), "new\n");
         assert_eq!(unread(&t).len(), 1);
     }
-    odd.iter().for_each(|at| std::fs::remove_file(at).unwrap());
+    for at in odd.iter().filter(|_| on_disk[0]) {
+        std::fs::remove_file(at).unwrap();
+    }
     git(&t.repo(), &["commit", "-qam", "gone"]);
     t.commits();
     assert!(unread(&t).is_empty());

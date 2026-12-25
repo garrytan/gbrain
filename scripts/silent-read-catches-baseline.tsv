@@ -684,7 +684,6 @@ src/core/bootstrap/lock.ts#readMeta	catch_empty	1
 src/core/bootstrap/opencode-json.ts#opencodeRemoteEntryExists	catch_empty	1
 src/core/bootstrap/opencode-json.ts#parseOpencodeEntryBearer	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#claudeAnyRegistrationExists>readJson	catch_empty	1
-src/core/bootstrap/plugin-lanes.ts#claudePluginEnabled	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#codexAnyRegistrationExists	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#codexPluginEnabled	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#pluginHookYields	catch_empty	2

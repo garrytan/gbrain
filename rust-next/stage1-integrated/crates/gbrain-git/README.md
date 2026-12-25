@@ -18,6 +18,7 @@ Brings confirmed saves into a source's Git repository, and says what Git has tha
 - New files that the repository ignores wait until he commits them, and so do files with a filter in `.gitattributes`.
 - A save is in Git only if Git's own merge finds nothing of it that is still missing. If it can't be told, the save is held and nothing is dropped.
 - Hooks for commits don't run (`Repo::skipped_hooks` names them). `pre-push` does, and can refuse.
+- On a Mac, Git shows a file as new if its name has a letter and its accent as two characters. The file is in Git, and `git add -A` would add it again under the composed name.
 
 | Test | What it does | More of it |
 |---|---|---|
