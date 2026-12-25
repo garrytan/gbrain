@@ -1600,7 +1600,7 @@ export function releaseSpan(versions: string[]): string {
 }
 const RELEASE_LIST_MAX = 4;
 
-export function behaviorChangesNotice(chain: ChainDisclosure | null, opts: { remote?: boolean; after?: string } = {}): Notice | null {
+export function behaviorChangesNotice(chain: ChainDisclosure | null, opts: { remote?: boolean; after?: string; headerOnly?: boolean } = {}): Notice | null {
   const byRelease = new Map<string, string[]>();
   let namesChain = false;
   for (const change of BEHAVIOR_CHANGES) {
@@ -1616,8 +1616,8 @@ export function behaviorChangesNotice(chain: ChainDisclosure | null, opts: { rem
   const count = releases.reduce((n, [, texts]) => n + texts.length, 0);
   let n = 0;
   const why = `gbrain ${releaseSpan(releases.map(([since]) => since))} changed ${count} behavior${count === 1 ? '' : 's'} on this brain. All stay on; this is a one-time disclosure, not a request for consent. ` +
-    releases.map(([since, texts]) => (releases.length > 1 ? `v${since}: ` : '') + texts.map(t => `(${++n}) ${t}`).join(' ')).join(' ') +
-    ' gbrain doctor --only behavior_changes shows this again.';
+    (opts.headerOnly ? 'Read them with gbrain doctor --only behavior_changes.' : releases.map(([since, texts]) => (releases.length > 1 ? `v${since}: ` : '') + texts.map(t => `(${++n}) ${t}`).join(' ')).join(' ') +
+    ' gbrain doctor --only behavior_changes shows this again.');
   const fix: Action = chain && namesChain && !opts.remote
     ? chatFallbackRemovalFix(chain.plane, chain.filePath)
     : { argv: DOCTOR_ARGV, consent: [], actor: opts.remote ? 'host_admin' : 'agent', requires_exclusive: false,

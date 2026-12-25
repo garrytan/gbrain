@@ -23,13 +23,13 @@ import { checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 
-export async function checkBehaviorChanges(engine: BrainEngine | null, opts: { cfg?: GBrainConfig | null; brainKey?: string } = {}): Promise<Check> {
+export async function checkBehaviorChanges(engine: BrainEngine | null, opts: { cfg?: GBrainConfig | null; brainKey?: string; headerOnly?: boolean } = {}): Promise<Check> {
   try {
     let cfg = opts.cfg;
     if (cfg === undefined) { try { cfg = loadConfig(); } catch { cfg = null; } }
     const brainKey = opts.brainKey ?? behaviorBrainKey(cfg, await currentBrainId());
     const baseline = await brainBaseline(engine, brainKey, { persist: false });
-    const notice = behaviorChangesNotice(await chainDisclosure(engine, cfg), { after: baseline });
+    const notice = behaviorChangesNotice(await chainDisclosure(engine, cfg), { after: baseline, headerOnly: opts.headerOnly });
     if (!notice) {
       return { name: 'behavior_changes', status: 'ok', message: `Nothing to disclose: this brain is a fresh install at v${baseline}, after every disclosed behavior change, so the one-time behavior-change notice does not apply.` };
     }
@@ -44,7 +44,7 @@ export async function checkBehaviorChanges(engine: BrainEngine | null, opts: { c
 
 async function runBehaviorChanges(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  checks.push(await checkBehaviorChanges(connectedEngine(ctx)));
+  checks.push(await checkBehaviorChanges(connectedEngine(ctx), { headerOnly: !ctx.only?.has('behavior_changes') }));
   return checks;
 }
 
