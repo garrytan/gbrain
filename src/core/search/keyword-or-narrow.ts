@@ -20,6 +20,21 @@
 
 import { orFallbackTokens } from './sql-ranking.ts';
 
+/**
+ * Where an OR retry reads its per-lexeme shares: the chunk tables' `search_vector`, or, for the title arm, the
+ * expression index `idx_pages_title_search` (`ts_filter(search_vector, '{a}')`, the weight-A title lexemes that arm
+ * matches), whose statistics are the exact title shares.
+ */
+export const TITLE_STATS_INDEX = 'idx_pages_title_search';
+export type OrStatsTable = 'content_chunks' | 'chunk_fts' | 'pages' | typeof TITLE_STATS_INDEX;
+
+/**
+ * Estimated page matches the tracked terms of the title arm's OR retry may add. The title statement does ~50 us of
+ * work per matching page (rank, visibility, representative chunk), so 10k pages is about 0.5 s; an unbounded
+ * retry matched 214k titles and took 11 s on the 1.2M-page Smriti brain.
+ */
+export const TITLE_OR_MATCH_CAP = 10_000;
+
 /** Estimated chunk matches the tracked terms of an OR retry may add: about 0.2 s of ts_rank on the 2M-chunk bench. */
 export const OR_FALLBACK_MATCH_CAP = 20_000;
 
@@ -30,21 +45,25 @@ export const OR_FALLBACK_MATCH_CAP = 20_000;
  */
 export interface OrTokenShare { token: string; lexemes: number; share: number | null }
 
+/** The smallest share the statistics track: an untracked term matches at most this share of the rows. */
+export type OrShareFloor = number | null | undefined;
+
 /**
  * Per-token statistics over `content_chunks.search_vector`, in token order,
  * plus the table's row estimate and whether the column has element
  * statistics at all. `$1` is the token array.
  */
-export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chunk_fts' = 'content_chunks'): string {
+export function orTokenSharesSql(ftsLang: string, table: OrStatsTable = 'content_chunks'): string {
   return `WITH s AS (
       SELECT most_common_elems::text::text[] AS elems, most_common_elem_freqs AS freqs
-      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = 'search_vector'
+      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = '${table === TITLE_STATS_INDEX ? 'ts_filter' : 'search_vector'}'
     )
     SELECT u.token,
       (SELECT count(*) FROM unnest(to_tsvector('${ftsLang}', u.token)))::int AS lexemes,
       (SELECT max(s.freqs[array_position(s.elems, l.lexeme)]) FROM s, unnest(to_tsvector('${ftsLang}', u.token)) AS l) AS share,
       (SELECT reltuples FROM pg_class WHERE oid = '${table}'::regclass)::float8 AS rows,
-      EXISTS (SELECT 1 FROM s WHERE s.freqs IS NOT NULL) AS analyzed
+      EXISTS (SELECT 1 FROM s WHERE s.freqs IS NOT NULL) AS analyzed,
+      (SELECT min(f) FROM s, unnest(s.freqs[1:cardinality(s.elems)]) AS f) AS floor
     FROM unnest($1::text[]) WITH ORDINALITY AS u(token, ord)
     ORDER BY u.ord`;
 }
@@ -55,12 +74,18 @@ export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chu
  * rows (the rarest tracked one always), stopwords dropped. Null when no word
  * would be dropped.
  */
-export function narrowOrFallbackTokens(tokens: OrTokenShare[], rows: number, cap = OR_FALLBACK_MATCH_CAP): string[] | null {
+export function narrowOrFallbackTokens(tokens: OrTokenShare[], rows: number, cap = OR_FALLBACK_MATCH_CAP, floor?: OrShareFloor): string[] | null {
   if (!(rows > 0)) return null;
   const words = tokens.filter(t => t.lexemes > 0);
-  const kept = words.filter(t => t.share === null).map(t => t.token);
+  // Untracked terms are rare but not free: each can match up to `floor` of the rows (#7899: 81 long-tail words ran at
+  // full width). They are charged at that bound, in query order, and the ones past the cap are dropped (the first is
+  // always kept). Without a floor they are all kept, as before.
+  const untracked = words.filter(t => t.share === null);
+  const perTerm = floor && floor > 0 ? floor * rows : 0;
+  const room = perTerm > 0 ? Math.max(1, Math.floor(cap / perTerm)) : untracked.length;
+  const kept = untracked.slice(0, room).map(t => t.token);
   const tracked = words.filter(t => t.share !== null).sort((a, b) => a.share! - b.share!);
-  let estimate = 0;
+  let estimate = kept.length * perTerm;
   for (const [i, t] of tracked.entries()) {
     estimate += t.share! * rows;
     if (i > 0 && estimate > cap) break;
@@ -70,30 +95,31 @@ export function narrowOrFallbackTokens(tokens: OrTokenShare[], rows: number, cap
   return kept;
 }
 
-export interface OrTokenShareRow { token: string; lexemes: number; share: number | null; rows: number; analyzed: boolean }
+export interface OrTokenShareRow { token: string; lexemes: number; share: number | null; rows: number; analyzed: boolean; floor?: number | null }
 
 /** The statistics of an OR retry's tokens (orTokenSharesSql, one statement); [] when the read fails or the column was never analyzed. */
 export async function readOrTokenShares(
   read: (sql: string, params: unknown[]) => Promise<OrTokenShareRow[]>,
   query: string,
   ftsLang: string,
-  opts?: { table?: 'content_chunks' | 'chunk_fts' },
+  opts?: { table?: OrStatsTable },
 ): Promise<OrTokenShareRow[]> {
   const table = opts?.table ?? 'content_chunks';
   const tokens = orFallbackTokens(query);
   const shares = await read(orTokenSharesSql(ftsLang, table), [tokens]).catch(() => [] as OrTokenShareRow[]);
   if (shares[0]?.analyzed) return shares;
-  if (table === 'chunk_fts') {
-    const fallback = await read(orTokenSharesSql(ftsLang, 'content_chunks'), [tokens]).catch(() => [] as OrTokenShareRow[]);
+  const fallbackTable = table === 'chunk_fts' ? 'content_chunks' : table === TITLE_STATS_INDEX ? 'pages' : null;
+  if (fallbackTable) {
+    const fallback = await read(orTokenSharesSql(ftsLang, fallbackTable), [tokens]).catch(() => [] as OrTokenShareRow[]);
     return fallback[0]?.analyzed ? fallback : [];
   }
   return [];
 }
 
 /** The websearch text an OR retry should match, or null to match the full OR query (no statistics: every term). */
-export function narrowedOrFallbackText(shares: OrTokenShareRow[]): string | null {
+export function narrowedOrFallbackText(shares: OrTokenShareRow[], cap = OR_FALLBACK_MATCH_CAP): string | null {
   if (!shares.length) return null;
-  const kept = narrowOrFallbackTokens(shares.map(r => ({ token: r.token, lexemes: Number(r.lexemes), share: r.share === null ? null : Number(r.share) })), Number(shares[0]!.rows));
+  const kept = narrowOrFallbackTokens(shares.map(r => ({ token: r.token, lexemes: Number(r.lexemes), share: r.share === null ? null : Number(r.share) })), Number(shares[0]!.rows), cap, shares[0]!.floor === null || shares[0]!.floor === undefined ? null : Number(shares[0]!.floor));
   return kept ? kept.join(' OR ') : null;
 }
 
