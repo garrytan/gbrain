@@ -3,14 +3,17 @@
  *
  * 1. Protects: the stored file that the kept copy of a deleted page still needs, once a new page of that name took it over;
  *    a source that holds only kept copies, when it is removed through the operation instead of the command; an archived
- *    source, when somebody queues a purge job without naming sources.
+ *    source, when somebody queues a purge job without naming sources; a page made from another one after the dry run of
+ *    that one's purge was shown.
  * 2. Fails when: any of them is gone without anybody having asked for that.
  * 3. Real seams: file_upload, gbrain files upload, sources_remove, the purge job; managed writing on and off, PGLite and Postgres.
  */
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { inspectFileUploadOwnership } from '../src/core/engine-sql/file-upload-guard.ts';
 import { makePurgeHandler } from '../src/core/minions/handlers/purge.ts';
 import { keptBrain, note, PAGE, type KeptBrain } from './helpers/kept-brain.ts';
@@ -95,5 +98,40 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await job({ scope: 'all', dryRun: true })).toMatchObject({ sourcesExpiredCandidates: ['work'] });
     expect(await job({ scope: 'all' })).toMatchObject({ sourcesPurged: ['work'] });
     expect(await sources(at)).toBe(0);
+  });
+
+  it('a purge that was shown takes no page along that was made after it was shown', async at => {
+    const live = async () => (await at.engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE deleted_at IS NULL ORDER BY slug')).map(row => row.slug);
+    const made = async (slug: string) => {
+      await at.put(slug, note(`Made from the plan: ${slug}.`));
+      await at.raw(async () => recordDerivationInputs(at.engine, { table: 'pages', id: await at.id(slug), sourceId: 'default' }, [{ table: 'pages', id: await at.id(PAGE) }]));
+    };
+    const purge = (params: Record<string, unknown>) => at.raw(async () => {
+      const { operations } = await import('../src/core/operations.ts');
+      return await operations.find(op => op.name === 'delete_page')!.handler({ ...at.ctx, dryRun: params.dry_run === true } as never, { slug: PAGE, purge: true, ...params }) as Record<string, any>;
+    });
+    await at.put(PAGE, note('The plan.'));
+    const first = await purge({ dry_run: true });
+    expect(first.pages_hidden).toBeUndefined();
+    await made('notes/summary-example');
+    expect(await message(purge({ expected_revision: first.expected_revision, request_id: randomUUID() }))).toContain('nothing was purged');
+    expect(await live()).toEqual(expect.arrayContaining([PAGE, 'notes/summary-example']));
+
+    const shown = await purge({ dry_run: true });
+    expect(shown).toMatchObject({ pages_hidden: ['notes/summary-example'] });
+    expect(shown.message).toContain('notes/summary-example');
+    expect(shown.command).toContain(shown.expected_revision);
+    const request = { expected_revision: shown.expected_revision, request_id: randomUUID() };
+    await purge({ ...request });
+    expect(await live()).toEqual([]);
+    // The same request again is answered from its record, although the page and what was made from it are gone.
+    expect(await message(purge({ ...request }))).toBe('done');
+  });
+
+  it('a purge that names the bare revision still runs', async at => {
+    await at.put(PAGE, note('The plan.'));
+    const revision = (await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.revision;
+    expect(await message(at.call('delete_page', { slug: PAGE, purge: true, expected_revision: revision, request_id: randomUUID() }))).toBe('done');
+    expect(await at.engine.getPage(PAGE)).toBeNull();
   });
 }
