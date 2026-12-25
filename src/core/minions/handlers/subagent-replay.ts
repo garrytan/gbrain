@@ -5,7 +5,8 @@
 
 import type { BrainEngine } from '../../engine.ts';
 import type { ChatBlock, ChatMessage, ToolLoopDoomController } from '../../ai/gateway.ts';
-import type { ContentBlock, MinionJobContext, ToolDef } from '../types.ts';
+import type { SubagentJobContext, SubagentRefreshHold } from './subagent-refresh-hold.ts';
+import type { ContentBlock, ToolDef } from '../types.ts';
 import {
   retainToolWriteRequestId,
   awaitCommittedToolWrite,
@@ -105,9 +106,11 @@ export function makeGatewayTurnPermit(args: {
   maxConcurrent: number;
   leaseTtlMs: number;
   onLeaseLost: () => void;
+  deferWhileRefreshing?: () => Promise<void>;
 }) {
   const { engine, jobId, leaseKey, maxConcurrent, leaseTtlMs, onLeaseLost } = args;
   return async () => {
+    await args.deferWhileRefreshing?.();
     const lease = await acquireLease(engine, leaseKey, jobId, maxConcurrent, { ttlMs: leaseTtlMs });
     if (!lease.acquired) {
       throw new RateLeaseUnavailableError(leaseKey, lease.activeCount, lease.maxConcurrent);
@@ -294,6 +297,7 @@ export interface ReconcileGatewayArgs {
   toolDefs: ToolDef[];
   signal: AbortSignal;
   jobDeadlineAtMs: number | null;
+  refreshHold?: Partial<SubagentRefreshHold>;
   tracker: DoomLoopTracker;
 }
 
@@ -405,7 +409,7 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
             isError = claim.isError;
           } else {
             try {
-              rawOutcome = await awaitCommittedToolWrite({ deadlineAtMs: args.jobDeadlineAtMs, signal }, call.toolName,
+              rawOutcome = await awaitCommittedToolWrite({ deadlineAtMs: args.jobDeadlineAtMs, signal, ...args.refreshHold }, call.toolName,
                 () => toolDef.execute(call.input, { engine, jobId, remote: true, signal }));
               await persistToolExecComplete(engine, jobId, msg.message_idx, callIdx, call.toolCallId, rawOutcome);
             } catch (e) {
@@ -510,7 +514,7 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
 
 export interface DirectToolRoundArgs {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   assistantIdx: number;
   turnIdx: number;
   toolUses: Array<{ id: string; name: string; input: unknown }>;
@@ -700,7 +704,7 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
  */
 export async function reconcileDirectReplay(args: {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   priorMessages: PersistedMessage[];
   priorTools: PersistedToolExec[];
   toolDefs: ToolDef[];

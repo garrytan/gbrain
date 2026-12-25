@@ -32,6 +32,13 @@ export function isTimezoneLessIso(value: string): boolean {
   return m !== null && !m[4];
 }
 
+/** The same instant for every session: a day starts at midnight UTC, and a timestamp without a zone is UTC. */
+export function utcInstant(value: string): string {
+  if (!isTimezoneLessIso(value)) return value;
+  const s = value.trim();
+  return s.length === 10 ? `${s}T00:00:00.000Z` : `${s}Z`;
+}
+
 export function isRelativeDateDuration(raw: unknown): boolean {
   return typeof raw === 'string' && RELATIVE_DURATION_RE.test(raw.trim());
 }

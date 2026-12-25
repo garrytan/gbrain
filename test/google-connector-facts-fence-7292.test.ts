@@ -20,7 +20,7 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { FACTS_FENCE_BEGIN, stripFactsFence } from '../src/core/facts-fence.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { runRetryHeld } from '../src/commands/sources-retry-held.ts';
-import { contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, contact, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -56,7 +56,7 @@ async function withBrain(databaseUrl: string | undefined, run: (b: Brain) => Pro
         const path = join(dir, `${SLUG}.md`);
         await run({ engine, root, path, file: () => readFileSync(path, 'utf8'), bump: () => { generation++; }, sync,
           body: async () => (await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE source_id=$1 AND slug=$2', [SOURCE, SLUG]))[0]!.compiled_truth,
-          remember: async () => { await writeSingleFact(engine, SOURCE, { fact: CLAIM, kind: 'commitment', entity: 'Alice Example', visibility: 'private', provenance: 'email thread (synthetic)', remote: false }); },
+          remember: async () => { await asOwnPages(engine, SOURCE, () => writeSingleFact(engine, SOURCE, { fact: CLAIM, kind: 'commitment', entity: 'Alice Example', visibility: 'private', provenance: 'email thread (synthetic)', remote: false })); },
           activeFacts: async () => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [SOURCE, CLAIM]))[0]!.n) });
       } finally { await close(); }
     });

@@ -9,7 +9,7 @@
 import { inertText } from '../core/agent-output.ts';
 import { opError, opOwnsSource, type OperationError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
 import { usageError } from './cli-error.ts';
-import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
+import { isBooleanLiteral, parseJsonStringArray } from '../core/op-flag-tokens.ts';
 
 /** Coerce one raw CLI token for `op.params[key]`; `positional` labels a positional slot instead of a flag. */
 export function opParamValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, positional = false): unknown {
@@ -156,20 +156,10 @@ export function opStructuredValue(key: string, def: ParamDef, value: unknown): u
     return out;
   }
   const text = def.cliKeyValue && Array.isArray(value) ? value[0] : value;
-  if (def.anyOf?.some(b => b.type === 'array' && b.items?.type === 'string') && typeof text === 'string' && text.trimStart().startsWith('[')) {
-    let parsed: unknown;
-    let isJson = false;
-    try { parsed = JSON.parse(text); isJson = true; } catch {
-      if (/^\s*\[\s*["']/.test(text) || text.trim() === '[') {
-        throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
-      }
-    }
-    if (isJson) {
-      if (!Array.isArray(parsed) || !parsed.every(v => typeof v === 'string')) {
-        throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
-      }
-      return parsed;
-    }
+  if (def.anyOf?.some(b => b.type === 'array' && b.items?.type === 'string') && typeof text === 'string') {
+    const list = parseJsonStringArray(text);
+    if (list === 'malformed') throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
+    if (list) return list;
   }
   if ((def.type !== 'object' && def.type !== 'array') || typeof text !== 'string') return value;
   const range = def.cliRange && /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/.exec(text);

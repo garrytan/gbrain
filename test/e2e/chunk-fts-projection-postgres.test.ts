@@ -530,6 +530,8 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(fallbackOpts).toEqual([{ jitOff: true }]);
 
     // 2. Cold preRouting timeout (57014) enters keywordTimeouts negative cache; second call skips without re-probing
+    // The clock is held: the probe gets what is left of its 2500 ms, so one millisecond spent on the way there made it 2499, and
+    // the stub's failed expectation then read as a failed probe.
     let probeCalls = 0;
     const timeoutEngine = new PostgresEngineClass();
     Object.assign(timeoutEngine as unknown as Record<string, unknown>, {
@@ -549,7 +551,13 @@ describe('chunk_fts config validation & PGLite no-op', () => {
         return [];
       },
     });
-    await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+    const heldAt = Date.now();
+    const heldClock = spyOn(Date, 'now').mockImplementation(() => heldAt);
+    try {
+      await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+    } finally {
+      heldClock.mockRestore();
+    }
     expect(probeCalls).toBe(1);
     await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toBeInstanceOf(KeywordSkippedAfterTimeoutError);
     expect(probeCalls).toBe(1);

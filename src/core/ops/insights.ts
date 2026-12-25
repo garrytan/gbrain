@@ -17,7 +17,7 @@ import { activationSuppressionNotice, suppressionSummary } from '../eligibility/
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
-import { federatedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
+import { federatedSearchScope, localFederatedScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
@@ -171,7 +171,8 @@ const find_experts: Operation = {
     source_ids: SOURCE_IDS_PARAM,
   },
   handler: async (ctx, p) => {
-    const { findExperts } = await import('../../commands/whoknows.ts');
+    const { findExperts, EXPERT_MATCHES_NOTICE } = await import('../../commands/whoknows.ts');
+    const { expertMatchNotice } = await import('../search/expert-match.ts');
     const topic = typeof p.topic === 'string' ? p.topic : '';
     if (!topic.trim()) {
       throw invalidParam(ctx, 'find_experts', 'topic', '`topic` is required and must be a non-empty string.',
@@ -189,7 +190,7 @@ const find_experts: Operation = {
     const pack = await loadActivePackBestEffort(ctx);
     const types = pack ? expertTypesFromPack(pack.manifest) : [];
     const sourceIds = parseSourceIdsParam(ctx, 'find_experts', p.source_ids);
-    const scope = await readPolicyOpts(ctx, sourceIds === undefined ? undefined : await requestSourceScope(ctx, undefined, sourceIds));
+    const scope = await readPolicyOpts(ctx, sourceIds === undefined ? localFederatedScope(ctx) : await requestSourceScope(ctx, undefined, sourceIds));
     let degraded: unknown[] = [];
     const experts = await findExperts(ctx.engine, {
       topic,
@@ -198,6 +199,10 @@ const find_experts: Operation = {
       types: types as never,
       ...scope,
       onMeta: m => { degraded = m.degraded ?? []; },
+      onMatches: m => {
+        const why = expertMatchNotice(m);
+        if (why) ctx.emitNotice?.({ code: EXPERT_MATCHES_NOTICE, kind: 'info', why });
+      },
     });
     // GBRA-200: a keyword-only or cut ranking is stamped like search, never read as "nobody knows".
     if (degraded.length) ctx.emitResponseMeta?.('retrieval', { degraded });

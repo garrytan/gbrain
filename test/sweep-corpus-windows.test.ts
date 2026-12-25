@@ -289,6 +289,38 @@ describe('sweep corpus windows (#5887)', () => {
     expect(r2.corpusIngested).toBe(1);
     expect(markers(inputs)).toEqual(['T00', 'T01', 'T01', 'T02']);
   });
+
+  test('#13619: turning extraction off while a file is read stops before the next paid window, and the rest is read once it is on again', async () => {
+    const file = join(dir, 'switched-off.txt');
+    writeFileSync(file, corpus(turns(4)));
+    onCall = async (_text, n) => { if (n === 2) await engine.setConfig('facts.extraction_enabled', 'false'); };
+    try {
+      const off = await sweep();
+      expect(inputs).toHaveLength(2);
+      expect(off.corpusIngested).toBe(0);
+      expect(off.skipped).toContainEqual({ reason: 'extraction_disabled', count: 1 });
+      expect(existsSync(file + CORPUS_INGESTED_SUFFIX)).toBe(false);
+    } finally {
+      await engine.unsetConfig('facts.extraction_enabled');
+    }
+    expect((await sweep()).corpusIngested).toBe(1);
+    expect(markers(inputs).sort()).toEqual(['T00', 'T01', 'T02', 'T03']);
+  });
+
+  test('#13619: a saved position past the end of its turn reads that turn again instead of marking the file as read', async () => {
+    const file = join(dir, 'past-the-end.txt');
+    writeFileSync(file, corpus([['user', `${body('T00', 12_000)} TAILMARK`]]));
+    onCall = async (_text, n) => { if (n === 2) throw new Error('provider down'); };
+    await sweep();
+    const progress = JSON.parse(readFileSync(file + '.progress', 'utf8'));
+    expect(progress.continuation.stripped_offset).toBeGreaterThan(0);
+    writeFileSync(file + '.progress', JSON.stringify({ ...progress, continuation: { ...progress.continuation, stripped_offset: 20_000 } }));
+    rmSync(file + '.failures.json', { force: true });
+    onCall = null;
+    inputs = [];
+    expect((await sweep()).corpusIngested).toBe(1);
+    expect(inputs.join('\n')).toContain('TAILMARK');
+  });
 });
 
 describe('compact harvest extracts window 1 only (#5887)', () => {

@@ -9,7 +9,6 @@ import { describe, test, expect } from 'bun:test';
 import { dataFrontmatter as matter } from '../src/core/data-frontmatter.ts';
 import {
   compileExcludePatterns,
-  DEFAULT_EXCLUDE_PATTERNS,
 } from '../src/core/cycle/transcript-discovery.ts';
 import {
   inferFrontmatter,
@@ -382,8 +381,9 @@ describe('DIRECTORY_RULES', () => {
   // the same way discoverTranscripts catches them. An exact-equality check
   // would let those spellings recreate the association with CI green.
   test('no shipped rule binds a path to a sensitive category', () => {
-    const res = compileExcludePatterns([...DEFAULT_EXCLUDE_PATTERNS]);
-    expect(res.length).toBe(DEFAULT_EXCLUDE_PATTERNS.length); // no silent drop
+    const categories = ['medical', 'therapy'];
+    const res = compileExcludePatterns(categories);
+    expect(res.length).toBe(categories.length); // no silent drop
     const offenders = DIRECTORY_RULES.filter(r =>
       (r.tags ?? []).some(t => res.some(re => re.test(t))),
     );

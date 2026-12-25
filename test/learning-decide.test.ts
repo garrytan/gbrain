@@ -404,7 +404,7 @@ for (const backend of testBackends()) {
       await derive();
       const handler = makeContextPackIpcHandler(engine, SRC);
       const pack = async (trigger: string) => (await handler({ trigger, sessionId: `session-${trigger}` } as never))!.text;
-      const line = '[gbrain] Nightly learning: the brain has 2 things to show the user. Say "I learned 2 things last night; want them?" and, if they say yes, call the learned tool.';
+      const line = '[gbrain] Nightly learning: the brain has 2 things to show the user. Say "I learned 2 things since we last talked; want them?" and, if they say yes, call the learned tool.';
       const start = await pack('session-start:startup');
       expect(start.startsWith(line)).toBe(true);
       expect(start).not.toContain('canarypushtext');

@@ -24,6 +24,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"every substantive inbound message after automatic-capture opt-in\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Signal Detector — Ambient Brain Capture
 
 After the user enables automatic capture, apply this lightweight pass to

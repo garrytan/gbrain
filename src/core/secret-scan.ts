@@ -1297,7 +1297,7 @@ export const ECHO_MIN_CHARS_ENTROPY = 12;
  */
 export const ECHO_MIN_CHARS_VENDOR = 20;
 const NON_ECHO_CORE_PATTERNS = new Set(['bearer', 'db_url_credentials', 'url_credentials', 'basic_auth']);
-const VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
+export const VENDOR_ECHO_PATTERNS = new Set(CORE_PATTERNS.map((p) => p.name).filter((name) => !NON_ECHO_CORE_PATTERNS.has(name)));
 
 /**
  * A claimed value longer than this is redacted at its claimed span but does
@@ -1427,11 +1427,10 @@ function startEchoSweep(text: string, dict: EchoDictionary): EchoSweep {
  * Splice a plan: `<REDACTED:pattern>` over every claimed span, and over every
  * echo-dictionary occurrence that lies ENTIRELY inside an unclaimed gap,
  * leftmost-longest. The dictionary is read now, not at plan time — a caller
- * that planned several fields into one map gets every field's values here.
- * Output is emitted incrementally as the cursor advances; nothing but the
- * output parts and the O(values) sweep state is retained.
+ * that planned several fields into one map gets every field's values here. Output is emitted as the cursor
+ * advances; only its parts and the O(values) sweep state are retained. `spans` gets each redacted span, in order.
  */
-export function applyRedaction(plan: RedactionPlan): string {
+export function applyRedaction(plan: RedactionPlan, spans?: Array<[from: number, to: number, rule: string]>): string {
   const { text, claimed, echoValues } = plan;
   if (claimed.length === 0 && echoValues.size === 0) return text;
   const sweep = echoValues.size > 0 ? startEchoSweep(text, echoValues) : null;
@@ -1465,6 +1464,7 @@ export function applyRedaction(plan: RedactionPlan): string {
         if (bestPos > at) parts.push(text.slice(at, bestPos));
         parts.push(tokens[best]!);
         at = bestPos + values[best]!.length;
+        spans?.push([bestPos, at, echoValues.get(values[best]!)!]);
       }
     }
     if (at < to) parts.push(text.slice(at, to));
@@ -1479,6 +1479,7 @@ export function applyRedaction(plan: RedactionPlan): string {
     // emitted as its own token rather than skipped, so nothing claimed is
     // ever left in the output.
     parts.push(`<REDACTED:${c.pattern}>`);
+    spans?.push([Math.max(cur, c.abs), c.end, c.pattern]);
     cur = c.end;
   }
   emitGap(cur, text.length);

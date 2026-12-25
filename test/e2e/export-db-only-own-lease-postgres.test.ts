@@ -56,6 +56,8 @@ describe.skipIf(!databaseUrl)('#5842 export-db-only quiescence on Postgres', () 
   async function prepare() {
     assertSafeE2eDatabaseUrl(databaseUrl!);
     await setupDB();
+    // A saved page makes this an existing, unmanaged brain; init finishes the setup of an empty one and turns managed writes on (#13995).
+    await getEngine().putPage('notes/existing', { type: 'note', title: 'Existing', compiled_truth: 'Saved before init.', timeline: '' }, { sourceId: 'default' });
     home = mkdtempSync(join(tmpdir(), 'gbrain-5842-'));
     const init = await run(['init', '--non-interactive', '--no-embedding', '--url', databaseUrl!]);
     expect({ code: init.code, out: init.code ? init.out : '' }).toEqual({ code: 0, out: '' });

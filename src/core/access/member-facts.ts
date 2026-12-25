@@ -15,6 +15,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { callerAccessRecord, currentCallerAccess, currentOwnerOnlyForm, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, ownerReadPolicyFragment, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { validQualifiedRuleId } from './folder-rules.ts';
+import { notMadeFromClosedSourceSql } from './closed-lineage.ts';
 import { ownerOnlyFactSql, ownerOnlyPageSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -228,6 +229,23 @@ export function factVisibilitySql(alias: string, visibility: readonly string[]):
 }
 
 /**
+ * #13172: a condition on the fact's own columns that every fact factVisibilitySql admits meets (memberFactAdmitSql admits
+ * only the member's own page, grantedPrivateFactSql only the granted sources). A read that orders before it applies the
+ * read policy narrows by this first, so facts the caller can never read are not walked. It admits more than the policy
+ * does: factVisibilitySql still has to follow it.
+ */
+export function factVisibilityCandidateSql(alias: string, visibility: readonly string[]): string {
+  if (visibility.includes('private')) return factVisibilitySql(alias, visibility);
+  const member = callerMember(), sources = privateFactSources();
+  const widened = [
+    ...(member ? [`(${alias}.visibility = 'private' AND ${alias}.source_markdown_slug = '${memberPageSlug(member)}')`] : []),
+    ...(sources.length ? [`(${alias}.visibility = 'private' AND ${alias}.source_id IN (${sources.map(s => `'${s}'`).join(', ')}))`] : []),
+  ];
+  const listed = visibility.includes('world') ? `${alias}.visibility = 'world'` : 'FALSE';
+  return widened.length ? `(${[listed, ...widened].join(' OR ')})` : listed;
+}
+
+/**
  * Facts on any owned memory page (a member page or a scope page), as SQL: writers that dedup, supersede or contest never
  * cross from one such page to another or to an ordinary page.
  */
@@ -413,7 +431,7 @@ export function memberWithdrawalReadableSql(
   const satisfied = q.satisfied.length && q.satisfied.every(validQualifiedRuleId) ? [...new Set(q.satisfied)].sort() : [];
   const satisfiedArraySql = satisfied.length ? `ARRAY[${satisfied.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
   const ownMemberSlug = typeof q.page === 'string' && q.page.startsWith(MEMBER_PAGE_PREFIX) && ACCESS_ID_RE.test(q.page.slice(MEMBER_PAGE_PREFIX.length)) ? q.page : null;
-  const ownerOnly = q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`;
+  const ownerOnly = `${q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`}${notMadeFromClosedSourceSql(callerAccessRecord(), 'facts', f)}`;
   const entityOk = `(${memberEntityAllowedSql(f, memberReads)}${heldEntityRuledSql(f, satisfiedArraySql)})`;
   const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { skipOwnerOnly: q.owner })}) AND ${entityOk}${ownerOnly})`;
   const offPageOk = `(${f}.source_markdown_slug IS DISTINCT FROM ${pageParamSql} AND ${q.owner ? 'TRUE' : `${f}.visibility = 'world'`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: true })} AND ${entityOk}${ownerOnly})`;

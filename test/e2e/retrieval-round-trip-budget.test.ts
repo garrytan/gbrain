@@ -31,8 +31,10 @@ const CLI = join(import.meta.dir, '../../src/cli.ts');
  * runs the one long-page size preflight that buys section delivery: selectLongPages' `SELECT p.id,
  * char_length(...) AS chars, octet_length(...) AS bytes FROM pages p WHERE p.id = ANY($1)` (search/evidence-delivery.ts).
  * Search hits carry no page size, so it cannot be skipped without one.
+ * search +1 (#12596): every connect reads the language the keyword index was built in, so a brain that is not in
+ * English is searched in its own language when GBRAIN_FTS_LANGUAGE is unset (engine-sql/search-vector-stamp.ts).
  */
-const BUDGET: Record<string, number> = { search: 66, get: 19, recall: 38 };
+const BUDGET: Record<string, number> = { search: 67, get: 19, recall: 38 };
 
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 let home = '';

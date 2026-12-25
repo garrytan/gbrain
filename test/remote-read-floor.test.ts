@@ -24,6 +24,7 @@ const PLAIN: Record<string, string> = {
   'src/core/rust-engine/store-members/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: native hidePrivate predicate renders withoutCallerAccess, matching SQL world counts',
   'src/core/rust-engine/store-members/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: explicit restricted anonymous caller replaces ambient access; remote caller gates use readCallerPageAccess',
 
+  'src/core/trust/hidden-inputs.ts hiddenPageSql privatePagesFilterFragment': 'write-side: whether what is made from a page is saved private, under withoutCallerAccess; never a remote read',
   'src/core/trust/hidden-inputs.ts hiddenInputSql privatePagesFilterFragment': 'write-side and maintenance: whether an input of a written page is world-readable, under withoutCallerAccess; never a remote read',
   'src/core/cycle/extract-atoms-page-state.ts renamedPrivateReofferSql privatePagesFilterFragment': 'maintenance: extract_atoms discovery re-offers a page renamed into a private folder; never a remote read',
   'src/core/engine-sql/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
@@ -41,6 +42,7 @@ const PLAIN: Record<string, string> = {
   'src/core/facts/held-fact-move.ts planHeldMoves privatePagesFilterFragment': 'write-side: whether the target page is world',
   'src/core/facts/slot-tagging.ts tagSlots privatePagesFilterFragment': 'write-side: whether the entity page is world-readable under withoutCallerAccess, so a world fact is not tagged against a private page',
   'src/core/link-relationships.ts refreshRelationships privatePagesFilterFragment': 'write-side: records whether a link origin is public',
+  'src/core/link-single-value.ts openOriginsSql privatePagesFilterFragment': 'write-side: whether a relationship may be ended on a page others read, under withoutCallerAccess; never a remote read',
   'src/core/ops/valid-time-read.ts resolveIdentity privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
   'src/core/persistence/change-reason.ts pageWorldVisible privatePagesFilterFragment': 'write-side: whether a change reason may be published',
   'src/core/persistence/concept-rebuild.ts ACCESS_SQL privatePagesFilterFragment': 'maintenance: compares a hidden concept\'s access with its rebuild\'s, to refuse a wider one',
@@ -50,6 +52,7 @@ const PLAIN: Record<string, string> = {
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
   'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',
   'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
+  'src/core/persistence/context-facts.ts mayClose privatePagesFilterFragment': 'write-side: picks the private pages whose facts keep the owner-only setting; it returns no rows to a caller',
   'src/core/published-works/sync.ts findExistingUrlCollision privatePagesFilterFragment': 'write-side: detects public URL collisions and validates stored alias targets before emitting catalog related links',
   'src/core/published-works/works-ops.ts worksAdopt privatePagesFilterFragment': 'write-side: verifies the adoption target page is world-visible before copying metadata into a public catalog entry',
 };

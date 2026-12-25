@@ -94,7 +94,13 @@ accumulate single-word hits across hundreds of hoisted triggers while specific
 child-workflow matches still clear `top_gate`. A rebuild keeps T until the
 share drops below 20%. Existing v1 and v2 indexes are flagged `ranker_changed`
 / `skill_index_incompatible` and rebuild automatically on the hook lane and
-OpenClaw worker. Constants are recorded in the receipt.
+OpenClaw worker. An index built before 0.60.889.0 keeps answering and is
+rebuilt once in the background. Constants are recorded in the receipt.
+
+A suggestion that scores under 0.28 of the best one is dropped, and when only
+one word of the message matches, that match has to be strong: `kubernetes`
+alone suggests nothing where `drain a kubernetes node` does. Naming a skill
+always works.
 
 ## Hook lane: Claude Code and Codex
 
@@ -157,17 +163,19 @@ so it works with serve down and with no brain. Each block names the skill ids
 and gives the harness's own load line; Codex lines also carry the SKILL.md path.
 The lane always exits 0 and prints nothing when it cannot deliver:
 
-- **Deadline:** 50 ms for the turn (100 ms when the turn's catalogs hold
+- **Deadline:** 500 ms for the turn (550 ms when the turn's catalogs hold
   more than 200 skills in all, by their build receipts), counted from the moment the ranking
   worker thread has loaded and the hook's input has been read, plus at most
-  250 ms for both. A cold machine can take most of 50 ms just to load the
+  1 second for both. These are limits for a busy machine; a turn normally
+  ranks in a few milliseconds. A cold machine can take most of 50 ms just to load the
   worker (measured: up to about 50 ms on an idle 4-core machine with an empty
   file cache, and up to about 105 ms with the CPU oversubscribed), and Hermes
   pipes a long session's whole conversation history to stdin, so the turn's
   own clock starts once both are done. With the [model picker](#model-picker-opt-in) on, the turn also
-  gets the picker's wait (`router_timeout_ms`) plus 100 ms; with it off and a
+  gets the picker's wait (`router_timeout_ms`) plus 150 ms; with it off and a
   catalog built with [skill vectors](#skill-vectors), the turn also gets 1
-  second for the message's vector plus 100 ms. At either limit
+  second for the message's vector plus 150 ms. A session start gets the same
+  500 ms. At either limit
   the process prints nothing, exits and commits no session state.
 - **Turn settings:** `skills.resolver.top_k` (1-8, default 5),
   `skills.resolver.min_match` (the weakest `match_strength` to suggest;
@@ -309,10 +317,10 @@ least a description match in `appendContext`, and the pinned block for the
 turn's session class in `appendSystemContext`. Each suggestion carries its exact `SKILL.md` path, and OpenClaw blocks use a
 compact format (omitting duplicate `name` when identical to `id` and fitting
 summaries to keep 3-skill blocks within 150 tokens while keeping the
-untrusted-data header and full paths). The load line tells the model to open
-the path with `read` first and fall back to `skills_read` by name (through
+untrusted-data header and full paths). The load line names the ways to load a
+skill, best first: `read` with the path, `skills_read` with the name, then
 `dispatch_action` when OpenClaw lists `skills_read` only behind its tool
-search). That still works with OpenClaw's
+search. That still works with OpenClaw's
 skill listing off (`skillsLimits.maxSkillsPromptChars: 0`). When a
 suggested skill sits where the agent's `read` cannot reach (outside the
 workspace under `tools.fs.workspaceOnly`, or anywhere in a sandbox), the
@@ -389,7 +397,7 @@ cleanup of the old worker so active turns never hit a cold respawn inside the de
   `~/.gbrain/openclaw-skill-resolver.json` show the list. A name not in the
   catalog yet is kept, with a note, so it is owner-only once installed.
 - `--suggest-in owner|conversation|cron|relay` (comma-separated, default `owner,conversation`): which session classes
-  get suggestions. Pins are unaffected. Opting in to `cron` (isolated `agentTurn` crons only) or `relay` (inter-session relays) delivers read-only, non-owner suggestions only: `appendContext` only (no `appendSystemContext`, pins, brief, or withdrawal), `owner_sender: false`, `audience: owner` skills never included, no session dedupe or brief state written to disk, and `read_only: true` logged. Heartbeats, webhooks, subagents, `event` triggers, and non-isolated crons stay silent.
+  get suggestions. Pins are unaffected. Opting in to `cron` (isolated `agentTurn` crons only) or `relay` (inter-session relays) delivers read-only, non-owner suggestions only: `appendContext` only (no brief, and rule and pins only as on any [follow-up turn](#follow-up-turns)), `owner_sender: false`, `audience: owner` skills never included, no session dedupe or brief state written to disk, and `read_only: true` logged. Heartbeats, webhooks, subagents, `event` triggers, and non-isolated crons get no suggestions.
 - `--skill-loading off`: uninstalls the plugin and removes its files and
   state. Pins stay in config.json. While an agent still has a
   [send guard](#send-guard) set, it refuses before touching `AGENTS.md`, the
@@ -549,8 +557,8 @@ Each turn gets a session class, and the class decides what the plugin adds:
 |---|---|---|---|---|
 | `owner`, `main` | the agent owner's own session | operator rule and owner pins every turn, the session-start brief once | yes | yes |
 | `direct`, `group`, `channel`, `conversation`, `unknown` | anyone else's DM, a group, a channel, or a session gbrain cannot place | conversation rule and pins | yes | never, except a verified owner sender's turn in a `group` |
-| `relay`, `cron` | an inter-session relay or isolated `agentTurn` scheduled run | none | none by default; read-only non-owner suggestions when opted in via `--suggest-in` | never |
-| `heartbeat`, `webhook`, `internal` | a heartbeat, a webhook, a subagent, or a non-isolated cron | none | none | never |
+| `relay`, `cron` | an inter-session relay or isolated `agentTurn` scheduled run | those of the chat's last user turn, else none ([follow-up turns](#follow-up-turns)) | none by default; read-only non-owner suggestions when opted in via `--suggest-in` | never |
+| `heartbeat`, `webhook`, `internal` | a heartbeat, a webhook, a finished background command, a subagent, or a non-isolated cron | those of the chat's last user turn, else none ([follow-up turns](#follow-up-turns)) | none | never |
 
 The class comes from what OpenClaw resolved for the turn: its trigger and
 input provenance first (cron, heartbeat, a webhook's `event` trigger, an
@@ -575,19 +583,54 @@ sender's group turn ([shared group sessions](#shared-group-sessions)). Without o
 whoever wrote: under OpenClaw's default `session.dmScope: main` that includes
 anyone who messages the agent directly, which is why setup and doctor warn.
 
-**Shared sessions.** OpenClaw pins a session's system prompt when the
-session starts and sends later changes as appended updates, so an owner turn's
-rule and pins stay in the prompt of a session the owner shares with others
-(OpenClaw's default `session.dmScope: main`) until something replaces them.
+**Shared sessions.** OpenClaw sends a session's whole transcript with every
+turn, so on a session the owner shares with others (OpenClaw's default
+`session.dmScope: main`) what an owner turn got can still be in front of the
+model later: older OpenClaw versions keep the session's first system prompt and
+append changes to it, and newer ones replace it but keep the messages.
 On every live conversation turn the plugin therefore sends an
 `<owner_context_withdrawn>` block ahead of the conversation rule and pins,
 which tells the model that any owner rule, pins, brief or suggestions from an
 earlier turn no longer apply; the log line says `withdrawn: true`. The
-owner's next turn on that session gets their rule, pins and brief again. Silent
-turns (relay, cron, heartbeat, webhook, internal) are the owner's own
-machinery and get nothing, as before. The other person still shares the
+owner's next turn on that session gets their rule, pins and brief again. The other person still shares the
 session's transcript, so give each DM its own session (`per-channel-peer`)
 when others message the agent.
+
+### Follow-up turns
+
+OpenClaw also continues a chat by itself: a background command or a subagent
+finished, a scheduled job reports, a heartbeat runs. Claude's earlier thinking
+is only valid while the system prompt stays the same, so such a turn keeps the
+rule and pins that the last user turn in that chat got (and the withdrawal
+block, if it had one). It gets no suggestions and no brief. The log line says
+`kept: "owner"` or `kept: "conversation"`. If you change a rule or a pin in
+between, the new text applies at once.
+
+A turn keeps that text only when OpenClaw shows that it is work of the same person
+as the last user turn, and when its answer goes to no outside chat other than the
+one that person wrote from:
+
+- **A finished background command** names the runs that started it. All of them
+  must have been that person's. On a session the owner shares, a command somebody
+  else started never gets the owner's rule or pins, even when the owner wrote last.
+- **A subagent's result** counts for the person whose turn started that subagent.
+- **The next step of a goal or a plan** counts for the person whose turn it
+  follows. OpenClaw doesn't say who set the goal, so where the owner shares a
+  session with others and gbrain tells them apart (`--owner-sender`,
+  `--require-owner-sender` or a memory audience), it never gets the owner's text.
+- **Scheduled jobs, heartbeats and outside events** (`/hooks`) are the owner's own.
+  They keep the owner's text after the owner's turn, until somebody else has
+  written in that chat.
+
+Every other turn that no message started gets nothing: a button click or a form, a message from
+another session (`sessions_send`), a generated image or video, and anything the
+plugin doesn't know. A follow-up also gets nothing before the first user turn after
+a gateway restart, for work started before that restart, and when
+`--owner-sender` or `--require-owner-sender` changed since the last user turn.
+Where a turn gets nothing, Claude can lose its earlier thinking once.
+
+If OpenClaw feeds somebody else's message into the owner's running turn, that turn
+already has the owner's text, and so does the result of work it starts.
 
 ### Shared group sessions
 
@@ -1078,7 +1121,8 @@ A threshold that fits one catalog and one kind of turn is not known to fit
 another. The [gbrain-evals gate probe](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks/2026-11-07-skill-ranker-offline),
 on turns written to break length-based gates (terse skill requests, long
 no-skill messages), found no threshold that removed false suggestions there
-without hiding many right ones. In ordinary use, one-word requests that match only a skill's body, and catalogs
+without hiding many right ones. The table and the probe were measured before
+`@gskills/core` 1.3.2. In ordinary use, one-word requests that match only a skill's body, and catalogs
 where many skills share the request's words, score lower and are the first
 to lose their block. Set `skills.resolver.top_gate` (or
 `per_harness.<harness>.top_gate`) to tune it, or to `0` to turn it off.
@@ -1092,9 +1136,12 @@ match was excluded or below `min_match_strength`), `weak_top_match` (the best
 skill scored below `top_gate`, or with skill vectors no skill reached the
 floor), `deduped` (every match was
 already suggested in the session), `paced` (past half the budget and the top
-match is not on a name, trigger or routing row), `budget_exhausted`, `shadow`
+match is not on a name, trigger or routing row), `domain_abstained` (the
+request is outside what the catalog's skills cover), `budget_exhausted`, `shadow`
 (the live output of a `--shadow` turn) or `error`. It is null when the block
-has a suggestion.
+has a suggestion. Skills that match by words but do not apply to the turn (a
+request to buy something, say) are left out and listed in `vetoes` with a
+`reason`.
 
 ### Exit codes and fail-open
 
@@ -1320,8 +1367,9 @@ holder is reclaimed when its lease expires.
 ### skill_resolve_timeout
 
 The turn ran past the caller's deadline. Nothing was committed. Check the
-catalog size with `gbrain skills index status`: catalogs over 200 skills get
-100 ms instead of 50 ms in every harness. For OpenClaw, doctor names the
+catalog size with `gbrain skills index status`. In Claude Code, Codex and
+Hermes a turn gets 500 ms (550 ms over 200 skills) and a session start 500 ms;
+in OpenClaw and Pi a turn gets 50 ms (100 ms over 200 skills). For OpenClaw, doctor names the
 deadline that was missed and the p50, p95 and p99 turn durations, and warns
 above 5% over at least 20 turns. From the hook lane, doctor
 warns once 20% or more of at least 20 recent prompts from one harness time
@@ -1455,7 +1503,9 @@ suggestions and it restarts with backoff. Report it if it repeats.
 
 ### skill_resolver_worker_stuck
 
-The worker missed the deadline three turns in a row and was restarted. A
+The worker missed the deadline three turns in a row and was restarted. Turns
+that arrive while the worker is still loading get no suggestions but don't
+count, unless loading takes longer than about 10 seconds. A
 loaded host misses more often; `gbrain doctor --only skill_resolver` shows the
 miss rate.
 
@@ -1490,7 +1540,10 @@ version 8 it counts a main or direct session as the owner's from the sender
 id alone, without the trigger and chat checks, and before version 10 its turn
 lines do not say `owner_sender` and a verified owner sender's group turns get
 no owner-only suggestions, and before version 18 it does not record skill
-activations in `skill-activated.json`. This happens when only the state was refreshed
+activations in `skill-activated.json`, and before version 23 it can restart its
+worker while that is still loading, which delays suggestions after a start on a
+busy machine, and before version 24 the first turn after a gateway start is
+slower and may get no suggestions. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

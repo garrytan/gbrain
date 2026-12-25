@@ -165,6 +165,8 @@ and read a degraded notice before concluding the brain has nothing.
 
 Read [skills/RESOLVER.md](skills/RESOLVER.md) before brain tasks. Shared brains follow the canonical catalog ([shared-brain-skills.md](docs/guides/shared-brain-skills.md), [harness-adapters.md](docs/guides/harness-adapters.md)); standalone workspaces can run `gbrain skillpack scaffold --harness openclaw --workspace <dir>` or `--all`.
 
+GBrain doesn't install [gskills](https://github.com/garrytan/gskills), a separate skill set. If the user wants it, follow its [quickstart](https://github.com/garrytan/gskills#quickstart).
+
 ## Step 6: Identity (optional)
 
 Only if requested, follow `skills/soul-audit/SKILL.md` (OpenClaw uses `SCHEDULES.md`; [bootstrap.md](docs/guides/bootstrap.md)).

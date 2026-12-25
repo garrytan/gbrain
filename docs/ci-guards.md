@@ -15,7 +15,7 @@ must eventually carry fixtures), `buildfresh`, or `repostate` (build/freshness
 guards are exempt-with-reason, not fixture-tested).
 `scripts/guard-self-test.sh` (`bun run check:guard-self-test`, wired into
 `bun run verify`) proves every `selftest=yes` scanner CAN fail: it runs each
-one against known-bad (must exit non-zero) and known-good (must pass) fixture
+one against known-bad (must exit 1) and known-good (must pass) fixture
 trees under `test/fixtures/guards/<guard>/{bad,good}/` via the
 `GBRAIN_GUARD_ROOT` env seam (each guard-and-fixture pair is its own job, 4
 at a time, `GUARD_SELF_TEST_JOBS` overrides; results print in manifest order; the whole pass must finish inside
@@ -28,6 +28,72 @@ A guard may carry extra known-bad trees named `bad-<variant>/`; each one must
 fail on its own. Refactor wave 1 adds one inside each split module location for
 every scanner that names a split file, listed in
 [`internal/docs/designs/refactor-wave-1/path-consumers.md`](../internal/docs/designs/refactor-wave-1/path-consumers.md).
+
+### Shown checks
+
+`bun run verify` stops a change only for a problem with no way back: lost or
+corrupted data, exposed private data, wider access, money, a broken release or
+upgrade, or a check that could not run. A check about wording, size, counts,
+generated docs or test hygiene is shown instead. Its finding is printed, the
+run lists it with its fix at the end (on GitHub also in the step summary and
+as one warning on the green job), and
+`outcomes.tsv` records it as `shown`.
+
+Two things make a check shown, and both are needed:
+
+1. Its name is in `SHOWN_CHECKS` in `scripts/run-verify-parallel.sh`.
+2. On a finding it exits 1 and its last line is
+   `GBRAIN_CHECK_SHOWN: <fix>` (`scripts/lib/check-shown.ts` for TypeScript
+   checks; bash checks echo the line).
+
+The check still exits 1, so running it alone, its known-bad fixtures and the
+local doc checks see a failure. Anything else stops the run: a crash, a
+timeout, another exit code, no recorded exit code, an input the check could not
+read, or the marker from a check that isn't on the list. Print the marker only
+where the finding is reported, never where the check gave up. If part of the
+input could not be read, leave the marker out whatever else was found.
+
+Parts of shown checks still stop the run, because their harm has no way back:
+new raw SQL in `src/core/ops/` or `src/mcp/` (it skips the typed reads that
+apply a caller's source scope), a `.github/` workflow that names a missing
+script, an internal page in `llms.txt` or `llms-full.txt`, and a fuzz target
+that can start a process.
+
+`check:regen-all` is shown only when every stale artifact has `mayShow` in
+`scripts/regen-all.ts` and its own check ended with the marker. A stale schema,
+manifest, digest, plugin tree, skills file or agent protocol block (it tells
+agents when to ask before spending) still stops the run. Unit tests
+that read this repository through a shown check use `expectCleanOrShown`
+(`test/helpers/check-shown.ts`), so the suite doesn't stop what verify shows.
+
+A new check blocks unless you list it. Before listing one, name what is lost
+for good if it is wrong and nobody notices; if you can name something, it
+blocks. `test/scripts/run-verify-parallel.test.ts` pins the list.
+
+#### Mixed checks
+
+Eleven names in `SHOWN_CHECKS` hold both kinds of finding. The script prints
+the marker only when every finding in the run is of the shown kind, so one
+finding that stops the run is never hidden by one that doesn't. A file the
+script could not read stops the run too.
+
+| Check | Shown | Stops the run |
+|---|---|---|
+| `check:regen-all` | a stale artifact with `mayShow` | every other artifact |
+| `check:public-surface` | a changed golden, or a new behavior-change row, with no note | removals, deprecation records, a note that declares or could hide a break, a stable manifest it could not read |
+| `check:rust-engine-status` | an old status page | a missing engine member, unreadable inputs, no page |
+| `check:agent-contract` | every other rule | `retry-on-mutating`, `verify-not-read-only`, `yes-rerun-string`, `hand-built-command`, `legacy-advice-key` |
+| `check:test-env-opt-ins` | a snapshot changed at module scope | a test that can never run |
+| `check:install-ref` | the right ref written out in TypeScript | a wrong ref, or one that only starts with the right one |
+| `check:skill-refs` | broken links and commands | private paths, unused exceptions, a command list that didn't load in full |
+| `check:layering` | import cycles in `engine-sql/` and `schema-migrations/` | a model call in `persistence/` |
+| `check:bootstrap-templates` | phase names, the Codex scope line | tokens, private names, a tree that differs, the trust-prompt and opencode lines |
+| `check:compile-autoload` | how help modules load | a build without the bunfig flag |
+| `check:guard-self-test` | only the 30 s time limit | a guard that misses its bad tree, or exits anything but 1 on it |
+
+An unused row in an exception list stops the run in every check that guards
+data, access, privacy, money or missing evidence: the leftover row would let
+the next bad case in that file through unseen. Lower or delete it.
 
 ### Layering guard
 
@@ -147,6 +213,30 @@ fix must add a site before its area is converted, raise the row (or add it) in
 the same PR and write the reason in the note column, as
 `scripts/module-size-limits.tsv` does; a reviewer sees the baseline change. A
 moved or split file carries its rows with it in the same PR.
+
+### User text rewrites
+
+`scripts/check-user-text-rewrites.ts` (`bun run check:user-text-rewrites`, in
+`bun run verify`) stops new code from going around the shared write and delete
+paths. A file a person also edits is rewritten through `openUserFile`
+(`src/core/user-file.ts`), and a note through the persistence coordinator or
+`src/core/write-through.ts`; a page is hidden with `softDeletePages`, so its
+owner can restore it. Per file under `src/` it counts:
+
+- `text_rewrite`: a write or rename onto a path that the same outermost function
+  also read as UTF-8 text. Letters that are not UTF-8, and edits made between
+  the two, are lost for good. Exact reads and create-only writes don't count;
+- `page_erase`: calls to `deletePage` or `deletePages`.
+
+Rows in `scripts/user-text-rewrites-baseline.tsv` are
+`path<TAB>metric<TAB>count<TAB>note`. The note starts with `own state:` (a file
+only gbrain edits), `engine:` (the storage method itself), `purge:` (the erase
+the owner asked for, or the end of the restore window) or `to move:` with the
+step that removes the row. Counts only fall (`--prune` lowers stale rows).
+
+It reads one function at a time, so it misses a path read in one function and
+written in another, and a write behind a helper whose name says neither "write"
+nor "rename". It can't tell whether a note is true: read each new row.
 
 ### Engine-kind branches
 

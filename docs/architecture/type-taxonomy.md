@@ -65,7 +65,12 @@ setup stamps on the me/facts and company/facts starter pages: one dated line
 per fact; a non-extractable annotation with no folder prefix), and since
 1.8.0 `household` (the type `household_add` stamps on household records —
 bills, supplies, birthdays, school deadlines, returns; a non-extractable
-annotation with no folder prefix, set via frontmatter only).
+annotation with no folder prefix, set via frontmatter only). Since 1.9.0 it
+declares `imessage` (extractable, like `slack` and `email`), `image` and
+`synthesis` (not extractable), so the upgrade no longer turns iMessage pages,
+imported images and saved `think` answers into notes. Slack, email and iMessage collector types
+(`slack-dm-day`, `slack-thread`, `email-digest`, `imessage-daily`) become
+`slack`, `email` and `imessage`.
 
 ## Subtypes (declared in frontmatter post-unify)
 

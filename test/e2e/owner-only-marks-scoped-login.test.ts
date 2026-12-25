@@ -4,7 +4,7 @@
  * 1. Protects: a brain that never held owner-only data reads and hard-deletes as on v321 for a non-owner login with no new
  *    grant; once the brain holds owner-only data, a login that cannot read every mark reads owner-only lineage closed
  *    (never open, never an error) and its hard deletes are refused naming the grant; after the statements doctor prints, a
- *    scoped writer's open deletes, take and timeline rewrites and coordinated purge go through and leave lineage closed
+ *    scoped writer's open deletes, take and timeline rewrites and ordered purge go through and leave lineage closed
  *    (the row-security mark, which returns after it is cleared), its delete of an owner-only origin is refused, and the
  *    owner's delete of it marks everything derived; FORCE ROW LEVEL SECURITY on a lineage table does the same for the
  *    owner; a role with table privileges and no policy (Supabase's anon shape) neither reads nor adds a mark.
@@ -217,7 +217,7 @@ describeE2E('owner_only_marks for a non-owner login, upgraded from v321 (Postgre
     expect(await openTo(admin, [chat, fromChat, plain, fromPlain])).toEqual([plain, fromPlain]);
     expect(await openTo(await connectAs(READER), [chat, fromChat, plain, fromPlain])).toEqual([]);
 
-    // The writer's open deletes, a take and a timeline rewrite and a coordinated purge all go through.
+    // The writer's open deletes, a take and a timeline rewrite and an ordered purge all go through.
     const victim = await page('notes/victim');
     const holder = await page('notes/holder');
     await admin.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder) VALUES ($1, 1, 'a take', 'take', 'world')`, [holder]);
@@ -229,7 +229,10 @@ describeE2E('owner_only_marks for a non-owner login, upgraded from v321 (Postgre
     await writer.executeRaw('DELETE FROM timeline_entries WHERE page_id = $1', [holder]);
     await admin.executeRaw(`UPDATE pages SET deleted_at = now() - interval '4 days' WHERE id = $1`, [holder]);
     const { purgeDeletedPagesCoordinated } = await import('../../src/core/persistence/purge-deleted.ts');
-    await purgeDeletedPagesCoordinated(writer, 72, { automatic: true });
+    // The nightly cleanup keeps a copy first, and this login can't prove it sees every row to copy: it erases nothing. A purge by order keeps none.
+    await expect(purgeDeletedPagesCoordinated(writer, 72, { automatic: true })).rejects.toThrow(/Row-level security can hide rows of this page/);
+    expect((await admin.executeRaw('SELECT 1 FROM pages WHERE id = $1', [holder])).length).toBe(1);
+    await purgeDeletedPagesCoordinated(writer, 72, { byOrder: true });
     expect((await admin.executeRaw(`SELECT 1 FROM pages WHERE id = ANY($1::bigint[])
       UNION ALL SELECT 1 FROM facts WHERE id = $2 UNION ALL SELECT 1 FROM takes WHERE page_id = $3 UNION ALL SELECT 1 FROM timeline_entries WHERE page_id = $3`,
       [[victim, holder], f, holder])).length).toBe(0);
