@@ -98,7 +98,9 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.put('companies/handover-example', beliefPage({ prose: 'Bob era notes.', frontmatter: { readable_by: '[bob-example]' } }));
       await b.put('companies/moved-example', priv('Lifetime A private.'));
       const t1 = await at(b);
-      await b.put('companies/handover-example', beliefPage({ prose: 'Open era notes.' }));
+      const { revision } = (await b.engine.readPageSnapshot('companies/handover-example', { sourceId: b.sourceId }))!;
+      await b.op('edit_page', { slug: 'companies/handover-example', expected_revision: revision, edits: [{ old_text: 'Bob era notes.', new_text: 'Open era notes.' },
+        { old_text: 'readable_by:\n  - bob-example\n', new_text: '' }] });
       // Lifetime A leaves the slug and is closed to the owner; lifetime B, open, takes the slug.
       await renamePageOntoSlug(b.engine, { sourceId: b.sourceId, oldSlug: 'companies/moved-example', newSlug: 'companies/closed-a-example', to: 'companies/closed-a-example.md' });
       renameSync(join(b.root, 'companies/moved-example.md'), join(b.root, 'companies/closed-a-example.md'));
@@ -120,7 +122,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.op('delete_page', { slug: 'companies/purged-example', purge: true, expected_revision: purgedRevision });
       await b.put('companies/purged-example', beliefPage({ prose: 'After the purge.' }));
       await b.put('companies/secret-example', priv('Secret second draft.'));
-      await b.put('companies/opening-example', beliefPage({ prose: 'Now public.' }));
+      await b.put('companies/opening-example', beliefPage({ prose: 'Now public.', frontmatter: { visibility: 'world' } }));
       const t2 = await at(b);
 
       const tokens = await mintCallers(b.engine, b.sourceId);

@@ -10,6 +10,8 @@
  * Host brain only: mounts route through cli.ts's `connectMountEngine`, and
  * status-only serve applies to the host brain alone.
  */
+import { isRustNext } from './rust-next/kind.ts';
+import { rustNextRefusal } from './rust-next/refusal.ts';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -29,7 +31,7 @@ import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
   /** The config each connected engine was opened with; read by startup completion and makeContext. */
-  SELECTED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>;
+  SELECTED_CONFIG_BY_ENGINE: Pick<WeakMap<BrainEngine, GBrainConfig>, 'get'> & { set(engine: BrainEngine, config: GBrainConfig): unknown };
   /** Migrations, retired-marker cleanup and the DB-plane config merge after the connect. */
   completeStartup(engine: BrainEngine, opts?: EngineConnectOptions): Promise<void>;
 }
@@ -689,6 +691,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
     throw opError('requires_local_engine', `This install is a thin client of ${config.remote_mcp!.mcp_url}; it has no local brain to open.`,
       'Run the server on the brain host, or connect this agent to the remote MCP URL.');
   }
+  if (isRustNext(config)) throw rustNextRefusal('this command');
   // The gateway is configured before the connect: initSchema needs the embedding dimensions.
   const { configureGateway } = await import('./ai/gateway.ts');
   configureGateway(buildGatewayConfig(config));

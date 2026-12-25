@@ -432,6 +432,11 @@ imports the newer commits (a sync at a narrower selection keeps the marker). Unt
 `sync.admission=classify_only` it reads `admission_paused`, never up to
 date.
 
+An update that changes how files are read makes sync read unchanged files
+again. A pass does that after its checkpoint, so new commits never wait for it:
+`convergence.reread` counts the files the newest pass read again (`done`) and
+left to later syncs (`left`). `gbrain sync --full` reads them all in one run.
+
 | Status `reason` | `state` | What it means | `next` |
 |---|---|---|---|
 | `pass_unfinished` | resumable | The newest pass is open or stopped at a deadline, or it checkpointed a commit older than `HEAD` while other writers kept committing (`convergence.stamped_behind`). | The plain sync (`resume_argv`); safe to loop. |
@@ -457,8 +462,9 @@ not finish, so the pass wrote nothing). All three end `blocked` with
 **`sync.admission`** (`normal` | `imports_only` | `classify_only`) is the
 owner's brake on what sync writes, brain-wide. `imports_only` admits no
 deletes and no keep_db writes (they wait as paused deletes and
-`paused_keep_db`); `classify_only` reads and classifies and writes only the
-pass row. It is read at the pin and in every group's admission, and a delete
+`paused_keep_db`), and merges no duplicate page; `classify_only` reads and
+classifies and writes only the pass row, and skips the steps after the
+import. It is read at the pin and in every group's admission, and a delete
 or keep_db write already admitted re-reads it when it publishes, so nothing
 destructive lands after the change takes effect (`admission.effective` in
 `sync status`). Doctor `sync_admission_restricted` warns while it is not

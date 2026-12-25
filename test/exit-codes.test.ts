@@ -40,6 +40,7 @@ describe('exit code table', () => {
     expect(exitCodes.HARNESS_CLEANUP_PENDING_EXIT_CODE).toBe(14);
     expect(exitCodes.DOCTOR_ALERT_ACT_EXIT_CODE).toBe(17);
     expect(exitCodes.DOCTOR_ALERT_UNKNOWN_EXIT_CODE).toBe(18);
+    expect(exitCodes.PURGE_UNPROVEN_EXIT_CODE).toBe(19);
     expect(exitCodes.SERVE_UNHEALTHY_EXIT_CODE).toBe(69);
     expect(exitCodes.MIGRATIONS_RUNNING_EXIT_CODE).toBe(75);
     expect(exitCodes.TIMEOUT_EXIT_CODE).toBe(124);

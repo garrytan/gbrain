@@ -77,6 +77,9 @@ describe('corpus shape', () => {
       .flatMap((e) => (e.fixture.turns as Array<{ text: string }>).map((t) => t.text));
     expect(ktaTexts.some((t) => t.startsWith('remind me what'))).toBe(true); // lowercase variant
     expect(ktaTexts.some((t) => t.startsWith('Did ') && t.includes('ever follow up'))).toBe(true); // surname variant
+    const lastNameOnly = emitted.filter((e) => /^Did \S+ ever follow up/.test((e.fixture.turns as Array<{ text: string }>)[0]!.text));
+    expect(lastNameOnly.length).toBeGreaterThan(0);
+    for (const e of lastNameOnly) expect((e.gold.turns as Record<string, unknown>)['1']).toEqual({ should_retrieve: false }); // GST-7076
   });
 
   test('multi-source fixtures declare teambrain and keep active_source=default', () => {

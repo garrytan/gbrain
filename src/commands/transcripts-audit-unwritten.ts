@@ -85,6 +85,9 @@ Options:
   --help, -h        Show this help
 `;
 
+/** deprecations.d/transcripts_audit_unwritten_deprecated.md */
+export const AUDIT_UNWRITTEN_DEPRECATED = '`gbrain transcripts audit-unwritten` is deprecated and will be removed on or after 2027-01-12. Nothing replaces it: ask your agent to check your sessions for promises it did not save.';
+
 export type HarnessFilter = 'claude-code' | 'codex' | 'hermes' | 'openclaw' | 'all';
 
 const VALID_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'hermes', 'openclaw', 'all']);
@@ -906,6 +909,7 @@ export async function runTranscriptsAuditUnwritten(
     );
   }
 
+  writeErr(AUDIT_UNWRITTEN_DEPRECATED);
   const fileCfg = deps.fileConfig !== undefined ? deps.fileConfig : loadConfigFileOnly();
   const autoWritebackEnabled = resolveWritebackConfigFromFile(fileCfg).enabled;
   const sharedOrReadOnlyPolicy = fileCfg?.brain?.audience === 'shared';

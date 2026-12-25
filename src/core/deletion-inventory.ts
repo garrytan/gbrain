@@ -115,6 +115,8 @@ const ROWS: readonly Row[] = [
   ['guest_sources', 'out_of_scope', 'no_memory_text', 'source_id writers trust_ceiling'],
   ['ingest_applied_captures', 'out_of_scope', 'no_memory_text', 'idempotency_key source_id slug result'],
   ['ingest_log', 'out_of_scope', 'probed_reported', 'source_id source_type source_ref pages_updated summary writer_version', 'summary pages_updated'],
+  ['kept_page_rows', 'swept', 'kept_copies', 'tbl data', 'data'],
+  ['kept_pages', 'swept', 'kept_copies', 'source_id slug'],
   ['learning_items', 'out_of_scope', 'probed_reported', 'source_id kind target_table state subject_slug subject_source_id prior_revision member_id decided_by', 'subject_slug'],
   ['libraries', 'out_of_scope', 'no_memory_text', 'library_id library_slug title backend endpoint region bucket prefix local_path credential_ref adapter_id manifest_path status active_snapshot_id metadata_json'],
   ['library_grants', 'out_of_scope', 'no_memory_text', 'library_id principal granted_by revoked_by'],

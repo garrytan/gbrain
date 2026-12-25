@@ -42,6 +42,7 @@ import {
   splitCredentialId,
   validateSecretValue,
 } from '../core/creds/redact.ts';
+import { backUpStoredKey } from '../core/creds/vault-custody.ts';
 import {
   FileVaultBackend,
   credentialId,
@@ -722,6 +723,32 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
   }
 }
 
+async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  try {
+    if (args.some(a => !a.startsWith('--'))) throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds ${sub} [--json])`);
+    if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has its own encryption)');
+    const { path } = rt.vault;
+    const status = sub === 'encrypt' ? await rt.vault.encrypt('asked') : await rt.vault.decrypt();
+    const key_backup = await backUpStoredKey(path);
+    const text = {
+      encrypted: `The saved keys in ${path} are encrypted. GBrain opens them by itself on this computer. An older GBrain refuses the file; run \`gbrain creds decrypt\` before you go back to one. Copies made before now can still be read.`,
+      already_encrypted: `The saved keys in ${path} are encrypted, and this computer can open them.`,
+      left_unencrypted: `The saved keys in ${path} were left as they are.`,
+      nothing_saved: 'No keys are saved yet. The first one you save will be encrypted.',
+      decrypted: `The saved keys in ${path} are no longer encrypted. They stay that way until you run \`gbrain creds encrypt\`.`,
+      not_encrypted: `The saved keys in ${path} aren't encrypted, so nothing changed.`,
+    }[status];
+    const advice = key_backup === 'exported' ? ' The only backup of the key that opens them is on this computer. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.'
+      : key_backup === 'failed' ? ' The backup of the key that opens them failed. Run `gbrain custody backup --to-storage` to see why.'
+      : key_backup === 'no_storage' ? ' No backup holds the key that opens them yet. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.' : '';
+    rt.stdout(json ? JSON.stringify({ ok: true, status, key_backup }, null, 2) + '\n' : `${text}${advice}\n`);
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, { command: `creds ${sub}`, json, secrets: [], rt });
+  }
+}
+
 async function runRemove(args: string[]): Promise<void> {
   const json = args.includes('--json');
   const id = args.find((a) => !a.startsWith('--'));
@@ -976,14 +1003,19 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
   export   --out <file> [--ids a,b] [--passphrase-env VAR] [--json]
                                           encrypted transfer bundle (hosted upgrade)
   import   <file> [--passphrase-env VAR]  inverse of export
+  encrypt  [--json]                       encrypt the saved keys (needs a confirmed recovery key:
+                                          gbrain custody), or repair the keys that open them
+  decrypt  [--json]                       write them back unencrypted, for an older gbrain
 
-Secrets live in ~/.gbrain/credentials.json (0600). Provider connect flows:
+Secrets live in ~/.gbrain/credentials.json (0600), encrypted once \`gbrain custody\` is set up. Provider connect flows:
   gbrain google connect`;
 
 const SUBCOMMAND_FLAGS: Record<string, { booleans: readonly string[]; valued: readonly string[] }> = {
   list: { booleans: ['--json', '--help', '-h'], valued: ['--provider'] },
   use: { booleans: ['--json', '--yes', '--help', '-h'], valued: [] },
   remove: { booleans: ['--json', '--help', '-h'], valued: [] },
+  encrypt: { booleans: ['--json', '--help', '-h'], valued: [] },
+  decrypt: { booleans: ['--json', '--help', '-h'], valued: [] },
   export: { booleans: ['--json', '--help', '-h'], valued: ['--out', '--ids', '--passphrase-env'] },
   import: { booleans: ['--json', '--help', '-h'], valued: ['--passphrase-env'] },
 };
@@ -1044,6 +1076,7 @@ export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Pro
     }
     if (sub === 'list') return runList(rest, rt);
     if (sub === 'use') return runUse(rest, rt);
+    if (sub === 'encrypt' || sub === 'decrypt') return runEncryption(sub, rest, rt);
     if (sub === 'remove') {
       await runRemove(rest);
       return 0;
