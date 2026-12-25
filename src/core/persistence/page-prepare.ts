@@ -45,7 +45,7 @@ import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
 import { remoteFactsPreservationOptions, remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
-import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { loadFenceChunkOverlay, withRestoredFenceRows } from '../eligibility/fence-overlay.ts';
 import { rebuildDue } from '../search/safe-chunks.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
@@ -118,7 +118,8 @@ import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type Pr
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
-import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
+import { longPageFromCopyWithFacts } from './kept-pages.ts';
+import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, keepsPageTier, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
 import { compareTrust, maxTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { suppliedTrustMarkerView } from '../trust/channel.ts';
@@ -979,7 +980,8 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       const rebuildOwed = await segmentedRebuildOwed(tx, pageId);
       await tx.createVersion(row.slug, source);
-      await tx.restorePage(row.slug, source);
+      const open = () => tx.restorePage(row.slug, source);
+      await (await longPageFromCopyWithFacts(tx, pageId) ? open() : withTrustKeep(tx, ['pages'], open));
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
       await sealAppliedPage(tx, pageId, { complete, rebuildOwed });
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
@@ -1004,7 +1006,7 @@ async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snaps
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
-      await tx.restorePage(row.slug, source);
+      await withTrustKeep(tx, ['pages'], () => tx.restorePage(row.slug, source));
       await sealPageTextProjection(tx, row.slug, row.source_id);
       return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false };
     } };
@@ -1288,7 +1290,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
   enterClaimStep(clock, 'import_content', undefined, 'db');
-  const result = await importFromContent(engine, row.slug, content, {
+  const importing = <T>(run: () => Promise<T>) => row.operation === 'restore_page' && snapshot ? withRestoredFenceRows(engine, { sourceId: row.source_id, slug: row.slug, compiled_truth: snapshot.page.compiled_truth, timeline: snapshot.page.timeline }, run) : run();
+  const result = await importing(async () => importFromContent(engine, row.slug, content, {
     ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
@@ -1314,7 +1317,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       if (privateRequest) assertPrivateRequestKept(row, page.frontmatter);
     },
     prepare: async value => { prepared = value; return value.result; },
-  }).catch(error => {
+  })).catch(error => {
     if (!(error instanceof ContentSanityBlockError)) throw error;
     throw contentRefusalError({ code: 'content_rejected', message: error.message },
       'The operator set content_sanity.junk_disposition to reject, so this content refuses on every retry. Remove the matched junk and submit the corrected content with a new request_id.');
@@ -1397,8 +1400,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         && (snapshot.page.compiled_truth ?? '') === (ready.parsedPage.compiled_truth ?? '')
         && (snapshot.page.timeline ?? '') === (ready.parsedPage.timeline ?? '');
       priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
-      // ENG-1: a managed fence edit keeps the page's tier; CEO-12: an agent rewrite that lowers a page files a queue item.
-      const applied = await (isFenceEditWrite(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
+      // ENG-1: a managed fence edit keeps the page's tier, and so does a restore; CEO-12: an agent rewrite that lowers a page files a queue item.
+      const applied = await (keepsPageTier(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
       projectionPending = applied?.segmented?.complete === false || applied?.projectionPending === true;
       segmentedWrite = applied?.segmented !== undefined;
       lowered = prior ? await recordAgentPageLowering(tx, row, { tier: heldLabels && labelGuard?.tier ? maxTrust(prior, labelGuard.tier) : prior, revision: snapshot!.revision, pageTier: prior }, undefined, heldLabels) : null;

@@ -56,6 +56,7 @@ import { publicationAttribution } from './attribution.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects, queuesMentionLinks, reconcileFinishedBatch } from './effect-journal.ts';
 import { timePublicationStep } from './publication-timing.ts';
+import { keepRepublishedFile } from './detached-pages.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -424,6 +425,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
               await seam('after_publication', row);
               if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
             }
+            await keepRepublishedFile(tx, row, snapshot, !!member.file?.content && !member.noop);
             member.postimage = undefined;
             const outcome = await withBeliefBatch(tx, publicationBeliefOptions(row, member.additionalPageKeys, beliefReport),
               () => timePublicationStep('apply', row.slug, async () => {

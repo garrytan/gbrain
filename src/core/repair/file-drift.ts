@@ -66,6 +66,7 @@ import { matchesRepairPath } from './path-glob.ts';
 import { shellQuote } from '../agent-output.ts';
 import { commitPushCommand } from '../git/commit-push.ts';
 import type { ParsedPage } from '../import-file.ts';
+import { missingFromFile } from '../ops/kept-copies-hint.ts';
 import { digest, sha256, stableJson } from '../persistence/digest.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, withVerifiedLocalRegistration } from '../persistence/identity.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
@@ -640,7 +641,10 @@ async function deletedPage(engine: BrainEngine, sourceId: string, target: HeldTa
     ...await repairScreenConfig(engine, sourceId) });
   if (publication.status !== 'ready') throw opError('invalid_params', `${hold.path} does not import as written (${publication.status === 'refused' ? publication.refusal.code : 'it would store a canonical overlay'}).`,
     `Nothing changed. Fix the file, commit it and sync, or preview --prefer database to keep the deletion: ${shellQuote(heldDriftPreviewArgv(sourceId, 'deleted', state, 'database', hold.path))}`);
-  return { page: { slug, prefer, exceptions: [], import_file: { ...pin, result_digest: publication.digest } }, detail };
+  const lost = pin.page_id !== null ? await missingFromFile(engine, sourceId, slug, content) : null;
+  const leaves = lost ? `; the deleted page has ${lost} that this file hasn't. To bring it back as it was instead, move the file out of the folder and run gbrain restore ${slug} --source-id ${sourceId}`
+    : pin.page_id === null ? `; the nightly cleanup keeps a copy of each page it erases, which can hold more than this file (facts saved after its commit): look with gbrain pages kept ${slug} before you import it` : '';
+  return { page: { slug, prefer, exceptions: [], import_file: { ...pin, result_digest: publication.digest } }, detail: detail + leaves };
 }
 
 const KEEP_DELETED_VERB = 'keep the deletion and record it on the hold (the read-only mirror keeps its file)';
