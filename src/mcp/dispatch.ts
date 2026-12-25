@@ -76,7 +76,7 @@ import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withReq
 import { fitRefusalNotices, frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
-import { paidCallerId, paidCallsOffFor, paidCallsOffNotice, withPaidCallsOff, type PaidCallsOffScope } from '../core/paid-calls-off.ts';
+import { paidCallerId, paidCallsOffAtStart, paidCallsOffNotice, withPaidCallsOff, type PaidCallsOffScope } from '../core/paid-calls-off.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
@@ -1395,7 +1395,7 @@ async function dispatchResolvedCall(
   let paidOff: PaidCallsOffScope | null = null;
   const paidOffNotices = () => paidOff?.touched && !currentScopedGrant() ? [paidCallsOffNotice()] : [];
   try {
-    if (ctx.remote !== false && await paidCallsOffFor(engine, paidCallerId(opts.auth))) paidOff = { touched: false };
+    if (ctx.remote !== false && await paidCallsOffAtStart(engine, paidCallerId(opts.auth), currentCallerAccess().remotePolicy?.paidCallsOff)) paidOff = { touched: false };
     if (ctx.remote !== false && op.requiredScopes?.length) {
       let scopes = ctx.auth?.scopes;
       if (!scopes && ctx.transport === 'stdio') {

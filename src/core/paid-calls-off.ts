@@ -53,6 +53,19 @@ export function paidCallerId(auth: { clientId: string; principal?: { id: string 
   return auth?.principal?.id ?? auth?.clientId ?? STDIO_CALLER;
 }
 
+/**
+ * The switch as a tool call starts: `held` is the value the request's read policy already read (null when unset,
+ * undefined when it read none). An unreadable switch counts as off.
+ */
+export async function paidCallsOffAtStart(engine: { getConfig(key: string): Promise<string | null | undefined> }, clientId: string, held: string | null | undefined): Promise<boolean> {
+  try {
+    const listed = parsePaidCallsOff(held !== undefined ? held : await engine.getConfig(PAID_CALLS_OFF_KEY));
+    return listed === 'all' || listed.has(clientId);
+  } catch {
+    return true;
+  }
+}
+
 /** Whether the owner turned paid calls off for `clientId` (`paidCallerId`). A failed config read throws. */
 export async function paidCallsOffFor(engine: { getConfig(key: string): Promise<string | null | undefined> }, clientId: string): Promise<boolean> {
   const listed = parsePaidCallsOff(await engine.getConfig(PAID_CALLS_OFF_KEY));
