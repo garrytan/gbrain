@@ -37,9 +37,8 @@ import { atomMovedOriginPrivateSql, atomOriginSlugsSql, chronicleOriginNotVisibl
 import { notMadeFromClosedSourceSql } from '../access/closed-lineage.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { ACCESS_TABLES_READABLE_SQL, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
-import { readConfigRows, type ConfigReader } from '../config-values.ts';
+import { PAID_CALLS_OFF_KEY, readConfigRows, type ConfigReader } from '../config-values.ts';
 import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
-import { PAID_CALLS_OFF_KEY } from '../paid-calls-off.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
 

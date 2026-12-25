@@ -23,8 +23,9 @@ import { priceFor, type BudgetKind } from './budget/reservation-cost.ts';
 import type { TouchpointKind } from './ai/types.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import type { Notice } from './agent-output.ts';
+import { PAID_CALLS_OFF_KEY } from './config-values.ts';
 
-export const PAID_CALLS_OFF_KEY = 'mcp.paid_calls_off';
+export { PAID_CALLS_OFF_KEY };
 /** The `page_embedding_budget` hold reason of a page a listed client wrote. */
 export const PAID_CALLS_OFF_HOLD = 'paid_calls_off';
 
