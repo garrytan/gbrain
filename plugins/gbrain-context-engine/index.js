@@ -22076,9 +22076,58 @@ var init_limits2 = __esm(() => {
 });
 
 // src/core/fts-language.ts
+var exports_fts_language = {};
+__export(exports_fts_language, {
+  FTS_CJK_BOUNDARY_REGEX: () => FTS_CJK_BOUNDARY_REGEX,
+  FTS_INPUT_FUNCTION_SQL: () => FTS_INPUT_FUNCTION_SQL,
+  FTS_REINDEX_CHECKPOINT: () => FTS_REINDEX_CHECKPOINT,
+  FTS_REINDEX_MARKER_KEY: () => FTS_REINDEX_MARKER_KEY,
+  PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS: () => PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS,
+  PAGE_TIMELINE_FTS_MAX_CHARS: () => PAGE_TIMELINE_FTS_MAX_CHARS,
+  applyFtsLanguagePolicy: () => applyFtsLanguagePolicy,
+  chunkSearchVectorSql: () => chunkSearchVectorSql,
+  chunkSearchVectorTriggerFnSql: () => chunkSearchVectorTriggerFnSql,
+  factsFtsDocument: () => factsFtsDocument,
+  factsFtsIndexSql: () => factsFtsIndexSql,
+  ftsLanguageIsPinned: () => ftsLanguageIsPinned,
+  getFtsLanguage: () => getFtsLanguage,
+  headStemsSql: () => headStemsSql,
+  pageSearchVectorSql: () => pageSearchVectorSql,
+  pageSearchVectorTriggerFnSql: () => pageSearchVectorTriggerFnSql,
+  pinFtsLanguage: () => pinFtsLanguage,
+  resetFtsLanguageCache: () => resetFtsLanguageCache,
+  setBrainFtsLanguage: () => setBrainFtsLanguage
+});
+function getFtsLanguage() {
+  if (pinnedLanguage !== null)
+    return pinnedLanguage;
+  if (cachedLanguage !== null)
+    return cachedLanguage;
+  const raw = process.env.GBRAIN_FTS_LANGUAGE?.trim();
+  const fallback = brainLanguage ?? DEFAULT_LANGUAGE;
+  if (!raw) {
+    cachedLanguage = fallback;
+    return cachedLanguage;
+  }
+  if (!VALID_CONFIG_NAME.test(raw)) {
+    console.warn(`[gbrain] Invalid GBRAIN_FTS_LANGUAGE='${raw}' — must match /^[a-z][a-z0-9_]*$/. ` + `Falling back to '${fallback}'.`);
+    cachedLanguage = fallback;
+    return cachedLanguage;
+  }
+  cachedLanguage = raw;
+  return cachedLanguage;
+}
+function resetFtsLanguageCache() {
+  cachedLanguage = null;
+  brainLanguage = null;
+  pinnedLanguage = null;
+}
 function pinFtsLanguage(lang) {
   if (VALID_CONFIG_NAME.test(lang))
     pinnedLanguage = lang;
+}
+function ftsLanguageIsPinned() {
+  return pinnedLanguage !== null;
 }
 function setBrainFtsLanguage(lang) {
   if (!VALID_CONFIG_NAME.test(lang) || lang === brainLanguage)
@@ -22086,11 +22135,78 @@ function setBrainFtsLanguage(lang) {
   brainLanguage = lang;
   cachedLanguage = null;
 }
-var VALID_CONFIG_NAME, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX;
+function applyFtsLanguagePolicy(sql) {
+  const lang = getFtsLanguage();
+  if (lang === DEFAULT_LANGUAGE)
+    return sql;
+  return sql.replaceAll(`to_tsvector('${DEFAULT_LANGUAGE}',`, `to_tsvector('${lang}',`);
+}
+function headStemsSql(lang = getFtsLanguage()) {
+  return `SELECT h, ARRAY(SELECT t.i FROM unnest($2::text[]) WITH ORDINALITY AS t(term, i)
+       WHERE to_tsvector('${lang}'::regconfig, h) @@ plainto_tsquery('${lang}'::regconfig, t.term)) AS i
+     FROM unnest($1::text[]) AS h`;
+}
+function factsFtsDocument(alias, lang = getFtsLanguage()) {
+  const col = (c) => alias ? `${alias}.${c}` : c;
+  const vector = (text) => `to_tsvector('${lang}'::regconfig, ${text})`;
+  const slug = col("entity_slug");
+  const base = vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
+  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
+  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+}
+function factsFtsIndexSql(name, lang) {
+  return `CREATE INDEX IF NOT EXISTS ${name} ON facts USING gin (${factsFtsDocument(null, lang)}) WHERE expired_at IS NULL`;
+}
+function pageSearchVectorSql(title, timeline, lang = getFtsLanguage()) {
+  return `setweight(to_tsvector('${lang}',gbrain_fts_input(COALESCE(${title},''))),'A') || setweight(to_tsvector('${lang}',gbrain_fts_input(left(${timeline}::text,${PAGE_TIMELINE_FTS_MAX_CHARS}))),'C')`;
+}
+function chunkSearchVectorSql(lang, row = "") {
+  return `setweight(to_tsvector('${lang}', gbrain_fts_input(COALESCE(${row}doc_comment, ''))), 'A') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(COALESCE(${row}symbol_name_qualified, ''))), 'A') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(COALESCE(${row}chunk_text, ''))), 'B')`;
+}
+function pageSearchVectorTriggerFnSql(lang) {
+  return `CREATE OR REPLACE FUNCTION update_page_search_vector() RETURNS trigger SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  timeline_text TEXT;
+  timeline_lead_text TEXT;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    ${requireMaintainerPoliciesSql("timeline_entries", ["SELECT"], "    ")}
+  END IF;
+  SELECT coalesce(string_agg(summary || ' ' || detail, ' ' ORDER BY id), '')
+  INTO timeline_text
+  FROM timeline_entries
+  WHERE page_id = NEW.id;
+
+  IF NEW.timeline IS NULL THEN
+    timeline_lead_text := NEW.timeline_lead;
+  END IF;
+
+  NEW.search_vector :=
+    setweight(to_tsvector('${lang}', gbrain_fts_input(coalesce(NEW.title, ''))), 'A') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(left(coalesce(NEW.timeline, timeline_lead_text, ''), ${PAGE_TIMELINE_FTS_MAX_CHARS}))), 'C') ||
+    setweight(to_tsvector('${lang}', gbrain_fts_input(left(coalesce(timeline_text, ''), ${PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS}))), 'C');
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;`;
+}
+function chunkSearchVectorTriggerFnSql(lang) {
+  return `CREATE OR REPLACE FUNCTION update_chunk_search_vector() RETURNS TRIGGER SET search_path = pg_catalog, public, pg_temp AS $fn$
+BEGIN
+  NEW.search_vector :=
+    ${chunkSearchVectorSql(lang, "NEW.")};
+  RETURN NEW;
+END;
+$fn$ LANGUAGE plpgsql;`;
+}
+var VALID_CONFIG_NAME, DEFAULT_LANGUAGE = "english", FTS_REINDEX_MARKER_KEY = "fts.reindex_in_progress", FTS_REINDEX_CHECKPOINT, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX, PAGE_TIMELINE_FTS_MAX_CHARS = 65536, PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS = 32768;
 var init_fts_language = __esm(() => {
   init_cjk();
   init_derived_state_maintainers();
   VALID_CONFIG_NAME = /^[a-z][a-z0-9_]*$/;
+  FTS_REINDEX_CHECKPOINT = { pages: "fts_pages", content_chunks: "fts_content_chunks" };
   CJK_CLASS = `[${CJK_SLUG_CHARS}]`;
   FTS_INPUT_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fts_input(t text) RETURNS text
   LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
@@ -23488,17 +23604,20 @@ async function connectPostgresEngine(cfg) {
         database_path: cfg?.database_path,
         poolSize: 4
       };
+      const { readFtsLanguageStamp } = await loadContextModule("src/core/fts-language-stamp.ts", () => Promise.resolve().then(() => (init_fts_language_stamp(), exports_fts_language_stamp)));
+      const { setBrainFtsLanguage } = await loadContextModule("src/core/fts-language.ts", () => Promise.resolve().then(() => (init_fts_language(), exports_fts_language)));
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
+      const lang = await readFtsLanguageStamp(engine).catch(async (e) => {
+        await engine.disconnect().catch(() => {});
+        throw e;
+      });
       if (_pg !== conn) {
         await engine.disconnect();
         return null;
       }
-      const { adoptBrainFtsLanguage } = await loadContextModule("src/core/fts-language-stamp.ts", () => Promise.resolve().then(() => (init_fts_language_stamp(), exports_fts_language_stamp)));
-      await adoptBrainFtsLanguage(engine).catch(async (e) => {
-        await engine.disconnect().catch(() => {});
-        throw e;
-      });
+      if (lang)
+        setBrainFtsLanguage(lang);
       conn.engine = engine;
       return engine;
     } catch {
