@@ -56,6 +56,8 @@ writes_pages: false
 when_to_use: "Use when the user asks: \"add a page type\", \"add a type to my schema\", \"my brain has untyped pages\", \"schema isn't matching my notes\", \"propose new types from my corpus\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # schema-author — evolve your schema pack
 
 ## Non-goals (use these other skills instead)

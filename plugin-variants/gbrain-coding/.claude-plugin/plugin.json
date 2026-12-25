@@ -26,6 +26,8 @@
         "serve",
         "--surface",
         "full",
+        "--advertise",
+        "verbs",
         "--source-guard"
       ],
       "cwd": "${CLAUDE_PLUGIN_ROOT}"
