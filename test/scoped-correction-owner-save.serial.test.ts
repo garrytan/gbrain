@@ -80,23 +80,30 @@ function brainAt(home: string): Brain {
           await Bun.sleep(25);
         }
       };
-      const prompt: Session['prompt'] = async (text, harness) => {
+      /** One hook run and how it says it went; past its 800 ms deadline it prints nothing and says `degraded`. */
+      const ask = async (text: string, harness: string) => {
         const r = await run(['hook', 'user-prompt', '--harness', harness],
           JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: crypto.randomUUID(), cwd: home, prompt: text }));
         expect(r.code).toBe(0);
-        return r.out.trim() ? JSON.parse(r.out).hookSpecificOutput.additionalContext : '';
+        const beats = (await Bun.file(join(home, '.gbrain', 'integrations', 'hooks', 'heartbeat.jsonl')).text().catch(() => '')).trim().split('\n');
+        const beat = beats.filter(Boolean).map(l => JSON.parse(l)).findLast(b => b.event === 'user-prompt') ?? {};
+        return { ok: beat.outcome === 'ok', beat, text: r.out.trim() ? JSON.parse(r.out).hookSpecificOutput.additionalContext as string : '' };
+      };
+      // On a busy runner the hook can miss its deadline. Its silence then says nothing about corrections, so the prompt is
+      // asked again; what the assertions read is always an answer.
+      const prompt: Session['prompt'] = async (text, harness) => {
+        const deadline = Date.now() + 60_000;
+        for (;;) {
+          const a = await ask(text, harness);
+          if (a.ok) return a.text;
+          if (Date.now() > deadline) throw new Error(`the hook never answered in time: ${JSON.stringify(a.beat)}`);
+        }
       };
       try {
         await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } });
         send({ method: 'notifications/initialized' });
-        const deadline = Date.now() + 30_000;
         // The hook answers through the serve's local socket, which binds just after the MCP handshake.
-        while (Date.now() < deadline) {
-          await prompt('warm up', 'claude-code');
-          const beats = await Bun.file(join(home, '.gbrain', 'integrations', 'hooks', 'heartbeat.jsonl')).text().catch(() => '');
-          if (JSON.parse(beats.trim().split('\n').at(-1) || '{}').outcome === 'ok') break;
-          await Bun.sleep(200);
-        }
+        await prompt('warm up', 'claude-code');
         return await fn({
           prompt,
           call: async (tool, args) => {
