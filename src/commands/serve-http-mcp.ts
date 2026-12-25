@@ -499,7 +499,9 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // sources_admin / users_admin scopes resolve through the same
   // hierarchy. Plain string includes() at this site would have made
   // sources_admin tokens look like they couldn't even read.)
-  const requiredScope = op.scope || 'read';
+  // The refusal names every scope the op needs (join_brain: read + skills_member_self), or its fix would rescope to the
+  // scopes already held, as src/mcp/http-transport.ts does.
+  const requiredScopes = [op.scope || 'read', ...(op.requiredScopes ?? [])];
   // FOV-4: agentCallable carve-out mirrors the tools/list filter above —
   // an op listed for an agent-only token must not scope-deny at call time.
   // #5575: an owner-only (cliOnly) op is refused for every remote caller by the
@@ -511,7 +513,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       const refusal = await episodeRemoteRefusalError(engine, ctx.config, { remote: true, transport: 'http' });
       return qmMemoryToolResult(name, errorResult(refusal, { remote: true, transport: 'http', auth: authInfo }, { op: name }), state.actorHeader != null);
     }
-    return qmMemoryToolResult(name, await rejectInsufficientMcpScope(ctx, state, name, requiredScope, requestMetaSessionId(request.params)), state.actorHeader != null);
+    return qmMemoryToolResult(name, await rejectInsufficientMcpScope(ctx, state, name, requiredScopes, requestMetaSessionId(request.params)), state.actorHeader != null);
   }
 
   // F8: redact request payload by default (declared keys only via the
@@ -700,7 +702,7 @@ async function rejectInsufficientMcpScope(
   ctx: ServeHttpContext,
   state: McpRequestState,
   name: string,
-  requiredScope: string,
+  requiredScopes: readonly string[],
   sessionId?: string,
 ): Promise<ToolResult> {
   const { engine, broadcastEvent } = ctx;
@@ -714,11 +716,12 @@ async function rejectInsufficientMcpScope(
   // list, or list/call drifted). status='denied_after_list' makes the
   // honest-catalog metric a one-line count that trends to zero.
   const latency = Date.now() - startTime;
+  const requires = `requires '${requiredScopes.join("', '")}'`;
   await writeRequestLog(
     engine,
     `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
      VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-    [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: requires '${requiredScope}'`],
+    [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: ${requires}`],
     [null],
   );
   broadcastEvent({
@@ -727,10 +730,10 @@ async function rejectInsufficientMcpScope(
     scopes: authInfo.scopes.join(','),
     latency_ms: latency,
     status: 'denied_after_list',
-    error: { code: 'insufficient_scope', message: `requires '${requiredScope}'` },
+    error: { code: 'insufficient_scope', message: requires },
     timestamp: new Date().toISOString(),
   });
-  const denial = scopeDeniedError({ op: name, required: [requiredScope], auth: authInfo, transport: 'http' });
+  const denial = scopeDeniedError({ op: name, required: requiredScopes, auth: authInfo, transport: 'http' });
   const opts = { remote: true, transport: 'http' as const, auth: authInfo, config: ctx.config, surfaceCeiling: state.surfaceCeiling,
     ...(sessionId ? { sessionId } : {}), ...(ctx.noticeLedger ? { noticeLedger: ctx.noticeLedger } : {}) };
   const notices = await grantBlockedNotices(engine, opts, true);
