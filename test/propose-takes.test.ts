@@ -734,7 +734,8 @@ New prose appended here.`;
     const pageSelect = captured.find(c => c.sql.includes('FROM pages'));
     expect(pageSelect).toBeDefined();
     expect(pageSelect!.sql).toContain('SELECT slug, source_id, compiled_truth');
-    expect(pageSelect!.sql).not.toContain('*');
+    // A star inside a string literal is a value (pg_policy.polcmd = '*'), never a column list.
+    expect(pageSelect!.sql.replace(/'[^']*'/g, "''")).not.toContain('*');
     // Scalar sourceId scope from ctx binds as a plain equality param.
     expect(pageSelect!.params[0]).toBe('default');
   });

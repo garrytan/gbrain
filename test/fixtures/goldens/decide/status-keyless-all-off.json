@@ -6,6 +6,7 @@
         "S1 on: reranker spend controls (BudgetKind rerank)",
         "llm: providers: chat spend controls (BudgetKind chat)"
       ],
+      "remote_enabled": true,
       "remote_share": 0.5,
       "remote_today_usd": 0,
       "spent_today_usd": 0

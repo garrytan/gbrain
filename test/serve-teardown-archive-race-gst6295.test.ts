@@ -23,7 +23,7 @@ import { acquireLock, LiveServeLockError, readMetadata, releaseLock, type LockHa
 import { markPgliteClosing, registerPgliteClosingMarker, withPgliteClosingWaitCap } from '../src/core/pglite-lifecycle.ts';
 import { ENGINE_ROOT } from '../src/core/engine-root.ts';
 import { DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, liveServeWaitMsForCliCommand, MAX_LIVE_SERVE_WAIT_MS, resolveLiveServeWaitMs, retryOnLiveServeLock } from '../src/core/engine-connect.ts';
-import { BrainRegistry } from '../src/core/brain-registry.ts';
+import { BrainRegistry, __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
 import { runServe } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
@@ -135,6 +135,7 @@ afterEach(async () => {
   console.debug = __realConsoleDebug;
   _resetStdoutRedirectForTests();
   __resetDelegatedSyncForTests();
+  __resetMountedBrainForTests();
   setKeywordTimeoutReruns(false);
   for (const lock of locks.splice(0)) await releaseLock(lock).catch(() => {});
   for (const child of children.splice(0)) {
@@ -966,8 +967,7 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     }
   });
 
-  test('orphaned gbrain serve after abrupt parent SIGKILL (even with no ps binary / MCP_STDIO=1) exits cleanly and unblocks transcripts archive run', async () => {
-    const runOrphanCase = async (extraChildEnv: Record<string, string>) => {
+  const runOrphanCase = async (extraChildEnv: Record<string, string>) => {
       const home = makeTempHome();
       const dataDir = initPgliteBrain(home);
       const pidFile = join(home, 'serve.pid');
@@ -1064,13 +1064,19 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
           try { process.kill(servePid, 'SIGKILL'); } catch { /* exited concurrently */ }
         }
       }
-    };
+  };
 
-    // Case A: normal stdio MCP child whose parent is SIGKILLed in a minimal container (no ps on PATH).
+  test('orphaned gbrain serve after abrupt parent SIGKILL with no ps binary exits cleanly and unblocks transcripts archive run', async () => {
     await runOrphanCase({});
-    // Case B: MCP_STDIO=1 (stdin EOF ignored, isolating Linux /proc/self/stat 1s parent-PID watchdog with no ps).
-    if (process.platform === 'linux') await runOrphanCase({ MCP_STDIO: '1' });
+  }, 90_000);
 
+  test('orphaned gbrain serve with MCP_STDIO=1 exits cleanly and unblocks transcripts archive run', async () => {
+    if (process.platform !== 'linux') return;
+    await runOrphanCase({ MCP_STDIO: '1' });
+  }, 90_000);
+
+  test('parent SIGKILLed during boot after .gbrain-lock appears exits cleanly and releases the lock', async () => {
+    if (process.platform !== 'linux') return;
     // Case C: parent SIGKILLed DURING boot right after .gbrain-lock appears (tests eager PROCESS_LAUNCH_PPID capture).
     if (process.platform === 'linux') {
       const home = makeTempHome();
@@ -1121,5 +1127,5 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
         }
       }
     }
-  }, 90_000);
+  }, 60_000);
 });

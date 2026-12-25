@@ -309,6 +309,8 @@ export interface HarnessReceipt {
   source_pinned?: false;
   skills_policy?: 'follow' | 'memory-only';
   harness_tokens?: Partial<Record<HarnessTarget['host'], { id?: string; minted: boolean; name: string }>>;
+  /** How an app was connected when a later run for another app wrote the record (harness-apps.ts); absent = as the record says. */
+  apps?: Partial<Record<HarnessTarget['host'], Pick<HarnessReceipt, 'url' | 'source_id' | 'source_pinned' | 'source_named' | 'skills_policy'>>>;
   shared_skills?: Array<{
     host: HarnessTarget['host'];
     root: string;
@@ -381,6 +383,8 @@ export function readHarnessReceiptState(gbrainHomeDir: string): HarnessReceiptRe
           !Array.isArray(parsed.harness_tokens) && Object.entries(parsed.harness_tokens).every(([host, token]) =>
             ['claude-code', 'codex', 'opencode'].includes(host) && token && typeof token.name === 'string' &&
             typeof token.minted === 'boolean' && (token.id === undefined || typeof token.id === 'string')))) &&
+        (parsed.apps === undefined || (parsed.apps !== null && typeof parsed.apps === 'object' &&
+          Object.values(parsed.apps).every(app => app && typeof app.url === 'string' && typeof app.source_id === 'string'))) &&
         (parsed.shared_skills === undefined || (Array.isArray(parsed.shared_skills) && parsed.shared_skills.every(entry =>
           entry && ['claude-code', 'codex', 'opencode'].includes(entry.host) && typeof entry.root === 'string' &&
           typeof entry.url === 'string' && typeof entry.name === 'string' && typeof entry.status === 'string')));

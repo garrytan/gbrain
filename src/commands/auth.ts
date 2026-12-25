@@ -42,6 +42,7 @@ import { assertActiveSourceIds, clientReadsChange, parseCreateSourceFlags, readS
 import { migrateLegacyTokens, parseRescopeTokenArgs, renderLegacyGrantAxis, rescopeLegacyToken, resolveRescopeTarget, type MigrateLegacyResult, type RescopeTokenResult } from '../core/grants/legacy-token.ts';
 import { bindCredential, type BindingPatch, type BindingResult } from '../core/access/members.ts';
 import { bindingLine, checkBindingTarget, takeBindingFlags } from './auth-binding.ts';
+import { paidCallsOffLine } from './config/paid-calls-off-value.ts';
 import { mintToken } from './auth-mint.ts';
 import { assertCredentialScoped, logReadsUnscopedChange } from '../core/access/requester-scope.ts';
 import { exitCliError } from '../cli/cli-error.ts';
@@ -885,7 +886,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
         }
         const parsedToken = parseRescopeTokenArgs(command.kind === 'bare' ? [command.name, ...command.args] : command.args);
         const shown = await rescopeLegacyToken(engine, parsedToken);
-        printTokenRescope(shown, parsedToken.json);
+        await printTokenRescope(engine, shown, parsedToken.json);
         return shown.changed || parsedToken.json ? undefined : console.log(`  All limits: ${describeTokenLimits((await readStoredToken(engine, { id: shown.id }))!)}`);
       }
       // GBRA-218: the binding is validated before any grant changes and applied after them; it is not a grant axis.
@@ -905,7 +906,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
       const result = await rescopeLegacyToken(engine, parsed);
       const bound = await bindCredential(engine, { kind: 'token', id: result.id }, binding.patch, { dryRun });
       auditReadsUnscoped(bound, `token ${result.name}`, dryRun);
-      printTokenRescope(result, parsed.json, bound);
+      await printTokenRescope(engine, result, parsed.json, bound);
     });
   } catch (error) {
     if (error instanceof OperationError) exitCliError(error, 'auth');
@@ -943,6 +944,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
     console.log(`OAuth client grants: ${existing.clientName} (${clientId})`);
     console.log(`  Revision: ${existing.revision}`);
     printClientGrantAxes(existing);
+    for (const line of await paidCallsOffLine(engine, clientId)) console.log(line);
     if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
     console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
@@ -981,7 +983,7 @@ function printClientGrantAxes(grant: ClientGrant, before?: ClientGrant) {
   if (before) for (const line of privateFactsWarning(before.privateFacts, grant.privateFacts)) console.log(line);
 }
 
-function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
+async function printTokenRescope(engine: BrainEngine, result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
   if (json) { console.log(JSON.stringify(bound ? { ...result, binding: bound } : result, null, 2)); return; }
   const verb = !result.changed ? 'grants' : result.dryRun ? 'grant preview' : 'rescoped';
   console.log(`Legacy token ${verb}: ${result.name} (${result.id})`);
@@ -996,6 +998,7 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
     console.log(`  Private pages: ${ppBefore === ppAfter ? ppAfter : `${ppBefore} -> ${ppAfter}`}`);
   }
   for (const line of privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts)) console.log(line);
+  for (const line of await paidCallsOffLine(engine, result.id)) console.log(line);
   console.log(`  Grant revision: ${result.revision.before === result.revision.after ? result.revision.after : `${result.revision.before} -> ${result.revision.after}`}`);
   for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, result.dryRun));

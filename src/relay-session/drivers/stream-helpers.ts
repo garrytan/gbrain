@@ -20,6 +20,8 @@ export const RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES = 384 * 1024;
 export const RELAY_V2_MAX_SINGLE_EVENT_JSON_BYTES = 640 * 1024;
 export const RELAY_V2_DEFAULT_PAYLOAD_MAX_DEPTH = 16;
 export const RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS = 300_000;
+/** How long a running turn may stay silent before it counts as hung. Every line the harness writes starts it again. */
+export const RELAY_V2_TURN_SILENCE_LIMIT_MS = 1_800_000;
 
 export interface RelayV2DriverEmittedEvent {
   event_id: string;
@@ -354,6 +356,30 @@ export function killProcessTreeSync(child: ChildProcess, signal: NodeJS.Signals 
     child.kill(signal);
   } catch { // silent-read-ok: child handle already terminated
   }
+}
+
+/** ACP ends a finished turn with `end_turn`, Claude with `success`, Codex with `completed`. Any other reason means it was cut off. */
+export function isUnfinishedTurn(stopReason: string): boolean {
+  return !['end_turn', 'success', 'completed'].includes(stopReason);
+}
+
+/**
+ * Final session state after the agent process ended. Agents exit with code 0 also when their
+ * last turn was cancelled, so an unfinished turn makes the session a failure with a non-zero code.
+ */
+export function exitedSessionState(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  turnUnfinished: boolean,
+): Record<string, unknown> {
+  if (!turnUnfinished) return { status: code === 0 ? 'completed' : 'failed', exit_code: code, signal };
+  return {
+    status: 'failed',
+    error_code: 'turn_unfinished',
+    exit_code: code || 1,
+    agent_exit_code: code,
+    signal,
+  };
 }
 
 /**

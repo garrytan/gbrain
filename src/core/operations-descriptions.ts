@@ -26,8 +26,8 @@ export const FIND_ANOMALIES_DESCRIPTION =
 
 export const FIND_EXPERTS_DESCRIPTION =
   "Answers 'who in my brain knows about <topic>'. Returns ranked person/company " +
-  "pages by expertise depth (sub-linear match score), relationship recency " +
-  "(exp decay with 6-month half-life), and salience. Use this for questions " +
+  "pages by expertise depth, relationship recency and salience. Rows with " +
+  "match: weak mean nobody clearly matches: say so, then offer them as possibilities. Use this for questions " +
   "like 'who should I talk to about X', 'who knows about Y', 'find me someone " +
   "who's worked on Z', or any expertise-routing intent. Filters at SQL to " +
   "person + company pages — does NOT return notes or articles. Pair with " +
@@ -46,7 +46,7 @@ export const GET_RECENT_TRANSCRIPTS_DESCRIPTION =
 // ──────────────────────────────────────────────────────────────────────────────
 
 export const LIST_PAGES_DESCRIPTION =
-  "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.";
+  "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: offset, or updated_asc + updated_after + updated_after_slug.";
 
 export type CallableToolPredicate = (name: string) => boolean;
 
@@ -281,7 +281,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     const tail: string[] = [];
     if (c('entity')) tail.push('Card: entity');
     if (c('synthesize')) tail.push(tail.length ? 'reasoning: synthesize' : 'Reasoning: synthesize');
-    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
+    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages; for a period: since + until' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
   },
   remember: c =>
     'Save {fact, provenance (required), `entity` (subject' + (c('recall') ? '; recall needs it' : '') + ')} or items[]. Branch on `status`' + (c('get_write_request') ? '; write_pending: poll get_write_request' : '') + '.',

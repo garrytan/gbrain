@@ -61,7 +61,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  authorize, checkRecordIsCurrent, compareVersions, currentStable, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
+  authorize, checkRecordIsCurrent, compareVersions, currentStable, differingWorkflows, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF, workflowsNote,
   type PromoteDeps, type Promotion,
 } from './promote-stable.ts';
 import { judgeCanary, parseCanaryPosters, readCanaryStatuses } from './stable-canary.ts';
@@ -321,6 +321,8 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     }
     if (canary.state === 'untested') { skipCanary(); continue; }
     deps.log(`[stable-daily] ${canary.why}.`);
+    const workflows = limit || deps.dryRun ? await differingWorkflows(deps, rel.commit) : null;
+    if (workflows) deps.log(workflowsNote(rel.version, workflows));
     if (limit) {
       held = { version: rel.version, why: `${reason}; v${rel.version} qualifies, but stable moved to v${limit.version} at ${limit.at} and moves forward at most once per UTC day, at least ${MIN_HOURS_BETWEEN_PROMOTIONS} hours apart, so it waits until ${limit.opens}` };
       break;

@@ -1,4 +1,5 @@
 /** `performSync`: the library entrypoint (dispatch, filesystem lock, writer lock). */
+import { join } from 'node:path';
 import { serr } from '../../core/console-prefix.ts';
 import {
   assertSyncDispatchActive,
@@ -30,6 +31,7 @@ import type { IdleSkip } from '../../core/persistence/sync-idle-skips.ts';
 import { runConnectorSync } from './connector.ts';
 import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
+import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
@@ -229,7 +231,14 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   }
   // Per-source leases protect the commit/bookmark window. A caller may
   // skip this lease only when its broader scope already serializes the work.
-  const work = (options: SyncOpts) => plainRoot ? performPlainDirectorySync(engine, options, plainRoot, false) : performSyncInner(engine, options);
+  const work = async (options: SyncOpts) => {
+    if (plainRoot) return performPlainDirectorySync(engine, options, plainRoot, false);
+    const result = await performSyncInner(engine, options);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the local operator's --src-subpath, which the sync above already proved inside the git root
+    const sourceRoot = filesystemRoot && options.srcSubpath ? join(filesystemRoot, options.srcSubpath) : filesystemRoot;
+    if (!options.dryRun) await syncWithdrawalFiles(engine, options.sourceId ?? 'default', sourceRoot, { write: true, log: serr });
+    return result;
+  };
   if (opts.skipLock || opts.dryRun) {
     return finish(await work(opts), true);
   }

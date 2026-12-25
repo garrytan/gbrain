@@ -44,11 +44,11 @@ import { listCorePages, loadCoreBlock } from '../core/core-memory.ts';
 import {
   COMPILED_BLOCK,
   compiledHeaderInfo,
-  ensureGitExcluded,
   extractManagedBlock,
   formatShellCommand,
   gitRoot,
   isGitTracked,
+  keepOutOfGit,
   readCompiledViewsState,
   updateCompiledCoreRecord,
   type CompiledViewRecord,
@@ -220,7 +220,8 @@ Flags:
   --check            Recompile in memory and byte-compare against the
                      existing output. Exit 0 same, 1 different, 2 error.
   --include-core     Render always-loaded core memory first, in full. Refused
-                     when the output file is tracked by git.
+                     when git would share the file. A file gbrain writes in
+                     full is added to .git/info/exclude for that.
   --remove-core      Recompile without core (codex-global: remove the block).
   --include-rules    Add your confirmed standing rules after core (gbrain rules).
                      Refused when the output file is tracked by git.
@@ -363,7 +364,7 @@ async function compileScopedSnapshot(tx: BrainEngine, opts: CompileSnapshotOptio
     coreRenderedRefs = block.pages.map(p => ({ source_id: p.source_id, slug: p.slug, revision: p.revision ?? null }));
   }
   const rulesSection = opts.includeRules
-    ? await (await import('../core/rules/section.ts')).rulesSectionFor(tx, { remote: false, sourceId: opts.sourceId })
+    ? await (await import('../core/rules/section.ts')).rulesSectionFor(tx, { remote: false, sourceId: opts.sourceId, includeScoped: true })
     : null;
   const ruleRenderedRefs: CompiledViewRenderedRef[] = (rulesSection?.rules ?? []).flatMap(r => {
     const slug = ruleSlugOf(r.id);
@@ -457,13 +458,11 @@ export async function runCompileContext(
         return state.ok ? (state.files.find(r => r.path === absOutPath) ?? null) : null;
       })()
       : null;
-    // Before anything is written, .git/info/exclude included.
     if (!flags.stdout && !flags.check) refuseUserText(outPath, flags.target, openUserFile(outPath).text, priorRecord);
 
     // Core reaches every session that loads this file, so it never goes into a shared (git-tracked) file.
-    // --check is strictly read-only and never edits .git/info/exclude.
+    // --check is strictly read-only and never edits .git/info/exclude; keepOutOfGit below decides for a write.
     if ((flags.includeCore || flags.includeRules) && !flags.stdout) {
-      if (flags.target === 'hermes' && !flags.check && !isGitTracked(outPath)) ensureGitExcluded(outPath);
       if (isGitTracked(outPath)) {
         process.stderr.write(`compile-context: ${outPath} is tracked by git, so always-loaded core memory and standing rules will not be written into it (they would be committed and shared). `
           + 'Use a local target (--target claude-code, hermes or codex-global) or --out <untracked path>, or drop --include-core and --include-rules.\n');
@@ -603,9 +602,11 @@ export async function runCompileContext(
     // Without a recorded hash (another computer, an older gbrain, a damaged ledger) an edit can't be seen, so the old text is kept.
     const unseen = !SPLICE_TARGETS.has(flags.target) && existingForWrite.trim() && existingForWrite !== fileText && !priorRecord?.block_sha256;
     const backup = unseen ? gbrainPath('replaced-files', `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}-${basename(outPath)}`) : undefined;
+    const excluded = (flags.includeCore || flags.includeRules) && keepOutOfGit(outFile.path, !SPLICE_TARGETS.has(flags.target));
     if (backup) mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
     outFile.write(fileText, backup);
     if (backup) process.stderr.write(`compile-context: no record of what gbrain last wrote to ${outPath}, so its old text was kept in ${backup}\n`);
+    if (excluded) process.stderr.write(`compile-context: ${outFile.path} holds core memory or standing rules, so it is now listed in this repository's .git/info/exclude and git leaves it alone\n`);
     const emittedBlock = SPLICE_TARGETS.has(flags.target)
       ? (() => {
         const managed = extractManagedBlock(fileText);
@@ -637,7 +638,7 @@ export async function runCompileContext(
     } else {
       process.stdout.write(
         `compile-context: wrote ${meta.entries_used} entr${meta.entries_used === 1 ? 'y' : 'ies'} ` +
-          `(${meta.total_output_tokens} tokens, budget ${meta.requested_budget}) → ${outPath}\n`,
+          `(${meta.total_output_tokens} tokens, budget ${meta.requested_budget}) → ${outPath}${outFile.path === outPath ? '' : ` (${outFile.path})`}\n`,
       );
       if (flags.target === 'claude-code') {
         const rel = relative(cwd, outPath);

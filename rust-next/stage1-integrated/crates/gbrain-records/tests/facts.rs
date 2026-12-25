@@ -3,7 +3,7 @@
 use common::*;
 use gbrain_records::access::Caller;
 use gbrain_records::rows::*;
-use gbrain_records::store::{Snapshot, Way, Writer};
+use gbrain_records::store::{Snapshot, Way};
 use serde_json::{Value, json};
 
 mod common;
@@ -231,9 +231,9 @@ fn what_belongs_to_a_deleted_page_waits_until_it_is_restored() {
     assert_eq!(see(), (3, 3, [true; 3], true));
     b.go(delete("m"));
     assert_eq!(see(), (1, 2, [false, false, true], false));
-    // Another page of the name is there. The fact about it is read again, and what is on the old one waits.
+    // Another page of the name is there. The link to it and the fact about it are read again, and what is on the old one waits.
     let new = b.go(put("m", json!({})));
-    assert_eq!(see(), (1, 2, [false, true, true], true));
+    assert_eq!(see(), (2, 2, [false, true, true], true));
     b.save(&purge(new));
     assert_eq!(see(), (1, 2, [false, false, true], false));
     b.go(restore(m));
@@ -281,6 +281,83 @@ fn a_replaced_fact_ends_when_the_next_begins() {
     });
     assert_eq!(read(), (until, 0, at));
     assert_eq!(texts(&b.now(), &Caller::local(), list), ["10 dollars"]);
+}
+
+/// What a caller may not read about a replacement looks as if the fact had only ended.
+#[test]
+fn a_replaced_fact_is_read_with_the_last_one_in_its_place() {
+    let b = Brain::with_people("in-its-place");
+    let acme = b.go(note(ACME, json!({}), &[]));
+    let deal = b.go(note("notes/deal", json!({}), &[]));
+    let secret = b.go(note("private/deal", private(), &[]));
+    let next = |old: u64, page: &str, text: &str, from: &str| {
+        b.go(Change::ReplaceFact {
+            fact: Fact {
+                valid_from: from.into(),
+                ..stated(text)
+            },
+            page: Some(page.into()),
+            about: Some(ACME.into()),
+            replaces: vec![old],
+            at: AT.into(),
+        })
+    };
+    let price = b.go(fact(Some("notes/deal"), Some(ACME), "10 dollars"));
+    let second = next(price, "notes/deal", "20 dollars", "2025-02-01");
+    next(second, "notes/deal", "30 dollars", "2025-03-01");
+    let city = b.go(fact(Some("notes/deal"), Some(ACME), "in Berlin"));
+    let moved = next(city, "notes/deal", "in Lisbon", "");
+    next(moved, "private/deal", "in Porto", "");
+    let ended = b.go(fact(Some("notes/deal"), Some(ACME), "for sale"));
+    b.save(&Change::EndFact {
+        fact: ended,
+        at: AT.into(),
+    });
+    b.go(fact(Some("notes/deal"), Some(ACME), "still true"));
+    let read = |who: &str, page: u64, max: usize| {
+        let part = b
+            .now()
+            .read_replaced(&Caller::member(who), page, max)
+            .unwrap();
+        (
+            part.items
+                .into_iter()
+                .map(|r| (r.old.text, r.now.text, r.since))
+                .collect::<Vec<_>>(),
+            part.more,
+        )
+    };
+    let row =
+        |old: &str, now: &str, since: &str| (old.to_owned(), now.to_owned(), since.to_owned());
+    let price = [
+        row("20 dollars", "30 dollars", "2025-03-01"),
+        row("10 dollars", "30 dollars", "2025-03-01"),
+    ];
+    let bob = [vec![row("in Berlin", "in Lisbon", AT)], price.to_vec()].concat();
+    let owner = [
+        vec![
+            row("in Lisbon", "in Porto", AT),
+            row("in Berlin", "in Porto", AT),
+        ],
+        price.to_vec(),
+    ]
+    .concat();
+    for page in [acme, deal] {
+        assert_eq!(read("bob", page, 9), (bob.clone(), false));
+        assert_eq!(
+            read("bob", page, 3),
+            (bob.clone(), false),
+            "a full page says nothing of hidden ones"
+        );
+        assert_eq!(read("bob", page, 2), (bob[..2].to_vec(), true));
+        assert_eq!(read("owner", page, 9), (owner.clone(), false));
+    }
+    assert_eq!(read("bob", secret, 9), (vec![], false));
+    assert_eq!(read("owner", secret, 9), (vec![], false));
+    b.save(&Change::PurgePage { page: secret });
+    assert_eq!(read("owner", acme, 9), (bob, false));
+    b.save(&Change::PurgePage { page: deal });
+    assert_eq!(read("owner", acme, 9), (vec![], false));
 }
 
 /// Bob writes a fact on one page and moves it to another. It isn't from the first one, so it stays when that is deleted or purged.
@@ -343,7 +420,7 @@ fn a_fact_on_the_name_of_a_deleted_page_is_on_the_next_one() {
     }
 }
 
-/// The old page is purged while no other has its name. What was said since stays, and what was on it goes, also if an import put it there.
+/// The old page is purged while no other has its name. What was said since stays, and what was on it goes.
 #[test]
 fn a_purge_leaves_what_was_said_on_the_name_after_the_page_was_deleted() {
     let b = Brain::with_people("said-since");
@@ -352,30 +429,16 @@ fn a_purge_leaves_what_was_said_on_the_name_after_the_page_was_deleted() {
     b.go(delete("sum"));
     let since = b.go(fact(Some("sum"), None, "said since"));
     let from_it = b.go(by_job(fact(Some("sum"), None, "from its words"), &["sum"]));
-    let mut loaded = 0;
-    let load = |w: &mut Writer| {
-        loaded = w.load_fact(
-            0,
-            &Fact {
-                page: sum,
-                ..stated("loaded")
-            },
-            None,
-        )?;
-        Ok(())
-    };
-    b.e.store.write(redb::Durability::None, load).unwrap();
-    let there = || [on_it, since, from_it, loaded].map(|f| Some(places(&b, f)?.0));
-    assert_eq!(there(), [Some(sum), Some(0), Some(0), Some(sum)]);
-    assert!(!b.reads_fact("bob", loaded), "as the page it is on");
+    let there = || [on_it, since, from_it].map(|f| Some(places(&b, f)?.0));
+    assert_eq!(there(), [Some(sum), Some(0), Some(0)]);
     b.save(&purge(sum));
-    assert_eq!(there(), [None, Some(0), None, None]);
+    assert_eq!(there(), [None, Some(0), None]);
     assert!(b.reads_fact("bob", since));
     let next = b.go(put("sum", json!({})));
     assert_eq!(there()[1], Some(next));
 }
 
-/// An import can bring a row before the page it was made from. Whatever name the page has later, its purge takes them along.
+/// A row can be saved before the page it was made from. Whatever name the page has later, its purge takes them along.
 #[test]
 fn what_was_made_from_a_page_that_comes_later_goes_with_it() {
     for renamed in [false, true] {
@@ -406,39 +469,6 @@ fn what_was_made_from_a_page_that_comes_later_goes_with_it() {
         assert_eq!(entries.len(), 1);
         assert!(b.sees("bob", of_n));
     }
-}
-
-/// A save names the pages its links go to, and can only name those in its own source.
-#[test]
-fn a_save_drops_no_link_that_it_could_not_name() {
-    let b = Brain::with_people("far");
-    let far = b.go(in_source("t", put("far", json!({}))));
-    let gone = b.go(put("gone", json!({})));
-    let p = b.go(note("p", json!({}), &[("gone", "knows")]));
-    let link = Link {
-        to: far,
-        context: "far away".into(),
-        ..Link::default()
-    };
-    let load = |w: &mut Writer| w.load_link(p, &link);
-    b.e.store.write(redb::Durability::None, load).unwrap();
-    let links = || {
-        let v = b.now();
-        let all = v
-            .read_links(&Caller::local(), p, Way::From, &[], 9)
-            .unwrap();
-        let mut all: Vec<u64> = all.items.into_iter().map(|l| l.1.to).collect();
-        all.sort_unstable();
-        all
-    };
-    assert_eq!(links(), [far, gone]);
-    b.go(delete("gone"));
-    b.go(note("p", json!({ "tag": 1 }), &[("gone", "knows")]));
-    assert_eq!(links(), [far], "a deleted page has no links");
-    b.go(restore(gone));
-    assert_eq!(links(), [far, gone]);
-    b.go(note("p", json!({ "tag": 2 }), &[]));
-    assert_eq!(links(), [far], "this one it could name");
 }
 
 /// Counts and limits are the same with private facts and pages as without them.
@@ -528,6 +558,33 @@ fn what_a_private_page_said_about_two_others_goes_with_it() {
         let left = b.now().unchecked().children::<Link>(other).unwrap();
         assert_eq!(left.len(), 1);
     }
+}
+
+/// The same if the private page comes after the link that says its name.
+#[test]
+fn a_link_stated_on_a_page_that_comes_later_is_read_by_whoever_reads_that() {
+    let b = Brain::with_people("stated-later");
+    b.go(put("to", json!({})));
+    let mut c = put("other", json!({}));
+    if let Change::PutPage { links, .. } = &mut c {
+        let link = Link {
+            stated_on: "secret".into(),
+            ..Link::default()
+        };
+        links.push(("to".into(), link));
+    }
+    let other = b.go(c);
+    let read = |who: &str| {
+        let links = b
+            .now()
+            .read_links(&Caller::member(who), other, Way::From, &[], 9);
+        links.unwrap().items.len()
+    };
+    assert_eq!(["bob", "owner"].map(read), [1, 1]);
+    let secret = b.go(put("secret", private()));
+    assert_eq!(["bob", "owner"].map(read), [0, 1]);
+    b.save(&purge(secret));
+    assert_eq!(["bob", "owner"].map(read), [0, 0]);
 }
 
 /// A caller that sends a fact back as it read it, numbers included, doesn't choose the page it's about.
@@ -718,6 +775,32 @@ fn a_name_from_before_a_rename_keeps_the_mark_and_the_link() {
     assert_eq!(leads_to().len(), 2);
 }
 
+/// Said about `carol`, who was the only one of that name then.
+#[test]
+fn a_bare_name_keeps_the_mark_when_another_page_answers_to_it() {
+    for moved in [false, true] {
+        let b = Brain::with_people("bare");
+        b.go(put("people/carol", json!({})));
+        let says = |visibility: &str| {
+            let mut c = fact(None, Some("carol"), "She earns 5");
+            if let Change::PutFact { fact, .. } = &mut c {
+                fact.visibility = visibility.into();
+            }
+            c
+        };
+        b.go(says("private"));
+        if moved {
+            b.go(rename("people/carol", "people/carol-example"));
+            b.go(put("companies/carol", json!({})));
+        } else {
+            b.go(put("carol", json!({})));
+        }
+        let again = b.go(says("world"));
+        let bob = Caller::member("bob");
+        assert!(b.now().read_fact(&bob, again).unwrap().is_none(), "{moved}");
+    }
+}
+
 /// -5% isn't 5%. How it's written otherwise doesn't matter.
 #[test]
 fn only_the_words_themselves_are_purged_or_withdrawn() {
@@ -727,8 +810,6 @@ fn only_the_words_themselves_are_purged_or_withdrawn() {
         let b = Brain::with_people("exactly");
         b.go(put(ACME, json!({})));
         let facts = [wrong, right, "the  MARGIN is -5%."].map(|t| b.go(say(t)));
-        let backup = b.dir.at("backup.redb");
-        b.e.store.backup(&backup).unwrap();
         let (source, subject, text) = ("s".into(), ACME.into(), wrong.into());
         let done = b.save(&if purged {
             Change::PurgeFact {
@@ -760,14 +841,6 @@ fn only_the_words_themselves_are_purged_or_withdrawn() {
         });
         b.go(say("It grew by -7"));
         assert_eq!(b.refused(&say("it grew by 7.")), "fact_withdrawn");
-        if purged {
-            let (to, purges) = (b.dir.at("restored"), b.e.store.purges().unwrap());
-            gbrain_records::backup::restore(&backup, &to, &purges, &Default::default()).unwrap();
-            let e = open(&to);
-            assert_eq!(there(&e), [false, true, false]);
-            e.commit(&say(right), None).unwrap();
-            assert!(e.commit(&say(wrong), None).is_err());
-        }
     }
 }
 

@@ -27,6 +27,7 @@ const ALLOWED: Record<string, [number, string]> = {
   'src/core/search/hybrid/arms.ts': [1, "the vector arm's embedOneQuery passes opts._queryPrefix in embedOpts"],
   'src/core/facts/question-recall.ts': [1, 'recall --question passes loadEmbeddingQueryPrefix in the bounded embed'],
   'src/core/embedding-migration.ts': [1, "the migration's verify smoke embeds a stored chunk under the target model, whose prefix the operator has not set yet; the brain's current prefix belongs to the model being replaced"],
+  'src/cli/rust-next/query.ts': [1, 'a rust-next brain has no embedding_query_prefix setting: its pages and questions are embedded as they are'],
   'src/eval/longmemeval/diagnostics.ts': [2, 'LongMemEval runs against an isolated in-memory brain per question, which has no embedding_query_prefix'],
 };
 

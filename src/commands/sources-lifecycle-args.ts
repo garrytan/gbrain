@@ -66,7 +66,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     if (!token.startsWith('--')) throw invalid(`Unknown option: ${token}.`, `Write options in long form with two dashes (e.g. --dry-run); sources ${verb} has no short options.`);
     const equal = token.indexOf('=');
     const key = token.slice(2, equal < 0 ? undefined : equal);
-    if (flags.has(key) || values.has(key)) throw invalid(`Duplicate option --${key}.`, `Pass --${key} once, with the one value you mean.`);
+    if (key !== 'dry-run' && (flags.has(key) || values.has(key))) throw invalid(`Duplicate option --${key}.`, `Pass --${key} once, with the one value you mean.`);
     if (booleans.has(key)) {
       if (equal >= 0) throw invalid(`--${key} does not accept a value.`, `Write --${key} on its own, without =value; leave it out to keep it off.`);
       flags.add(key); continue;

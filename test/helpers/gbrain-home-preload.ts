@@ -25,12 +25,19 @@
  * this default like any other env var. An operator who deliberately exports
  * GBRAIN_HOME keeps their override.
  *
+ * One home serves every test file of a process, and brains loaded from the
+ * PGLite snapshot share their source identity. A purge one file recorded would
+ * make the next file's brain look like a restored copy that lacks it, and its
+ * purges would be refused. So each test file starts without a purge record.
+ * Only a home under the system temp directory is touched.
+ *
  * Imported by `bunfig.toml` via
  * `preload = [..., "./test/helpers/gbrain-home-preload.ts"]`.
  */
-import { mkdtempSync } from 'node:fs';
+import { plugin } from 'bun';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 if (!process.env.GBRAIN_HOME) {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-test-home-'));
@@ -38,4 +45,20 @@ if (!process.env.GBRAIN_HOME) {
   if (process.env.GBRAIN_DEBUG_PRELOAD === '1') {
     console.error(`[gbrain-home-preload] GBRAIN_HOME=${dir}`);
   }
+}
+
+const inTemp = (dir: string): boolean => {
+  try { return realpathSync(dir).startsWith(realpathSync(tmpdir()) + sep); } catch { return false; }
+};
+const scratchHome = process.env.GBRAIN_HOME;
+if (inTemp(scratchHome)) {
+  plugin({
+    name: 'gbrain-purge-record-per-test-file',
+    setup(build) {
+      build.onResolve({ filter: /(?:^|[/\\._])(?:test|spec)\.[cm]?[jt]sx?$/ }, (args) => {
+        if (!args.importer) for (const file of ['purge-events.jsonl', 'purge-events.last.json']) rmSync(join(scratchHome, '.gbrain', file), { force: true });
+        return undefined;
+      });
+    },
+  });
 }

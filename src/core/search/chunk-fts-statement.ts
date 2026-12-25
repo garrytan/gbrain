@@ -327,3 +327,122 @@ export function buildChunkFtsKeywordChunksQuery(input: ChunkFtsKeywordChunksQuer
     preferIndex: false,
   };
 }
+
+/** The leading statement first looks up the pages of the best matches, this many per wanted page. */
+const FIRST_ROWS_PER_PAGE = 2;
+/** The most pages it looks up. */
+const LEADING_ROWS_MAX = 10_000;
+
+/**
+ * The same answer as `buildChunkFtsKeywordQuery`, from fewer blocks. That statement looks up the page of every match
+ * (tens of thousands of single reads on a large brain) before it ranks. This one scores the matches from `chunk_fts`
+ * alone, then looks up only the pages of the best ones, under the same visibility and page filters: first a few per
+ * wanted page, whose last kept score is the floor, then every match that `maxSourceFactor` could lift to that floor.
+ * (A match's own source factor needs its slug, which `chunk_fts` keeps out of line, one more read per match.)
+ *
+ * `settled` says the rows are exactly the full statement's: every match was scored, and the best one left out would
+ * still sort behind the last kept page. Rows that are not settled are still visible rows in rank order, but some better
+ * ones may be missing. `partial` stops after the first lookups. Returns null where the full statement is page-driven.
+ */
+export function buildLeadingKeywordQuery(
+  input: ChunkFtsKeywordQueryInput & { maxSourceFactor: number; partial?: boolean },
+): string | null {
+  if (input.hasFrontmatterOrDateFilter || input.indexMode !== 'btree_gin') return null;
+  const hasCodeFilter = Boolean(input.languageClause || input.symbolKindClause);
+  // chunk-visibility-ok: joined by primary key to cf.chunk_id and filtered by the visibility clause below (chunkAlias: 'cf')
+  const codeJoin = hasCodeFilter ? ' JOIN content_chunks cc ON cc.id = cf.chunk_id' : '';
+  const query = `websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})`;
+  // After a timeout every page may be a disk read, so a partial answer keeps no spare pages.
+  const kept = input.partial ? `LEAST(${input.innerLimitParam}::int, ${input.limitParam}::int + ${input.offsetParam}::int)` : `${input.innerLimitParam}::int`;
+  const pageFilters = [
+    input.typeClause, input.typesClause, input.excludeSlugsClause, input.afterDateClause, input.beforeDateClause,
+    input.sourceClause, input.hardExcludeClause, buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cf' }),
+  ].filter(Boolean).join('\n            ');
+  // chunk-visibility-ok: every row passes the LATERAL page probe's visibility clause before it is ranked or returned
+  const bestVisible = (matches: string) => `
+        SELECT page_id, chunk_id, score
+        FROM (
+          SELECT p.id AS page_id, cf.chunk_id, cf.raw * ${input.sourceFactorCase} AS score,
+            row_number() OVER (PARTITION BY p.id ORDER BY cf.raw * ${input.sourceFactorCase} DESC, cf.chunk_id ASC) AS page_rank
+          FROM ${matches} cf
+          CROSS JOIN LATERAL (
+            SELECT p.id, p.slug, p.frontmatter
+            FROM pages p JOIN sources s ON s.id = p.source_id
+            WHERE p.id = cf.page_id
+            ${pageFilters}
+            LIMIT 1
+          ) p
+        ) per_page WHERE page_rank = 1
+        ORDER BY score DESC, page_id ASC, chunk_id ASC
+        LIMIT ${kept}`;
+  const first = `SELECT * FROM matched
+        ORDER BY raw DESC, page_id, chunk_id
+        LIMIT ${kept} * ${FIRST_ROWS_PER_PAGE}`;
+  const foremost = input.partial ? `
+      foremost AS MATERIALIZED (
+        ${first}
+      ),` : `
+      first_matches AS MATERIALIZED (
+        ${first}
+      ),
+      first_pages AS MATERIALIZED (${bestVisible('first_matches')}
+      ),
+      foremost AS MATERIALIZED (
+        SELECT * FROM matched
+        WHERE raw * ${input.maxSourceFactor} >= COALESCE((SELECT score FROM first_pages ORDER BY score DESC OFFSET ${kept} - 1 LIMIT 1), 0)
+        ORDER BY raw DESC, page_id, chunk_id
+        LIMIT ${LEADING_ROWS_MAX}
+      ),`;
+  return `
+      WITH matched AS MATERIALIZED (
+        SELECT cf.chunk_id, cf.page_id, cf.body_generation,
+          (ts_rank(cf.search_vector, ${query}) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase, 'cf.search_vector')})::float8 AS raw
+        FROM chunk_fts cf${codeJoin}
+        WHERE cf.search_vector @@ websearch_to_tsquery('${input.ftsLang}', $1)
+          AND cf.modality = 'text'
+          ${buildCfPushdownSql(input.detailLow, input.pushdown)}
+          ${input.languageClause} ${input.symbolKindClause}
+        LIMIT ${input.candidateCap}
+      ),${foremost}
+      ranked_chunks AS MATERIALIZED (
+        SELECT best.*, (SELECT count(*) FROM matched) AS bounded_rows
+        FROM (${bestVisible('foremost')}
+        ) best
+      ),
+      verdict AS (
+        SELECT (SELECT count(*) FROM matched) < ${input.candidateCap} AND (
+          (SELECT count(*) FROM matched) = (SELECT count(*) FROM foremost)
+          OR (SELECT score FROM ranked_chunks ORDER BY score DESC OFFSET ${kept} - 1 LIMIT 1)
+            > (SELECT raw FROM matched ORDER BY raw DESC OFFSET (SELECT count(*) FROM foremost) LIMIT 1) * ${input.maxSourceFactor}
+        ) AS settled
+      ),
+      ${KEYWORD_RANKED_ROWS_CTE},
+      ${buildBestPerPagePoolCte('ranked_rows')},
+      answer AS (
+        SELECT slug, page_id, title, type, source_id,
+          effective_date, effective_date_source,
+          message_id, thread_id, source_subject,
+          chunk_id, chunk_index, chunk_text, chunk_source, score, bounded_rows,
+          false AS stale
+        FROM best_per_page
+        ORDER BY score DESC, page_id ASC, chunk_id ASC
+        LIMIT ${input.limitParam}
+        OFFSET ${input.offsetParam}
+      )
+      SELECT answer.*, verdict.settled
+      FROM verdict LEFT JOIN answer ON true
+      ORDER BY answer.score DESC, answer.page_id ASC, answer.chunk_id ASC
+    `;
+}
+
+/**
+ * Whether the planner expects the leading statement's matches to reach the candidate cap, from `EXPLAIN (FORMAT JSON)`
+ * of it (no table is read). Such an answer is never settled, so a very common word goes straight to the full statement.
+ */
+export function leadingMatchesReachCap(explained: unknown, candidateCap: number): boolean {
+  const visit = (node: any): boolean => !!node && (node['Subplan Name'] === 'CTE matched'
+    ? Number(node['Plan Rows']) >= candidateCap
+    : Array.isArray(node.Plans) && node.Plans.some(visit));
+  const plan = typeof explained === 'string' ? JSON.parse(explained) : explained;
+  return visit((plan as any)?.[0]?.Plan);
+}

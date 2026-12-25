@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures';
 
-const PAGES = [['Dashboard', 'dashboard'], ['Agents', 'agents'], ['Request Log', 'log'], ['Calibration', 'calibration'], ['Jobs Watch', 'jobs']] as const;
+const PAGES = [['Dashboard', 'dashboard'], ['Agents', 'agents'], ['Credentials', 'credentials'], ['Request Log', 'log'], ['Calibration', 'calibration'], ['Jobs Watch', 'jobs']] as const;
 
 test('on a phone the menu opens, reaches every page and closes', async ({ page, brain }) => {
   await page.setViewportSize({ width: 390, height: 844 });

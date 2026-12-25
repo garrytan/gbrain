@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { withoutLoadSentence } from './helpers/plugin-skill-copy.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SKILL = 'skills/company-brainify/SKILL.md';
@@ -551,7 +552,7 @@ describe('company-brainify copies', () => {
   test('SKILL.md sends the purge to HISTORY-PURGE.md, the plugin copies match and skills.lock.json records the bytes', () => {
     expect(skillText).toContain('[HISTORY-PURGE.md](HISTORY-PURGE.md)');
     const body = (s: string) => s.slice(s.indexOf('\n---\n', 4));
-    expect(body(readFileSync(join(ROOT, 'plugin', SKILL), 'utf8'))).toBe(body(skillText));
+    expect(body(withoutLoadSentence(readFileSync(join(ROOT, 'plugin', SKILL), 'utf8')))).toBe(body(skillText));
     expect(readFileSync(join(ROOT, 'plugin', PURGE), 'utf8')).toBe(purgeText);
     const lock = JSON.parse(readFileSync(join(ROOT, 'skills/skills.lock.json'), 'utf8')) as Record<string, string>;
     for (const path of [SKILL, PURGE]) {

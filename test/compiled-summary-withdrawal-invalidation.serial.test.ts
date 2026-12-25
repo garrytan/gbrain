@@ -921,7 +921,10 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
     }) as typeof process.stderr.write);
     try {
       const reqId = '11111111-2222-4333-8444-555555555555';
-      await runForgetPurge(engine, [String(factId2), '--purge', '--yes', '--request-id', reqId], { interactive: () => false });
+      await runForgetPurge(engine, [String(factId2), '--purge', '--dry-run', '--json'], { interactive: () => false });
+      const { expected_revision } = JSON.parse(purgeOut) as { expected_revision: string };
+      purgeOut = '';
+      await runForgetPurge(engine, [String(factId2), '--purge', '--yes', '--request-id', reqId, '--expected-revision', expected_revision], { interactive: () => false });
     } finally {
       _resetCliExitVerdictForTests();
       process.exitCode = 0;

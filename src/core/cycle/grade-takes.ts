@@ -59,6 +59,7 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
 import { isConfigTruthy } from '../config.ts';
+import { GRADE_TAKES_SWITCH } from '../paid-step-switch.ts';
 
 /**
  * Bump when the judge prompt or the JSON output shape changes. Old verdicts
@@ -715,6 +716,7 @@ class GradeTakesPhase extends BaseCyclePhase {
   readonly name = 'grade_takes' as CyclePhase;
   protected readonly budgetUsdKey = 'cycle.grade_takes.budget_usd';
   protected readonly budgetUsdDefault = 3.0;
+  protected override readonly enabledKey = GRADE_TAKES_SWITCH;
 
   protected override mapErrorCode(err: unknown): string {
     if (err instanceof GBrainError) return err.problem;
