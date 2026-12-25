@@ -268,7 +268,7 @@ export function maintenanceDriftRefusal(sourceId: string, slug: string): Operati
  * atom, whose file the retirement removed): a missing canonical file publishes, so it is no ghost.
  */
 export const PUBLISHES_WITHOUT_FILE: ReadonlySet<string> = new Set(['managed_maintenance_chronicle_event', 'managed_maintenance_chronicle_retire', 'managed_maintenance_retire_stale_atoms',
-  'managed_maintenance_retire_ghost_page', 'managed_maintenance_restore_reextract_atom']);
+  'managed_maintenance_retire_ghost_page', 'managed_maintenance_restore_reextract_atom', 'managed_maintenance_restore_hidden_derived_page']);
 
 /** GST-3612: `think --take` on a managed brain, a takes_add of the anchor page at the synthesis's derived tier (the take is the derived row). */
 export const THINK_TAKE_INTENT = 'managed_maintenance_think_take';
@@ -907,6 +907,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   }
   if (row.intent?.kind === 'managed_maintenance_retire_stale_atoms') return (await import('../repair/stale-atoms.ts')).prepareStaleAtomRetirement(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_restore_reextract_atom') return (await import('../repair/atoms-restore.ts')).prepareAtomRestore(engine, row, config);
+  if (row.intent?.kind === 'managed_maintenance_restore_hidden_derived_page') return (await import('../repair/hidden-derived-pages.ts')).prepareHiddenDerivedPageRestore(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_retire_ghost_page') return (await import('../repair/ghost-pages.ts')).prepareGhostPageRetirement(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_file_drift_remove') return (await import('../repair/file-drift.ts')).prepareDriftFileRemoval(engine, row);
   if (row.intent?.kind === 'managed_maintenance_file_drift_detach') return (await import('../repair/file-drift.ts')).prepareDriftDetach(engine, row);
