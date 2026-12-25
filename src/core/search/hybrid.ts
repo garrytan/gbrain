@@ -853,6 +853,8 @@ function stampSuperseded(results: SearchResult[], supersededBy: Map<number, stri
 
 export interface HybridSearchOpts extends SearchOpts {
   expansion?: boolean;
+  /** Opt-in per-status demotion priors override (status -> factor in (0, 1)); `{}` disables brain config. */
+  status_priors?: Record<string, number>;
   /**
    * GST-2762: ask for the keyless any-word fill (search/hybrid/keyword-only.ts).
    * Only the search and query operations set it, because they check the filled
@@ -1250,7 +1252,7 @@ export async function hybridSearchCached(
   // Result caching is off (semanticResultCacheAvailable() === false): skip the
   // key/config setup entirely so the wrapper costs no round-trips of its own.
   const semanticCache = semanticResultCacheAvailable() && !parsedOps.hasOperators
-    ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix)
+    ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix, modeInputForCache.statusPriors)
     : null;
   const skipCache = semanticCacheSkipped(opts, semanticCache, parsedOps);
 

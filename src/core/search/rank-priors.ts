@@ -30,11 +30,19 @@
  *     to `rerank_score` so configured demotions (including default `archive/: 0.5`)
  *     survive reranking; `>1.0` boosts stay SQL-only and unreranked lists already
  *     carry the factor in `score`.
+ *   - status priors (`search.status_priors`, empty/off by default): demotes rows
+ *     whose normalized `frontmatter.status` matches a configured `<1.0` factor
+ *     when an unpenalized competitor exists; lifts on exact slug lookups,
+ *     history/prior-version queries, or queries naming that status; combines
+ *     with `supersede_penalty` via `Math.min`. Applies under `detail: 'high'`;
+ *     `search.mcp_keyword_only` bypasses hybrid rank priors.
  * `search.rank_priors false` turns them off.
  */
 import type { SearchResult } from '../types.ts';
 import { isSlugShapedQuery } from './exact-lookup.ts';
 import { matchSourceBoost } from './source-boost.ts';
+import { matchStatusPrior, queryMentionsStatus } from './status-priors.ts';
+import { isChangeHistoryQuery, isExplicitPriorVersionQuery } from './supersession-chain.ts';
 import {
   type StubPageFact,
   isContactOrIdentifierQuery,
@@ -65,6 +73,8 @@ export interface RankPriorsContext {
   types?: readonly string[];
   /** Resolved `search.source_boosts` map; `<1.0` demotions re-apply post-rerank (#11049). Omitted when `detail === 'high'`. */
   sourceBoosts?: Readonly<Record<string, number>>;
+  /** Opt-in per-status demotion priors (`search.status_priors`); empty/absent = no-op. */
+  statusPriors?: Readonly<Record<string, number>>;
 }
 
 const fullQueryAliasKey = (r: Pick<SearchResult, 'source_id' | 'slug'>): string => `${r.source_id ?? 'default'}:${r.slug}`;
@@ -125,6 +135,10 @@ function coverage(queryWords: string[], text: string): number {
 
 /** The prior for each row (1 = none), computed against the whole list. */
 export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriorsContext): number[] {
+  return computeRankPriors(rows, query, ctx).priors;
+}
+
+function computeRankPriors(rows: SearchResult[], query: string, ctx?: RankPriorsContext): { priors: number[]; statusApplied: number[] } {
   const qList = words(query);
   const qWords = new Set(qList);
   const content = qList.filter(w => !STOP.has(w));
@@ -154,6 +168,18 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
     if (d < minSourceDemotion) minSourceDemotion = d;
   }
   const hasSourceDemotionCompetitor = reranked && maxSourceDemotion > minSourceDemotion;
+  const liftStatusPriors = !ctx?.statusPriors || Object.keys(ctx.statusPriors).length === 0 || isChangeHistoryQuery(query) || isExplicitPriorVersionQuery(query);
+  const statusDemotion = rows.map(r => {
+    if (liftStatusPriors) return 1;
+    if (reranked && !Number.isFinite(r.rerank_score)) return 1;
+    if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return 1;
+    const f = matchStatusPrior(r.status, ctx.statusPriors);
+    if (f < 1 && r.status && queryMentionsStatus(query, r.status)) return 1;
+    return f;
+  });
+  const hasStatusCompetitor = !liftStatusPriors
+    && rows.some((r, idx) => (!reranked || Number.isFinite(r.rerank_score)) && statusDemotion[idx] === 1)
+    && rows.some((r, idx) => (!reranked || Number.isFinite(r.rerank_score)) && statusDemotion[idx]! < 1);
   const skipThinContact = isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query);
   const isThinContact = rows.map(r => {
     if (skipThinContact) return false;
@@ -163,7 +189,8 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
     return isThinContactStubRow(r, ctx?.facts?.get(r.page_id)) && isTopicalQueryForPersonRow(query, r, true);
   });
   const hasThinContactCompetitor = isThinContact.some(Boolean) && isThinContact.some(flag => !flag);
-  return rows.map((r, i) => {
+  const statusApplied = rows.map((_, i) => (hasStatusCompetitor && statusDemotion[i]! < 1 ? statusDemotion[i]! : 1));
+  const priors = rows.map((r, i) => {
     let prior = 1;
     if (personDemoted && PERSON_TYPES.has(r.type)) prior *= PERSON_PRIOR;
     if (isImageRow(r) && coverage(content, r.chunk_text ?? '') <= 0.5) prior *= OCR_PRIOR;
@@ -174,8 +201,15 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
     } else if (hasThinContactCompetitor && isThinContact[i]) {
       prior *= THIN_CONTACT_STUB_PRIOR;
     }
-    if (supersededDemoted && r.superseded && Number.isFinite(r.rerank_score) && Number.isFinite(r.supersede_penalty) && r.supersede_penalty! > 0 && r.supersede_penalty! < 1) {
-      prior *= r.supersede_penalty!;
+    const hasSupersedePenalty = Boolean(r.superseded && Number.isFinite(r.supersede_penalty) && r.supersede_penalty! > 0 && r.supersede_penalty! < 1);
+    const stFactor = statusApplied[i]!;
+    if (reranked) {
+      const supFactor = supersededDemoted && hasSupersedePenalty && Number.isFinite(r.rerank_score) ? r.supersede_penalty! : 1;
+      const staleFactor = Math.min(supFactor, stFactor);
+      if (staleFactor < 1) prior *= staleFactor;
+    } else if (stFactor < 1) {
+      const appliedSup = hasSupersedePenalty ? r.supersede_penalty! : 1;
+      if (stFactor < appliedSup) prior *= stFactor / appliedSup;
     }
     if (hasSourceDemotionCompetitor && sourceDemotion[i]! < 1) {
       prior *= sourceDemotion[i]!;
@@ -183,6 +217,7 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
     if (written.length && archiveDay(r) !== undefined && written.some(v => v < value(r) && v >= value(r) * ARCHIVE_PRIOR)) prior *= ARCHIVE_PRIOR;
     return prior;
   });
+  return { priors, statusApplied };
 }
 
 /** At most ARCHIVE_HITS_PER_DAY archive rows per day, in list order; pinned rows always stay. */
@@ -202,11 +237,12 @@ function capArchiveDays(rows: SearchResult[]): SearchResult[] {
 export function applyRankPriors(input: SearchResult[], query: string, ctx?: RankPriorsContext): SearchResult[] {
   const rows = archiveGated(query) ? capArchiveDays(input) : input;
   if (rows.length === 0) return rows;
-  const priors = rankPriors(rows, query, ctx);
-  if (priors.every(p => p === 1) && !rows.some(isImageRow)) return rows;
+  const { priors, statusApplied } = computeRankPriors(rows, query, ctx);
+  if (priors.every(p => p === 1) && statusApplied.every(s => s === 1) && !rows.some(isImageRow)) return rows;
   const stamped = rows.map((r, i) => {
     const image = isImageRow(r) ? { image_page: true as const } : {};
-    return priors[i] === 1 && !image.image_page ? r : { ...r, ...image, ...(priors[i] !== 1 ? { rank_prior: priors[i] } : {}) };
+    const st = statusApplied[i]! < 1 ? { status_prior: statusApplied[i]! } : {};
+    return priors[i] === 1 && !image.image_page && statusApplied[i] === 1 ? r : { ...r, ...image, ...st, ...(priors[i] !== 1 ? { rank_prior: priors[i] } : {}) };
   });
   if (priors.every(p => p === 1)) return stamped;
   const reranked = stamped.some(r => Number.isFinite(r.rerank_score));

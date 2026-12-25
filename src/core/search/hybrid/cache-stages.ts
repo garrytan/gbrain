@@ -25,6 +25,7 @@ import { normalizeRelationalRerankPin } from '../relational-rerank-pin.ts';
 import { recordSearchTelemetry } from '../telemetry.ts';
 import { resolveEffectiveRecency, resolveEffectiveSalience } from './effective-modes.ts';
 import { resolveHardExcludes } from '../source-boost.ts';
+import { normalizeStatusPriorsKey, resolveStatusPriors } from '../status-priors.ts';
 import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { pickDecideConfig } from '../../ai/decide/config.ts';
 import { decideKnobsPart, resolveDecideSearchContext } from '../decide-stage.ts';
@@ -109,6 +110,7 @@ export async function prepareSemanticCache(
   resolvedForCache: ResolvedSearchKnobs,
   knobsHash: typeof KnobsHashFn,
   queryPrefix = '',
+  statusPriorsRaw?: string,
 ): Promise<SemanticCacheHandle> {
   const { loadConfig } = await import('../../config.ts');
   let safeFileCfgCached: GBrainConfig | null = null;
@@ -153,8 +155,10 @@ export async function prepareSemanticCache(
     rerankerModel: resolvedForCache.reranker_model, rerankerEnabled: resolvedForCache.reranker_enabled, decide: opts?.decide,
   }).catch(() => undefined) : undefined;
   const decideKnobs = decideKnobsPart(decideCtx);
+  const statusPriorsKey = normalizeStatusPriorsKey(resolveStatusPriors(opts?.status_priors, statusPriorsRaw));
   const cacheKnobsHash = knobsHash(resolvedForCache, {
     ...(decideKnobs ? { decide: decideKnobs } : {}),
+    ...(statusPriorsKey ? { statusPriors: statusPriorsKey } : {}),
     embeddingColumn: resolvedColCached.name,
     embeddingModel: resolvedColCached.embeddingModel,
     // #2825 — fold the resolved hard-exclude prefix list (defaults ∪

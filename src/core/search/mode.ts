@@ -24,6 +24,7 @@
  */
 
 import { normalizeChainSlots } from './relational-chain.ts';
+import { STATUS_PRIORS_KEY } from './status-priors.ts';
 import { createHash } from 'crypto';
 import { CR_MODES, type CRMode } from '../types.ts';
 import { getFtsLanguage } from '../fts-language.ts';
@@ -889,6 +890,8 @@ export interface ResolveSearchModeInput {
   perCall?: SearchPerCallOpts;
   /** Raw `search.source_boosts` (read in the same snapshot; see source-boost.ts). */
   sourceBoosts?: string;
+  /** Raw `search.status_priors` (read in the same snapshot; see status-priors.ts). */
+  statusPriors?: string;
   /** Raw `search.alias_token_hop` (read in the same snapshot; #5428, opt-in). */
   aliasTokenHop?: string;
   /** decide.* keys from the same snapshot; absent when none are set (System One all-off fast path). */
@@ -1136,6 +1139,8 @@ export interface KnobsHashContext {
   intentPatterns?: string;
   /** System One decide knobs (search/decide-stage.ts decideKnobsPart); absent when every slot is off. */
   decide?: string;
+  /** Canonicalized `search.status_priors` key (search/status-priors.ts); absent when empty. */
+  statusPriors?: string;
 }
 
 export function knobsHash(
@@ -1350,6 +1355,7 @@ export function knobsHash(
   // #5691 (append-only, no version bump): only a non-empty query prefix adds
   // a part, so every row written without one keeps its key.
   if (ctx?.queryPrefix) parts.push(`qp=${createHash('sha256').update(ctx.queryPrefix).digest('hex').slice(0, 16)}`);
+  if (ctx?.statusPriors) parts.push(`stp=${ctx.statusPriors}`);
   // GBRA-156 (append-only, no bump): a read granted private pages keys on its sorted private-readable
   // set (read here so every knobsHash() caller is covered); an empty set adds no part and keeps the key. GBRA-575: xpf= likewise, its private-fact sources.
   const privateReadable = ctx?.excludePrivate === true ? privateReadableSources() : [];
@@ -1713,6 +1719,7 @@ export const SEARCH_MODE_CONFIG_KEYS: ReadonlyArray<string> = Object.freeze(Obje
 export const SEARCH_MODE_KEY = 'search.mode';
 /** Per-brain source-boost map, read alongside the mode keys (not a bundle knob). */
 export const SOURCE_BOOSTS_KEY = 'search.source_boosts';
+export { STATUS_PRIORS_KEY };
 /** Opt-in single-token alias hop (#5428), read alongside the mode keys. */
 export const ALIAS_TOKEN_HOP_KEY = 'search.alias_token_hop';
 
@@ -1752,9 +1759,10 @@ export async function loadSearchModeConfig(
     }
   };
 
-  const [mode, sourceBoosts, aliasTokenHop, ...overrideValues] = await Promise.all([
+  const [mode, sourceBoosts, statusPriors, aliasTokenHop, ...overrideValues] = await Promise.all([
     safeGet(SEARCH_MODE_KEY),
     safeGet(SOURCE_BOOSTS_KEY),
+    safeGet(STATUS_PRIORS_KEY),
     safeGet(ALIAS_TOKEN_HOP_KEY),
     ...SEARCH_MODE_CONFIG_KEYS.map(safeGet),
   ]);
@@ -1769,6 +1777,7 @@ export async function loadSearchModeConfig(
     mode,
     overrides: loadOverridesFromConfig(configMap),
     ...(sourceBoosts !== undefined ? { sourceBoosts } : {}),
+    ...(statusPriors !== undefined ? { statusPriors } : {}),
     ...(aliasTokenHop !== undefined ? { aliasTokenHop } : {}),
     ...(decide ? { decide } : {}),
   };

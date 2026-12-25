@@ -395,6 +395,7 @@ function rankPriorsCtx(req: HybridRequest) {
     type: req.opts?.type,
     types: req.opts?.types,
     sourceBoosts: req.searchOpts?.detail?.trim().toLowerCase() === 'high' ? undefined : req.searchOpts?.source_boosts,
+    statusPriors: req.statusPriors,
   };
 }
 

@@ -23,6 +23,7 @@ import { isRelationalQuery } from '../relational-plan.ts';
 import { pushDegraded } from './degraded.ts';
 import { recordSearchTelemetry } from '../telemetry.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../source-boost.ts';
+import { resolveStatusPriors } from '../status-priors.ts';
 import { resolveEmbeddingColumn } from '../embedding-column.ts';
 import { resolveVectorLegacyGuard } from '../vector-legacy-guard.ts';
 import { resolveHnswIterativeScan } from '../hnsw-iterative-scan.ts';
@@ -81,6 +82,7 @@ export interface HybridRequest {
   detailResolved: 'low' | 'medium' | 'high' | null;
   ctBoost: boolean | number;
   searchOpts: SearchOpts;
+  statusPriors?: Record<string, number>;
   identityTierOpts: IdentityTierOpts;
   aliasHopOpts: IdentityTierOpts & { tokenHop: boolean; qualified: boolean };
   /** WP2/T3 degradation stamp, appended by every stage. */
@@ -379,7 +381,7 @@ export async function resolveHybridRequest(
   const req: HybridRequest = {
     engine, rawQuery, query, lexicalQuery, operators, opts, modeInput, resolvedMode, cfgForColumn, resolvedCol, limit, offset,
     suggestions, intentWeightingOn, intentWeights, detail, detailResolved, ctBoost,
-    searchOpts, identityTierOpts, aliasHopOpts, degraded,
+    searchOpts, statusPriors: resolveStatusPriors(opts?.status_priors, modeInput.statusPriors), identityTierOpts, aliasHopOpts, degraded,
     vectorPoolUnderfill: undefined,
     expansionApplied: false,
     lastResultsCount: 0,

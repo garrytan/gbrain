@@ -1225,6 +1225,8 @@ export interface SearchResult {
   image_page?: true;
   /** Multiplier the rank priors applied to this row's ordering score (search/rank-priors.ts); absent = 1. */
   rank_prior?: number;
+  /** Status demotion prior applied to this row (search/status-priors.ts); absent = 1. */
+  status_prior?: number;
   /** The value a reranked list is ordered by: rerank_score times rank_prior (search/rank-priors.ts). */
   rank_score?: number;
   /** The fused score when the returned `score` was rewritten to follow rank order (search/score-contract.ts). */

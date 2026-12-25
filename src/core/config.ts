@@ -1410,6 +1410,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // Per-brain source-boost map (`prefix:factor,...`; `none` drops the
   // defaults), read by search/mode.ts loadSearchModeConfig and ops/search.ts.
   'search.source_boosts',
+  'search.status_priors',
   // #5428 opt-in single-token alias hop (`true` enables), read by
   // search/mode.ts loadSearchModeConfig.
   'search.alias_token_hop',
