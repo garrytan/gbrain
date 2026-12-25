@@ -44,6 +44,7 @@ import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
 import { resolveContextualRetrievalMode } from './contextual-retrieval-resolver.ts';
+import { isEmbedSkipped } from './embed-skip.ts';
 import {
   buildContextualPrefix,
   modeRequiresSynopsis,
@@ -62,6 +63,7 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
+import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationPreflight } from './ai/invocation-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -75,8 +77,10 @@ import { acquirePageEmbeddingLease, pageEmbeddingLeaseUnavailable } from './page
 import { planSegmentDerivations, segmentDerivationContextHash } from './page-body/derivations.ts';
 import { embeddingInputHash, synopsisDocumentHash, type EmbeddingTier } from './embedding-input-hash.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
-import { estimatePageEmbedUsd, meterPaidCall } from './page-embedding-budget.ts';
+import { estimatePageEmbedUsd, meterPaidCall, pageEmbeddingOnHold } from './page-embedding-budget.ts';
+import { derivationSweepCoversPage } from './page-body/segment-derive.ts';
 import { segmentSynopsisLead } from './page-body/segment-synopsis.ts';
+import { readSegmentChunkTexts } from './engine-sql/segmented-writes.ts';
 
 /**
  * v3 = chunks embed with optional contextual retrieval wrapper. The
@@ -239,7 +243,7 @@ export type ReembedPageResult =
     }
   | {
       kind: 'skipped';
-      reason: 'mode_none' | 'no_chunks' | 'page_missing' | 'soft_deleted' | 'budget_limited' | 'purge_sweep_pending' | 'page_body_segmented' | 'embedding_disabled';
+      reason: 'mode_none' | 'no_chunks' | 'page_missing' | 'soft_deleted' | 'budget_limited' | 'purge_sweep_pending' | 'page_body_segmented' | 'embedding_disabled' | 'source_archived' | 'embed_skip';
     }
   | {
       kind: 'page_fallback';
@@ -266,6 +270,8 @@ export interface ReembedPageArgs {
   pageSlug: string;
   /** Source that owns the page (multi-source brains). */
   sourceId: string;
+  /** Another page found at `pageSlug` is not read as this one. */
+  pageId?: number;
   /** Global effective mode from the active ModeBundle. */
   globalMode: CRMode;
   /**
@@ -274,6 +280,8 @@ export interface ReembedPageArgs {
    * already in `content_chunks` continue serving queries.
    */
   killSwitchDisabled?: boolean;
+  /** Reads those two settings again before each call is sent; omitted, they stay as given. */
+  readGlobalPolicy?: () => Promise<{ globalMode: CRMode; killSwitchDisabled?: boolean }>;
   /** Resolved provider-neutral model used for per-chunk synopsis generation. */
   synopsisModel?: string;
   /**
@@ -315,7 +323,14 @@ export async function reembedPageWithContextualRetrieval(
 ): Promise<ReembedPageResult> {
   try {
     await assertEmbeddingSendAllowed(args.engine);
-    return await reembedPage(args);
+    const sending: SendCheck = {
+      check: async () => {
+        await assertEmbeddingSendAllowed(args.engine);
+        const refused = await sending.refused?.();
+        if (refused) throw new EmbeddingSendBlocked(refused);
+      },
+    };
+    return await reembedPage(args, sending);
   } catch (err) {
     if (err instanceof EmbeddingSendBlocked) return err.result;
     throw err;
@@ -327,6 +342,9 @@ class EmbeddingSendBlocked extends Error {
   constructor(readonly result: ReembedPageResult) { super('embedding send blocked'); }
 }
 
+/** Stops of a send that leave the page's text as it was; after any other one, nothing about that text is saved. */
+const TEXT_STANDS: ReadonlySet<string> = new Set(['budget_limited', 'embedding_disabled', 'embed_skip', 'source_archived']);
+
 /** A job queued, or a page already in flight, when the owner turned embedding off sends nothing more. */
 async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
   if (!await embeddingSendBlocked(engine)) return;
@@ -334,24 +352,69 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
-async function sendEmbeddings(engine: BrainEngine, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
-  await assertEmbeddingSendAllowed(engine);
-  return embedBatch(texts, { abortSignal });
+interface SendCheck {
+  /** Why the text a pass has read from its page must not be sent any more, or null; set once the pass has read it. */
+  refused?: () => Promise<ReembedPageResult | null>;
+  /** Throws when embedding is off or `refused` names a reason. The last thing before a call is sent. */
+  check: () => Promise<void>;
 }
 
-async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
+/**
+ * The check of a call built from `page`, resolved to `mode`: the page is live, in a live source, unmarked, not on hold,
+ * not under a purge's sweep (a segmented page), still resolves to that mode, and `sameText` finds the call's text on it. It
+ * reads the text itself: a purge can take chunks off a page without moving its revision.
+ */
+function pageSendCheck(args: ReembedPageArgs, page: { id: number; slug: string; source_id: string; title: string }, mode: CRMode,
+  sameText: () => Promise<boolean>): () => Promise<ReembedPageResult | null> {
+  const { engine } = args;
+  return async () => {
+    if ((await engine.readSourceRow(page.source_id))?.archived !== false) return { kind: 'skipped', reason: 'source_archived' };
+    const now = await engine.getPage(page.slug, { sourceId: page.source_id });
+    if (!now || now.deleted_at != null || now.id !== page.id) return { kind: 'skipped', reason: 'soft_deleted' };
+    if (isEmbedSkipped(now.frontmatter)) return { kind: 'skipped', reason: 'embed_skip' };
+    if (await pageEmbeddingOnHold(engine, now)) return { kind: 'skipped', reason: 'budget_limited' };
+    if (isSegmentedPage(now) && await derivationSweepCoversPage(engine, now.id)) return { kind: 'skipped', reason: 'purge_sweep_pending' };
+    const source = await loadSourceRow(engine, page.source_id);
+    const policy = await args.readGlobalPolicy?.() ?? args;
+    const resolved = resolveContextualRetrievalMode({ pageFrontmatter: now.frontmatter ?? {}, source, ...policy });
+    if (resolved.mode === mode && now.title === page.title && await sameText()) return null;
+    return { kind: 'transient_error', cause: 'db',
+      detail: 'The page or its contextual mode changed before a call was sent, so it was not sent; retry from the current page.' };
+  };
+}
+
+/** Runs `send` after the check, and checks again before each later request it makes (the next embedding batch, a fallback model, a retry). */
+async function sendChecked<T>(sending: SendCheck, send: () => Promise<T>): Promise<T> {
+  await sending.check();
+  let first = true, stopped: { error: unknown } | null = null;
+  const again = async () => {
+    if (first) { first = false; return; }
+    try { await sending.check(); } catch (error) { stopped = { error }; throw error; }
+  };
+  // The SDK and the gateway wrap an error thrown between two attempts, so the stop itself is thrown here.
+  const outcome = await withAIInvocationPreflight(again, send, { keepRetries: true }).then(value => ({ value }), (error: unknown) => ({ error }));
+  if (stopped) throw (stopped as { error: unknown }).error;
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
+}
+
+async function sendEmbeddings(sending: SendCheck, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
+  return sendChecked(sending, () => embedBatch(texts, { abortSignal }));
+}
+
+async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<ReembedPageResult> {
   // ── Load page + source + chunks ────────────────────────────────────
   const initial = await args.engine.getPage(args.pageSlug, { sourceId: args.sourceId });
-  if (!initial) {
+  if (!initial || initial.id !== (args.pageId ?? initial.id)) {
     return { kind: 'skipped', reason: 'page_missing' };
   }
   if (initial.deleted_at != null) {
     return { kind: 'skipped', reason: 'soft_deleted' };
   }
-  if (isSegmentedPage(initial)) return reembedSegmentedPage(args, initial);
+  if (isSegmentedPage(initial)) return reembedSegmentedPage(args, initial, sending);
 
   const prepared = await readProjectionSnapshot(args.engine, args.pageSlug, args.sourceId, { allowUnsealed: true });
-  if (!prepared) return { kind: 'skipped', reason: 'page_missing' };
+  if (!prepared || prepared.snapshot.page.id !== initial.id) return { kind: 'skipped', reason: 'page_missing' };
   const page = prepared.snapshot.page;
   const source = await loadSourceRow(args.engine, page.source_id);
   const superseded: ReembedPageResult = { kind: 'transient_error', cause: 'db',
@@ -420,6 +483,9 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
     return { kind: 'skipped', reason: 'no_chunks' };
   }
   if (page.text_projection_revision !== prepared.snapshot.revision) return superseded;
+  const texts = (rows: ProjectionSnapshot['chunks']) => digest(rows.map(c => [c.chunk_source, c.chunk_text]));
+  sending.refused = pageSendCheck(args, page, resolution.mode, async () =>
+    texts(await args.engine.getChunks(page.slug, { sourceId: page.source_id })) === texts(chunks));
 
   // ── PHASE 1: in-memory build (no DB writes) ────────────────────────
   // Iterate at most twice — once at the requested tier, once at the
@@ -435,7 +501,7 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
   // Large pages: the title tier until per-chunk synopses are metered per page
   // (plan B8), and no re-embed while the per-page cap holds or capped the page.
   const large = isLargePageBytes(pageBodyBytes(page));
-  if (large && (await args.engine.executeRaw(`SELECT 1 FROM page_embedding_budget WHERE page_id = $1 AND state <> 'open'`, [page.id])).length) {
+  if (await pageEmbeddingOnHold(args.engine, page)) {
     return { kind: 'skipped', reason: 'budget_limited' };
   }
   let attemptMode: CRMode = large && resolution.mode === 'per_chunk_synopsis' ? 'title' : resolution.mode;
@@ -448,6 +514,7 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
       page,
       chunks: chunks as ChunkInput[],
       args,
+      sending,
       synopsisModel,
       synopsisMaxTokens,
     });
@@ -511,8 +578,11 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
 
 /** Embedding-input chars a synopsis adds to a title-wrapped chunk at most (embedding-context's synopsis cap plus its markup). */
 const SYNOPSIS_WRAPPER_CHARS = 320;
-/** page_segment_derivations.pipeline_version of the synopsis pipeline (wave-b spec 8.6). */
-export const SYNOPSIS_DERIVATION_VERSION = 1;
+/**
+ * page_segment_derivations.pipeline_version of the synopsis pipeline (wave-b spec 8.6). 2 (#13113): version 1 settled a
+ * window refused by spend pressure as a fallback, so planSynopsisSweep selects pages with a version 1 fallback once more.
+ */
+export const SYNOPSIS_DERIVATION_VERSION = 2;
 
 /**
  * Wave B spec 8.6: per-chunk synopsis on a segmented page, segment by segment, never reading the body whole. Only a
@@ -538,10 +608,11 @@ export const SYNOPSIS_DERIVATION_VERSION = 1;
  * before an install (assertHeld) installs nothing and returns one too. Vectors install through installSegmentedVectors;
  * the page is stamped `per_chunk_synopsis` once every segment is settled.
  */
-async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promise<ReembedPageResult> {
+async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sending: SendCheck): Promise<ReembedPageResult> {
   const { engine } = args;
   const page = await readSegmentedEmbedPage(engine, { sourceId: args.sourceId, slug: args.pageSlug });
   if (!page) return { kind: 'skipped', reason: 'page_body_segmented' };
+  if (page.id !== initial.id) return { kind: 'skipped', reason: 'page_missing' };
   const source = await loadSourceRow(engine, page.source_id);
   const resolution = resolveContextualRetrievalMode({
     pageFrontmatter: initial.frontmatter ?? {},
@@ -554,7 +625,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
     killSwitchDisabled: args.killSwitchDisabled ?? false,
   });
   if (resolution.mode !== 'per_chunk_synopsis') return { kind: 'skipped', reason: 'page_body_segmented' };
-  if ((await engine.executeRaw(`SELECT 1 FROM page_embedding_budget WHERE page_id = $1 AND state <> 'open'`, [page.id])).length) {
+  if (await pageEmbeddingOnHold(engine, page)) {
     return { kind: 'skipped', reason: 'budget_limited' };
   }
   const superseded: ReembedPageResult = { kind: 'transient_error', cause: 'db',
@@ -574,7 +645,8 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
   const segments = await listLiveEmbedSegments(engine, page.id);
   const live = segments.map(s => ({ occurrenceId: s.occurrenceId, sha256: s.sha256,
     contextHash: segmentDerivationContextHash('synopsis', { entryState: s.entryState, page: inputs }) }));
-  const plan = planSegmentDerivations('synopsis', SYNOPSIS_DERIVATION_VERSION, live, await engine.readSegmentDerivations(page.id, { kind: 'synopsis' }));
+  const rows = await engine.readSegmentDerivations(page.id, { kind: 'synopsis' });
+  const plan = planSegmentDerivations('synopsis', SYNOPSIS_DERIVATION_VERSION, live, rows);
   const derivation = (segment: typeof live[number], state: 'done' | 'partial', windows: unknown[], receipt: unknown) =>
     engine.upsertSegmentDerivations([{ pageId: page.id, kind: 'synopsis', occurrenceId: segment.occurrenceId, version: SYNOPSIS_DERIVATION_VERSION,
       segmentSha256: segment.sha256, contextHash: segment.contextHash, state, output: { windows }, receipt }]);
@@ -586,6 +658,12 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
     await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: args.abortSignal });
     if (lease.busy) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, false).message };
     const anchors: Array<{ first_chunk: number; last_chunk: number; chunks: number; document_sha256: string; tier: EmbeddingTier }> = [];
+    // Read under the lease: another job may have settled the segment while this one waited for the page.
+    const fresh = await engine.readSegmentDerivations(page.id, { kind: 'synopsis', occurrenceIds: [segment.occurrenceId] });
+    if (planSegmentDerivations('synopsis', SYNOPSIS_DERIVATION_VERSION, [segment], fresh).todo.length === 0) continue;
+    // A run a budget stopped part-way settled some windows at the title tier: this run does not pay for those again.
+    const stopped = fresh.find(r => r.state === 'partial' && r.version === SYNOPSIS_DERIVATION_VERSION && Buffer.compare(r.contextHash, segment.contextHash) === 0);
+    const titled = new Set((stopped?.output as { windows?: typeof anchors } | null)?.windows?.filter(w => w.tier === 'title').map(w => `${w.first_chunk}:${w.document_sha256}`));
     let segmentFallback: SynopsisFailureKind | null = null;
     for (const window of segmentSynopsisWindows(await listSegmentChunkRows(engine, page.id, segment.occurrenceId), lead)) {
       const provenance = { ...base, bodyHash: synopsisDocumentHash(window.document) };
@@ -593,42 +671,63 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
         document_sha256: provenance.bodyHash, tier: 'per_chunk_synopsis' as EmbeddingTier };
       const todo = window.chunks.filter(c => c.embedding_input_hash !== embeddingInputHash(provenance, 'per_chunk_synopsis', c));
       if (todo.length === 0) { anchors.push(anchor); continue; }
+      if (titled.has(`${anchor.first_chunk}:${anchor.document_sha256}`) && todo.every(c => c.embedding_input_hash === embeddingInputHash(base, 'title', c))) {
+        anchors.push({ ...anchor, tier: 'title' });
+        segmentFallback ??= (stopped?.receipt as { fallback_kind?: SynopsisFailureKind } | null)?.fallback_kind ?? null;
+        continue;
+      }
       const estimateUsd = todo.reduce((usd, c) => usd
         + (c.chunk_source === 'fenced_code' ? 0 : estimateSynopsisCallUsd(synopsisModel, window.document, c.chunk_text, synopsisMaxTokens)), 0)
         + estimatePageEmbedUsd(todo.reduce((n, c) => n + wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source).length + SYNOPSIS_WRAPPER_CHARS, 0), embedSignature);
+      // Only the window's own rows are read again: an edit elsewhere on the page keeps their numbers.
+      sending.refused = pageSendCheck(args, page, resolution.mode, async () => await segmentSynopsisLead(engine, page) === lead
+        && digest((await readSegmentChunkTexts(engine, page.id, window.chunks.map(c => c.chunk_index))).map(r => r.chunk_text)) === digest(window.chunks.map(c => c.chunk_text)));
       const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
-        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
+        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, sending, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
-        const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
+        // A refused window may already hold its title vectors: only the missing ones are sent, and the refusal is kept either way.
+        const chunks = Array.isArray(synopsized) ? todo : todo.filter(c => c.embedding_input_hash !== embeddingInputHash(base, 'title', c));
+        const inputTexts = Array.isArray(synopsized) ? synopsized : chunks.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
         try {
-          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args.engine, inputTexts, args.abortSignal) };
+          return { kind: 'built' as const, tier, chunks, fallback: Array.isArray(synopsized) ? null : synopsized.cause,
+            vectors: chunks.length ? await sendEmbeddings(sending, inputTexts, args.abortSignal) : [] };
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
+      }).catch(async err => {
+        // The run's cap or the owner stopped the segment, whose text still stands: keep the windows already settled at the title tier, so the next run does not pay for them again.
+        const reason = !(err instanceof EmbeddingSendBlocked) ? isAIInvocationPolicyError(err) ? 'budget_limited' : null
+          : err.result.kind === 'skipped' && TEXT_STANDS.has(err.result.reason) ? err.result.reason : null;
+        if (segmentFallback && reason) {
+          await derivation(segment, 'partial', anchors, { reason, fallback_kind: segmentFallback });
+        }
+        throw err;
       });
       unpricedModel = metered.unpricedModel ?? unpricedModel;
       if ('refused' in metered) {
         await derivation(segment, 'partial', anchors, { reason: unpricedModel ? 'unpriced_model' : metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'budget_limited', ...(unpricedModel ? { model: unpricedModel } : {}),
-          cap_usd: metered.refused.capUsd, estimate_usd: metered.refused.estimateUsd });
+          cap_usd: metered.refused.capUsd, estimate_usd: metered.refused.estimateUsd, ...(segmentFallback ? { fallback_kind: segmentFallback } : {}) });
         return { kind: 'skipped', reason: metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'budget_limited' };
       }
       const built = metered.value;
       if (built.kind !== 'built') {
         return { kind: built.kind === 'permanent' ? 'permanent_error' : 'transient_error', cause: built.cause, detail: built.detail };
       }
-      if (built.vectors.length !== todo.length || built.vectors.some(v => !v?.length || !v.every(Number.isFinite))) {
+      if (built.vectors.length !== built.chunks.length || built.vectors.some(v => !v?.length || !v.every(Number.isFinite))) {
         return { kind: 'transient_error', cause: 'embed', detail: 'Embedding provider returned an incomplete or invalid batch' };
       }
       let held = true;
-      const installed = await installSegmentedVectors(engine, page, target, todo.map((c, i) => ({ chunk_index: c.chunk_index, chunk_text: c.chunk_text,
+      const installed = await installSegmentedVectors(engine, page, target, built.chunks.map((c, i) => ({ chunk_index: c.chunk_index, chunk_text: c.chunk_text,
         vector: built.vectors[i]!, hash: embeddingInputHash(built.tier === 'title' ? base : provenance, built.tier, c), expected: c.embedding_input_hash ?? null })),
       async tx => (held = await lease.assertHeld(tx).then(() => true, () => false)));
       if (!held) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, true).message };
-      if (installed < todo.length) return superseded;
+      if (installed < built.chunks.length) return superseded;
       embedded += installed;
       if (built.fallback) segmentFallback ??= built.fallback;
       anchors.push({ ...anchor, tier: built.tier });
+      // Recorded at once: whatever stops the segment after this, the next run does not pay for the window again.
+      if (built.tier === 'title') await derivation(segment, 'partial', anchors, { reason: 'interrupted', fallback_kind: segmentFallback });
     }
     await derivation(segment, 'done', anchors, segmentFallback || unpricedModel
       ? { ...(unpricedModel ? { kind: 'unpriced_model', pipeline: 'synopsis', model: unpricedModel } : {}), ...(segmentFallback ? { fallback_kind: segmentFallback } : {}) } : null);
@@ -678,6 +777,7 @@ async function tryBuildPhase1(opts: {
   page: Page;
   chunks: ChunkInput[];
   args: ReembedPageArgs;
+  sending: SendCheck;
   synopsisModel: string;
   /** #3883: resolved output-token cap (undefined → page-summary default). */
   synopsisMaxTokens?: number;
@@ -704,7 +804,7 @@ async function tryBuildPhase1(opts: {
     );
 
     try {
-      const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+      const embeddings = await sendEmbeddings(opts.sending, wrappedTexts, args.abortSignal);
       return {
         kind: 'success',
         embeddedChunks: chunks.map((c, i) => ({
@@ -724,12 +824,12 @@ async function tryBuildPhase1(opts: {
   // generate synopsis per chunk through a bounded sliding pool, then
   // batch embed at the end (D27 P2-2).
   const sourceText = readSourceTextWithFallback(page, chunks);
-  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, synopsisModel, synopsisMaxTokens });
+  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, sending: opts.sending, synopsisModel, synopsisMaxTokens });
   if (!Array.isArray(wrappedTexts)) return wrappedTexts;
 
   // All chunks synthesized successfully. Single batch embed (D27 P2-2).
   try {
-    const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+    const embeddings = await sendEmbeddings(opts.sending, wrappedTexts, args.abortSignal);
     return {
       kind: 'success',
       embeddedChunks: chunks.map((c, i) => ({
@@ -756,6 +856,7 @@ async function synopsisWrappedTexts(opts: {
   sourceText: string;
   title: string;
   args: ReembedPageArgs;
+  sending: SendCheck;
   synopsisModel: string;
   synopsisMaxTokens?: number;
 }): Promise<string[] | Exclude<Phase1Result, Phase1Success>> {
@@ -763,7 +864,8 @@ async function synopsisWrappedTexts(opts: {
   const wrappedTexts: string[] = new Array(chunks.length);
   const poolResult = await runSlidingPool({
     items: [...chunks],
-    workers: clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
+    // A call under a spend guard holds its maximum cost until it is answered: a page's own parallel calls could fill the cap (#13113).
+    workers: hasAIInvocationGuard() ? 1 : clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
     signal: args.abortSignal,
     onError: 'abort',
     failureLabel: (c) => String(c.chunk_index),
@@ -797,6 +899,7 @@ async function buildWrappedChunkText(opts: {
   sourceText: string;
   title: string;
   args: ReembedPageArgs;
+  sending: SendCheck;
   synopsisModel: string;
   /** #3883: resolved output-token cap (undefined → page-summary default). */
   synopsisMaxTokens?: number;
@@ -829,8 +932,7 @@ async function buildWrappedChunkText(opts: {
       }
       leaseAcquired = true;
     }
-    await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await sendChecked(opts.sending, () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -840,7 +942,7 @@ async function buildWrappedChunkText(opts: {
       model: synopsisModel,
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
-    });
+    }));
   } finally {
     if (leaseAcquired && args.releaseSynopsisLease) {
       try {
@@ -955,7 +1057,7 @@ function sameProjection(prepared: ProjectionSnapshot, current: ProjectionSnapsho
 }
 
 function classifyEmbedError(err: unknown, detail: string): Phase1Transient | Phase1Permanent {
-  if (err instanceof EmbeddingSendBlocked) throw err;
+  if (err instanceof EmbeddingSendBlocked || isAIInvocationPolicyError(err)) throw err;
   const e = err as { status?: number; code?: string; name?: string };
   if (e.status === 401 || e.status === 403) {
     return { kind: 'permanent', cause: 'embed', detail };

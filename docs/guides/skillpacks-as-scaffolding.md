@@ -75,8 +75,9 @@ gbrain skillpack reference book-mirror
 `reference --all` sweeps the whole bundle (one-line-per-skill summary).
 
 `reference <name> --apply-clean-hunks` is the auto-apply path. It
-parses the diff between gbrain's bundle and your local copy, applies
-every hunk whose pre-change context matches uniquely. **It is a
+diffs your local copy against gbrain's bundle and brings each file fully
+to gbrain's version (`applied_clean`). If any hunk matches in more than one
+place, that file isn't changed at all (`conflict`). **It is a
 destructive two-way apply**: it compares only your copy and gbrain's
 current bundle, so it cannot tell "gbrain changed X" from "you changed
 X," and applied hunks align everything to gbrain. Preview with
@@ -340,7 +341,8 @@ gbrain skillpack remove --harness claude-code --skill query
 - **Never overwrites**: existing files are skipped and counted; the diff
   lens (`reference --harness`) splits `differs` into **local_edit** (your
   change — keep it) vs **upstream_drift** (gbrain moved —
-  `--apply-clean-hunks` aligns), using the install-time hash ledger at
+  `--apply-clean-hunks` aligns, and keeps every version it replaced in
+  `.gbrain-replaced/` in the same skills folder, which you can delete), using the install-time hash ledger at
   `~/.gbrain/skillpack-bridge-state.json`. A shared file with no
   install-time hash in the ledger reports **unknown** provenance and is
   never auto-applied — patch by hand, or remove and re-scaffold.

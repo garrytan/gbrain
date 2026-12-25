@@ -36,6 +36,7 @@ import { FileBytes, hashFile } from '../persistence/large-file.ts';
 import { declarePersistenceProtocol, DERIVED_PURGE_GIT_CAPABILITY } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
+import { discardAnswersOfClaim } from '../ai/batch/ledger.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
@@ -510,6 +511,7 @@ async function redactDerivedTargetVersions(
       tx, opts.sourceId, claim, claimPageIds, { scopedOnly: !fullClaimSet.has(claim) },
     );
     versionsRedacted += versions.redacted;
+    await discardAnswersOfClaim(tx, opts.sourceId, claim, claimPageIds);
     for (const id of versions.segmentedPages) segSet.add(id);
     replaced.push(...versions.replaced);
   }

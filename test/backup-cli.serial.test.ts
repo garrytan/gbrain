@@ -164,7 +164,7 @@ function mkStatus(overall: 'ok' | 'warn', checkedAt: string): BackupStatus {
 async function run(
   args: string[],
   connect: () => Promise<BrainEngine>,
-): Promise<{ exitCode: 0 | 1 | 2; stdout: string; log: string; stderr: string }> {
+): Promise<{ exitCode: Awaited<ReturnType<typeof runBackupCli>>['exitCode']; stdout: string; log: string; stderr: string }> {
   const out: string[] = [];
   const log: string[] = [];
   const errs: string[] = [];
@@ -198,7 +198,7 @@ describe('runBackupCli — usage', () => {
     const { connect, calls } = thunkFor(stubEngine({}));
     const r = await run(['--help'], connect);
     expect(r.exitCode).toBe(0);
-    expect(r.log).toContain('gbrain backup <status|check|create|restore>');
+    expect(r.log).toContain('gbrain backup <status|check|create|restore|extract>');
     expect(calls()).toBe(0);
   });
 
@@ -206,7 +206,7 @@ describe('runBackupCli — usage', () => {
     const { connect, calls } = thunkFor(stubEngine({}));
     const r = await run([], connect);
     expect(r.exitCode).toBe(0);
-    expect(r.log).toContain('gbrain backup <status|check|create|restore>');
+    expect(r.log).toContain('gbrain backup <status|check|create|restore|extract>');
     expect(calls()).toBe(0);
   });
 

@@ -26,6 +26,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { logPhantomEvent } from '../facts/phantom-audit.ts';
 import { COPY_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
@@ -41,6 +42,7 @@ import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthorit
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { lockPhantomPageRow, movePhantomWithdrawals, recordPhantomRedirectTombstone } from '../engine-sql/phantom-residue.ts';
 import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
   try {
@@ -205,8 +207,8 @@ export async function redirectManagedPhantom(engine: BrainEngine, page: Page, ca
     'SELECT MAX(row_num) AS n FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', [sourceId, canonical]);
   // #6385 R12: a fence that parses with warnings would lose its skipped rows, the phantom's with the deleted page and the canonical's in the re-render.
   const phantomFence = parseFactsFence(page.compiled_truth ?? '');
-  if (phantomFence.warnings.length > 0) return drift('phantom facts fence does not parse cleanly');
-  if (parseFactsFence(target.page.compiled_truth).warnings.length > 0) return drift('canonical facts fence does not parse cleanly');
+  if (fenceRewriteWarnings(phantomFence).length > 0) return drift('phantom facts fence does not parse cleanly');
+  if (fenceRewriteWarnings(parseFactsFence(target.page.compiled_truth)).length > 0) return drift('canonical facts fence does not parse cleanly');
   if (authority.binding) {
     const activePack = await loadOptionalActivePack(engine, sourceId, authority.writer.remote);
     const bindingTarget = {
@@ -388,6 +390,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
       await mergePhantomLinks(tx, Number(row.page_id), canonical.page.id);
       const outcome = await page.apply(tx);
       await recordPhantomRedirectTombstone(tx, Number(row.page_id), row.source_id, row.slug);
+      await markMovedOn(tx, Number(row.page_id), canonical.page.id);
       await movePhantomWithdrawals(tx, row.source_id, row.slug, canonicalSlug);
       await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);
       return outcome;

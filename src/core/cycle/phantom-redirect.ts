@@ -54,7 +54,7 @@ import {
   type ParsedFact,
 } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { assertFenceRewritable } from '../fence-shared.ts';
+import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown } from '../markdown.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
@@ -69,11 +69,13 @@ import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
 import { phantomHasUnmovedRows, recordPhantomRedirectTombstone, repointMovedFactDerivationInputs } from '../engine-sql/phantom-residue.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -458,6 +460,7 @@ async function commitPhantomRedirectTx(
       await mergePhantomLinks(tx, page.id, canonicalPage.id);
       await tx.softDeletePage(page.slug, { sourceId });
       await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
+      await markMovedOn(tx, page.id, canonicalPage.id);
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {
@@ -866,7 +869,7 @@ export async function tryRedirectPhantom(
 
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
   // the parser skipped rows of would lose them: leave it for a person.
-  if (parseFactsFence(page.compiled_truth ?? '').warnings.length > 0) {
+  if (fenceRewriteWarnings(parseFactsFence(page.compiled_truth ?? '')).length > 0) {
     logPhantomEvent({
       phantom_slug: page.slug,
       outcome: 'drift',
@@ -874,6 +877,13 @@ export async function tryRedirectPhantom(
       reason: 'phantom facts fence does not parse cleanly',
     });
     return { outcome: 'drift', canonical };
+  }
+
+  // The rows would move into the canonical page's file, which takes none on a page a connector writes: the phantom keeps them.
+  if ((parseFactsFence(page.compiled_truth ?? '').facts.length > 0 || await engine.maxFenceRowNum(sourceId, page.slug) > 0)
+    && await isConnectorPage(engine, sourceId, canonical)) {
+    logPhantomEvent({ phantom_slug: page.slug, outcome: 'no_canonical', source_id: sourceId, reason: `${canonical} is a page a connector writes` });
+    return { outcome: 'no_canonical' };
   }
 
   // Managed brains resolve their own worktree binding (or run unbound for

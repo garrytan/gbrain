@@ -58,7 +58,7 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   'reindex-search-vector': ['--yes'],
   // Deferred persistence routing reaches runForget in recall.ts two levels deep;
   // `forget --purge` hands off from there to src/commands/forget-purge.ts.
-  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--match', '--status', '--vacuum', '--all-subjects'],
+  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--expected-revision', '--match', '--status', '--vacuum', '--all-subjects'],
   // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set).
   sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip'],
   // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
@@ -107,11 +107,11 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * `gbrain serve --watch` pass validation. grants/shared-exposure.ts (GST-363)
  * names other commands' flags (auth rescope, mcp grant, doctor) in warning
  * text that setup, mcp, connect, skillpack and auth print. shadow/replay-spawn.ts builds the replay child's argv
- * (`--no-env-file` is a Bun runtime flag for that child, not a flag `engine` parses).
+ * and bun-start-flags.ts every other child's: Bun's runtime flags, not flags a command parses.
  * upgrade-binary-hints.ts prints scripts/install.sh recovery commands (`--no-init`,
  * `--prefix`, `--version`) for another executable, not flags parsed by upgrade or post-upgrade.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'bun-start-flags.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in
@@ -451,6 +451,11 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
     // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
     propose: ['--description'],
+    // the messages about a purge record name `gbrain forget --purge --match`; these commands print them and never read it.
+    ...Object.fromEntries(['backup', 'doctor', 'migrate'].map(command => [command, ['--match']])),
+    // decide prints commands for other brains and for remember; it reads none of these itself, and an ignored source
+    // selector would sweep every source, or let its value be taken for a proposal id.
+    decide: ['--source-id', '--sources', '--all-sources', '--visibility'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);
