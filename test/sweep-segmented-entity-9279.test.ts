@@ -118,7 +118,7 @@ for (const kind of testBackends()) {
       if (mode === 'git') await claimWorktree(engine, sourceId, root);
       const ctx = { engine, sourceId, remote: false as const, config: { engine: engine.kind, embedding_disabled: true },
         dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
-      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: PERSON.slug, request_id: randomUUID(), content: entityPage() } });
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: PERSON.slug, request_id: randomUUID(), content: entityPage() }, waitMs: SETTLE_MS });
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       const sessionFile = spoolPath(corpusDir, 'example-session.txt', sourceId);

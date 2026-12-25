@@ -9,9 +9,10 @@ export const APPROVED_PURGE_JOB = 'purge-approved';
 
 export function makePurgeHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    // An archived source stays until somebody deletes it, so the job takes sources along only when it names them.
     const scope = (typeof job.data.scope === 'string' && ['pages', 'sources', 'all'].includes(job.data.scope))
       ? (job.data.scope as 'pages' | 'sources' | 'all')
-      : 'all';
+      : 'pages';
     const olderThanHours = typeof job.data.olderThanHours === 'number' ? job.data.olderThanHours : await (await import('../../sync-reconcile.ts')).readPurgeRetentionHours(engine);
     const dryRun = !!job.data.dryRun;
     let pagesPurged = 0;
@@ -45,7 +46,7 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
       const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
       // Never trust caller-supplied payload overrides; only owner-approved APPROVED_PURGE_JOB bound to purge_targets bypasses the breaker.
       const allowBulkPurge = job.name === APPROVED_PURGE_JOB;
-      const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(allowBulkPurge ? { allowBulkPurge: true } : {}), ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
+      const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, byOrder: true, ...(allowBulkPurge ? { allowBulkPurge: true } : {}), ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
       pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message;
     }
     let sourcesBlocked: Array<{ id: string; reason: string }> = [];

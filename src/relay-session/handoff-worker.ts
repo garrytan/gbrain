@@ -21,9 +21,12 @@ import {
   deleteHandoffRemoteRefAsync,
   finalizeHandoffExportAfterQuiesceAsync,
   markWorktreeActivated,
+  markedWorktreePath,
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
+  resolveSessionWorktree,
   stageHandoffWorkspaceAsync,
+  writeStagingMarker,
   writeWorktreeOwnerMarker,
 } from './handoff.ts';
 import { sha256Hex } from './store-rows.ts';
@@ -191,7 +194,17 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
 
   const managed = ctx.sessions.get(cmd.session_id);
   const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
-  const repoRoot = managed?.cwd ?? ws?.root ?? null;
+  const ownWorktree = managed ? null : resolveSessionWorktree(cmd.session_id, cmd.expected_epoch, ctx.env);
+  if (ownWorktree?.state === 'missing' && strategy !== 'transcript_only') {
+    await ctx.ackCmd(cmd, {
+      outcome: 'rejected',
+      source_quiesced: false,
+      error_code: 'session_worktree_missing',
+      result: { error_code: 'session_worktree_missing', message: "The session's own worktree on this machine is gone; hand it off with strategy transcript_only" },
+    });
+    return;
+  }
+  const repoRoot = managed?.cwd ?? (ownWorktree?.state === 'found' ? ownWorktree.dir : ws?.root) ?? null;
   if (!repoRoot && strategy !== 'transcript_only') {
     await ctx.ackCmd(cmd, { outcome: 'rejected', source_quiesced: false, error_code: 'unknown_workspace_handle' });
     return;
@@ -314,6 +327,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       artifact_ref: bundleRef,
       kind: 'handoff_manifest',
       content: finalized.manifest_json,
+      sanitizeOpts: ctx.registry.hostSanitizeOpts(),
     });
     if (!upManifest.ok) {
       await cleanupPushedRef();
@@ -350,6 +364,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       artifact_ref: transcriptRef,
       kind: 'transcript_snapshot',
       content: transcriptDoc,
+      sanitizeOpts: ctx.registry.hostSanitizeOpts(),
     });
     if (!upTranscript.ok) {
       await cleanupPushedRef();
@@ -426,30 +441,29 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
     const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
     if (!bundleRef) {
       if (expectedTransport === 'transcript_only') {
+        if (!ws) {
+          await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'unknown_workspace_handle' });
+          return;
+        }
         const existingOwner = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
         if (
           existingOwner &&
           existingOwner.state === 'activated' &&
-          existingOwner.handoff_id !== handoffId &&
           (ctx.sessions.has(cmd.session_id) || existingOwner.to_epoch >= cmd.expected_epoch)
         ) {
           await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'handoff_worktree_active_conflict' });
           return;
         }
-        writeWorktreeOwnerMarker(
+        writeStagingMarker(
           {
             handoff_id: handoffId,
             session_id: cmd.session_id,
             to_epoch: cmd.expected_epoch,
-            state: 'staging',
             worktree_dir: '',
             remote_ref_name: null,
             handoff_commit_oid: null,
             push_remote: null,
-            native_session_id: null,
-            activation_receipt_id: null,
             transcript_summary: transcriptSummary,
-            updated_at: new Date().toISOString(),
           },
           ctx.env,
         );
@@ -459,7 +473,7 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
           toEpoch: cmd.expected_epoch,
           transport: 'transcript_only',
           worktreeDir: null,
-          baseRepoDir: ws?.root ?? null,
+          baseRepoDir: ws.root,
           remoteRefName: null,
           pushRemote: null,
           pinnedRemoteUrl: null,
@@ -601,7 +615,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           : diskOwner.remote_ref_name
             ? 'git_ref'
             : 'patch_bundle',
-        worktreeDir: isTranscriptOnlyRecovered ? null : diskOwner.worktree_dir,
+        worktreeDir: isTranscriptOnlyRecovered ? null : markedWorktreePath(diskOwner, ctx.env) ?? diskOwner.worktree_dir,
         baseRepoDir: ws?.root ?? null,
         remoteRefName: diskOwner.remote_ref_name,
         pushRemote: diskOwner.push_remote,

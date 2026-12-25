@@ -22,6 +22,8 @@ brain_first: exempt
 when_to_use: "Use when the user asks: \"strategic reading\", \"read this through the lens of\", \"apply this to my problem\", \"what can I learn from this about\", \"extract a playbook from\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # strategic-reading — Applied Analysis from Source Texts
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

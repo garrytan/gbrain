@@ -544,10 +544,14 @@ export async function countStaleChunks(exec: ScopedRead, column: string, opts?: 
     // D7: source_id scoping. v0.41.31: optional signature widens staleness
     // to embedding_signature drift (NULL grandfathered unless
     // includeNullSignature, #3391).
-    const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS count
+    // With a signature its two disjoint halves are counted apart, as in
+    // sumStaleChunkChars (#8811): their OR reads every content_chunks row.
+    const stale = (arm?: 'unembedded' | 'drifted') => sqlFragment`SELECT count(*)
            FROM content_chunks cc
            JOIN pages p ON p.id = cc.page_id
-          WHERE ${staleChunkWhere(column, opts)}`);
+          WHERE ${staleChunkWhere(column, opts, arm)}`;
+    const { text, params } = renderFragment(opts?.signature === undefined ? sqlFragment`SELECT (${stale()})::int AS count`
+      : sqlFragment`SELECT ((${stale('unembedded')}) + (${stale('drifted')}))::int AS count`);
     const { rows } = await exec.unsafe<{ count?: number }>(text, params);
     return Number(rows[0]?.count ?? 0);
   }

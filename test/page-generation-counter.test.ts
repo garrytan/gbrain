@@ -149,6 +149,16 @@ describe('page_generation_clock table + statement-level trigger', () => {
     expect(after).toBe(before + 1);
   });
 
+  test('batch soft delete bumps clock by 1, NOT by row count', async () => {
+    const slugs = Array.from({ length: 25 }, (_, i) => `test/soft-bulk-${i}`);
+    for (const slug of slugs) {
+      await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'body', timeline: '', frontmatter: {} });
+    }
+    const before = await clockValue();
+    expect(await engine.softDeletePages(slugs, { sourceId: 'default' })).toHaveLength(25);
+    expect(await clockValue()).toBe(before + 1);
+  });
+
   test('CDX-1 regression: DELETE of NON-MAX page bumps clock', async () => {
     // Seed two pages so MAX(generation) anchors at p2.
     await engine.putPage('test/cdx1-p1', {

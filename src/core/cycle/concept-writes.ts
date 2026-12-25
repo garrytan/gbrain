@@ -57,7 +57,7 @@ export interface ConceptWriterDeps {
   retries: ConceptRetryBound;
   publicationDeferred: Array<{ concept: string; reason: string }>;
   publicationHeld: Array<{ concept: string; reason: string }>;
-  /** Publications the writer holds (publicationHold): a pending one commits under its request, a contended one is admitted next run. */
+  /** Publications the writer holds (publicationHold): a pending one commits under its request, one that contention or a checkout refresh kept out is admitted next run. */
   publicationPending: Array<{ concept: string; reason: string }>;
   linkWarnings: Array<{ concept: string; warning: string }>;
   /** Called once per concept whose publication steps all landed. */
@@ -68,7 +68,7 @@ export function conceptWriter(deps: ConceptWriterDeps) {
   const { engine, maintenance, sourceId: src } = deps;
   // A publication that lost a revision race, would lose canonical material or
   // is held by the writer (#7547: accepted and still pending, or not admitted
-  // on contention) is recorded and skipped; any other error stops the phase.
+  // on contention or during a checkout refresh) is recorded and skipped; any other error stops the phase.
   const recorded = (write: ConceptWrite, err: unknown): false => {
     const code = (err as { code?: unknown }).code;
     if (typeof code !== 'string') throw err;

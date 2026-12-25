@@ -31,6 +31,7 @@ export const ROUTER_MODULES: Readonly<Record<string, () => Promise<RouterModule>
   guests: () => import('../commands/guests.ts'),
   people: () => import('../commands/people.ts'),
   claims: () => import('../commands/claims.ts'),
+  beliefs: () => import('../commands/beliefs.ts'),
   correct: () => import('../commands/correct.ts'),
   rules: () => import('../commands/rules.ts'),
 };
