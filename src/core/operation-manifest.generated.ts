@@ -4730,6 +4730,75 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "save_scoped_correction",
+    "mutating": true,
+    "idempotent": true,
+    "writeInference": "none",
+    "outputRedaction": "no_stored_text",
+    "description": "Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts it fits show it. Relay next.user_message.",
+    "params": {
+      "correction": {
+        "type": "string",
+        "required": true,
+        "description": "The user's own words, one sentence."
+      },
+      "entity": {
+        "type": "string",
+        "description": "Page slug, when it applies to one subject only."
+      },
+      "provenance": {
+        "type": "string",
+        "description": "Where the user said it."
+      },
+      "content_origin": {
+        "type": "string",
+        "enum": [
+          "user_said",
+          "tool_output",
+          "inferred"
+        ],
+        "description": "user_said only; tool_output and inferred are refused.",
+        "fullSurfaceOnly": true
+      },
+      "sends": {
+        "type": "string",
+        "enum": [
+          "draft-only",
+          "ask-first",
+          "never"
+        ],
+        "description": "Only if the user said so: also hold matching sends. Omit to only show the words."
+      },
+      "replaces": {
+        "type": "string",
+        "description": "Fact number of the saved correction this one replaces."
+      },
+      "source_id": {
+        "type": "string",
+        "description": "Write source.",
+        "fullSurfaceOnly": true
+      },
+      "request_id": {
+        "type": "string",
+        "description": "Reuse only to retry.",
+        "fullSurfaceOnly": true
+      }
+    },
+    "callShape": "{\"correction\":\"Prepare the weekly update as a draft only, never send it automatically.\"}",
+    "scope": "write",
+    "cliHints": {
+      "hidden": true
+    },
+    "annotations": {
+      "title": "save_scoped_correction",
+      "destructiveHint": false,
+      "idempotentHint": true
+    },
+    "area": "memory-verbs",
+    "effect": "brain",
+    "destructive": false
+  },
+  {
     "name": "correct_explain",
     "mutating": false,
     "idempotent": true,
