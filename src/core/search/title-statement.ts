@@ -48,6 +48,12 @@ export interface SearchTitlesDialect {
    * reads whenever the count reaches `$3`.
    */
   rareOnly?: boolean;
+  /**
+   * Rank with its own websearch text, bound as the LAST parameter (the caller appends it), while `$1` only matches. The
+   * OR retry narrowed from statistics (keyword-or-narrow.ts) matches fewer words but must score a title against the
+   * full any-word query, as the chunk arm does, or "quokka certificate renewal" ties "quokka renewal".
+   */
+  rankParam?: boolean;
 }
 
 /**
@@ -70,6 +76,8 @@ export interface SearchTitlesStatement {
   params: unknown[];
   safeChunks: boolean;
 }
+
+const RANK_TSQ = '__RANK_TSQ__';
 
 export function buildSearchTitlesStatement(query: string, opts: SearchOpts | undefined, dialect: SearchTitlesDialect): SearchTitlesStatement {
   const limit = clampSearchLimit(opts?.limit, 20, searchLimitCap());
@@ -94,7 +102,8 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
   const tsq = tsqueries.length === 1 ? tsqueries[0] : `(${tsqueries.join(' || ')})`;
   const titleOnly = safeChunks || dialect.relaxed === true;
   const matchSql = titleOnly ? `ts_filter(p.search_vector, '{a}') @@ ${tsq}` : `p.search_vector @@ ${tsq}`;
-  const rankSql = titleOnly ? `ts_rank_cd(ts_filter(p.search_vector, '{a}'), ${tsq})` : `ts_rank_cd(p.search_vector, ${tsq})`;
+  const rankTsq = dialect.rankParam ? RANK_TSQ : tsq;
+  const rankSql = titleOnly ? `ts_rank_cd(ts_filter(p.search_vector, '{a}'), ${rankTsq})` : `ts_rank_cd(p.search_vector, ${rankTsq})`;
 
   let filters = '';
   if (opts?.type) {
@@ -210,6 +219,10 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
     ${dialect.completeOnly ? 'WHERE tp.page_id IS NOT NULL OR k.cut' : ''}
     ORDER BY tp.exact_title DESC, tp.score DESC, tp.page_id ASC
   `;
+  if (dialect.rankParam) {
+    params.push(null); // the caller binds the rank text here; every other parameter fixes its index
+    return { sql: sql.split(RANK_TSQ).join(`websearch_to_tsquery('${ftsLang}', gbrain_fts_input($${params.length}))`), params, safeChunks };
+  }
   return { sql, params, safeChunks };
 }
 

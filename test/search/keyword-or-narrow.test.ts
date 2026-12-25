@@ -65,3 +65,26 @@ describe('title-arm OR retry bound', () => {
     expect(seen[1]).toContain(`tablename = 'pages' AND attname = 'search_vector'`);
   });
 });
+
+describe('untracked long tail (#7899)', () => {
+  const words = (n: number) => Array.from({ length: n }, (_, i) => t(`rare${i}`, null));
+
+  test('untracked terms are charged at the statistics floor, so 81 of them no longer all run', () => {
+    // floor 0.0007 of 1M rows = 700 rows a term; cap 10k fits 14 of them.
+    const kept = narrowOrFallbackTokens([...words(81), t('meeting', 0.2)], 1_000_000, TITLE_OR_MATCH_CAP, 0.0007)!;
+    expect(kept.filter(k => k.startsWith('rare')).length).toBe(14);
+    expect(kept).toContain('meeting'); // the rarest tracked term is still always kept
+  });
+
+  test('without a floor every untracked term is kept, as before (nothing dropped, so null)', () => {
+    expect(narrowOrFallbackTokens([...words(81), t('meeting', 0.2)], 1_000_000, TITLE_OR_MATCH_CAP)).toBeNull();
+  });
+
+  test('a few untracked terms within the cap change nothing', () => {
+    expect(narrowOrFallbackTokens([t('zqxv', null), t('kalomi', 0.001)], 2_000_000, OR_FALLBACK_MATCH_CAP, 0.0007)).toBeNull();
+  });
+
+  test('the first untracked term is always kept, even when one term exceeds the cap', () => {
+    expect(narrowOrFallbackTokens([t('a', null), t('b', null), t('c', 0.5)], 1_000_000, 100, 0.01)).toEqual(['a', 'c']);
+  });
+});
