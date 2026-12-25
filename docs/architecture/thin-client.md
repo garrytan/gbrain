@@ -95,6 +95,11 @@ carries the routing-seam picture):
   `checkHostHonoredParams` fails the command when the host's unknown-parameter
   warning names a scope param the client sent (an older host would otherwise
   answer unscoped); hosts that predate those warnings cannot be detected.
+  The host's notices are kept as they arrive (`onRemoteNotices` in
+  `mcp-client.ts`, `keepHostNotices` in `src/cli/op-notices.ts`), rewritten to
+  the command a shell can run, and printed with the result: under `notices` in
+  a `--json` object, else on stderr. A command that prints its own document and
+  never asks for them gets them on stderr at exit (#13245).
 - `src/core/mcp-client.ts` — `callRemoteTool(config, toolName, args, opts)`,
   the transport under the routing seam. All transport errors normalize to
   `RemoteMcpError` via the `toRemoteMcpError` funnel, with a stable

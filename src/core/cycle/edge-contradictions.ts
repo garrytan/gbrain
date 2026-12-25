@@ -28,14 +28,15 @@ import { LINK_EXTRACTION_GENERATION_KEY } from '../line-grammar.ts';
 import { linkExtractorWatermarkFor } from '../link-extraction-watermark.ts';
 import { NON_EMPLOYER_PREFIXES, NON_EMPLOYER_TYPES } from '../link-target-roles.ts';
 import { entityTypePredicateSql, resolvePersonTypes } from '../schema-pack/entity-types.ts';
-import { renderFragment, sqlFragment } from '../engine-sql/fragment.ts';
-import { createHash } from 'node:crypto';
+import { renderFragment, sqlFragment, trustedSql } from '../engine-sql/fragment.ts';
+import { edgePairHash } from '../link-relationships.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { resolveModel } from '../model-config.ts';
 import { closeContradiction, parseMultirange, utcToday, dateKey, type Stint } from '../link-validity.ts';
-import { declaredSingleValueTypes, planSingleValueClosures } from '../link-single-value.ts';
+import { closureEvidenceSql, declaredSingleValueTypes, onlyOwnerReadsSql, openOriginsSql, planSingleValueClosures, refreshForClosure } from '../link-single-value.ts';
+import { asOtherReader, hiddenPageSql } from '../trust/hidden-inputs.ts';
 
 export interface EdgeContradictionsResult {
   name: 'edge_contradictions';
@@ -187,7 +188,8 @@ interface CandidateRow {
 
 interface SubjectGroup { sourceId: string; fromId: number; slug: string; title: string; linkType: string; rels: CandidateRow[] }
 
-async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Promise<SubjectGroup[]> {
+/** `among`: only these subjects, whose state rows were just refreshed. */
+async function findCandidateGroups(engine: BrainEngine, maxSubjects: number, among?: readonly number[]): Promise<SubjectGroup[]> {
   const today = utcToday();
   // After a line-grammar change, a subject whose links have not been re-derived yet is skipped: no closure is
   // decided on a half-reconciled graph. Before any change (generation unset) every subject is eligible, as before.
@@ -198,11 +200,13 @@ async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Pr
   // no works_at subject), and the target neither person-like nor a non-employer type (untyped: by slug directory).
   const personTypes = await resolvePersonTypes(engine, null);
   const isPerson = (alias: 'f' | 't') => entityTypePredicateSql(alias, personTypes.filter);
-  const sql = renderFragment(sqlFragment`WITH live AS (
+  const rows = await asOtherReader(engine, () => {
+    const sql = renderFragment(sqlFragment`WITH live AS (
        SELECT lr.* FROM link_relationships lr
          JOIN pages f ON f.id = lr.from_page_id AND f.deleted_at IS NULL
          JOIN pages t ON t.id = lr.to_page_id AND t.deleted_at IS NULL
-        WHERE lr.scope = 'all' AND lr.semantics = 'state' AND lr.valid_ranges @> ${today}::date
+        WHERE (${among ?? null}::int[] IS NULL OR lr.from_page_id = ANY(${among ?? null}::int[]))
+          AND ${trustedSql(closureEvidenceSql('lr', 'f', 't'))} AND ${trustedSql(among ? openOriginsSql('lr') : 'TRUE')} AND lr.semantics = 'state' AND lr.valid_ranges @> ${today}::date
           AND (lr.link_type <> 'works_at' OR (${isPerson('f')} AND NOT ${isPerson('t')} AND
             CASE WHEN NULLIF(t.type, '') IS NOT NULL THEN NOT (t.type = ANY(${[...NON_EMPLOYER_TYPES]}::text[]))
               ELSE NOT EXISTS (SELECT 1 FROM unnest(${[...NON_EMPLOYER_PREFIXES]}::text[]) AS prefix(value)
@@ -220,7 +224,8 @@ async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Pr
          AND (${pendingCutoff}::timestamptz IS NULL OR f.links_extracted_at >= ${pendingCutoff}::timestamptz)
        JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL
       ORDER BY l.from_page_id, l.link_type, l.last_start NULLS FIRST, t.slug`);
-  const rows = await engine.executeRaw<CandidateRow>(sql.text, sql.params);
+    return engine.executeRaw<CandidateRow>(sql.text, sql.params);
+  });
   const groups = new Map<string, SubjectGroup>();
   for (const r of rows) {
     const key = `${r.from_page_id}\0${r.link_type}`;
@@ -231,8 +236,7 @@ async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Pr
   return [...groups.values()];
 }
 
-const pairHash = (a: CandidateRow, b: CandidateRow) =>
-  createHash('sha256').update([a.evidence_hash, b.evidence_hash].sort().join(':')).digest('hex').slice(0, 32);
+const pairHash = (a: CandidateRow, b: CandidateRow) => edgePairHash(a.evidence_hash, b.evidence_hash);
 const ordered = (a: CandidateRow, b: CandidateRow): [CandidateRow, CandidateRow] => (Number(a.to_page_id) < Number(b.to_page_id) ? [a, b] : [b, a]);
 
 /** The timeline line an applied proposal writes. */
@@ -251,7 +255,12 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
   if (config.mode === 'off' && declaredMode === 'off') return done('skipped', 'mode off (dream.edge_contradictions.mode, dream.single_value.mode)');
 
   const reverted = opts.dryRun ? 0 : await markRevertedProposals(engine);
-  const allGroups = await findCandidateGroups(engine, config.maxSubjects);
+  let allGroups = await findCandidateGroups(engine, config.maxSubjects);
+  if (allGroups.length && !opts.dryRun) {
+    const subjects = allGroups.map(g => g.fromId);
+    await refreshForClosure(engine, subjects);
+    allGroups = await findCandidateGroups(engine, config.maxSubjects, subjects);
+  }
   if (allGroups.length === 0) return done('complete', `no subjects with competing live relationships${reverted ? `; ${reverted} reverted by user` : ''}`, { subjects: 0, reverted });
   if (opts.dryRun) return done('skipped', `dry-run: ${allGroups.length} subject(s) would be judged`, { subjects: allGroups.length });
 
@@ -300,9 +309,10 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
     const relationships: JudgeRelationship[] = await Promise.all(g.rels.map(async (r, i) => ({
       index: i + 1, link_type: r.link_type, target: r.target_slug, target_title: r.target_title ?? r.target_slug,
       since: dateKey(r.last_start),
-      contexts: (await engine.executeRaw<{ context: string }>(
-        `SELECT DISTINCT context FROM links WHERE from_page_id = $1 AND to_page_id = $2 AND link_type = $3 AND context <> '' LIMIT 3`,
-        [r.from_page_id, r.to_page_id, r.link_type])).map(c => c.context),
+      contexts: (await asOtherReader(engine, () => engine.executeRaw<{ context: string }>(
+        `SELECT DISTINCT l.context FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages o ON o.id = COALESCE(l.origin_page_id, l.from_page_id)
+          WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = $3 AND l.context <> '' AND (${onlyOwnerReadsSql('f')} OR NOT ${hiddenPageSql('o')}) LIMIT 3`,
+        [r.from_page_id, r.to_page_id, r.link_type]))).map(c => c.context),
     })));
     const prompt = buildEdgeJudgePrompt(g, relationships);
     const check = meter.check({ modelId: model, estimatedInputTokens: Math.ceil(prompt.length / 4), maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS, label: `edge_contradictions:${g.slug}` });
@@ -508,13 +518,15 @@ export async function applyEdgeProposal(engine: BrainEngine, id: number): Promis
   if (p.status === 'applied') return { status: 'applied', reason: 'already applied' };
   if (p.status !== 'proposed') return { status: 'refused', reason: `proposal is ${p.status}` };
   if (!p.ending_slug || !p.generated_line) return { status: 'refused', reason: 'proposal has no closure to apply' };
-  const [current] = await engine.executeRaw<{ a: string; b: string }>(
-    `SELECT la.evidence_hash AS a, lb.evidence_hash AS b FROM link_edge_proposals pr
-       JOIN link_relationships la ON la.from_page_id = pr.from_page_id AND la.to_page_id = pr.a_to_page_id AND la.link_type = pr.link_type AND la.scope = 'all'
-       JOIN link_relationships lb ON lb.from_page_id = pr.from_page_id AND lb.to_page_id = pr.b_to_page_id AND lb.link_type = pr.link_type AND lb.scope = 'all'
-      WHERE pr.id = $1`, [id]);
+  await refreshForClosure(engine, [p.from_page_id]);
+  const [current] = await asOtherReader(engine, () => engine.executeRaw<{ a: string; b: string }>(
+    `SELECT la.evidence_hash AS a, lb.evidence_hash AS b FROM link_edge_proposals pr JOIN pages f ON f.id = pr.from_page_id
+       JOIN pages ta ON ta.id = pr.a_to_page_id JOIN pages tb ON tb.id = pr.b_to_page_id
+       JOIN link_relationships la ON la.from_page_id = pr.from_page_id AND la.to_page_id = pr.a_to_page_id AND la.link_type = pr.link_type AND ${closureEvidenceSql('la', 'f', 'ta')} AND ${openOriginsSql('la')}
+       JOIN link_relationships lb ON lb.from_page_id = pr.from_page_id AND lb.to_page_id = pr.b_to_page_id AND lb.link_type = pr.link_type AND ${closureEvidenceSql('lb', 'f', 'tb')} AND ${openOriginsSql('lb')}
+      WHERE pr.id = $1`, [id]));
   const [stored] = await engine.executeRaw<{ evidence_hash: string }>(`SELECT evidence_hash FROM link_edge_proposals WHERE id = $1`, [id]);
-  const hashNow = current ? createHash('sha256').update([current.a, current.b].sort().join(':')).digest('hex').slice(0, 32) : null;
+  const hashNow = current ? edgePairHash(current.a, current.b) : null;
   if (hashNow !== stored?.evidence_hash) {
     await engine.executeRaw(`UPDATE link_edge_proposals SET status = 'stale', updated_at = now() WHERE id = $1`, [id]);
     return { status: 'stale', reason: 'the relationships changed since the judgment; the next dream cycle re-judges them' };

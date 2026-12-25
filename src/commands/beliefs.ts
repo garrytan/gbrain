@@ -11,6 +11,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
+import { BELIEFS_SUBCOMMANDS } from '../cli/subcommands.ts';
 import { disableBeliefLedger, enableBeliefLedger } from '../core/belief/coverage.ts';
 import { coverageIntervals, coveredSources, fillCommitMarks, orphanLifetimes, reconcileBeliefDrift, unmarkedPublications, type CoverageInterval } from '../core/belief/coverage-report.ts';
 import { backfillBeliefHistory } from '../core/belief/backfill.ts';
@@ -18,11 +19,14 @@ import { readLedgerSource } from '../core/belief/ledger.ts';
 import { readManagedMode } from '../core/persistence/managed-mode.ts';
 import { resolveSourceId, SourceTargetError } from '../core/source-resolver.ts';
 import { replayPurgesCli } from './beliefs-replay-purges.ts';
+import { hiddenCli, openCli } from './beliefs-hidden.ts';
 import { beliefChanges, renderBeliefChanges } from '../core/belief/changes.ts';
 import { parseSince } from '../core/since.ts';
 
+export { BELIEFS_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
+
 export const BELIEFS_USAGE = [
-  'Usage: gbrain beliefs <enable|disable|status|changes|reconcile|backfill|replay-purges> [--source <id>] [--json]',
+  'Usage: gbrain beliefs <enable|disable|status|changes|reconcile|backfill|replay-purges|hidden|open> [--source <id>] [--json]',
   '  enable     Start recording the belief ledger on a source: baselines every page (resumable) and sets the watermark.',
   '             Only a managed source\'s coverage is certified; an unmanaged source is recorded but uncertified.',
   '  disable    Stop recording (appends coverage.stopped); enabling again starts a new interval with a new baseline.',
@@ -35,11 +39,14 @@ export const BELIEFS_USAGE = [
   '             A drifted slug\'s interval stays uncertified on a managed source.',
   '  backfill   Seeds best-effort history before the coverage start from retained page versions (never certified).',
   '  replay-purges --archived-at <iso> (--purge-mirror <abs path> | --from-url-env <VAR>) [--apply]',
-  '             After a Postgres restore, replays the purges the restored backup does not hold (dry run unless --apply).',
-  '  --source <id>  The source (default: every covered source for status and reconcile; the resolved source, as for other commands, for the rest).',
+  '             After a restore made outside gbrain, replays the purges the backup does not hold (dry run unless --apply). PGLite takes --purge-mirror.',
+  '  hidden     After a restore: lists what GBrain could not decide in a closed source, by number and page, with the command that deletes each.',
+  '  open [<source>]',
+  '             Opens a source that is closed after a restore, or all of them. Only its owner can, at a terminal: it shows what is undecided and asks once.',
+  '  --source <id>  The source (default: every closed source for hidden and open, which --all-sources says too; every covered source for status and reconcile; the resolved source, as for other commands, for the rest).',
 ].join('\n');
 
-const SUBCOMMANDS = ['enable', 'disable', 'status', 'changes', 'reconcile', 'backfill', 'replay-purges'] as const;
+export const printUsage = () => console.log(BELIEFS_USAGE);
 
 /** `beliefs changes` arguments: the entity slugs and the window start, shared with the thin-client route. */
 export function beliefsChangesArgs(args: string[], now = Date.now()): { entities: string[]; since: string } {
@@ -90,10 +97,10 @@ async function report(args: string[], value: unknown, text: string): Promise<voi
 
 export async function runBeliefs(engine: BrainEngine, args: string[]): Promise<void> {
   const [sub] = args;
-  if (args.includes('--help') || args.includes('-h') || !sub) { console.log(BELIEFS_USAGE); return; }
+  if (args.includes('--help') || args.includes('-h') || !sub) { printUsage(); return; }
   try {
-    if (!(SUBCOMMANDS as readonly string[]).includes(sub)) {
-      throw opError('invalid_params', `Unknown beliefs subcommand '${sub}'.`, 'gbrain beliefs --help lists enable, disable, status, changes, reconcile, backfill and replay-purges.');
+    if (!(BELIEFS_SUBCOMMANDS as readonly string[]).includes(sub)) {
+      throw opError('invalid_params', `Unknown beliefs subcommand '${sub}'.`, 'gbrain beliefs --help lists enable, disable, status, changes, reconcile, backfill, replay-purges, hidden and open.');
     }
     const named = sourceArg(args);
     if (named !== undefined && !await readLedgerSource(engine, named)) throw unknownSource(named);
@@ -130,8 +137,21 @@ export async function runBeliefs(engine: BrainEngine, args: string[]): Promise<v
       return;
     }
     if (sub === 'replay-purges') {
-      const { value, text } = await replayPurgesCli(engine, args);
+      const { value, text, exitCode } = await replayPurgesCli(engine, args);
       await report(args, value, text);
+      if (exitCode) setCliExitVerdict(exitCode);
+      return;
+    }
+    if (sub === 'hidden') {
+      const { value, text } = await hiddenCli(engine, named);
+      await report(args, value, text);
+      return;
+    }
+    if (sub === 'open') {
+      const source = named ?? args.slice(1).find(arg => !arg.startsWith('-'));
+      if (source !== undefined && !named && !await readLedgerSource(engine, source)) throw unknownSource(source);
+      const { opened, text } = await openCli(engine, source);
+      await report(args, { opened }, text);
       return;
     }
     const sources = named ? [named] : await coveredSources(engine);

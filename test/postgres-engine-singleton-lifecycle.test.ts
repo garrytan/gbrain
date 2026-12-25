@@ -93,12 +93,15 @@ describe('module-singleton ownership under concurrent connects', () => {
     settle(owner.connect({ database_url: url }));
     const borrowerConnect = settle(borrower.connect({ database_url: url }));
 
-    expect(await within(borrowerConnect)).toBe('resolved');
+    // The endpoint never answers: a borrower works only once the pool is open (#13736).
+    expect(await within(borrowerConnect)).toBe('pending');
     const pool = db.getConnection();
     await borrower.disconnect();
 
     expect(db.getConnection()).toBe(pool);
     expect(await dialedAfterSettling()).toBe(1);
+    endpoint.refuse();
+    expect(await borrowerConnect).toBeInstanceOf(Error);
   });
 
   test('db.connect() and PostgresEngine.connect() fail closed on a different database_url without silent reuse or secret leaks', async () => {

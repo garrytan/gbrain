@@ -18,6 +18,8 @@ import {
   chainDisclosure,
   currentBrainId,
 } from '../../../core/behavior-change-notice.ts';
+import { retiredFeaturesNotice } from '../../../core/retired-feature-warnings.ts';
+import { detectActiveRetiredFeatures } from '../../../cli/retired-feature-warnings-delivery.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -29,13 +31,27 @@ export async function checkBehaviorChanges(engine: BrainEngine | null, opts: { c
     if (cfg === undefined) { try { cfg = loadConfig(); } catch { cfg = null; } }
     const brainKey = opts.brainKey ?? behaviorBrainKey(cfg, await currentBrainId());
     const baseline = await brainBaseline(engine, brainKey, { persist: false });
-    const notice = behaviorChangesNotice(await chainDisclosure(engine, cfg), { after: baseline });
-    if (!notice) {
+    const [notice, activeRetired] = await Promise.all([
+      Promise.resolve(behaviorChangesNotice(await chainDisclosure(engine, cfg), { after: baseline })),
+      detectActiveRetiredFeatures(engine, { cfg }),
+    ]);
+    const retiredNotice = retiredFeaturesNotice(activeRetired, { remote: false });
+    if (!notice && !retiredNotice) {
       return { name: 'behavior_changes', status: 'ok', message: `Nothing to disclose: this brain is a fresh install at v${baseline}, after every disclosed behavior change, so the one-time behavior-change notice does not apply.` };
     }
+    const message = [notice?.why, retiredNotice?.why].filter(Boolean).join(' ');
+    const fix = notice?.fix ?? retiredNotice?.fix;
     return {
-      name: 'behavior_changes', status: 'ok', message: notice.why, ...(notice.fix ? { fix: notice.fix } : {}),
-      details: { since: BEHAVIOR_NOTICE_SINCE, baseline, shown: { cli: behaviorNoticeShown(brainKey, 'cli'), stdio: behaviorNoticeShown(brainKey, 'stdio') } },
+      name: 'behavior_changes',
+      status: retiredNotice ? 'warn' : 'ok',
+      message,
+      ...(fix ? { fix } : {}),
+      details: {
+        since: BEHAVIOR_NOTICE_SINCE,
+        baseline,
+        shown: { cli: behaviorNoticeShown(brainKey, 'cli'), stdio: behaviorNoticeShown(brainKey, 'stdio') },
+        ...(activeRetired.length > 0 ? { retired_features: activeRetired.map(a => ({ id: a.id, setting: a.setting, state: a.state, clear: a.clearCommand })) } : {}),
+      },
     };
   } catch (e) {
     return checkError('behavior_changes', 'read the behavior-change disclosure', e);

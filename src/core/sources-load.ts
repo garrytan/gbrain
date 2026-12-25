@@ -21,6 +21,7 @@ import { isAbsolute } from 'path';
 import { gbrainPath } from './config.ts';
 import { isStrictlyContainedNoSymlinks } from './path-confine.ts';
 import type { BrainEngine } from './engine.ts';
+import { privateSourceOwner } from './access/private-source.ts';
 
 export interface SourceRow {
   id: string;
@@ -206,11 +207,12 @@ export function relativeSourceLocalPathSkipWarning(sourceId: string, localPath: 
 
 /**
  * True iff the source's config.federated field is the literal boolean true. GST-1113: a QM scope source
- * (config.qm_scope) is never federated, whatever its federated key says, so no connection without a grant reads it.
+ * (config.qm_scope) is never federated, whatever its federated key says, so no connection without a grant reads it. Nor is
+ * someone's private source (config.private_to, access/private-source.ts).
  */
 export function isSourceFederated(config: unknown): boolean {
   const parsed = parseSourceConfig(config);
-  return parsed.federated === true && parsed.qm_scope !== true;
+  return parsed.federated === true && parsed.qm_scope !== true && privateSourceOwner(parsed) === null;
 }
 
 /** GST-1113: whether a source is a QM scope source (config.qm_scope, set when a credential first lists it in attest_sources). */
@@ -315,4 +317,9 @@ function isUndefinedColumnError(err: unknown): boolean {
   const e = err as { code?: string; message?: string };
   if (e.code === '42703') return true;
   return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
+}
+
+/** The local folder of every registered source, archived ones too, for a check that keeps secrets out of all of them. */
+export async function loadSourcePaths(engine: BrainEngine): Promise<string[]> {
+  return (await loadAllSources(engine, { includeArchived: true })).flatMap(row => row.local_path ? [row.local_path] : []);
 }

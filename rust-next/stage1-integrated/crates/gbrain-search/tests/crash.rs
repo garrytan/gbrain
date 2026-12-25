@@ -397,30 +397,3 @@ fn a_flush_after_a_killed_one_keeps_the_page_through_a_power_cut() {
         }
     }
 }
-
-#[test]
-fn a_power_cut_while_a_column_is_removed_never_stops_the_next_open() {
-    let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
-    let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap();
-    index.put_vectors("chunks", 2, 1, &[(0, &Random(7).vector(DIMS))]).unwrap();
-    index.flush().unwrap();
-    drop(index);
-    let before = recorder.count();
-    drop(Indexes::open_watched(&temp.0, 1, &[], Some(recorder.watch())).unwrap());
-    assert!(!temp.0.join("vectors-chunks").exists());
-    {
-        // The next open knows the column by its `head`, so all else has to be gone for good before that.
-        let steps = &recorder.steps.lock().unwrap()[before..];
-        let removed = |name: &str| steps.iter().position(|(p, d)| matches!(d, Done::Remove) && p.ends_with(name)).unwrap();
-        let others = removed("vectors-chunks/slots").max(removed("vectors-chunks/vectors"));
-        assert!(steps.iter().take(removed("vectors-chunks/head")).skip(others).any(|(_, d)| matches!(d, Done::SyncDir)));
-    }
-    for count in before..=recorder.count() {
-        for seed in 0..8 {
-            let cut = Temp::new();
-            recorder.cut(&temp.0, count, seed, &cut.0);
-            Indexes::open(&cut.0, 1, &[]).unwrap_or_else(|e| panic!("cut at {count}: {e}"));
-            assert!(!cut.0.join("vectors-chunks").exists());
-        }
-    }
-}

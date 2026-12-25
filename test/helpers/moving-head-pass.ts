@@ -29,12 +29,12 @@ export type Convergence = { kind: string; outcome: string; stop_reason: string |
 /** A round's commit and whether its `I⋈P` read patched the previous one, from its `sync:level_read` detail. */
 export const roundOf = (detail: FaultDetail): Round => ({ round: detail.round!, head: (detail.level!.shadow as { head: string }).head, patched: detail.level!.confirm?.taken === true });
 
-export function movingHeadFixture(backend: string) {
+export function movingHeadFixture(backend: string, seeded = SEEDED) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   const open = databaseUrl ? () => isolatedPersistencePostgres(databaseUrl) : undefined;
   const setup = ({ root }: { root: string }) => {
     mkdirSync(join(root, 'notes'), { recursive: true }); git(root, 'init', '-q');
-    for (let i = 0; i < SEEDED; i++) writeFileSync(join(root, `notes/n${i}.md`), note(`n${i}`, `The body of n${i}.`));
+    for (let i = 0; i < seeded; i++) writeFileSync(join(root, `notes/n${i}.md`), note(`n${i}`, `The body of n${i}.`));
     git(root, 'add', '-A'); git(root, 'commit', '-qm', 'notes');
   };
   const brain = (run: Parameters<typeof managedBrain>[0]) => withEnv({ GBRAIN_SYNC_LEVEL_REUSE_VERIFY: '1' }, () => managedBrain(run, { databaseUrl, ...(open ? { open } : {}), setup }));

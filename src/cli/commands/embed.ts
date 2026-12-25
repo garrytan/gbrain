@@ -21,9 +21,9 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   }
   const { SELECTED_CONFIG_BY_ENGINE } = ctx;
   // GST-2767: a single-page run's arguments are read before consent, so an unknown flag is refused before any spend prompt.
-  if (!args.some(a => ['--all', '--stale', '--slugs', '--held', '--facts', '--images'].includes(a))) {
-    (await import('../../commands/embed-slug-args.ts')).embedSlugTarget(args);
-  }
+  const { checkEmbedAllFlags, embedSlugTarget } = await import('../../commands/embed-slug-args.ts');
+  checkEmbedAllFlags(args);
+  if (!args.some(a => ['--all', '--stale', '--slugs', '--held', '--facts', '--images'].includes(a))) embedSlugTarget(args);
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
   // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting on host brains (mounts keep the host gateway untouched).
   await ctx.hydrateDbPlaneConfig?.(engine);
@@ -70,15 +70,19 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
   const { isConsentRefusal, printConsentRefusal } = await import('../../core/consent.ts');
   const sourceAt = opts.indexOf('--source');
   const estimable = opts.includes('--stale') || opts.includes('--all');
-  const argv = ['gbrain', 'embed', ...args.filter(a => a !== '--yes')];
+  const continueAt = opts.indexOf('--continue-run');
   try {
     const queuedTextOnly = opts.includes('--background') && engine.capabilities.has('minion_queue') && !engine.capabilities.has('single_owner');
     const scope = {
-      all: opts.includes('--all'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
+      all: opts.includes('--all'), startOver: opts.includes('--start-over'), ...(continueAt >= 0 && { continueRun: opts[continueAt + 1] }),
+      sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
       unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts'),
       images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
     };
-    const plan = await planEmbedBackfill(engine, scope);
+    const priced = await planEmbedBackfill(engine, scope);
+    // An approval for the rest of a run names that run, so the approved command can't start another one (#13396).
+    const plan = { ...priced, ...(priced.continue_run !== null && continueAt < 0 && { continue_argv: ['--continue-run', priced.continue_run, ...args] }) };
+    const argv = ['gbrain', 'embed', ...(plan.continue_argv ?? args).filter(a => a !== '--yes')];
     if (opts.includes('--dry-run')) {
       if (estimable && !scope.unestimated && !jsonRequested(args)) {
         console.log(`[dry-run] ${plan.work}; ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args, plan.est_usd)}`);
@@ -108,8 +112,10 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
 
 /** `gbrain embed --help` (answered without a brain) and the usage error. */
 const EMBED_USAGE = [
-  'Usage: gbrain embed [<slug>|--all|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--source <id>] [--yes | --max-usd N] [--json] | --stale --images | --stale --facts --source <id>',
+  'Usage: gbrain embed [<slug>|--all [--start-over]|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--source <id>] [--yes | --max-usd N] [--json] | --stale --images | --stale --facts --source <id>',
   '  Embeds chunks without a vector (--stale; --catch-up keeps going until the backlog is empty) or re-embeds pages (--all, a slug, --slugs).',
+  '  A stopped --all run is continued: the same command embeds only the pages that are left. --start-over embeds every page again.',
+  '  An approval for the rest of a run names it with --continue-run <start>; that command never begins another run.',
   '  --stale covers pages, not facts saved with remember: embed those with --stale --facts --source <id> (--dry-run, then --yes --max-cost-usd N).',
   '  A page over 1 MiB spends at most embed.max_usd_per_page (default $2) and embeds its newest chunks first. --held --dry-run lists, for every',
   '  source, the pages a cap or a pending approval stopped, the cost to finish and one approve command per source. --held --source <id>',

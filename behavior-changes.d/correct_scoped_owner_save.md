@@ -1,0 +1,4 @@
+---
+kind: add
+---
+On a brain only you use, gbrain correct --scoped "<words>" saves a private correction once and later Claude Code and Codex prompts it fits show it, with its date and source; before you confirm, gbrain says which prompts those are. gbrain only shows your words; add --sends draft-only, ask-first or never to also tell agents how to handle matching sends (gbrain stops the send itself while policy enforcement is on), and --replaces <fact number> to replace an earlier correction. You confirm it with a short code in your own terminal; an agent can only propose one, which you approve with gbrain rules approve. Undo it with gbrain rules retire <id>. On a brain other people use nothing is saved or shown, and gbrain correct explain now says why and reports active_rule_count as null instead of 0. Nothing changes until you save a correction.
