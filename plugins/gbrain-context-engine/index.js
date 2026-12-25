@@ -12511,7 +12511,8 @@ var init_actor_model = __esm(() => {
     "household_mark",
     "log_action",
     "policy_reserve",
-    "correct"
+    "correct",
+    "save_scoped_correction"
   ]);
 });
 
@@ -25220,6 +25221,7 @@ var init_write_promise_ops = __esm(() => {
     "unpurge_page",
     "capture",
     "correct",
+    "save_scoped_correction",
     "memory_write",
     "memory_propose",
     "extract_facts",
@@ -25260,6 +25262,7 @@ var init_write_promise_ops = __esm(() => {
     "purge_fact",
     "delete_page",
     "correct",
+    "save_scoped_correction",
     "takes_supersede",
     "takes_remove",
     "takes_resolve",
