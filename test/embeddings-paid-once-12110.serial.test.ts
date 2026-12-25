@@ -18,6 +18,7 @@ import { embedStaleForSource, embedStalePages } from '../src/core/embed-stale.ts
 import { embedStaleTakes } from '../src/core/embed-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importCodeFile, importFromContent } from '../src/core/import-file.ts';
+import { isEmbeddingWidthError } from '../src/core/ai/embedding-answer-faults.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { embedSegmentedPage, readSegmentedEmbedPage } from '../src/core/page-body/segmented-embedding.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
@@ -29,7 +30,7 @@ const DIMS = 1536;
 const MODEL = 'openai:text-embedding-3-large';
 const SIGNATURE = `${MODEL}:${DIMS}`;
 
-interface Answer { status?: number; error?: string; width?: number; coordinate?: (text: string) => string | undefined; reverse?: boolean }
+interface Answer { status?: number; error?: string; width?: number; narrow?: string; coordinate?: (text: string) => string | undefined; reverse?: boolean }
 let answer: (inputs: string[], request: number) => Answer = () => ({});
 let requests: string[][] = [];
 /** Inputs of the requests the provider answered with vectors, usable or not. */
@@ -40,11 +41,11 @@ const tagOf = (text: string) => Number(/\d+/.exec(text)?.[0] ?? 0) + 1;
 
 function respond(inputs: string[]): Response {
   requests.push(inputs);
-  const { status = 200, error, width = DIMS, coordinate, reverse } = answer(inputs, requests.length);
+  const { status = 200, error, width = DIMS, narrow, coordinate, reverse } = answer(inputs, requests.length);
   if (status !== 200) return Response.json({ error: { message: error ?? 'refused' } }, { status });
   billed.push(...inputs);
   const rows = inputs.map((text, index) => {
-    const vector = Array.from({ length: width }, (_, i) => (i === 0 ? '1' : i === 1 ? String(tagOf(text)) : '0'));
+    const vector = Array.from({ length: text === narrow ? DIMS / 2 : width }, (_, i) => (i === 0 ? '1' : i === 1 ? String(tagOf(text)) : '0'));
     const odd = coordinate?.(text);
     if (odd !== undefined) vector[2] = odd;
     return `{"object":"embedding","index":${index},"embedding":[${vector.join(',')}]}`;
@@ -104,6 +105,24 @@ describe('#12110 gateway', () => {
     expect((await embedQuery('chunk 3'))[1]).toBe(4);
     setSystemTime(new Date(Date.now() + 5 * 60_000 + 1));
     expect(tags(await embed(['chunk 4']))).toEqual([5]);
+  });
+
+  test('one odd answer from a model that fits fails only its own request', async () => {
+    answer = (_, request) => (request === 2 ? { width: DIMS / 2 } : {});
+    await embed(['chunk 1']);
+    const odd = await embed(['chunk 2']).then(() => undefined, (e: unknown) => e);
+    expect(String(odd)).toContain(`returned ${DIMS / 2} but schema expects ${DIMS}`);
+    expect(isEmbeddingWidthError(odd)).toBe(false);
+    expect(tags(await embed(['chunk 3']))).toEqual([4]);
+    expect(requests).toHaveLength(3);
+  });
+
+  test('a first answer with some vectors of the right width is not a wrong model', async () => {
+    answer = () => ({ narrow: 'chunk 1' });
+    const mixed = await embed(texts(2)).then(() => undefined, (e: unknown) => e);
+    expect(isEmbeddingWidthError(mixed)).toBe(false);
+    expect(tags(await embed(['chunk 2']))).toEqual([3]);
+    expect(requests).toHaveLength(2);
   });
 
   test('calls that waited go out together once the width is known, also when the first request failed', async () => {
