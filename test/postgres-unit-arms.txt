@@ -660,6 +660,7 @@ test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
 test/ingest-refused-note-not-completed-13500.test.ts
 test/init-cold-home-embedding.test.ts
+test/init-finishes-first-setup-13995.test.ts
 test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
@@ -869,6 +870,7 @@ test/memory-moment/scoped-corrections-general-wording.test.ts
 test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
+test/mentions-archived-sources-11441.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
@@ -922,6 +924,7 @@ test/page-embedding-budget.test.ts
 test/page-embedding-content-validity.test.ts
 test/page-embedding-install-batch.test.ts
 test/page-embedding-lease.serial.test.ts
+test/page-facts-embedded-on-save.serial.test.ts
 test/page-history-guards-gbra286.test.ts
 test/page-move-keeps-records.test.ts
 test/page-prepare-shared-origin-6517.test.ts

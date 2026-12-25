@@ -22,6 +22,7 @@ export async function loadLiveMeetingTimelineEligibility(
   meetingIds: readonly number[],
   targets: ReadonlyArray<{ sourceId: string; slug: string }>,
   requiredAttendedPairs: ReadonlyArray<{ meetingId: number; targetSourceId: string; targetSlug: string }> = [],
+  opts: { lockSources?: boolean } = {},
 ): Promise<{ liveMeetings: Map<number, LiveMeetingSnapshot>; liveTargetKeys: Set<string>; liveAttendedPairs: Set<string> }> {
   const uniqueIds = [...new Set(meetingIds.filter(id => Number.isInteger(id) && id > 0))];
   const uniqueTargets = [...new Map(targets.map(t => [`${t.sourceId}::${t.slug}`, t])).values()];
@@ -30,6 +31,14 @@ export async function loadLiveMeetingTimelineEligibility(
   }
   const sourceIds = uniqueTargets.map(t => t.sourceId);
   const slugs = uniqueTargets.map(t => t.slug);
+  // #11441: an archive waits for this transaction, or it committed first and its source is left out here. A coordinated write passes
+  // lockSources: false: the brain row it holds already makes a managed archive wait, and a source lock taken after its counters would deadlock with a core write.
+  const sq = renderFragment(sqlFragment`
+    SELECT id FROM sources
+     WHERE (id = ANY(${sourceIds}::text[]) OR id IN (SELECT source_id FROM pages WHERE id = ANY(${uniqueIds}::int[])))
+       AND archived IS NOT TRUE
+     ORDER BY id ${trustedSql(opts.lockSources === false ? '' : 'FOR SHARE')}`);
+  const activeSources = (await tx.executeRaw<{ id: string }>(sq.text, sq.params)).map(r => r.id);
   const q = renderFragment(sqlFragment`
     SELECT p.id::int AS id,
            p.source_id,
@@ -51,6 +60,7 @@ export async function loadLiveMeetingTimelineEligibility(
       JOIN pages p2 ON p2.source_id = v.source_id AND p2.slug = v.slug
     )
       AND p.deleted_at IS NULL
+      AND p.source_id = ANY(${activeSources}::text[])
       AND NOT ${trustedSql(retiredPageSql('p'))}
     ORDER BY p.id ASC
     FOR SHARE

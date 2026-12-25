@@ -685,12 +685,18 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
 });
 
 describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + global core.symlinks=false', () => {
-  test('Blocker 3: directory import inside external repo skills/ skips reserved files, and single-file through symlinked prefix still refuses', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-ext-skills-'));
-    const home = join(tmp, 'home');
-    const bound = join(tmp, 'bound');
-    const extRepo = join(tmp, 'ext-repo');
-    const symlinkPrefix = join(tmp, 'symlink-prefix');
+  let tmp = '';
+  let home = '';
+  let bound = '';
+  let extRepo = '';
+  let symlinkPrefix = '';
+
+  beforeAll(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'gbrain-ext-skills-'));
+    home = join(tmp, 'home');
+    bound = join(tmp, 'bound');
+    extRepo = join(tmp, 'ext-repo');
+    symlinkPrefix = join(tmp, 'symlink-prefix');
     mkdirSync(home, { recursive: true });
     mkdirSync(bound, { recursive: true });
     mkdirSync(join(extRepo, 'skills', 'nested-skill'), { recursive: true });
@@ -705,35 +711,35 @@ describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + glob
     gitCommit(extRepo, 'init ext');
     symlinkSync(extRepo, symlinkPrefix);
 
-    try {
-      const initRes = await runCli(home, tmp, 'init', '--pglite', '--no-embedding');
-      expect(initRes.code, initRes.stderr).toBe(0);
-      const addRes = await runCli(home, tmp, 'sources', 'add', 'bound-src', '--path', bound);
-      expect(addRes.code, addRes.stderr).toBe(0);
+    const initRes = await runCli(home, tmp, 'init', '--pglite', '--no-embedding');
+    expect(initRes.code, initRes.stderr).toBe(0);
+    const addRes = await runCli(home, tmp, 'sources', 'add', 'bound-src', '--path', bound);
+    expect(addRes.code, addRes.stderr).toBe(0);
+  }, 120_000);
 
-      // 3a: importing the subfolder inside skills/ of an external git repo skips SKILL.md cleanly
-      const dirRes = await runCli(home, tmp, 'import', join(extRepo, 'skills', 'nested-skill'), '--source', 'bound-src', '--no-embed', '--json');
-      expect(dirRes.code, dirRes.stderr).toBe(0);
-      const parsed = JSON.parse(dirRes.stdout.slice(dirRes.stdout.indexOf('{')));
-      expect(parsed.imported).toBe(0);
-      expect(parsed.errors).toBe(0);
-      expect(parsed.reserved_skill_skipped).toBe(1);
+  afterAll(() => { if (tmp) rmSync(tmp, { recursive: true, force: true }); });
 
-      // 3b: single-file refusal resolves symlinked parent prefixes (like macOS /tmp -> /private/tmp) in both helper and CLI without admitting symlinked leaves
-      const aliasSkillPath = join(symlinkPrefix, 'skills', 'nested-skill', 'SKILL.md');
-      const symlinkPrefixRefusal = singleFileReservedSkillRefusal(aliasSkillPath, bound);
-      expect(symlinkPrefixRefusal).toMatchObject({ code: 'skill_bundle_required' });
-      const aliasCliRes = await runCli(home, tmp, 'import', aliasSkillPath, '--source', 'bound-src', '--no-embed', '--json');
-      expect(aliasCliRes.code).not.toBe(0);
-      expect(aliasCliRes.stderr).toContain('skill_bundle_required');
-      const leafLink = join(extRepo, 'skills', 'nested-skill', 'link-skill.md');
-      symlinkSync('SKILL.md', leafLink);
-      const leafCliRes = await runCli(home, tmp, 'import', leafLink, '--source', 'bound-src', '--no-embed', '--json');
-      expect(leafCliRes.code).not.toBe(0);
-      expect(leafCliRes.stderr).toContain('symlinked input root');
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+  test('Blocker 3a: directory import inside external repo skills/ skips reserved files', async () => {
+    const dirRes = await runCli(home, tmp, 'import', join(extRepo, 'skills', 'nested-skill'), '--source', 'bound-src', '--no-embed', '--json');
+    expect(dirRes.code, dirRes.stderr).toBe(0);
+    const parsed = JSON.parse(dirRes.stdout.slice(dirRes.stdout.indexOf('{')));
+    expect(parsed.imported).toBe(0);
+    expect(parsed.errors).toBe(0);
+    expect(parsed.reserved_skill_skipped).toBe(1);
+  }, 60_000);
+
+  test('Blocker 3b: single-file refusal resolves symlinked parent prefixes but not symlinked leaves', async () => {
+    const aliasSkillPath = join(symlinkPrefix, 'skills', 'nested-skill', 'SKILL.md');
+    const symlinkPrefixRefusal = singleFileReservedSkillRefusal(aliasSkillPath, bound);
+    expect(symlinkPrefixRefusal).toMatchObject({ code: 'skill_bundle_required' });
+    const aliasCliRes = await runCli(home, tmp, 'import', aliasSkillPath, '--source', 'bound-src', '--no-embed', '--json');
+    expect(aliasCliRes.code).not.toBe(0);
+    expect(aliasCliRes.stderr).toContain('skill_bundle_required');
+    const leafLink = join(extRepo, 'skills', 'nested-skill', 'link-skill.md');
+    symlinkSync('SKILL.md', leafLink);
+    const leafCliRes = await runCli(home, tmp, 'import', leafLink, '--source', 'bound-src', '--no-embed', '--json');
+    expect(leafCliRes.code).not.toBe(0);
+    expect(leafCliRes.stderr).toContain('symlinked input root');
   }, 60_000);
 
   test('Blocker 4: global core.symlinks=false matches native symlink digest while explicit local core.symlinks=true overrides global', () => {

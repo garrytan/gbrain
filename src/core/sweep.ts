@@ -859,7 +859,6 @@ async function runCorpusIngestPass(
   const extractionOff = !(await isFactsExtractionEnabled(engine));
   if (keyless || extractionOff) {
     const retired = await retireCandidatesIfOff();
-    if (extractionOff) await (await import('./context/released-transcripts.ts')).releaseStartedTranscripts(engine, dir, now());
     skip(keyless ? 'keyless' : 'extraction_disabled', candidates.length - retired.size);
     return;
   }

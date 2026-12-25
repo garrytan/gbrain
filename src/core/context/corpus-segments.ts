@@ -664,13 +664,7 @@ export async function decideCorpusMode(
   return { mode: 'full_fallback', turns, startTurnIndex: 0 };
 }
 
-/**
- * E-N1: a corpus `.txt` with no `.ingested` sidecar holds turns nothing has
- * extracted yet (an HTTP serve with no sweep, a refused harvest). Retention
- * removes it only at this multiple of the configured retention, and doctor
- * `memory_writeback` warns while it waits. #13438: one whose extraction has
- * started (corpusFileStarted) is not removed at all while a part is unread.
- */
+/** #13438: doctor `memory_writeback` names a file that was started and has a part unread once it is older than this multiple of the configured retention. */
 export const CORPUS_UNINGESTED_RETENTION_FACTOR = 3;
 /** Default corpus retention when `dream.synthesize.corpus_retention_days` is unset [G15]. */
 export const CORPUS_RETENTION_DAYS_DEFAULT = 30;
@@ -875,9 +869,7 @@ export function readCorpusProgressFile(full: string): CorpusProgress | null | un
 
 /**
  * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
- * under way (or died: its claim or its lease is still there). Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
- * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
- * counts as started.
+ * under way (or died: its claim or its lease is still there). A record or progress that cannot be parsed counts as started.
  */
 export function corpusFileStarted(full: string): boolean {
   if (existsSync(full + CORPUS_FAILURE_SUFFIX) || existsSync(full + CLAIM_SUFFIX) || corpusSidecarState(full) === 'final') return true;
@@ -913,9 +905,9 @@ export interface CorpusBacklog {
   pending: number;
   /** mtime of the oldest pending file, or null with none pending. */
   oldestPendingMtimeMs: number | null;
-  /** Pending files older than retention: kept only by the un-ingested rule, deleted at the ceiling. */
+  /** Pending files older than retention: kept, because nothing has read them to the end. */
   pastRetention: number;
-  /** #13438: pending files past retention whose extraction has started: kept past the ceiling (corpusFileStarted). */
+  /** #13438: pending files past retention whose extraction has started (corpusFileStarted). */
   held: number;
 }
 
@@ -948,13 +940,22 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** Whether the records beside a finished file bear it out. A damaged one counts as finished elsewhere, but no file is deleted on its word (#13603). */
+function recordsBearOutFinish(full: string): boolean {
+  try {
+    if (!JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8'))) return false;
+  } catch { return false; } // silent-read-ok: the file stays
+  return !CORPUS_NON_TERMINAL_SKIPS.includes(readCorpusProgressFile(full)?.skipped_reason ?? '');
+}
+
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
- * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
- * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
- * #6786, windows still pending, or rewritten since) stays until
- * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). Best-effort per file; never throws.
+ * 'done' or 'legacy') goes at `retentionMs`; one with a part nobody has read
+ * (no sidecar, a non-terminal skip such as `chat_unavailable` #6786, windows
+ * still pending, or rewritten since) stays (#13603). Whether facts are switched
+ * off is in the database, which this cleanup's hook never opens, so it cannot
+ * tell a file that is still to be read from one that is not.
+ * Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -962,11 +963,11 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
-        const age = now - statSync(p).mtimeMs;
-        if (age <= retentionMs) continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
+        const checked = statSync(p);
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p)) continue;
+        // A resumed session renames its new text onto the same name. Nothing here waits between this check and the delete.
+        const last = statSync(p);
+        if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

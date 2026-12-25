@@ -184,7 +184,7 @@ for (const kind of testBackends()) {
       });
     }, TEST_MS);
 
-    test('retention keeps every stopped file and doctor counts it, whatever stopped it (#13438); one nothing has tried still goes', async () => {
+    test('retention keeps every stopped file and doctor counts it, whatever stopped it (#13438); one nothing has tried stays too (#13603)', async () => {
       await withBrain('repoless', async b => {
         const old = (Date.now() - (RETENTION_DAYS * CORPUS_UNINGESTED_RETENTION_FACTOR + 1) * DAY_MS) / 1000;
         const record = (code: string) => JSON.stringify({ version: 1, key: 'k@0', source_incarnation: b.incarnation, count: CORPUS_WINDOW_FAILURE_CAP,
@@ -206,7 +206,7 @@ for (const kind of testBackends()) {
         gcCorpusTurnFiles(join(b.corpusDir, 'sourced'), RETENTION_DAYS * DAY_MS);
         expect(existsSync(held)).toBe(true);
         expect(existsSync(ordinary)).toBe(true);
-        expect(existsSync(untried)).toBe(false);
+        expect(existsSync(untried)).toBe(true);
       });
     }, TEST_MS);
   });

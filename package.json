@@ -190,6 +190,7 @@
     "check:engine-sql-ratchet": "bun scripts/check-engine-sql-ratchet.ts",
     "check:engine-raw-sql-ratchet": "bun scripts/check-engine-raw-sql-ratchet.ts",
     "check:engine-kind-branches": "bun scripts/check-engine-kind-branches.ts",
+    "check:user-text-rewrites": "bun scripts/check-user-text-rewrites.ts",
     "check:core-world-reads": "bun scripts/check-core-world-reads.ts",
     "check:derived-census": "bun scripts/check-derived-census.ts",
     "check:chunk-visibility": "bun scripts/check-chunk-visibility.ts",
