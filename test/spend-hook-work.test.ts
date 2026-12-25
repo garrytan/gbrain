@@ -19,6 +19,8 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { chat, configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { runSubagentsInline } from '../src/core/cycle/inline-drain.ts';
+import { HELD_MARK, HELD_SYNTHESIS_QUEUE } from '../src/core/engine-sql/held-synthesis.ts';
+import { reconcileDueFactsPages } from '../src/core/facts/durable-coverage.ts';
 import { timeContainedPhase } from '../src/core/cycle/phase-containment.ts';
 import { LIMIT_STOPPED_ASK_ABOVE, readLimitStoppedFactsPages, releaseFewLimitStoppedFactsPages, releaseLimitStoppedFactsPages } from '../src/core/facts/limit-stopped.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
@@ -165,6 +167,18 @@ for (const kind of testBackends()) {
       expect(paid).toBe(0);
     })), 30_000);
 
+    test('a synthesis child that was already paid for and held is held again, never cancelled', () => withEnv(ENV, () => withSpendRun({ id: 'cycle:3' }, async () => {
+      const queue = new MinionQueue(engine);
+      const name = `dream-test-${randomUUID()}`;
+      const job = await queue.add('subagent', { prompt: 'p' } as never, { queue: name, max_attempts: 3 }, { allowProtectedSubmit: true });
+      await engine.executeRaw('UPDATE minion_jobs SET stacktrace = jsonb_build_array($1::text), tokens_input = 5 WHERE id = $2', [HELD_MARK, job.id]);
+      hook.stop();
+      const { stopped } = await runSubagentsInline(engine, queue, name, undefined, async () => chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 }));
+      expect(stopped?.message).toContain('the day is full');
+      expect(await queue.getJob(job.id)).toMatchObject({ status: 'paused', queue: HELD_SYNTHESIS_QUEUE });
+      expect(paid).toBe(0);
+    })), 30_000);
+
     test('a stopped page summary is no verdict on the page', () => withEnv(ENV, async () => {
       hook.stop();
       const summary = generatePerChunkSynopsis({ documentText: BODY, chunkText: BODY, pageTitle: 'T', pageSlug: 'meetings/x', sourceId: 'default', chunkIndex: 0, model: CHAT } as never);
@@ -244,6 +258,10 @@ for (const kind of testBackends()) {
       const left = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM page_extraction_state WHERE outcome='budget_exhausted'"))[0]!.n;
       await giveUp(0, 4);
       expect(await readLimitStoppedFactsPages(engine)).toMatchObject({ pages: 3, model: CHAT, estimate_usd: expect.any(Number) });
+      await engine.setConfig('facts.extraction_enabled', 'false');
+      await reconcileDueFactsPages(engine);
+      expect(await left()).toBe(4);
+      await engine.setConfig('facts.extraction_enabled', 'true');
       expect(await releaseFewLimitStoppedFactsPages(engine)).toBe(3);
       expect(await left()).toBe(1);
       await giveUp(1, LIMIT_STOPPED_ASK_ABOVE + 2);
