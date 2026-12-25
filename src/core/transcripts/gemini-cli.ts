@@ -508,6 +508,12 @@ class GeminiLog {
     this.replaceSent(removed, this.addedInPlaceOf(removed, this.sent));
   }
 
+  /** The `.json` a resumed chat began in is read: a message without a time keeps the one that file gives it, not one the resume adds. */
+  resumed(timestamp: string): void {
+    this.withoutId.clear();
+    for (const [id, msg] of this.messages) if (!utcTimestamp(msg.timestamp)) this.keep(id, { ...msg, timestamp });
+  }
+
   patch(patchObj: Record<string, unknown>): void {
     const applyOne = (p: Record<string, unknown>) => {
       if (typeof p.id !== 'string') return;
@@ -769,6 +775,41 @@ function readRegularFileBounded(path: string, maxBytes: number): { ok: true; tex
   }
 }
 
+/** The session id of the first record that has one. A `.json` is one whole record, a `.jsonl` one per line, some of them `$set`. */
+function recordedSessionId(records: string[], legacy = false): string | undefined {
+  for (const part of records) {
+    try {
+      const rec: unknown = JSON.parse(part);
+      const id = isGeminiMetadataRecord(rec) ? rec.sessionId : !legacy && (rec as { $set?: { sessionId?: unknown } } | null)?.$set?.sessionId;
+      if (typeof id === 'string' && id) return id;
+    } catch { /* a torn line records nothing */ }
+  }
+  return undefined;
+}
+
+/**
+ * #12640: Gemini CLI resumes a session saved as `<name>.json` in `<name>.jsonl` beside it: it copies the messages there,
+ * appends the new turns and leaves the `.json` as it was. The session is the `.json` with the `.jsonl` applied on top,
+ * whichever of the two is read, so a copy cut short hides nothing and the order they are read in does not matter.
+ * Null when the files are not one session. `source` is the path both are imported under.
+ */
+function readResumePair(path: string, text: string, maxBytes: number): { json: string; jsonl: string; source: string } | { unreadable: string } | null {
+  const legacy = path.endsWith('.json');
+  const sibling = legacy ? `${path}l` : path.slice(0, -1);
+  try {
+    if (!lstatSync(sibling).isFile()) return null;
+  } catch {
+    return null;
+  }
+  const other = readRegularFileBounded(sibling, maxBytes);
+  if (!other.ok) return legacy ? { unreadable: other.error } : null;
+  const [json, jsonl] = legacy ? [text, other.text] : [other.text, text];
+  const id = recordedSessionId([json], true);
+  const resumedId = recordedSessionId(jsonl.split('\n'));
+  if (!id || (resumedId && resumedId !== id)) return null;
+  return { json, jsonl, source: legacy === !resumedId ? path : sibling };
+}
+
 export const geminiCliAdapter: TranscriptAdapter = {
   format: 'gemini-cli',
   specTarget: SPEC_TARGET,
@@ -808,7 +849,12 @@ export const geminiCliAdapter: TranscriptAdapter = {
 
     const { text, bytesRead } = file;
     const trimmed = text.trim();
-    if (!trimmed) {
+    const paired = readResumePair(path, text, maxBytes);
+    // The older copy must not replace the page of the longer session; the archive takes it only for a missing day.
+    if (paired && 'unreadable' in paired && !opts.stalePairCopy) throw new Error(`gemini-cli session rejected: it continues in the .jsonl beside it, which could not be read: ${paired.unreadable}`);
+    const pair = paired && 'json' in paired ? paired : null;
+    const partial = paired !== null && !pair;
+    if (!trimmed && !pair) {
       return { bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'empty file' };
     }
 
@@ -817,10 +863,10 @@ export const geminiCliAdapter: TranscriptAdapter = {
     let skippedLines = 0;
     let malformedTurns = 0;
 
-    if (path.endsWith('.json')) {
+    if (pair || path.endsWith('.json')) {
       let parsed: unknown;
       try {
-        parsed = JSON.parse(trimmed);
+        parsed = JSON.parse(pair ? pair.json : trimmed);
       } catch {
         return {
           bytesRead,
@@ -841,9 +887,11 @@ export const geminiCliAdapter: TranscriptAdapter = {
       }
       mergeMetadata(meta, parsed);
       if (Array.isArray(parsed.messages)) log.putList(parsed.messages);
-    } else {
-      let recognized = false;
-      for (const rawLine of text.split('\n')) {
+      log.resumed(meta.startTime || meta.lastUpdated || '');
+    }
+    if (pair || !path.endsWith('.json')) {
+      let recognized = pair !== null;
+      for (const rawLine of (pair ? pair.jsonl : text).split('\n')) {
         const line = rawLine.trim();
         if (!line) continue;
         let rec: unknown;
@@ -921,7 +969,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     }
     // An archived day may lose only what the log took out, and only when every line of it was read.
     const kept = new Set(turns.map(archiveMessageId));
-    const removed = skippedLines || malformedTurns ? [] : log.recorded.flatMap(({ id, msg }) => {
+    const removed = partial || skippedLines || malformedTurns ? [] : log.recorded.flatMap(({ id, msg }) => {
       const turn = toTurn(msg);
       if (!turn) return [];
       // A summary read before the log said what it replaces was kept as the assistant's.
@@ -944,12 +992,14 @@ export const geminiCliAdapter: TranscriptAdapter = {
           harness: 'gemini-cli',
           sessionId,
           cwd,
+          ...(pair ? { sourcePath: pair.source } : {}),
           startedAt: meta.startTime || turns[0]!.timestamp || undefined,
           raw: {
             session_id: sessionId,
             cwd: cwd ?? null,
             kind: meta.kind ?? null,
-            source_path: path,
+            source_path: pair?.source ?? path,
+            ...(partial ? { partial_copy: true } : {}),
             ...(log.unclearRemovals ? { unclear_removals: log.unclearRemovals } : {}),
           },
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),

@@ -57,6 +57,12 @@ a time, never when the archive is off, and never fails the pass: its outcome, er
 `transcripts.archive.backfill_days_per_run` older days) and by time: after 120 seconds it starts no new conversation,
 and the next pass picks up the rest.
 
+When passes are further apart than the run window (a laptop closed from Friday evening to Monday), the next pass runs
+the same capped backfill from the last day complete passes reached (`through` in `transcripts.archive.backfill_state`),
+so the rest of Friday and any day no pass ran on are archived too. Like other backfilled days, they are searchable by
+keyword at once and their embedding waits for your approval. A brain archived by an earlier release catches up once,
+from the day its first backfill finished.
+
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
 maintenance turned off (`maintenance.auto false`), and `gbrain transcripts archive status` says so when it is off.
 On a PGLite brain whose agent `gbrain serve` is still shutting down after its session, `run` waits up to 15 seconds
@@ -74,7 +80,16 @@ exists.
 On a managed brain the pass writes each day page as a `put_page` write request through the write coordinator, under the
 same local identity as `gbrain transcripts archive run` (`local_cli`). Waiting for the coordinator counts against the
 120 seconds; a write it accepted but has not published yet counts as archived, publishes on the coordinator's next turn,
-and is not written again.
+and is not written again. Turns the chat gains in the meantime are added by the first pass after it was published.
+
+## Grok sessions
+
+Grok records no time per message, so the archive dates its turns from the session's `summary.json`: the last turn to
+the session's last activity, the ones before it to the day the session was created. An archived turn keeps its day as
+the session grows. The creation day can be older than the run window, or `summary.json` can still show only an old
+time (for example after a crash). A pass that finds turns on such a day that are not archived runs the same capped
+backfill for it, and `archive run` names how many days are waiting. The first pass after an upgrade checks every Grok
+log once, so turns an earlier release left out are archived too, for as long as Grok keeps the log.
 
 ## Search
 
