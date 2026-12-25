@@ -655,6 +655,8 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/kept-long-page-search.test.ts
+test/kept-pages-back-again.test.ts
 test/kept-pages-by-order.test.ts
 test/kept-pages-erase-paths.test.ts
 test/kept-pages-moved.test.ts
