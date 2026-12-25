@@ -211,7 +211,7 @@ export async function closeKeptDerived(tx: Sql, purged: readonly DerivationRef[]
 }
 
 /** A restore puts the rows back first and opens the page second. True where the second step never happened: the page is still deleted, as the first step left it. */
-const HALFWAY_SQL = 'EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)';
+export const HALFWAY_SQL = 'EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)';
 /** The name of the page such a restore left behind, null when there is none. */
 export const stoppedAt = async (engine: Sql, id: number): Promise<string | null> =>
   (await engine.executeRaw<{ slug: string }>('SELECT p.slug FROM kept_pages k JOIN pages p ON p.id = k.page_id AND p.source_id = k.source_id WHERE k.id = $1 AND p.deleted_at = k.restored_at', [id]))[0]?.slug ?? null;
