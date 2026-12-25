@@ -14,7 +14,7 @@ import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
-import { managedBrain } from './helpers/managed-brain.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
@@ -30,6 +30,7 @@ for (const backend of testBackends()) describe(`[${backend}] loading forgotten f
 
   test('a loaded withdrawal keeps its page and its day, also when the claim sits on a bare name or on a shared page', () => managedBrain(async ({ engine, ctx, root }) => {
     for (const name of ['alice', 'bob']) await call(ctx, 'put_page', { slug: `people/${name}-example`, content: person(name) });
+    await settleManagedGitEffects(engine);
     const shared = `${CLAIM} shared`;
     await databaseOnlyFact(engine, CLAIM, 'dave example');
     const bob = await databaseOnlyFact(engine, CLAIM, 'people/bob-example');
@@ -45,6 +46,7 @@ for (const backend of testBackends()) describe(`[${backend}] loading forgotten f
 
   test('a page whose facts table does not parse stops neither its own withdrawal nor the others', () => managedBrain(async ({ engine, ctx, root }) => {
     await call(ctx, 'put_page', { slug: 'people/alice-example', content: person('Alice Example') });
+    await settleManagedGitEffects(engine);
     const alice = await databaseOnlyFact(engine, CLAIM, 'people/alice-example');
     const bob = await databaseOnlyFact(engine, 'Sold the boat wload', 'people/bob-example');
     const attribution = await maintenanceAttribution(engine);
