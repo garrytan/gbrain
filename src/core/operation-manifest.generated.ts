@@ -642,7 +642,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "list_pages",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.",
+    "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: offset, or updated_asc + updated_after + updated_after_slug.",
     "params": {
       "type": {
         "type": "string",
@@ -668,6 +668,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "updated_after_slug": {
         "type": "string",
         "description": "Last row's slug (with updated_after)."
+      },
+      "updated_after_source_id": {
+        "type": "string",
+        "fullSurfaceOnly": true,
+        "description": "Last row's source_id (with updated_after_slug)."
       },
       "sort": {
         "type": "string",
@@ -9201,7 +9206,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_cost_usd": {
         "type": "number",
-        "description": "Finite total paid authorization. Required for new work and must cover plan.worst_case_authorization (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume preserves debits. Increase explicitly to renew."
+        "description": "Finite total paid authorization. Optional: yes=true alone authorizes plan.worst_case_authorization. When given it must cover that worst case (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume keeps the stored total and its debits. Increase explicitly to renew."
       },
       "retarget": {
         "type": "boolean",
@@ -9387,6 +9392,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "mode": {
         "type": "string",
+        "enum": [
+          "check",
+          "auto",
+          "auto-with-prompt"
+        ],
         "description": "'check' (default), 'auto', or 'auto-with-prompt'"
       },
       "target_score": {
@@ -9395,7 +9405,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_usd": {
         "type": "number",
-        "description": "USD cap for the auto modes, which need it. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none."
+        "description": "USD cap for the auto modes, which need it or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none."
+      },
+      "yes": {
+        "type": "boolean",
+        "description": "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted."
       }
     },
     "mutating": true,

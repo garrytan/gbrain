@@ -12,7 +12,8 @@
  * - on a provider that bills nothing (#6847), `--slugs <slug> --source <id>
  *   --max-usd 1` and `--held --source <id> --max-usd 1` embed every chunk and
  *   leave the row `open` with $0 spent (was: the hold reprinted, nothing
- *   embedded); `--yes` alone still leaves it held; doctor's `partial_embedding`
+ *   embedded); `--slugs ... --yes` alone still leaves it held, while `--held
+ *   --source <id> --yes` approves for the listing's own amount; doctor's `partial_embedding`
  *   fix and the hold line `meterPageBatch` prints, executed verbatim, release
  *   the hold, and the fix's verify then shows held 0 and capped 0 for that
  *   source while the other source stays held;
@@ -104,6 +105,19 @@ describe('a provider that bills nothing (ollama)', () => {
     expect(await row(brain, 'archive/day-b')).toMatchObject({ state: 'open', embedded: 2, spent_usd: 0 });
   }, 120_000);
 
+  test('--held --yes releases the listed pages of one source; an amount nobody can read releases nothing', async () => {
+    const bad = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes', '--max-usd', '1,50']);
+    expect(bad.exitCode, bad.stderr).toBe(2);
+    expect(bad.stderr).toContain("--max-usd must be an amount in USD above 0; got '1,50'");
+    const unscoped = await gbrain(brain, ['embed', '--held', '--yes']);
+    expect(unscoped.exitCode, unscoped.stderr).toBe(2);
+    expect((await budgetRows(brain)).map(r => [r.state, r.embedded])).toEqual([['held', 0], ['held', 0]]);
+    const run = await gbrain(brain, ['embed', '--held', '--source', 'alpha', '--yes']);
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(run.stdout).toContain('Approved without an amount: releasing 1 page(s) for at most $0.01.');
+    expect((await budgetRows(brain)).map(r => [r.slug, r.state, r.embedded])).toEqual([['archive/day-a', 'held', 0], ['archive/day-b', 'open', 2]]);
+  }, 180_000);
+
   test('doctor\'s fix and the meterPageBatch hold line, executed verbatim, release the hold; the verify shows held 0 and capped 0', async () => {
     const before = await partial(brain);
     expect(before.status).toBe('warn');
@@ -167,6 +181,20 @@ describe('a paid provider on dense text (one token per character)', () => {
     expect(await row(brain, 'archive/dense')).toMatchObject({ state: 'open', embedded: CHUNKS });
     expect(dense.tokens * 0.13 / 1e6).toBeLessThanOrEqual(n);
     expect(await verify(brain, fix)).toMatchObject({ held: 0, capped: 0 });
+  }, 240_000);
+
+  test('--held asks with the listing\'s estimate, and --yes finishes the page within the amount it printed', async () => {
+    const { est_usd, max_usd } = (await partial(brain)).details!.by_source[0]!;
+    const asked = await gbrain(brain, ['embed', '--held', '--source', 'default', '--json']);
+    expect(asked.exitCode, asked.stderr).toBe(3);
+    expect(json(asked.stdout).est_usd).toBeCloseTo(est_usd, 9);
+    expect(json(asked.stdout).user_message).toContain('1 large page(s) in source default');
+    expect(dense.calls).toBe(0);
+    const run = await gbrain(brain, argvOf(json(asked.stdout).fix.command));
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(run.stdout + run.stderr).toContain(`for at most $${max_usd.toFixed(2)}`);
+    expect(await row(brain, 'archive/dense')).toMatchObject({ state: 'open', embedded: CHUNKS });
+    expect(dense.tokens * 0.13 / 1e6).toBeLessThanOrEqual(max_usd);
   }, 240_000);
 
   test('the same run with N = the estimate stops at its cap with chunks left', async () => {

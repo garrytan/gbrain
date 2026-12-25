@@ -147,5 +147,6 @@ export async function remediateConsent(engine: BrainEngine, args: readonly strin
     est_usd: estUsd,
     ...(planHash ? { plan_hash: planHash, selection } : {}),
     args,
+    zero_cap_runs_free_steps: true,
   }, { json: flags.json, env: engineConsentEnv(engine) });
 }

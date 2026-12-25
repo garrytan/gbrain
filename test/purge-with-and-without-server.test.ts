@@ -133,7 +133,7 @@ describe.each(testBackends())('purges with and without a server (%s)', kind => {
     expect((answer('page purge').next as string[]).join('\n')).toContain('Older commits keep the text.');
     expect(answer('page status after the printed commit')).toMatchObject({ page_deleted: true, completion: 'incomplete', incomplete_reason: 'text_removal_not_supported', exit_code: 19 });
     // Which process does queued work is all that differs, and it is said.
-    const waits = (worker: boolean) => [worker ? 'A running gbrain process does the queued work, usually within a minute. To check, run gbrain forget --purge --status --request-id <uuid>. To finish it now, run gbrain forget --purge --status --request-id <uuid> --continue.' : 'No running gbrain process does the queued work. To finish it, run gbrain forget --purge --status --request-id <uuid> --continue.', `"worker":${worker}`];
+    const waits = (worker: boolean) => [worker ? 'A running gbrain process does the queued work, usually within a minute. To check, run gbrain forget --purge --status --request-id <uuid> --brain host. To finish it now, run gbrain forget --purge --status --request-id <uuid> --continue --brain host.' : 'No running gbrain process does the queued work. To finish it, run gbrain forget --purge --status --request-id <uuid> --continue --brain host.', `"worker":${worker}`];
     const text = (seen: Array<Record<string, unknown>>) => seen.map(s => JSON.stringify(s));
     const [aloneText, servedText] = [text(alone), text(served)], both = (all: string[], worker: boolean) => all.map(s => waits(worker).filter(w => s.includes(w)).length);
     expect(both(servedText, true)).toEqual(both(aloneText, false));

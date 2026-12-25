@@ -133,7 +133,8 @@ interface TargetPageRef {
 }
 
 /**
- * Page-owned facts, takes, and timeline entries that actually appear as inputs
+ * Page-owned facts, takes, and timeline entries (also an event's entry on another
+ * page's timeline, which goes with the event) that actually appear as inputs
  * in `derivation_inputs`, bounded at 1000 rows. Filtering by `derivation_inputs`
  * prevents high-activity pages with >1000 historical facts or timeline entries
  * and zero derived references from hitting `withdrawal_capacity`.
@@ -161,7 +162,7 @@ export async function readReferencedPageDerivationInputs(
        UNION ALL
        SELECT 'timeline_entries'::text AS input_table, te.id::text AS input_id
          FROM timeline_entries te
-        WHERE te.page_id = $3
+        WHERE (te.page_id = $3 OR te.event_page_id = $3)
           AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'timeline_entries' AND d.input_id = te.id::text)
      ) refs
      ORDER BY input_table, input_id
@@ -240,13 +241,16 @@ export async function listDerivedFactTargetSlugs(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-  opts: { includeUnfencedAbout?: boolean } = {},
+  opts: { includeUnfencedAbout?: boolean; retentionOnlyRestatements?: boolean } = {},
 ): Promise<string[]> {
   if (!inputs.length) return [];
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
-  const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
-    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds, includeUnfencedAbout: opts.includeUnfencedAbout === true } }
-    : {});
+  const walk = await derivedRowsFrom(engine, inputs, {
+    ...(excludeSlugs.size || pageIds.length
+      ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds, includeUnfencedAbout: opts.includeUnfencedAbout === true } }
+      : {}),
+    ...(opts.retentionOnlyRestatements ? { retentionOnlyRestatements: true } : {}),
+  });
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
 }
@@ -264,13 +268,16 @@ export async function readDerivedPurgeClaims(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-  opts: { uncapped?: boolean } = {},
+  opts: { uncapped?: boolean; retentionOnlyRestatements?: boolean } = {},
 ): Promise<{ claims: string[]; truncated: boolean; walkTruncated: boolean }> {
   if (!inputs.length) return { claims: [], truncated: false, walkTruncated: false };
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
-  const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
-    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
-    : {});
+  const walk = await derivedRowsFrom(engine, inputs, {
+    ...(excludeSlugs.size || pageIds.length
+      ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
+      : {}),
+    ...(opts.retentionOnlyRestatements ? { retentionOnlyRestatements: true } : {}),
+  });
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);
   const claims = new Set<string>();

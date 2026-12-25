@@ -112,9 +112,12 @@ async function lockMigrationState(tx: BrainEngine): Promise<MigrationState | nul
  * crash before settlement keeps the maximum; usage above the reservation
  * debits actual, records the overshoot and stops further dispatch. When a
  * worst case is supplied, a cap below it refuses before any state changes.
+ * `approvedUsd` is the worst case the user said yes to (null when a model has no price): the total a new
+ * migration gets when no amount was given. A stored total is never replaced by it.
  */
-export async function authorizeMigrationBudget(engine: BrainEngine, plan: EmbeddingMigrationPlan, maxCostUsd?: number, locks: DbLockHandle[] = [], rerankerModel?: string, worstCase?: MigrationWorstCase) {
+export async function authorizeMigrationBudget(engine: BrainEngine, plan: EmbeddingMigrationPlan, maxCostUsd?: number, locks: DbLockHandle[] = [], rerankerModel?: string, worstCase?: MigrationWorstCase, approvedUsd?: number | null) {
   const prior = await readMigrationState(engine);
+  const unstored = maxCostUsd ?? approvedUsd ?? undefined;
   if (prior.corrupt) {
     let legacy = false;
     try {
@@ -122,7 +125,7 @@ export async function authorizeMigrationBudget(engine: BrainEngine, plan: Embedd
       legacy = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
         && !Object.hasOwn(raw, 'budget') && !Object.hasOwn(raw, 'authorization_version');
     } catch {}
-    if (!legacy || maxCostUsd === undefined) throw new Error('Migration state is corrupt; no paid request or invalidation was authorized. Inspect migrate embeddings --status.');
+    if (!legacy || unstored === undefined) throw new Error('Migration state is corrupt; no paid request or invalidation was authorized. Inspect migrate embeddings --status.');
   }
   const same = prior.state?.to_model === plan.to_model && prior.state.to_dims === plan.to_dims;
   const state: MigrationState = same ? prior.state! : {
@@ -133,8 +136,11 @@ export async function authorizeMigrationBudget(engine: BrainEngine, plan: Embedd
   if (state.authorization_version && !old) throw new Error('Migration authorization is missing; automatic renewal refused');
   if (old && !budgetIsValid(old)) throw new Error('Migration authorization is corrupt; no request dispatched');
   if (maxCostUsd !== undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd < 0)) throw new Error('--max-cost-usd must be finite and nonnegative');
-  if (!old && maxCostUsd === undefined) throw new Error('Paid work requires explicit --max-cost-usd. Preview with --dry-run; resume retains spent authorization.');
-  const cap = maxCostUsd ?? old!.max_cost_usd;
+  if (!old && unstored === undefined && approvedUsd === null) {
+    throw new Error(`Migration cannot price ${plan.to_model}; no request dispatched and nothing changed. ${noPricingSteps(noPricingGuidance(plan.to_model, 'embed'))}`);
+  }
+  if (!old && unstored === undefined) throw new Error('Paid work requires --yes or an explicit --max-cost-usd. Preview with --dry-run; resume retains spent authorization.');
+  const cap = maxCostUsd ?? old?.max_cost_usd ?? unstored!;
   const debited = old?.debited_usd ?? 0;
   if (worstCase?.usd != null && cap + USD_EPSILON < debited + worstCase.usd) throw new MigrationBudgetRefusal(plan, cap, worstCase.usd, debited);
   state.budget = old ? { ...old, max_cost_usd: cap } : { max_cost_usd: cap, debited_usd: 0, requests: 0 };

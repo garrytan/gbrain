@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 370472,
-    "stdoutSha256": "11cfd447c91f495820f5d436c60ef867fdade99edaa9c0e6c9381b1ac0a87faa",
+    "stdoutBytes": 371204,
+    "stdoutSha256": "aecd8b15aba1e2ed7d0bfa47f41900135822b627052a3c8038242f31517453a4",
     "toolNames": [
       "remember",
       "entity",
@@ -871,7 +871,7 @@
         "scope": "write"
       },
       {
-        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.",
+        "description": "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: offset, or updated_asc + updated_after + updated_after_slug.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -888,6 +888,7 @@
           "type": "string?",
           "updated_after": "string?",
           "updated_after_slug": "string?",
+          "updated_after_source_id": "string?",
           "where": "object?"
         },
         "required_scopes": [],
@@ -944,6 +945,10 @@
             },
             "updated_after_slug": {
               "description": "Last row's slug (with updated_after).",
+              "type": "string"
+            },
+            "updated_after_source_id": {
+              "description": "Last row's source_id (with updated_after_slug).",
               "type": "string"
             },
             "where": {
@@ -9987,7 +9992,7 @@
               "type": "boolean"
             },
             "max_cost_usd": {
-              "description": "Finite total paid authorization. Required for new work and must cover plan.worst_case_authorization (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume preserves debits. Increase explicitly to renew.",
+              "description": "Finite total paid authorization. Optional: yes=true alone authorizes plan.worst_case_authorization. When given it must cover that worst case (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume keeps the stored total and its debits. Increase explicitly to renew.",
               "type": "number"
             },
             "reranker": {
@@ -10211,22 +10216,32 @@
         "parameters": {
           "max_usd": "number?",
           "mode": "string?",
-          "target_score": "number?"
+          "target_score": "number?",
+          "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
             "max_usd": {
-              "description": "USD cap for the auto modes, which need it. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
+              "description": "USD cap for the auto modes, which need it or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "mode": {
               "description": "'check' (default), 'auto', or 'auto-with-prompt'",
+              "enum": [
+                "check",
+                "auto",
+                "auto-with-prompt"
+              ],
               "type": "string"
             },
             "target_score": {
               "description": "Target brain_score (default 90)",
               "type": "number"
+            },
+            "yes": {
+              "description": "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted.",
+              "type": "boolean"
             }
           },
           "required": [],

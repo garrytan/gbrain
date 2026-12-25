@@ -95,6 +95,8 @@ export type { WithRetryOpts } from '../core/retry.ts';
 import { buildGazetteer, findMentionedEntities, hashGazetteer } from '../core/by-mention.ts';
 import { pageMentions, runMentionPass, type MentionPassResult } from '../core/mentions/pass.ts';
 import type { LinkExtractionFailure, LinkExtractionSystemic } from '../core/persistence/links-maintenance.ts';
+import { activeSourceIds } from '../core/mentions/policy.ts';
+import { archivedMentionTargets } from '../core/engine-sql/archived-mention-targets.ts';
 import { formatMentionSummary, linkPhaseDeadline, mentionJsonFields, previewMentionPass } from '../core/mentions/stale.ts';
 // #4611: the cross-source link fallback follows the configured
 // `sources.default` (validated shape) instead of the literal 'default'.
@@ -2452,7 +2454,8 @@ async function extractMentionsFromDb(
 
   // Build gazetteer once per run. Skip everything if there are no
   // linkable entities — vacuous truth, no mentions to find.
-  const gazetteer = await buildGazetteer(engine);
+  const active = await activeSourceIds(engine);
+  const gazetteer = await buildGazetteer(engine, { sources: active });
   if (gazetteer.size === 0) {
     if (jsonMode) {
       process.stdout.write(JSON.stringify({ event: 'no_gazetteer', message: 'no linkable entity pages found; nothing to scan' }) + '\n');
@@ -2474,9 +2477,7 @@ async function extractMentionsFromDb(
   // checkpoint either — the fingerprint below folds `since`, so a resume
   // with the same window re-filters them just as cheaply.
   const allRefs = filterRefsSince(
-    sourceIdFilter
-      ? (await engine.listAllPageRefs()).filter(r => r.source_id === sourceIdFilter)
-      : await engine.listAllPageRefs(),
+    (await engine.listAllPageRefs()).filter(r => active.has(r.source_id) && (!sourceIdFilter || r.source_id === sourceIdFilter)),
     since,
   );
 
@@ -2610,18 +2611,17 @@ async function extractMentionsFromDb(
           const [current] = await tx.executeRaw<{ revision: string }>(
             'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [source_id, slug]);
           if (current?.revision !== scannedRevision) throw new PageRevisionConflictError(scannedRevision, current?.revision ?? null);
+          const archived = await archivedMentionTargets(tx, source_id, slug, [...active]);
+          const kept = archived.filter(l => !l.typed_ner).map(({ typed_ner: _, ...l }): LinkBatchInput => ({ ...l, from_slug: slug, from_source_id: source_id, link_source: 'mentions' }));
           pageRemoved = await tx.removeLinksByPagesAndSource(
             [{ slug, source_id }],
             {
               linkSource: 'mentions',
-              keepTypedNerPairs: mentions.map((m) => ({
-                from_slug: slug,
-                from_source_id: source_id,
-                to_slug: m.slug,
-                to_source_id: m.source_id,
-              })),
+              keepTypedNerPairs: [...mentions.map((m) => ({ to_slug: m.slug, to_source_id: m.source_id })), ...archived]
+                .map(({ to_slug, to_source_id }) => ({ from_slug: slug, from_source_id: source_id, to_slug, to_source_id })),
             },
-          );
+          ) - kept.length;
+          if (kept.length > 0) await tx.addLinksBatch(kept, { auditSite: 'extract.by_mention.rebuild' }); // gbrain-allow-direct-insert: gbrain extract --by-mention --rebuild — puts back the page's links into archived sources, which its delete also swept
           if (linkRows.length > 0) {
             pageCreated = await tx.addLinksBatch(linkRows, { auditSite: 'extract.by_mention.rebuild' }); // gbrain-allow-direct-insert: gbrain extract --by-mention --rebuild — reconciling delete-then-insert of the mention scan's own rows
           }

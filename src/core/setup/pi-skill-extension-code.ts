@@ -11,7 +11,7 @@
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
 
-export const PI_SKILL_EXTENSION_CODE_VERSION = 2;
+export const PI_SKILL_EXTENSION_CODE_VERSION = 3;
 
 export interface PiLoaderConstants { home: string; libDir: string; statePath: string; logDir: string; workerPath: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -115,7 +115,7 @@ function ensureWorker(s) {
   w.unref();
   worker = w;
   workerSha = s.library_sha256;
-  w.postMessage({ type: 'warm' });
+  w.postMessage({ type: 'warm', catalogs: [s.catalog] });
   return w;
 }
 

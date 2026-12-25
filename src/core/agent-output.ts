@@ -24,6 +24,7 @@ import { redactUrlsInText } from './url-redact.ts';
 import { parseRepoBase } from './repo-base.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
+export { noteResolvedBrain } from './fix-routing.ts';
 import { noteCliErrorCode } from './telemetry/error-tally.ts';
 
 export const CONTRACT_VERSION = 1 as const;
@@ -158,6 +159,19 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
   const routing = cliRouting();
   return { transport: 'cli', isCallable: () => false, preapproved: () => false, ...(routing ? { routing } : {}), ...overrides };
 }
+
+/**
+ * Every gbrain argv inside `value`, naming the brain this CLI ran on, for commands printed outside a rendered `Action`
+ * (which pins its own).
+ */
+export function onThisBrain<T>(value: T): T {
+  if (Array.isArray(value)) return (value[0] === 'gbrain' ? pinRouting(value as string[], { brain: cliRouting()?.brain }) : value.map(onThisBrain)) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, onThisBrain(v)])) as T;
+}
+
+/** `gbrain <argv>` as shell text, naming the brain this CLI ran on. */
+export const commandOnThisBrain = (...argv: string[]): string => shellQuote(onThisBrain(['gbrain', ...argv]));
 
 // ── text safety ────────────────────────────────────────────────────────────
 

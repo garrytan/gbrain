@@ -40,7 +40,7 @@ import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginSc
 import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
-import { classifySyncPath, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
+import { classifySyncPath, proofMatters, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
 import { buildConvergenceReceipt, readOnlySameContentScreen, type ConvergenceReceipt, type ConvergenceScreen } from './sync-convergence.ts';
 import { readManagedMode } from './ownership.ts';
 import { MANAGED_SYNC_PASS_OP, SYNC_ORIGIN_DELETED_OP, type SyncSelection } from './sync-pass-row.ts';
@@ -530,16 +530,22 @@ async function readAttestations(exec: Exec, kind: 'postgres' | 'pglite', sourceI
   return statements;
 }
 
-/** `A` for one statement's pages, by the request that wrote each page's current revision (see `readAttestations`); a page with no committed request has no row. */
+/**
+ * `A` for one statement's pages, by the request that wrote each page's current revision (see `readAttestations`); a page with no committed request has no row.
+ * A request's `intent` holds the whole page text, so it is unpacked only for the operations that carry an answer in it: every sync write is a `submit_job`,
+ * every managed file import a `put_page` (service.ts `prepareByOperation`). `OFFSET 0` keeps each request a lookup by its id: a join could read the whole journal.
+ */
 export async function readRevisionAttestations(exec: Exec, sourceId: string, incarnation: string,
   rows: ReadonlyArray<{ pageId: number; requestId: string | null; revision: string; sourcePath: string | null }>): Promise<Array<{ page_id: number; arm1: boolean; attested_hash: string | null }>> {
   return exec.executeRaw<{ page_id: number; arm1: boolean; attested_hash: string | null }>(`SELECT x.page_id,
-        (r.intent->>'kind' = ANY($3::text[]) AND r.source_incarnation::text=$2 AND (r.page_id IS NULL OR r.page_id=x.page_id OR (r.intent->'renameFrom'->>'pageId')::int=x.page_id)) AS arm1,
+        CASE WHEN r.operation='submit_job' THEN r.source_incarnation::text=$2 AND r.intent->>'kind' = ANY($3::text[])
+          AND (r.page_id IS NULL OR r.page_id=x.page_id OR (r.intent->'renameFrom'->>'pageId')::int=x.page_id) ELSE false END AS arm1,
         COALESCE((SELECT e.data->>'expected_hash' FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.revision=x.revision
           AND e.data->>'expected_hash' IS NOT NULL AND (e.data->>'relative_path'=x.source_path OR right(e.data->>'relative_path', length(x.source_path)+1)='/'||x.source_path) LIMIT 1),
-          CASE WHEN r.intent->>'kind'='managed_file_import' AND r.intent->>'sourcePath'=x.source_path AND r.intent->>'inputHash'=r.intent->>'targetHash' THEN r.intent->>'targetHash' END) AS attested_hash
+          CASE WHEN r.operation='put_page' THEN CASE WHEN r.intent->>'kind'='managed_file_import' AND r.intent->>'sourcePath'=x.source_path AND r.intent->>'inputHash'=r.intent->>'targetHash' THEN r.intent->>'targetHash' END END) AS attested_hash
       FROM unnest($4::int[], $5::uuid[], $6::uuid[], $7::text[]) AS x(page_id, request_id, revision, source_path)
-      JOIN persistence_requests r ON r.id=x.request_id AND r.state='committed' AND r.source_id=$1`,
+      CROSS JOIN LATERAL (SELECT q.id, q.operation, q.source_incarnation, q.page_id, q.intent FROM persistence_requests q
+        WHERE q.id=x.request_id AND q.state='committed' AND q.source_id=$1 OFFSET 0) r`,
       [sourceId, incarnation, SYNC_WRITE_KINDS, rows.map(row => row.pageId), rows.map(row => row.requestId), rows.map(row => row.revision), rows.map(row => row.sourcePath)]);
 }
 
@@ -846,7 +852,22 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     return { baseline: !deleted && revision == null && level !== null && !names && inLevel(path),
       unproven: pages.requestId[i] !== null && (deleted || level === null || !names || revision == null || String(revision) !== pages.revision[i]) };
   }, step);
-  const attestationStatements = unproven.length ? await readAttestations(engine, engineKind, sourceId, incarnation, pages, unproven) : 0, removedFile = await readRemovedFiles(engine, sourceId, { pages, byOrigin, markers, gitPathOf, filed: path => levelOf(path, probes.get(path)) !== null });
+  const seenPresent = new Set<number>();
+  /** Whether the page of a path outside the level still has its file on disk. A file once seen stays seen this round (its proof wasn't read); a missing one is looked for again. */
+  const stillPresent = (path: string, i: number): boolean => {
+    // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
+    // untracked copy of its file does not keep it.
+    const working = pages.workingOf(i), fromGit = working === false || (working === undefined && pages.hasRecord(i) && !!pages.blobOid[i]);
+    if (!seenPresent.has(i) && !fromGit && readPresent(root, path, scope)) seenPresent.add(i);
+    return seenPresent.has(i);
+  };
+  const dbOnlyOf = (i: number) => dbOnlyUnknown ? isDeclaredDbOnlySlug(pages.slug[i]!, storage) || 'unknown' as const : dbOnlyVerdict(pages.slug[i]!, storage);
+  // A page outside the domain is not classified, and most pages without a file settle whatever their proof says.
+  const asked = await filterYielding(unproven, i => {
+    const path = keyOf(i);
+    return domain.has(path) && proofMatters({ live: !pages.deleted(i), level: levelOf(path, probes.get(path)), dbOnly: () => dbOnlyOf(i), present: () => mode === 'committed' && !strict && stillPresent(path, i) });
+  }, step);
+  const attestationStatements = asked.length ? await readAttestations(engine, engineKind, sourceId, incarnation, pages, asked) : 0, removedFile = await readRemovedFiles(engine, sourceId, { pages, byOrigin, markers, gitPathOf, filed: path => levelOf(path, probes.get(path)) !== null });
   timings.A = t();
 
   const baselineCommit = (context.source.last_commit && await revParse(gitRoot, context.source.last_commit)) || null;
@@ -879,11 +900,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const level = levelOf(path, probe);
     const origin = originOf(path);
     // Presence decides only rows 4-6 (a level of absent); a committed path in T is not read here (Dp covers it).
-    const record = row && pages.hasRecord(at), working = row ? pages.workingOf(at) : undefined, recordRevision = row ? pages.recordRevisionOf(at) : undefined;
-    // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
-    // untracked copy of its file does not keep it.
-    const fromGit = working === false || (working === undefined && record && !!pages.blobOid[at]);
-    const presentNow = mode === 'working' ? level !== null : level === null ? !fromGit && readPresent(root, path, scope) : true;
+    const record = row && pages.hasRecord(at), recordRevision = row ? pages.recordRevisionOf(at) : undefined;
+    const presentNow = mode === 'working' ? level !== null : level === null ? row ? stillPresent(path, at) : readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
@@ -906,7 +924,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       episodeUnsatisfied: input.pass ? !!input.pass.episodeFullId && live && (record ? pages.fullEpisode[at!] : undefined) !== input.pass.episodeFullId
         : input.full === true && live,
       derivedCurrent: live && pages.derivedCurrent(at!), fullObligation: input.pass ? !!input.pass.episodeFullId : input.full === true, ...(removedFile.has(path) ? { removedFile: true as const } : {}),
-      keepDb: !mirror && keepDbPrefixes.length > 0 && row && isKeepDbSlug(pages.slug[at!]!, keepDbPrefixes), dbOnly: row && (dbOnlyUnknown ? isDeclaredDbOnlySlug(pages.slug[at!]!, storage) || 'unknown' : dbOnlyVerdict(pages.slug[at!]!, storage)),
+      keepDb: !mirror && keepDbPrefixes.length > 0 && row && isKeepDbSlug(pages.slug[at!]!, keepDbPrefixes), dbOnly: row && dbOnlyOf(at),
       openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin),
     };
     return { state, ...(row ? { at } : {}), ...(legacyPageless ? { legacyPageless } : {}) };

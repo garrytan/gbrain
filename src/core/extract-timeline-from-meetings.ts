@@ -101,6 +101,8 @@ const BATCH_SIZE = 200;
 // preserving legacy_type, so this extractor treats those rows as meetings.
 const MEETING_PAGE_PREDICATE =
   `(type = 'meeting' OR (type = 'note' AND frontmatter ->> 'legacy_type' = 'meeting'))`;
+/** #11441: an archived source is neither read for meetings nor given rows; its write is refused on every run. */
+const ACTIVE_SOURCE_SQL = (pages: string) => `EXISTS (SELECT 1 FROM sources s WHERE s.id = ${pages}.source_id AND s.archived IS NOT TRUE)`;
 const MEETING_EDGE_PREDICATE =
   `(meeting.type = 'meeting' OR (meeting.type = 'note' AND meeting.frontmatter ->> 'legacy_type' = 'meeting'))`;
 
@@ -123,7 +125,7 @@ export async function extractTimelineFromMeetings(
             ${folderRestrictedSql('pages')} AS folder_restricted
        FROM pages
       WHERE ${MEETING_PAGE_PREDICATE}
-        AND deleted_at IS NULL
+        AND deleted_at IS NULL AND ${ACTIVE_SOURCE_SQL('pages')}
         AND NOT ${retiredPageSql('pages')}
         AND ${quarantineFilterFragment('pages')}
         ${sourceFilter}
@@ -150,7 +152,7 @@ export async function extractTimelineFromMeetings(
         AND ${MEETING_EDGE_PREDICATE}
         AND attendee.type = 'person'
         AND meeting.deleted_at IS NULL
-        AND attendee.deleted_at IS NULL
+        AND attendee.deleted_at IS NULL AND ${ACTIVE_SOURCE_SQL('attendee')}
         AND NOT ${retiredPageSql('meeting')}
         AND NOT ${retiredPageSql('attendee')}`,
   );
@@ -528,6 +530,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
         queued.map(r => r.meeting_id),
         [{ sourceId: row.source_id, slug: row.slug }],
         queued.filter(r => r.via !== 'body').map(r => ({ meetingId: r.meeting_id, targetSourceId: row.source_id, targetSlug: row.slug })),
+        { lockSources: false },
       );
       if (!elig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
       const current = queued.filter(r => {

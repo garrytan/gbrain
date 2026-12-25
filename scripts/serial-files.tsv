@@ -2,7 +2,9 @@
 # class: R1 (process.env mutation) | R2 (mock.module) | global-state (other process-wide state) | exclusive (EXCLUSIVE_FILES in scripts/run-serial-tests.sh).
 # Before adding a row, run: bash scripts/check-test-isolation.sh --as-parallel <file>  (docs/TESTING.md#when-to-quarantine-instead-of-fix)
 path	class	reason
+test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
 test/git-gap-path-history-8693.serial.test.ts	global-state	global-state: spyOn hardenedGitStream export to count the bytes a real Git history walk streams; restored in finally
+test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide
 test/unmanaged-push-every-site-gst2456.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real commit-push, hook, helper and sources pushes to local bare remotes
 test/unmanaged-push-history-scan-8902.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real policy, scaffolding, sources push and bootstrap pushes to local bare remotes
 test/http-db-config.serial.test.ts	global-state	global-state: binds HTTP listeners; drains process-wide pending eval capture registry; withEnv scopes GBRAIN_HOME and GBRAIN_CONTRIBUTOR_MODE
@@ -354,6 +356,7 @@ test/openclaw-context-engine-native.serial.test.ts	global-state	global-state: bi
 test/ops-run-onboard-scope-gate.serial.test.ts	R2	R2: mock.module(../src/core/onboard/checks.ts, ../src/core/remediation/index.ts, ../src/core/onboard/render.ts) replaces modules for every file in the process
 test/oversized-backfill-failed-rewrite-7185.serial.test.ts	global-state	global-state: installs the process-global embedding transport seam (__setEmbedTransportForTests) and gateway config (configureGateway); swaps GBRAIN_HOME through withEnv
 test/oversized-backfill.serial.test.ts	global-state	global-state: installs the process-global embedding transport seam (__setEmbedTransportForTests) and gateway config (configureGateway); swaps GBRAIN_HOME through withEnv
+test/page-facts-embedded-on-save.serial.test.ts	global-state	global-state: installs the process-global embedding transport seam (__setEmbedTransportForTests) and gateway config (configureGateway), and holds provider calls open to overlap a save with a fact backfill
 test/page-summary-length.serial.test.ts	R1	R1: mutates process.env (GBRAIN_AUDIT_DIR)
 test/pathological/a31-migrate-loop-rows.serial.test.ts	global-state	global-state: runMigrateEngine sets the process-wide CLI exit verdict and writes the config under a withEnv-scoped GBRAIN_HOME
 test/pathological/w1-write-through-staging-window.serial.test.ts	R2	R2: mock.module(../../src/core/atomic-write.ts) replaces modules for every file in the process

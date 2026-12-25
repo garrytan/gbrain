@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import { validatePageSlug } from '../ops/context.ts';
 import { privatePagesFilterFragment, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { checkoutRefreshWait, type RefreshWait } from '../persistence/refresh-hold.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
@@ -288,6 +289,7 @@ export async function runPhaseSynthesizeConcepts(
           WHERE type = 'atom'
             AND source_id = $1
             AND deleted_at IS NULL
+            AND ${rederiveHiddenSql('pages', 'pages')}
             AND (frontmatter->>'imported_from') IS NULL`,
         [opts.sourceId ?? 'default'],
       );

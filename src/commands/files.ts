@@ -178,9 +178,9 @@ async function listFiles(engine: BrainEngine, slug?: string) {
   const sql = sqlQueryForEngine(engine);
   let rows;
   if (slug) {
-    rows = await sql`SELECT * FROM files WHERE page_slug = ${slug} ORDER BY filename LIMIT 100`;
+    rows = await sql`SELECT * FROM files WHERE page_slug = ${slug} ORDER BY filename, id LIMIT 100`;
   } else {
-    rows = await sql`SELECT * FROM files ORDER BY page_slug, filename LIMIT 100`;
+    rows = await sql`SELECT * FROM files ORDER BY page_slug, filename, id LIMIT 100`;
   }
 
   if (rows.length === 0) {
@@ -339,6 +339,7 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
     pageSlug,
     targetPageId,
     filename,
+    hash,
     remote: false,
   });
   if (ownership.kind === 'conflict') throw ownership.error;
@@ -463,6 +464,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       const refusal = (await import('../core/raw-file-upload.ts')).managedRawUploadRefusal(dest, filePath, pageSlug);
       if (refusal) throw refusal;
     }
+    const hash = fileHash(filePath);
     const targetPageId = await readActivePageId(engine, sourceId, pageSlug);
     const ownership = await inspectFileUploadOwnership(engine, {
       storagePath,
@@ -470,11 +472,11 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       pageSlug,
       targetPageId,
       filename,
+      hash,
       remote: false,
     });
     if (ownership.kind === 'conflict') throw ownership.error;
 
-    const hash = fileHash(filePath);
     const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
     const exclusive = ownership.kind === 'free';
     let copiedExclusively = false;
@@ -571,6 +573,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     pageSlug,
     targetPageId,
     filename,
+    hash,
     remote: false,
   });
   if (ownership.kind === 'conflict') throw ownership.error;
@@ -707,6 +710,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       pageSlug,
       targetPageId,
       filename,
+      hash,
       remote: false,
     });
     if (ownership.kind === 'conflict') {

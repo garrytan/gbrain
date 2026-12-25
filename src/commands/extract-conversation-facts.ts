@@ -75,11 +75,10 @@ import {
   type ExtractedFact,
 } from '../core/facts/extract.ts';
 import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from '../core/ai/gateway.ts';
-import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
-import { confirmManagedRetry, countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedPendingId, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
+import { confirmManagedRetry, ConversationPageGoneError, countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedPendingId, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
 import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, hasWholePageProgress, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
-import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
+import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop, writeHeldPage } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
 import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
 import { noPricingMessage } from '../core/budget/no-pricing.ts';
@@ -99,7 +98,7 @@ import { createHash } from 'crypto';
 // decisions D2, D6, D9, D11, D12, D13, D15.
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
-import { withRefreshingLock, LockUnavailableError } from '../core/db-lock.ts';
+import { withRefreshingLock, LockUnavailableError, type DbLockHandle } from '../core/db-lock.ts';
 import { assertFactsEmbeddingDimMatchesConfig } from '../core/embedding-dim-check.ts';
 import { catalogueError } from '../core/error-catalogue.ts';
 import { StructuredAgentError } from '../core/errors.ts';
@@ -247,7 +246,7 @@ import {
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
-import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, skipSavedSections, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
+import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, noteSavedSections, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, skipSavedSections, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
@@ -457,10 +456,10 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  * `publishConversationFacts`). Returns the rows removed from the page's
  * active batch and the facts inserted.
  */
-function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
+function publishPageFacts(state: ExtractCoreState, page: Pick<Page, 'id' | 'slug'>, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
   scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput; clearExistingStaged?: boolean } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean; progress_persisted?: boolean }> {
-  return writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
-    const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
+  return writeHeldPage(state, page, async db => {
+    const published = await publishConversationFacts(db, state.sourceId, page.slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
     const gate = state.gate;
     if (gate && isRetry(gate.observed) && rows.some(r => r.source === TERMINAL_AUDIT_SOURCE || r.source === NON_EXTRACTABLE_AUDIT_SOURCE)) {
       await setExtractionReceiptChecked(db, gate.page.id, 'conversation_facts', gate.tail ?? null, gate.observed);
@@ -481,6 +480,7 @@ function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<New
 // ---------------------------------------------------------------------------
 
 interface ExtractCoreState extends RetryRun {
+  lock?: Pick<DbLockHandle, 'id' | 'acquisitionToken'>;
   gate?: RetryGate;
   result: ExtractConversationFactsResult;
   engine: BrainEngine;
@@ -741,7 +741,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
     state.cpMap.delete(cpMapKey(sourceId, page.slug));
   }
 
-  const runLockedBody = async (lease?: AbortSignal) => {
+  const runLockedBody = async (lease?: AbortSignal, lock?: DbLockHandle) => {
     // Re-fetch under the advisory lock. Batch enumeration is only a
     // candidate list; it must never become the snapshot we certify.
     const currentSnap = opts.lockPageGuard ? await engine.readPageSnapshot(page.slug, { sourceId }) : null;
@@ -783,7 +783,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
     if (gate.corrupt) refuseCorruptReceipt(state, currentPage.slug, !!(opts.retryPaused && opts.slug && opts.explicitRetrySource !== false));
     const paused = gate.prior?.kind === 'extraction_retry_paused';
     if (opts.retryPaused && !paused && !gate.corrupt) return { newEndIso: null };
-    const local = { ...state, gate, lease };
+    const local = { ...state, gate, lease, lock };
     if (state.managed && (isRetry(observed) || state.llmFallbackModel) && await confirmManagedRetry(local, gate)) {
       state.result.pages_considered++;
       return { newEndIso: null };
@@ -815,6 +815,7 @@ async function processLockedPage(state: ExtractCoreState, opts: ExtractConversat
       logLockBusyRateLimited(sourceId, page.slug);
       return;
     }
+    if (err instanceof ConversationPageGoneError) { state.result.pages_skipped_disappeared++; return; }
     throw err;
   }
 }
@@ -951,7 +952,7 @@ async function processPage(
           return { newEndIso: null };
         } else {
           // #7013: the durable not-extractable outcome stops repeated scans; the page's prior facts stay.
-          state.result.orphan_facts_cleaned += (await publishPageFacts(state, page.slug, [nonExtractableAuditFact(page.slug, 0, snapshot.versionToken, reason)], 'full', { clearProgressPageId: page.id })).deleted;
+          state.result.orphan_facts_cleaned += (await publishPageFacts(state, page, [nonExtractableAuditFact(page.slug, 0, snapshot.versionToken, reason)], 'full', { clearProgressPageId: page.id })).deleted;
         }
         state.result.pages_marked_non_extractable++;
       }
@@ -1017,7 +1018,7 @@ async function processPage(
   const retry = `gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}`;
   if (loop.totalDeclinedCount > 0 && !loop.anyRead) {
     if (loop.windowedMode || loop.staging) {
-      const clearOp = managed ? enqueueManagedPage(state, snapshot, managed.start, [], null, 'partial', { progress: { action: 'clear' } }) : writeDerivedFacts(state.engine, state.sourceId, page.slug, (db) => clearWholePageProgress(db, page.id));
+      const clearOp = managed ? enqueueManagedPage(state, snapshot, managed.start, [], null, 'partial', { progress: { action: 'clear' } }) : writeHeldPage(state, page, (db) => clearWholePageProgress(db, page.id));
       await clearOp.catch((clearErr) => { process.stderr.write(`[extract-conversation-facts] ${page.slug}: could not clear partial progress: ${clearErr instanceof Error ? clearErr.message : String(clearErr)}\n`); });
     }
     const paused = await recordWindowFailure(state, gate, countsTowardPause, null);
@@ -1045,7 +1046,7 @@ async function processPage(
     loop.pendingWindows.push(null);
   } else if (current === false) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug} changed during extraction; leaving it unfinished for replay\n`);
-    if (!state.managed && !loop.windowedMode && !loop.staging) state.result.orphan_facts_cleaned += (await publishPageFacts(state, page.slug, loop.pendingRows, 'partial')).deleted;
+    if (!state.managed && !loop.windowedMode && !loop.staging) state.result.orphan_facts_cleaned += (await publishPageFacts(state, page, loop.pendingRows, 'partial')).deleted;
     state.result.pages_failed++; recordFailedPage(state.result, page.slug, 'the page changed during extraction; left unfinished for replay');
     return { newEndIso: null };
   }
@@ -1057,11 +1058,11 @@ async function processPage(
     return { newEndIso: null };
   }
   if (assembled.partialProgressOut && loop.staging) {
-    if (await persistUnmanagedStagedPartial({ engine: state.engine, sourceId: state.sourceId, page, progressCtx, segmentsLen: segments.length, loop, assembled })) state.result.pages_partial = (state.result.pages_partial ?? 0) + 1;
+    if (await persistUnmanagedStagedPartial({ state, page, progressCtx, segmentsLen: segments.length, loop, assembled })) state.result.pages_partial = (state.result.pages_partial ?? 0) + 1;
     return { newEndIso: null };
   }
 
-  const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {
+  const published = await publishPageFacts(state, page, assembled.rows, scope, {
     segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed ? page.id : undefined,
     ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut, clearExistingStaged: assembled.clearExistingStaged } } : {}),
   });
@@ -1376,6 +1377,7 @@ export async function runExtractConversationFactsCore(
  * halt is recorded as a halt_delta=1 in the rollup table).
  */
 async function writeRunReceiptAndRollup(engine: BrainEngine, sourceId: string, result: ExtractConversationFactsResult, halted: boolean, skipReceiptPage = false): Promise<void> {
+  await noteSavedSections(engine, result);
   const now = new Date().toISOString();
   // run_id: stable-ish identifier for this run. Includes day so multiple
   // runs of the same source on different days don't collide on the
@@ -1841,7 +1843,7 @@ export async function runExtractConversationFacts(
     if (paused?.length) {
       console.log(`  ${aggregate.pages_retry_paused ?? 0} page(s) newly paused, ${aggregate.pages_skipped_retry_paused ?? 0} paused page(s) skipped. They are unfinished and are not retried automatically:`);
       for (const page of paused.slice(0, 10)) {
-        console.log(`    ${page.source_id}:${page.slug}: section ${page.last_window?.ordinal ?? 'all'} failed ${page.attempts} times (${page.last_error_code}). Try again (may cost money): gbrain extract-conversation-facts --source-id ${page.source_id} --slug ${page.slug} --retry-paused${parsed.includeCron ? ' --include-cron' : ''}`);
+        console.log(`    ${page.source_id}:${page.slug}: section ${page.last_window?.ordinal ?? 'all'} failed ${page.attempts} times (${page.last_error_code})${page.sections_total ? `; ${page.sections_saved} of ${page.sections_total} sections saved, ${page.sections_total - page.sections_saved!} left` : ''}. Try again (may cost money): gbrain extract-conversation-facts --source-id ${page.source_id} --slug ${page.slug} --retry-paused${parsed.includeCron ? ' --include-cron' : ''}`);
       }
       if (paused.length > 10) console.log(`    and ${paused.length - 10} more: gbrain doctor --only extraction_input_truncated`);
       console.log('    Add --dry-run to preview a retry without model calls.');

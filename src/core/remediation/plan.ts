@@ -4,6 +4,7 @@
 // or invoking console.* / process.exit.
 
 import type { BrainEngine } from '../engine.ts';
+import { derivedCapUsd } from '../consent.ts';
 import {
   computeRecommendations,
   classifyChecks,
@@ -11,6 +12,7 @@ import {
 } from '../brain-score-recommendations.ts';
 import { loadRecommendationContext } from './context.ts';
 import type { RemediationPlan, RemediationPlanOpts } from './types.ts';
+import { isManualOnlyStep } from './manual-only.ts';
 import { planRepairStepsReport, previewFailureField, type RepairPlanReport } from './repairs.ts';
 import { explicitRepairNotices } from '../repair/registry.ts';
 
@@ -85,4 +87,9 @@ export async function computeRemediationPlan(
       ...previewFailureField(repairReport.previewFailures),
     } : {}),
   };
+}
+
+/** What a yes without an amount authorizes: the job steps that run, manual-only steps left out, under the usual derived cap. */
+export function approvedRunCapUsd(plan: Pick<RemediationPlan, 'plan'>): number {
+  return derivedCapUsd(plan.plan.reduce((sum, step) => sum + (isManualOnlyStep(step) ? 0 : step.est_usd_cost ?? 0), 0));
 }

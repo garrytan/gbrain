@@ -90,6 +90,7 @@ import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationG
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
+import { callDeadline, EXPANSION_TIMEOUT_MS } from './call-deadline.ts';
 import { CHAT_RETRIES, sendUntilAccepted } from './chat-retry.ts';
 installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
@@ -113,7 +114,7 @@ function resolveAiTimeoutMs(envVar: string, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
-/** chat / expansion / OCR — generous; only catches true hangs (non-streaming generateText). Also sizes the auto-drain job deadline. */
+/** chat / OCR — generous; only catches true hangs (non-streaming generateText). Also sizes the auto-drain job deadline. */
 export const AI_CHAT_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_CHAT_TIMEOUT_MS', 300_000);
 /** embed sub-batch (per SDK call, NOT per whole import). */
 const AI_EMBED_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_EMBED_TIMEOUT_MS', 60_000);
@@ -2560,10 +2561,11 @@ export async function expand(query: string): Promise<string[]> {
     messages: [{ content: expansionPrompt }],
   });
 
+  const deadline = callDeadline(resolveAiTimeoutMs('GBRAIN_AI_EXPANSION_TIMEOUT_MS', EXPANSION_TIMEOUT_MS)); // #12603: search waits for this
   try {
-    await discoverBeforeOpenAICall(gw().config?.expansion_model);
+    await deadline.within(discoverBeforeOpenAICall(gw().config?.expansion_model));
     const requestedModelId = getExpansionModel();
-    const { model, recipe, modelId } = await resolveExpansionProvider(requestedModelId);
+    const { model, recipe, modelId } = await deadline.within(resolveExpansionProvider(requestedModelId));
     const modelLabel = `${recipe.id}:${modelId}`;
     // #7176: a successful expansion is also a chat_usage_log row, phase 'expansion'.
     const recordExpansionUsage = (usage: unknown, countsAsCall: boolean): void => {
@@ -2585,15 +2587,15 @@ export async function expand(query: string): Promise<string[]> {
     // Schemaless text path for openai-compatible backends whose structured-output
     // support is unknown: the AI SDK can't send a json_schema response_format
     // there, so generateObject would warn and silently degrade. generateText + a
-    // tolerant parse recovers the queries instead. Fresh abortSignal per call.
+    // tolerant parse recovers the queries instead.
     const viaText = async (countsAsCall = true): Promise<string[]> => {
       let textResult: Awaited<ReturnType<GenerateTextFn>>;
       try {
-        textResult = await guardedExpansion(modelLabel, _generateTextTransport, {
+        textResult = await deadline.within(guardedExpansion(modelLabel, _generateTextTransport, {
           model,
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline.signal,
           prompt: expansionPrompt,
-        });
+        }));
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
         recordExpansionFailure(err, countsAsCall); // failed call still billed upstream
@@ -2630,7 +2632,7 @@ export async function expand(query: string): Promise<string[]> {
       // generic, so `object` would be `{}`.)
       let result: { object?: unknown; usage?: unknown };
       try {
-        result = await guardedExpansion(modelLabel, _generateObjectTransport, {
+        result = await deadline.within(guardedExpansion(modelLabel, _generateObjectTransport, {
           model,
           schema: ExpansionSchema,
           // Name the schema. On the native-anthropic path the SDK turns the schema
@@ -2648,9 +2650,9 @@ export async function expand(query: string): Promise<string[]> {
           // guard.
           schemaName: 'query_expansions',
           schemaDescription: 'The rewritten search queries used to retrieve relevant documents.',
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline.signal,
           prompt: expansionPrompt,
-        });
+        }));
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
         recordExpansionFailure(err, true);
@@ -2664,7 +2666,7 @@ export async function expand(query: string): Promise<string[]> {
       // schema (strict validation), and fall back to the text path if it is
       // rejected at call time so a mis-declared capability never drops expansion.
       try {
-        const result = await guardedExpansion(modelLabel, _generateObjectTransport, {
+        const result = await deadline.within(guardedExpansion(modelLabel, _generateObjectTransport, {
           model,
           schema: ExpansionSchema,
           // Same schema name+description as the native branch above: an
@@ -2673,17 +2675,17 @@ export async function expand(query: string): Promise<string[]> {
           // (the z.ai/GLM failure mode), and naming costs nothing elsewhere.
           schemaName: 'query_expansions',
           schemaDescription: 'The rewritten search queries used to retrieve relevant documents.',
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline.signal,
           prompt: expansionPrompt,
-        });
+        }));
         recordExpansionUsage(result.usage, true);
         const parsed = ExpansionSchema.safeParse(result.object);
         expansions = parsed.success ? parsed.data.queries : [];
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
-        // The rejected structured attempt billed real tokens — record it
-        // before the fallback bills its own call (two records, both true).
+        // The rejected structured attempt billed real tokens — record it before the fallback bills its own call (two records, both true).
         recordExpansionFailure(err, true);
+        if (deadline.signal.aborted) throw err; // out of time says nothing about the capability, and leaves none for the fallback
         // Adversarial F5: don't re-pay this attempt on every call — the
         // capability mis-declaration is stable for the process lifetime.
         gw().structuredOutputRejected.add(recipe.id);
@@ -2710,6 +2712,8 @@ export async function expand(query: string): Promise<string[]> {
     const normalized = normalizeAIError(err, `expand(${gw().config?.expansion_model ?? ''})`, redactKeys, gatewayModelNotFoundHint('expansion', gw().config?.expansion_model ?? ''));
     if (normalized instanceof AIConfigError) {
       console.warn(`[ai.gateway] expansion disabled: ${normalized.message}`);
+    } else if (deadline.signal.aborted) {
+      console.warn(`[ai.gateway] query expansion got no answer in time (GBRAIN_AI_EXPANSION_TIMEOUT_MS, default ${EXPANSION_TIMEOUT_MS} ms); searching the original query only`);
     }
     return [query];
   }

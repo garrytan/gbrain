@@ -1,6 +1,7 @@
 /** Engine-free parsing and delegation for explicitly local writer administration. */
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
@@ -271,6 +272,7 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
           owned = await createEngine(toEngineConfig(config));
         }
         await owned.connect(toEngineConfig(config));
+        await adoptBrainFtsLanguage(owned);
       }
       const targetEngine = isReadOnlyAdmin
         ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'persistence-admin:' + parsed.operation)

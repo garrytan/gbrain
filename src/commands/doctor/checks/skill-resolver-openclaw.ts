@@ -256,6 +256,8 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
       ? `the installed plugin code (version 21) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it leaves the operator rule and pins out when OpenClaw continues a chat by itself, which costs Claude its earlier thinking; on a slow gateway it can restart the resolver worker while it is still loading, which delays skill suggestions after a gateway start`
     : v.loader_version === 22
       ? `the installed plugin code (version 22) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so on a slow gateway it can restart the resolver worker while it is still loading, which delays skill suggestions after a gateway start`
+    : v.loader_version === 23
+      ? `the installed plugin code (version 23) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so the first turn after a gateway start is slower and may get no skill suggestions`
     : v.loader_version !== null && v.loader_version >= OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION
       ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so its policyGuard misses updated bare-main, unprefixed-agent, and 9-slot lineage scope handling for draft_only send narrowing`
       : v.loader_version !== null && v.loader_version >= OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION

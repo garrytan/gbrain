@@ -1,0 +1,102 @@
+# Code that goes around the shared write and delete paths. Enforced by scripts/check-user-text-rewrites.ts
+# via `bun run check:user-text-rewrites` (in verify). Rows: path<TAB>metric<TAB>count<TAB>note. docs/ci-guards.md#user-text-rewrites
+# "to move" names the step of the one-write-path plan that removes the row; the last step leaves none.
+src/cli/enforced-member.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/commands/autopilot.ts	text_rewrite	1	own state: the systemd unit gbrain generated; a hand-edited one is refused
+src/commands/backlinks.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/commands/bootstrap.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/doctor/alert.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/commands/files.ts	text_rewrite	1	own state: the upload marker mirrorFiles writes
+src/commands/frontmatter-install-hook.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/frontmatter.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/commands/hook.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
+src/commands/integrations.ts	text_rewrite	3	to move: step 4 (the recipe in the host's repository); the heartbeat file is gbrain's own
+src/commands/migrate-engine.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/commands/policy.ts	text_rewrite	1	own state: a temporary copy the editor opens
+src/commands/profile-export.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/setup-brain-layout.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/setup-owner-card.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/setup-voice-hint.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/skillpack.ts	text_rewrite	1	to move: step 4 (config.json, which a person edits; a damaged one is replaced whole)
+src/commands/sync/gitignore.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/commands/takes.ts	text_rewrite	1	to move: step 5 (facts, takes and timeline lines in notes)
+src/commands/upgrade.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/access/policy-git.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/agent-contract-log.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/bootstrap/codex-hooks.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/bootstrap/codex-toml.ts	text_rewrite	5	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/bootstrap/contract.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/bootstrap/harness.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/bootstrap/hooks.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/bootstrap/instructions-block.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/bootstrap/repo.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/brain-repo-durability.ts	text_rewrite	6	to move: step 4 (git's exclude file and hooks); the helper script and the credential store are gbrain's own
+src/core/config.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/connectors/api-source.ts	page_erase	1	to move: step 3 (a page whose item is gone at its source is kept when its owner added something)
+src/core/connectors/item-holds-store.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/context/hook-heartbeat.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
+src/core/context/resolve-ipc.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/context/session-start-sections.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/creds/vault.ts	text_rewrite	1	own state: the saved-keys file, which gbrain writes under its lock and no one edits
+src/core/cycle.ts	text_rewrite	2	own state: a lock or its marker
+src/core/cycle/derived-write-through.ts	text_rewrite	3	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/core/cycle/phantom-redirect.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/core/entities/identity-decisions.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/core/facts/fence-write.ts	text_rewrite	2	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/facts/forget.ts	text_rewrite	3	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/facts/proposal-supersede.ts	text_rewrite	3	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/facts/unfenced-facts.ts	text_rewrite	3	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/git/commit-guard.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/github-source.ts	page_erase	2	to move: step 3 (a page whose item is gone at its source is kept when its owner added something)
+src/core/github-source.ts	text_rewrite	1	to move: step 7 (note files the connectors write)
+src/core/google-socket/ledger.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/google/google-source.ts	page_erase	1	to move: step 3b (items deleted at Google are hidden instead)
+src/core/google/sweep-shared.ts	page_erase	1	to move: step 3b (items deleted at Google are hidden instead)
+src/core/google/sweep-shared.ts	text_rewrite	1	to move: step 7 (note files the connectors write)
+src/core/harness/install.ts	text_rewrite	9	to move: step 4 (the connection's settings file); the receipt is gbrain's own
+src/core/notifier/resident.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/owned-folder/writer.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/page-lock.ts	text_rewrite	1	own state: a lock or its marker
+src/core/persistence/engine-graduation.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/persistence/git-durability-administration.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/persistence/identity.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/persistence/index-lock-reclaim.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/persistence/page-purge.ts	page_erase	1	purge: the erase the owner asked for, or the end of the restore window
+src/core/persistence/root-registry.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
+src/core/pglite-engine.ts	page_erase	2	engine: the storage method itself
+src/core/pglite-lock.ts	text_rewrite	2	own state: a lock or its marker
+src/core/post-upgrade-notice.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/postgres-engine.ts	page_erase	2	engine: the storage method itself
+src/core/repair/url-clone-fences.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/core/repo-visibility.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/rust-engine/store-members/page-ops.ts	page_erase	1	engine: the storage method itself
+src/core/rust-engine/store-members/pages.ts	page_erase	1	engine: the storage method itself
+src/core/setup/brain-first.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/setup/cursor-skill-pins.ts	text_rewrite	3	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/setup/hermes-skill-pins.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/setup/hermes-turn-hook.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/setup/hook-launcher.ts	text_rewrite	1	own state: a script or plugin gbrain generates whole
+src/core/setup/openclaw-send-guard.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/setup/openclaw-skill-plugin.ts	text_rewrite	2	own state: a script or plugin gbrain generates whole
+src/core/setup/openclaw-turn-plugin.ts	text_rewrite	1	own state: a script or plugin gbrain generates whole
+src/core/setup/pi-skill-extension.ts	text_rewrite	2	own state: a script or plugin gbrain generates whole
+src/core/setup/policy-hook.ts	text_rewrite	1	own state: a script or plugin gbrain generates whole
+src/core/setup/skills-block.ts	text_rewrite	4	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/shared-skills/adapter.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/skill-manifest.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/skillpack/endorse.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/skillpack/harvest.ts	text_rewrite	1	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/skillpack/installer.ts	text_rewrite	2	to move: step 4 (another tool's settings, skills, hooks or instruction file)
+src/core/skillpack/replace-unchanged.ts	text_rewrite	1	own state: the moved original, read only to compare and kept byte for byte
+src/core/skillpack/shared-brain-bridge.ts	text_rewrite	3	own state: gbrain writes this file and no one edits it
+src/core/sweep.ts	text_rewrite	2	own state: gbrain writes this file and no one edits it
+src/core/takes-write.ts	text_rewrite	1	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/telemetry/client.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/timeline-write-through.ts	text_rewrite	1	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/transcripts/archive.ts	page_erase	1	to move: step 3 (a page whose item is gone at its source is kept when its owner added something)
+src/core/transcripts/archive.ts	text_rewrite	1	to move: step 6 (notes changed by the nightly cycle and repairs)
+src/core/transcripts/ingest.ts	page_erase	1	to move: step 3 (a page whose item is gone at its source is kept when its owner added something)
+src/core/trust/page-handlers.ts	text_rewrite	1	to move: step 5 (facts, takes and timeline lines in notes)
+src/core/usage-ledger/spool.ts	text_rewrite	1	own state: gbrain writes this file and no one edits it
+src/core/write-through.ts	text_rewrite	2	engine: the entry point for notes on a classic brain; step 5 compares its bytes
+src/relay-session/worker-uds.ts	text_rewrite	1	own state: a key gbrain makes for itself

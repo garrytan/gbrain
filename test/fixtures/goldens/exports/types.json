@@ -2024,7 +2024,7 @@
           "sourceIds?: string[] | undefined",
           "tag?: string | undefined",
           "type?: string | undefined",
-          "updatedAfterKeyset?: { updatedAt: string; slug: string; } | undefined",
+          "updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string; } | undefined",
           "updated_after?: string | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -2861,6 +2861,7 @@
           "private keywordStatementTimeout",
           "private keywordStatementTimeoutSetting",
           "private keywordTimeouts",
+          "private leadingMinChunks",
           "private linkRead",
           "private onPoisoned",
           "private open",
@@ -14953,7 +14954,7 @@
           "sourceIds?: string[] | undefined",
           "tag?: string | undefined",
           "type?: string | undefined",
-          "updatedAfterKeyset?: { updatedAt: string; slug: string; } | undefined",
+          "updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string; } | undefined",
           "updated_after?: string | undefined",
           "where?: FrontmatterWhere | undefined"
         ],

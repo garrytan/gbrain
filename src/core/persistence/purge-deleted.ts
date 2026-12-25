@@ -19,6 +19,7 @@ import { linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } 
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
+import { readRederiveHeldPages } from '../engine-sql/derived-purge-filter.ts';
 import { isPhantomResidueTombstone, listLegacyPhantomRepointIds, lockDeletedPhantomPageRow, PHANTOM_RESIDUE_HELD_CODE, phantomResidueHeld, readPhantomResidueTombstones, readPhantomUnrepointableDerivedTargets, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
@@ -33,16 +34,12 @@ import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
 import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
 
 /**
- * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
- * inputs was purged, whose needs_rederive mark is still open (hideDerivedRows keeps `marked_at` equal to the
- * `deleted_at` it set). A concept a person or a sync deleted has no such mark and expires on time; the consented and
- * explicit purges remove a kept one.
+ * #9653 + #13501: tombstones the automatic purges keep, whatever their age: any non-restatement page hidden only
+ * because one of its inputs was purged, whose needs_rederive mark is still open (hideDerivedRows keeps `marked_at`
+ * equal to the `deleted_at` it set). Atoms/chronicle events and pages a person or sync deleted expire on time; the
+ * consented and explicit purges remove a kept one.
  */
-async function readRederiveHeldConcepts(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number[]> {
-  const rows = await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM pages p WHERE p.deleted_at IS NOT NULL AND p.type = 'concept'
-    AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`);
-  return rows.map(row => Number(row.id));
-}
+const readRederiveHeldConcepts = readRederiveHeldPages;
 
 /**
  * #9653: the preview lines for the concepts an input purge hid: how many the next concept synthesis rebuilds, and one
@@ -64,6 +61,7 @@ import { keptReason, readHeldConcepts, type RebuildKept } from './concept-rebuil
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from './purge-slug-stores.ts';
 import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
+import { claimContextFacts, closeFactsOfClosedPages, returnContextFacts, type ClaimedFact } from './context-facts.ts';
 import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { maintenanceTransaction } from './attribution.ts';
@@ -337,12 +335,13 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       const rebuiltTargets: { slugs: string[]; unsealed: string[]; pages: RewrittenDerivedPage[]; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> } = { slugs: [], unsealed: [], pages: [], scrubbedBySlug: {} };
       const deleted = await maintenanceTransaction(engine, async tx => {
         await declarePersistenceProtocol(tx);
+        const claimed = await claimContextFacts(tx, row.source_id, [row.slug]);
         const preRefInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
         const preInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...preRefInputs.inputs];
-        const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]), { includeUnfencedAbout: true });
+        const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]), { includeUnfencedAbout: true, retentionOnlyRestatements: true });
         const slugs = [...new Set([row.slug, ...await linkStreamSlugs(tx, row.source_id, row.id), ...derivedTargets])].sort();
         await tx.lockPageKeys(slugs.map(slug => ({ sourceId: row.source_id, slug })));
-        return withBeliefBatch(tx, { sourceId: row.source_id, slugs, publicationId, op: 'purge_deleted_pages', hardDeleteEvent: 'page.expired', report },
+        const erased = await withBeliefBatch(tx, { sourceId: row.source_id, slugs, publicationId, op: 'purge_deleted_pages', hardDeleteEvent: 'page.expired', report },
           async () => {
             out.reparked.push(...await parkUncarriedInPurge(tx, [row.id]));
             const eligible = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
@@ -363,6 +362,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
             const walk = await derivedRowsFrom(tx, purgedInputs, {
               excludeOwnOf: { sourceId: row.source_id, slugs: [row.slug], pageIds: [row.id], includeUnfencedAbout: true },
+              retentionOnlyRestatements: true,
             });
             if (refInputs.truncated || walk.truncated) {
               throw new OperationError(
@@ -401,6 +401,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             }
             await (noteCopy ? noteCopy(withdrawn) : redactKeptClaims(tx, row.source_id, withdrawn));
             const secrets = await pageSecretOccurrences(tx, [row.id]);
+            await closeFactsOfClosedPages(tx, [row.id]);
             const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
               [row.id, hours, only ? row.deleted_us : null]);
@@ -416,6 +417,8 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             }
             return gone.length > 0;
           });
+        if (!erased) await returnContextFacts(tx, claimed);
+        return erased;
       });
       run.succeed();
       if (rebuiltTargets.slugs.length || rebuiltTargets.unsealed.length) {
@@ -427,7 +430,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
       if (deleted) out.slugs.push(row.slug);
       if (row.park) await clearPurgePark(engine, row.key);
-    } catch (error) {
+    } catch (error) { // capability-refusal-ok: the page stays, and its failure is reported and retried
       const failure = run.fail(`${row.source_id}/${row.slug}`, error);
       failures.push({ row, failure });
       out.failed++;
@@ -1058,11 +1061,19 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         [hoursStr, exclude],
       );
       const filteredPre = deleteOnly ? preCandidates.filter(p => deleteOnly(p)) : preCandidates;
+      const claimed: Array<{ sourceId: string; pages: Map<string, number>; facts: ClaimedFact[] }> = [];
+      const claimFor = async (pages: ReadonlyArray<{ id: number; source_id: string; slug: string }>) => {
+        for (const sourceId of new Set(pages.map(p => p.source_id))) {
+          const slugs = new Map(pages.filter(p => p.source_id === sourceId).map(p => [p.slug, Number(p.id)]));
+          claimed.push({ sourceId, pages: slugs, facts: await claimContextFacts(tx, sourceId, [...slugs.keys()]) });
+        }
+      };
+      await claimFor(filteredPre);
       const lockedKeys = new Map<string, { sourceId: string; slug: string }>();
       for (const p of filteredPre) {
         const pRefInputs = await readReferencedPageDerivationInputs(tx, p.source_id, p.slug, Number(p.id), { includeUnfencedAbout: true });
         const pInputs: DerivationRef[] = [{ table: 'pages', id: Number(p.id) }, ...pRefInputs.inputs];
-        const tSlugs = await listDerivedFactTargetSlugs(tx, p.source_id, pInputs, new Set([p.slug]), { includeUnfencedAbout: true });
+        const tSlugs = await listDerivedFactTargetSlugs(tx, p.source_id, pInputs, new Set([p.slug]), { includeUnfencedAbout: true, retentionOnlyRestatements: true });
         if (!tSlugs.length) continue;
         lockedKeys.set(`${p.source_id}\u0000${p.slug}`, { sourceId: p.source_id, slug: p.slug });
         for (const t of tSlugs) lockedKeys.set(`${p.source_id}\u0000${t}`, { sourceId: p.source_id, slug: t });
@@ -1097,6 +1108,14 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           FOR UPDATE`,
         [hoursStr, exclude, approved ?? null],
       );
+      // A page that was restored and renamed before its lock was held is not in `doomed`, but another deleted page may have its name by now.
+      const taken = new Map(doomed.map(page => [`${page.source_id}\u0000${page.slug}`, Number(page.id)]));
+      for (const claim of claimed) {
+        const lost = (fact: ClaimedFact) => (taken.get(`${claim.sourceId}\u0000${fact.new_slug}`) ?? claim.pages.get(fact.new_slug)) !== claim.pages.get(fact.new_slug);
+        await returnContextFacts(tx, claim.facts.filter(lost));
+        claim.facts = claim.facts.filter(fact => !lost(fact));
+      }
+      await claimFor(doomed.filter(page => !filteredPre.some(pre => pre.id === page.id)));
       // #13009: repoint any legacy pre-fix moved-fact derivation_inputs edges on locked root phantom
       // tombstones BEFORE residue re-verification and derived-row walks so neither automatic nor manual
       // --yes purges scrub moved facts from live canonical pages.
@@ -1131,6 +1150,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
           const walk = await derivedRowsFrom(tx, purgedInputs, {
             excludeOwnOf: { sourceId, slugs: [p.slug], pageIds: [p.id], includeUnfencedAbout: true },
+            retentionOnlyRestatements: true,
           });
           if (refInputs.truncated || walk.truncated) {
             deferredWalk.push({
@@ -1213,9 +1233,11 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         }
         await (noteCopies ? noteCopies(withdrawn) : redactKeptClaims(tx, sourceId, withdrawn));
       }
+      await closeFactsOfClosedPages(tx, eligibleIds);
       const purged = eligibleIds.length
         ? await tx.purgeDeletedPages(olderThanHours, { onlyIds: eligibleIds })
         : { slugs: [], count: 0, pages: [] };
+      for (const { pages, facts } of claimed) await returnContextFacts(tx, facts.filter(fact => !eligibleIds.includes(pages.get(fact.new_slug)!)));
       const bySource = new Map<string, string[]>();
       for (const page of purged.pages ?? []) bySource.set(page.source_id, [...bySource.get(page.source_id) ?? [], page.slug]);
       for (const [sourceId, slugs] of bySource) {

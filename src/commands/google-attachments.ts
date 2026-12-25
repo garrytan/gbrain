@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
@@ -100,6 +101,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
       const { createEngine } = await import('../core/engine-factory.ts');
       owned = await createEngine(toEngineConfig(config!));
       await owned.connect(toEngineConfig(config!));
+      await adoptBrainFtsLanguage(owned);
     }
     const engine = connected ?? owned!;
     const registration = await readLocalWriter(engine, 'cli');

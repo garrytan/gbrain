@@ -347,6 +347,7 @@ src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
+src/core/belief/purge-gate.ts	execute_raw	1	reads which of the pages made from a page are live, next to the derivation walk of the purge it announces
 src/core/belief/purge-mirror.ts	execute_raw	16
 src/core/belief/purge.ts	execute_raw	19
 src/core/belief/retier.ts	execute_raw	3
@@ -496,6 +497,7 @@ src/core/facts/connector-pages.ts	execute_raw	1	the one read that says which pag
 src/core/facts/contested-claims.ts	execute_raw	1
 src/core/facts/conversation-entity-hints.ts	execute_raw	1
 src/core/facts/conversation-memo.ts	execute_raw	4
+src/core/facts/conversation-page-progress.ts	execute_raw	1	gbrain#11579: how many sections of an unfinished conversation page are saved, one read shared by doctor and the extraction summary (SQL in engine-sql/doctor-derived.ts)
 src/core/facts/conversation-publication.ts	execute_raw	17	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE); #11568: the per-page publication counter is read for the generation key and bumped inside each committed publication (one SELECT, one upsert; the conversation facts area converts as a whole)
 src/core/facts/conversation-relink-carry.ts	execute_raw	1
 src/core/facts/conversation-relink.ts	execute_raw	6	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
@@ -505,7 +507,7 @@ src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a 
 src/core/facts/derived-page-purge.ts	execute_raw	25	#12022: referenced derivation-input lookup, derived-fact target/claim lookup, multi-input and duplicate-claim collision checks, scoped fact_purges tombstones, derived fact detach, inline chunk clear, consumer capability guard, v2 purge effect queueing, pre-mirror head_pin stamping/refresh, and secondary-store scrub (write_gate_holds/take_proposals/open_loops/core_edit_notices) until purge moves behind typed engine methods
 src/core/facts/disagreeing.ts	execute_raw	1	the facts a pending supersede_fact proposal leaves beside another, read under the remember request's lock; converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/drain.ts	execute_raw	2
-src/core/facts/embedding-identity.ts	execute_raw	2
+src/core/facts/embedding-identity.ts	execute_raw	7	GBRA-1974: +5 reads for the facts a page's embedding effect still has to embed, the ones the backfill leaves to it, and the pages and versions an install locks and re-reads; they share this file's eligible/stale fact predicates and convert with its two counts
 src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale --facts statements (PR #11356, commit 17838ef5cb) moved from src/core/embed-facts.ts behind the typed readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch/installFactEmbeddings members; the Track 2 conversion of the remaining two embed-facts executeRaw sites is 7b's, and the three moved statements keep master's composed positional text verbatim (pinned by test/part7-facts-master-sql-pin.test.ts)
 src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
@@ -810,6 +812,7 @@ src/core/persistence/consumer-heartbeat.ts	execute_raw	4
 src/core/persistence/consumer-lane.ts	execute_raw	2
 src/core/persistence/consumer.ts	execute_raw	5	GST-4230: one pg_locks read of the schema migration lock, run only after a tick statement failed on a lock wait; a catalog probe with no storage domain, converts with the consumer's other raw sites
 src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedContentAuthor, one read of a page's verified content author at a revision (oversized backfill); moves behind a typed engine method with the pages readers
+src/core/persistence/context-facts.ts	execute_raw	1	re-keys and closes the facts that name their page only in context, inside the rename's or purge's own transaction, next to the purge SQL it follows
 src/core/persistence/context.ts	execute_raw	2
 src/core/persistence/control.ts	execute_raw	2
 src/core/persistence/coordinator.ts	execute_raw	9
@@ -921,7 +924,7 @@ src/core/persistence/preview-approval.ts	execute_raw	3
 src/core/persistence/protocol.ts	execute_raw	2
 src/core/persistence/provider.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
-src/core/persistence/purge-deleted.ts	execute_raw	12	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete; +3 #12022: pre-lock doomed candidate discovery and FOR UPDATE eligibility check for unmanaged retention derived-fact scrub in expireRecordedTombstones and purgeExpired
+src/core/persistence/purge-deleted.ts	execute_raw	11	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete; +3 #12022: pre-lock doomed candidate discovery and FOR UPDATE eligibility check for unmanaged retention derived-fact scrub in expireRecordedTombstones and purgeExpired
 src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
@@ -1196,7 +1199,7 @@ src/core/shared-skills/publication.ts	execute_raw	14	GST-4236 G2: remote tombsto
 src/core/shared-skills/restore.ts	execute_raw	27
 src/core/shared-skills/retention.ts	execute_raw	12
 src/core/shared-skills/setup-source-policy.ts	execute_raw	1
-src/core/shared-skills/setup.ts	execute_raw	4
+src/core/shared-skills/setup.ts	execute_raw	5	#13995: hands the engine to readNothingSaved in engine-sql/content-setup.ts, where the SQL is; asked on the SQL engines only
 src/core/shared-skills/source-opt-out.ts	execute_raw	3
 src/core/similar-pages.ts	execute_raw	1
 src/core/skillpack/shared-brain-bridge.ts	execute_raw	4

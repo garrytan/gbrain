@@ -23,7 +23,7 @@ import { acquireLock, LiveServeLockError, readMetadata, releaseLock, type LockHa
 import { markPgliteClosing, registerPgliteClosingMarker, withPgliteClosingWaitCap } from '../src/core/pglite-lifecycle.ts';
 import { ENGINE_ROOT } from '../src/core/engine-root.ts';
 import { DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, liveServeWaitMsForCliCommand, MAX_LIVE_SERVE_WAIT_MS, resolveLiveServeWaitMs, retryOnLiveServeLock } from '../src/core/engine-connect.ts';
-import { BrainRegistry } from '../src/core/brain-registry.ts';
+import { BrainRegistry, __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
 import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
 import { runServe } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
@@ -135,6 +135,7 @@ afterEach(async () => {
   console.debug = __realConsoleDebug;
   _resetStdoutRedirectForTests();
   __resetDelegatedSyncForTests();
+  __resetMountedBrainForTests();
   setKeywordTimeoutReruns(false);
   for (const lock of locks.splice(0)) await releaseLock(lock).catch(() => {});
   for (const child of children.splice(0)) {
