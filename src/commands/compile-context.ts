@@ -364,7 +364,7 @@ async function compileScopedSnapshot(tx: BrainEngine, opts: CompileSnapshotOptio
     coreRenderedRefs = block.pages.map(p => ({ source_id: p.source_id, slug: p.slug, revision: p.revision ?? null }));
   }
   const rulesSection = opts.includeRules
-    ? await (await import('../core/rules/section.ts')).rulesSectionFor(tx, { remote: false, sourceId: opts.sourceId })
+    ? await (await import('../core/rules/section.ts')).rulesSectionFor(tx, { remote: false, sourceId: opts.sourceId, includeScoped: true })
     : null;
   const ruleRenderedRefs: CompiledViewRenderedRef[] = (rulesSection?.rules ?? []).flatMap(r => {
     const slug = ruleSlugOf(r.id);

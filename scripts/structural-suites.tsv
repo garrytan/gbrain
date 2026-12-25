@@ -317,7 +317,7 @@ test/pglite-engine.test.ts	PGLiteEngine: v0.13.1 error-wrap on connect() (#223)	
 test/pglite-fresh-schema-parity.test.ts	(file-level)	6	readFileSync
 test/pglite-live-serve-setup-gbra585.test.ts	PGLite with a running serve (GBRA-585 item 10)	2	readFileSync
 test/pglite-repair-command.serial.test.ts	gbrain pglite-repair — interactive confirm wiring (#4318 residual)	1	readFileSync
-test/pglite-wal-repair.serial.test.ts	WAL auto-repair — real-brain regression (#223/#1670/#2575)	6	source-surface-helper
+test/pglite-wal-repair.serial.test.ts	WAL auto-repair — real-brain regression (#223/#1670/#2575)	7	source-surface-helper
 test/physical-root-birth-tolerance-6501.test.ts	physical root birth drift (${kind})	5	readFileSync
 test/physical-root-birth-tolerance-6501.test.ts	samePhysicalBirth (#6501)	5	readFileSync
 test/postgres-driver-vendor.test.ts	vendored Postgres driver packaging	7	readFileSync

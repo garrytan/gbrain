@@ -2951,6 +2951,7 @@
         "PgliteBusyError",
         "acquireKernelLockOnly",
         "acquireLock",
+        "brainFolder",
         "getPgliteKernelLockPath",
         "getPgliteMigrationLockPath",
         "heldLockFor",

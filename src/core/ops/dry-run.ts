@@ -44,6 +44,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   confirm_memory: 'supported',
   promote_guest_note: 'supported',
   correct: 'supported',
+  save_scoped_correction: 'supported',
   sync_brain: 'supported',
   put_raw_data: 'supported',
   log_ingest: 'supported',
