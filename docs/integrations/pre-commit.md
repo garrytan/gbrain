@@ -143,7 +143,8 @@ agent writes a page         git commit                 doctor scan
                                                              ↓
                                                   `gbrain frontmatter validate
                                                    <source-path> --fix`
-                                                   (writes .bak backups)
+                                                   (shows the changes; --yes writes
+                                                   them, with backups)
 ```
 
 The hook is the write-time gate; doctor is the audit gate; the CLI is the

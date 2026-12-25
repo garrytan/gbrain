@@ -50,6 +50,7 @@ import { copyArtifacts, CopyError, type CopyItem, type CopyOutcome } from './cop
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
 import { unifiedDiff } from './diff-text.ts';
 import { parseUnifiedDiff, applyHunks } from './apply-hunks.ts';
+import { replaceUnchangedFile, type ReplaceUnchangedResult } from './replace-unchanged.ts';
 import {
   loadBridgeState,
   saveBridgeState,
@@ -97,6 +98,9 @@ export class BridgeError extends Error {
     this.name = 'BridgeError';
   }
 }
+
+/** Holds every version `--apply-clean-hunks` replaced in a harness install. */
+const REPLACED_DIR = '.gbrain-replaced';
 
 export function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
@@ -576,6 +580,8 @@ export type HarnessRefDiffersKind = 'local_edit' | 'upstream_drift' | 'unknown';
 export interface HarnessRefFile {
   target: string;
   relTarget: string;
+  /** The bundle file this target was compared with. */
+  source: string;
   slug: string | null;
   sharedDep: boolean;
   status: HarnessRefStatus;
@@ -647,7 +653,7 @@ export function runHarnessReference(opts: HarnessReferenceOptions): HarnessRefRe
     const stateMode: BridgeMode = slug ? slugMode(slug) : 'full';
 
     if (!existsSync(target)) {
-      files.push({ target, relTarget: rel, slug, sharedDep: entry.sharedDep, status: 'missing', mode: stateMode });
+      files.push({ target, relTarget: rel, source: entry.source, slug, sharedDep: entry.sharedDep, status: 'missing', mode: stateMode });
       continue;
     }
 
@@ -657,7 +663,7 @@ export function runHarnessReference(opts: HarnessReferenceOptions): HarnessRefRe
     const expected = fileMode === 'stub' && isSkillMd && slug ? renderSkillStub(sourceContent, slug) : sourceContent;
 
     if (actual === expected) {
-      files.push({ target, relTarget: rel, slug, sharedDep: entry.sharedDep, status: 'identical', mode: fileMode });
+      files.push({ target, relTarget: rel, source: entry.source, slug, sharedDep: entry.sharedDep, status: 'identical', mode: fileMode });
       continue;
     }
     const installedHash = stateEntry?.written[slug ?? SHARED_DEP_LEDGER_KEY]?.files[rel];
@@ -669,6 +675,7 @@ export function runHarnessReference(opts: HarnessReferenceOptions): HarnessRefRe
     files.push({
       target,
       relTarget: rel,
+      source: entry.source,
       slug,
       sharedDep: entry.sharedDep,
       status: 'differs',
@@ -696,7 +703,7 @@ export interface HarnessRefApplyFile {
   relTarget: string;
   status:
     | 'applied'
-    | 'partial'
+    | 'conflict'
     | 'refused_stub'
     | 'refused_local_edit'
     | 'refused_unknown'
@@ -705,6 +712,8 @@ export interface HarnessRefApplyFile {
   hunksApplied: number;
   hunksConflicted: number;
   conflicts: string[];
+  /** Where the replaced version is kept. */
+  previousVersion?: string;
 }
 
 export interface HarnessRefApplyResult {
@@ -730,7 +739,9 @@ export interface HarnessRefApplyResult {
  *     this bridge, pre-existing files the install skipped, or state-loss:
  *     the diff is computed from the live file, so every hunk would "apply
  *     cleanly" and rewrite content the bridge never owned.
- * After a fully-clean apply the ledger hash is refreshed to the new content,
+ * An eligible file becomes gbrain's version whole, or stays as it was when a
+ * hunk conflicts (#12344). The version it replaced stays in REPLACED_DIR.
+ * After an apply the ledger hash is refreshed to the new content,
  * so the NEXT upstream change still classifies as drift, not local_edit.
  */
 export function runHarnessReferenceApply(
@@ -756,6 +767,7 @@ export function runHarnessReferenceApply(
       for (const target of writeTargets) assertLegacySkillFilesystemWrite(target);
     }
 
+    const installed = findBridgeEntry(loadBridgeState({ statePath: opts.statePath }), { harness: opts.harness, dest: opts.destDir });
     for (const f of ref.files) {
       if (f.status === 'identical' || f.status === 'missing') {
         files.push({
@@ -782,7 +794,11 @@ export function runHarnessReferenceApply(
         });
         continue;
       }
-      if (f.differsKind === 'local_edit') {
+      // Someone may have saved the file since it was compared: only bytes the
+      // bridge wrote itself may be replaced.
+      const actual = f.differsKind === 'upstream_drift' ? readTargetFile(f.target) : null;
+      const editedSince = actual !== null && sha256Hex(actual) !== installed?.written[f.slug ?? SHARED_DEP_LEDGER_KEY]?.files[f.relTarget];
+      if (f.differsKind === 'local_edit' || editedSince) {
         refusedLocalEdit++;
         files.push({
           target: f.target,
@@ -794,7 +810,7 @@ export function runHarnessReferenceApply(
         });
         continue;
       }
-      if (f.differsKind !== 'upstream_drift') {
+      if (actual === null) {
         // 'unknown' — no install-time hash: a shared file predating the hash
         // ledger, a pre-existing file the install skipped (never ours), or a
         // lost state file. Rewriting would violate written-only ownership.
@@ -811,14 +827,18 @@ export function runHarnessReferenceApply(
         });
         continue;
       }
-      const actual = readTargetFile(f.target);
       const diffText = f.unifiedDiff ?? '';
       const parsed = parseUnifiedDiff(diffText);
       const res = applyHunks(actual, parsed);
-      if (!dryRun && res.applied > 0) {
+      const landed = res.conflicted === 0;
+      let previousVersion: string | null = null;
+      if (!dryRun && landed) {
+        const upstream = readFileSync(f.source, 'utf-8');
         assertLegacySkillFilesystemWrite(f.target);
+        const keepAs = confinedSkillChildWrite(opts.destDir, `${REPLACED_DIR}/${f.relTarget.replaceAll('/', '__')}`);
+        let write: ReplaceUnchangedResult;
         try {
-          writeFileSync(f.target, res.text);
+          write = replaceUnchangedFile(f.target, actual, upstream, keepAs);
         } catch (err) {
           throw new BridgeError(
             `write failed for ${f.target}: ${(err as Error).message}`,
@@ -826,28 +846,42 @@ export function runHarnessReferenceApply(
             f.target,
           );
         }
-        if (res.conflicted === 0) {
-          ledgerRefresh.push({
-            slugKey: f.slug ?? SHARED_DEP_LEDGER_KEY,
+        if (!write.replaced) {
+          refusedLocalEdit++;
+          files.push({
+            target: f.target,
             relTarget: f.relTarget,
-            sha256: sha256Hex(res.text),
-            mode: f.mode,
+            status: 'refused_local_edit',
+            hunksApplied: 0,
+            hunksConflicted: 0,
+            conflicts: ['the file was saved while the update ran, and the newest version was kept'
+              + (write.keptCopy ? `; the version before it is in ${write.keptCopy}` : '')],
           });
+          continue;
         }
+        previousVersion = write.keptCopy;
+        ledgerRefresh.push({
+          slugKey: f.slug ?? SHARED_DEP_LEDGER_KEY,
+          relTarget: f.relTarget,
+          sha256: sha256Hex(upstream),
+          mode: f.mode,
+        });
       }
-      totalApplied += res.applied;
+      const hunksApplied = landed ? res.applied : 0;
+      totalApplied += hunksApplied;
       totalConflicted += res.conflicted;
       files.push({
         target: f.target,
         relTarget: f.relTarget,
-        status: res.conflicted > 0 ? 'partial' : 'applied',
-        hunksApplied: res.applied,
+        status: landed ? 'applied' : 'conflict',
+        hunksApplied,
         hunksConflicted: res.conflicted,
         conflicts: res.outcomes.filter(o => o.status !== 'applied').map(o => `hunk ${o.hunk}: ${o.status}`),
+        ...(previousVersion ? { previousVersion } : {}),
       });
     }
 
-    // Refresh the ledger for fully-clean applies — without this, the applied
+    // Refresh the ledger for applied files — without this, the applied
     // file no longer matches the install-time hash and the NEXT upstream
     // change would misclassify as local_edit forever.
     if (!dryRun && ledgerRefresh.length > 0) {

@@ -17,6 +17,7 @@
 
 import type { GBrainConfig } from '../core/config.ts';
 import { callRemoteTool, extractNotices, unpackToolResult } from '../core/mcp-client.ts';
+import { takeHostNotices } from '../cli/op-notices.ts';
 
 function flagValue(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -446,6 +447,7 @@ async function routeThinClientJobsControl(
     const rawSubmitted = await callRemoteTool(cfg, 'submit_job', payload);
     const submitted = unpackToolResult<Record<string, unknown>>(rawSubmitted);
     const notices = extractNotices(rawSubmitted);
+    takeHostNotices(); // printed here, in this command's own form
     for (const notice of notices) {
       const code = typeof notice.code === 'string' ? notice.code : 'notice';
       const detail = typeof notice.why === 'string' ? notice.why : typeof notice.message === 'string' ? notice.message : '';

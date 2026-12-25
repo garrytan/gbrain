@@ -26,21 +26,24 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { cliSocketIdentity, cliSocketIdentityMismatch, databaseTarget, READ_BEHAVIOR_ENV, type CliSocketIdentity } from '../src/core/cli-socket/identity.ts';
+import { __resetGuardrailProvidersForTests, loadGuardrailProvidersFromEnv } from '../src/core/guardrails.ts';
+import { behaviorEnvMismatch, cliSocketIdentity, cliSocketIdentityMismatch, databaseTarget, HARMLESS_CONFIG_KEYS, READ_BEHAVIOR_ENV, type CliSocketIdentity, readSettingsChanged } from '../src/core/cli-socket/identity.ts';
 import {
   ancestorProblem, cliSocketPath, connectProblem, ensurePrivateDir, privateDirProblem, privateSocketProblem, trustedAncestorProblem, verifyBoundSocket, type FsGuardDeps,
 } from '../src/core/cli-socket/fs-guard.ts';
 import { peerCredSupport } from '../src/core/cli-socket/peer-cred.ts';
 import { startCliSocketServer, type CliSocketBinding } from '../src/core/cli-socket/server.ts';
 import { cliSocketRoundTripMs, exchangeCliSocket, noteCliSocketRefusal, renderOp } from '../src/cli/cli-socket-client.ts';
-import { readRefusals } from '../src/core/cli-socket/refusals.ts';
+import { readRefusals, REFUSALS_FILE } from '../src/core/cli-socket/refusals.ts';
+import { FILE_CONFIG_BY_ENGINE, MERGED_CONFIG_BY_ENGINE } from '../src/core/published-config.ts';
 import { cliSocketRefusalsEntry } from '../src/commands/doctor/checks/cli-socket-refusals.ts';
 import { loadOperation } from '../src/core/operation-load.ts';
-import { isResultFrame, reviveOperationError, serializeOperationError, type CliSocketRequest, type ResultFrame } from '../src/core/cli-socket/protocol.ts';
+import { isCliSocketRequest, isResultFrame, reviveOperationError, serializeOperationError, type CliSocketRequest, type ResultFrame } from '../src/core/cli-socket/protocol.ts';
 import { queueFirstFallbackHop, takeChatFallbackHopNotices, __resetChatFallbackHopNoticeForTests } from '../src/core/ai/fallback-hop-queue.ts';
 import { _uninstallOutputCaptureForTests, installOutputCapture, OutputCapture, withOutputCapture } from '../src/core/cli-socket/output-capture.ts';
 import { opError, OperationError } from '../src/core/ops/contract.ts';
-import { loadConfigWithEngine, type GBrainConfig } from '../src/core/config.ts';
+import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../src/core/config.ts';
+import { VERSION } from '../src/version.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const uid = process.getuid!();
@@ -75,7 +78,8 @@ function homeWithConfig(name: string, body = '{"engine":"postgres"}'): { dir: st
  * socket never serves, GBRAIN_CWD_ENV_QUARANTINED whose effect is already in the
  * env it left), diagnostics, settings only the CLI's own renderer reads (GBRAIN_FAIL_ON_EMPTY:
  * the warm path renders and sets the exit code in the CLI, with the CLI's
- * environment), and constants that only share the prefix. Families are listed
+ * environment), what `gbrain call` accepts from a serve over the other socket
+ * (GBRAIN_CALL_SERVE_PROVIDERS), and constants that only share the prefix. Families are listed
  * by prefix only where no member reads; anything else is named.
  */
 const NOT_READ_BEHAVIOR_PREFIXES = [
@@ -88,12 +92,12 @@ const NOT_READ_BEHAVIOR_PREFIXES = [
 const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_ENFORCED_MEMBER', 'GBRAIN_ENFORCED_REFUSED', 'GBRAIN_S3_BUCKET', 'GBRAIN_SECRET_STORE_KEY', 'GBRAIN_SECRETS_ON_PUSH',
   'GBRAIN_AGENT_INSTRUCTIONS', 'GBRAIN_BUILD_COMMIT', 'GBRAIN_DOTENV_AUTOLOAD_OFF', 'GBRAIN_SKILL_LOADING', 'GBRAIN_PLUGIN', 'GBRAIN_HOME', 'GBRAIN_INTERNAL_IMAGE_DECODE', 'GBRAIN_INTERNAL_LIBRARY_SEARCH', 'GBRAIN_SERVE_LOG_MAX_BYTES', 'GBRAIN_SERVE_LOG_MAX_FILES', 'GBRAIN_SERVE_LOG_DEDUPE_SECONDS', 'GBRAIN_BRAIN_ID', 'GBRAIN_MOUNTS_PATH', 'GBRAIN_CWD_ENV_QUARANTINED',
-  'GBRAIN_FAIL_ON_EMPTY', 'GBRAIN_SESSION_AGENT', 'GBRAIN_CLI_SOCKET', 'GBRAIN_DEBUG', 'GBRAIN_SQL_TRACE', 'GBRAIN_SQL_TRACE_LABEL', 'GBRAIN_MEMORY_TRACE', 'GBRAIN_LME_DEBUG', 'GBRAIN_SOURCE',
+  'GBRAIN_FAIL_ON_EMPTY', 'GBRAIN_CALL_SERVE_PROVIDERS', 'GBRAIN_SESSION_AGENT', 'GBRAIN_CLI_SOCKET', 'GBRAIN_DEBUG', 'GBRAIN_SQL_TRACE', 'GBRAIN_SQL_TRACE_LABEL', 'GBRAIN_MEMORY_TRACE', 'GBRAIN_LME_DEBUG', 'GBRAIN_SOURCE',
   'GBRAIN_DATABASE_URL', 'GBRAIN_DIRECT_DATABASE_URL', 'GBRAIN_DIRECT_POOL_SIZE', 'GBRAIN_DIRECT_POOL_BY_COMMAND', 'GBRAIN_DISABLE_DIRECT_POOL', 'GBRAIN_PREPARE',
   'GBRAIN_IDLE_TX_TIMEOUT', 'GBRAIN_MAX_CONNECTIONS', 'GBRAIN_NO_RETRY_CONNECT', 'GBRAIN_DB_ACCESS',
   'GBRAIN_ACCEPT_PENDING', 'GBRAIN_ACCEPT_SILENT_WIDEN', 'GBRAIN_WRITE_WAIT_MS', 'GBRAIN_ONESHOT_HOUSEKEEPING_INTERVAL_MS', 'GBRAIN_PREADMIT_CACHE', 'GBRAIN_PREPARATION_DEADLINES',
   'GBRAIN_SINGLE_CONSUMER', 'GBRAIN_REFRESH_BARRIER', 'GBRAIN_SINGLE_WRITE_GROUP', 'GBRAIN_FAST_IMPORT_AHEAD', 'GBRAIN_UNCOMMITTED_PRECHECK', 'GBRAIN_THREE_WAY_HEAD_FENCE', 'GBRAIN_CONSUMER_DIRECT_LANE', 'GBRAIN_COMMIT_LOCK_WAIT_SECONDS', 'GBRAIN_COMMIT_VIA', 'GBRAIN_COMMIT_GUARD',
-  'GBRAIN_PUBLISH_LOCK_WAIT_SECONDS', 'GBRAIN_PUSH_LOCK_WAIT_SECONDS', 'GBRAIN_PAGE_BLOCK_BYTES', 'GBRAIN_PAGE_WARN_BYTES', 'GBRAIN_INGEST_MAX_BYTES',
+  'GBRAIN_PUBLISH_LOCK_WAIT_SECONDS', 'GBRAIN_PUSH_LOCK_WAIT_SECONDS', 'GBRAIN_PUSH_UNSEEN', 'GBRAIN_PAGE_BLOCK_BYTES', 'GBRAIN_PAGE_WARN_BYTES', 'GBRAIN_INGEST_MAX_BYTES',
   'GBRAIN_BELIEF_PREIMAGE_CHECK', 'GBRAIN_BLOCK_MARKERS', 'GBRAIN_CANCEL_SETTLE_MS', 'GBRAIN_CHUNKER_TIMEOUT_MS', 'GBRAIN_CONTENT_REPAIR_CALL_TIMEOUT_MS',
   'GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY', 'GBRAIN_CONTEXTUAL_HAIKU_RPM', 'GBRAIN_CONTEXTUAL_SYNOPSIS_RPM', 'GBRAIN_CONTRADICTIONS_JUDGE_MODEL',
   'GBRAIN_CORPUS_WINDOWS_PER_SWEEP', 'GBRAIN_DEFERRED_EMBED_RETRY_MS', 'GBRAIN_DRAIN_TIMEOUT_MS', 'GBRAIN_FLUSH_GRACE_MS', 'GBRAIN_GITHUB_PAT',
@@ -106,14 +110,16 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_SURFACE', 'GBRAIN_MCP_FORCE_SURFACE', 'GBRAIN_MCP_INSTRUCTIONS', 'GBRAIN_SOCKET_KINDS', 'GBRAIN_HEALTH_CACHE_TTL_MS', 'GBRAIN_CLIENT_CHECK_INTERVAL',
   'GBRAIN_CLIENT_HEADER', 'GBRAIN_STDIN_TIMEOUT_MS', 'GBRAIN_STDOUT_DRAIN_DEADLINE_MS', 'GBRAIN_TEARDOWN_DEADLINE_MS', 'GBRAIN_PID1_REAP', 'GBRAIN_NICE',
   'GBRAIN_REMOTE_CLIENT_ID', 'GBRAIN_REMOTE_CLIENT_SECRET', 'GBRAIN_REMOTE_ISSUER_URL', 'GBRAIN_REMOTE_MCP_URL', 'GBRAIN_REMOTE_TOKEN', 'GBRAIN_REMOTE_TOKEN_ENV',
-  'GBRAIN_THIN_CLIENT_NAME', 'GBRAIN_TAILSCALE_LOGIN_TIMEOUT_MS', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_ADMIN_TOKEN',
+  'GBRAIN_THIN_CLIENT_NAME', 'GBRAIN_TAILSCALE_LOGIN_TIMEOUT_MS', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_ADMIN_TOKEN', 'GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY',
   'GBRAIN_OPENCLAW_GATEWAY_URL', 'GBRAIN_OPENCLAW_GATEWAY_TOKEN',
   'GBRAIN_PG_ALLOW_MD5_AUTH', 'GBRAIN_FACTS_NON_NAME_TOKENS',
   // Opt-in usage telemetry: only the telemetry client reads these, after a command ends; no read's answer depends on them.
-  'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY',
+  'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY', 'GBRAIN_TEST_AUTOPILOT_REPORT_MS',
   // Rust engine addon path: only the addon loader reads it, and no read path calls the loader yet.
   // Move it to READ_BEHAVIOR_ENV when a brain can be served by the Rust engine.
   'GBRAIN_RUST_ENGINE_ADDON',
+  // Only the opt-in rust-next engine reads these, and the socket answers for PostgreSQL brains alone (cli-socket-client.ts).
+  'GBRAIN_RUST_NEXT_BIN', 'GBRAIN_SEARCH_ARMS', 'GBRAIN_SEARCH_NOW', 'GBRAIN_SEARCH_RERANK', 'GBRAIN_SEARCH_STAGES',
   // Set by the shadow supervisor for its own child process so the child never shadows (and, as the session nonce, binds the child's asks to it); no caller exports either and no read reads them.
   'GBRAIN_SHADOW_CHILD', 'GBRAIN_SHADOW_SESSION',
   // Shadow capture's kill switch only stops recording; an answer never changes.
@@ -165,6 +171,54 @@ describe('identity', () => {
     expect(databaseTarget(`${url}&options=-c%20search_path%3Dother`)).not.toEqual(databaseTarget(url));
   });
 
+  test('the database target is the one the driver connects to: a session setting in the URL and the PG* variables that fill what the URL leaves out are compared', () => {
+    homeWithConfig('a');
+    const bare = (name: string) => name === 'PGDATABASE' ? 'postgresql://db.acme-example.test' : 'postgresql://db.acme-example.test/brain';
+    expect(cliSocketIdentityMismatch(at(`${url}&search_path=brain_a`), at(`${url}&search_path=brain_b`))).toBe('database params');
+    expect(cliSocketIdentityMismatch(at(`${url}&role=reader`), at(url))).toBe('database params');
+    for (const [name, part] of [['PGPORT', 'port'], ['PGDATABASE', 'database'], ['PGUSER', 'user'], ['PGUSERNAME', 'user']] as const) {
+      expect(cliSocketIdentityMismatch(at(bare(name), { [name]: '5433' }), at(bare(name), { [name]: '5434' })), name).toBe(`database ${part}`);
+      expect(cliSocketIdentityMismatch(at(bare(name), { [name]: '5433' }), at(bare(name))), name).toBe(`database ${part}`);
+      expect(cliSocketIdentityMismatch(at(url, { [name]: '5433' }), at(url)), `${name} with a complete URL`).toBeNull();
+    }
+    expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: 'db-a.acme-example.test' }), at('postgresql:///brain', { PGHOST: 'db-b.acme-example.test' }))).toBe('database host');
+  });
+
+  test('the database target keeps every spelling the driver keeps apart: an escaped path, the order of a repeated setting, the case of a socket directory, and PG* beside a multi-host URL', () => {
+    homeWithConfig('a');
+    const host = 'postgresql://alice-example@db.acme-example.test';
+    expect(cliSocketIdentityMismatch(at(`${host}/brain`), at(`${host}/%62rain`))).toBe('database database');
+    expect(cliSocketIdentityMismatch(at(host, { PGDATABASE: 'brain' }), at(`${host}/%62rain`))).toBe('database database');
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&search_path=b`), at(`${host}/brain?search_path=b&search_path=a`))).toBe('database params');
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&search_path=b`), at(`${host}/brain?search_path=b`))).toBeNull();
+    expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: '/run/One' }), at('postgresql:///brain', { PGHOST: '/run/one' }))).toBe('database host');
+    expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: 'DB.acme-example.test' }), at('postgresql:///brain', { PGHOST: 'db.acme-example.test' }))).toBeNull();
+    const several = 'postgresql://alice-example@db-a.acme-example.test:5433,db-b.acme-example.test:5433';
+    for (const name of ['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGUSERNAME']) {
+      expect(cliSocketIdentityMismatch(at(several, { [name]: 'one' }), at(several, { [name]: 'two' })), name).toBe('database host');
+    }
+    expect(cliSocketIdentityMismatch(at(several, { PGDATABASE: 'brain' }), at(several, { PGDATABASE: 'brain' }))).toBeNull();
+    const pooled = 'postgresql://postgres.project-a@db.acme-example.test,aws-0-region-a.pooler.supabase.com';
+    expect(cliSocketIdentityMismatch(at(`${pooled}:5432/postgres`), at(`${pooled}:6543/postgres`))).toBe('database host');
+    for (const list of ['db-a.acme-example.test,aws-0-region-a.pooler.supabase.com', 'db-a.acme-example.test,db-b.acme-example.test:5433']) {
+      expect(cliSocketIdentityMismatch(at('postgresql:///brain', { PGHOST: list, PGPORT: '5432' }), at('postgresql:///brain', { PGHOST: list, PGPORT: '6543' })), list).toBe('database host');
+    }
+    // The driver gives a host without its own port PGPORT, whatever port the last host names.
+    const lastPort = 'postgresql://alice-example@db-a.acme-example.test,db-b.acme-example.test:5433/brain';
+    expect(cliSocketIdentityMismatch(at(lastPort, { PGPORT: '5433' }), at(lastPort, { PGPORT: '5999' }))).toBe('database host');
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&timezone=UTC`), at(`${host}/brain?timezone=UTC&search_path=a`))).toBeNull();
+    expect(cliSocketIdentityMismatch(at(`${host}/brain?search_path=a&SEARCH_PATH=b`), at(`${host}/brain?SEARCH_PATH=b&search_path=a`))).toBe('database params');
+  });
+
+  test('an older release\'s identity, which lacks the newer fields, is well formed and refused as version', () => {
+    homeWithConfig('a');
+    const { provider_keys: _keys, idle_env: _idle, database_callable: _callable, ...older } = identity();
+    const sent = { v: 1, kind: 'op', op: 'search', params: {}, identity: older, command: 'search', routing: { cwd: '/', source_env: null }, cli: { quiet: true, timeout_ms: null } };
+    expect(isCliSocketRequest(sent)).toBe(true);
+    expect(cliSocketIdentityMismatch(identity(), older as CliSocketIdentity)).toBe('version');
+    expect(isCliSocketRequest({ ...sent, identity: { ...older, provider_keys: 'x' } })).toBe(false);
+  });
+
   test('a session-lane serve answers a transaction-lane CLI on the same Supavisor host, user and database (prepare=, pool sizing and the URL variables differ)', () => {
     homeWithConfig('a');
     const serve = at(`${pooler}:5432/postgres`, { GBRAIN_POOL_SIZE: '10', GBRAIN_DATABASE_URL: `${pooler}:5432/postgres`, GBRAIN_HOME: '/home/alice-example' });
@@ -202,6 +256,43 @@ describe('identity', () => {
     expect(cliSocketIdentityMismatch(base, identity())).toBe('config contents');
   });
 
+  test('a config edit no read uses (skill resolver, upgrade state, whitespace) still matches; every other edit, unknown keys included, is refused', () => {
+    const file = homeWithConfig('a').file;
+    const config = { engine: 'postgres', chat_model: 'provider-a:model-a', skills: { resolver: { top_k: 3 } } };
+    const write = (value: unknown) => writeFileSync(file, JSON.stringify(value));
+    write(config);
+    const base = identity();
+    write({ ...config, skills: { resolver: { top_k: 9, enabled: true } } });
+    expect(cliSocketIdentityMismatch(base, identity())).toBeNull();
+    for (const key of HARMLESS_CONFIG_KEYS) {
+      write({ ...config, [key]: { edited: true } });
+      expect(cliSocketIdentityMismatch(base, identity()), key).toBeNull();
+    }
+    writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+    expect(cliSocketIdentityMismatch(base, identity())).toBeNull();
+    for (const edit of [{ chat_model: 'provider-b:model-b' }, { expansion_model: 'm' }, { embedding_model: 'm' }, { embedding_dimensions: 8 }, { embedding_disabled: true },
+      { provider_base_urls: { openai: 'http://127.0.0.1:9/v1' } }, { openai_api_key: 'synthetic' }, { search: { adaptive_return: true } }, { schema_pack: 'p' },
+      { mcp: { result_rows: 'full' } }, { integrations: { memorable: { enabled: true } } }, { consent: {} }, { retrieval_reflex: false }, { eval: { capture: false } },
+      { content_sanity: { disabled: true } }, { persistence: { write_wait_ms: 'soon' } }, { database_url: url }, { engine: 'pglite' }, { remote_mcp: {} }, { a_setting_from_a_later_release: 1 }]) {
+      write({ ...config, ...edit });
+      expect(cliSocketIdentityMismatch(base, identity()), JSON.stringify(edit)).toBe('config contents');
+    }
+    writeFileSync(file, JSON.stringify(config).slice(0, -1));
+    expect(cliSocketIdentityMismatch(base, identity())).toBe('config contents');
+  });
+
+  test('a harmless edit hides no other difference: another database, home, brain, version or provider is still refused', () => {
+    const { file } = homeWithConfig('a');
+    const base = identity();
+    writeFileSync(file, '{"engine":"postgres","skills":{"resolver":{"enabled":true}}}');
+    const other = homeWithConfig('b', '{"engine":"postgres","skills":{"resolver":{"enabled":true}}}');
+    expect(cliSocketIdentityMismatch(base, at(url.replace('/brain', '/other')))).toBe('database database');
+    expect(cliSocketIdentityMismatch(base, identity({ configDir: other.dir, configFile: other.file }))).toBe('config home');
+    expect(cliSocketIdentityMismatch(base, identity({ brainId: 'mnt-example' }))).toBe('brain');
+    expect(cliSocketIdentityMismatch(base, identity({ version: '1.0.1' }))).toBe('version');
+    expect(cliSocketIdentityMismatch(base, identity({ env: { VOYAGE_API_KEY: 'k' } }))).toBe('provider key VOYAGE_API_KEY');
+  });
+
   test('a sizing or driver variable may differ, and so may a location variable that resolves to the same home and brain (one side exporting GBRAIN_HOME, the other relying on HOME); a read-behavior variable may not, and is named without its value', () => {
     homeWithConfig('a');
     const base = identity({ env: { HOME: '/home/alice-example', GBRAIN_HOME: '/home/alice-example' } });
@@ -217,17 +308,19 @@ describe('identity', () => {
     expect(JSON.stringify(identity({ env: { GBRAIN_MODEL: 'model-secretish' } }))).not.toContain('model-secretish');
   });
 
-  test('provider routing values enter with their value (a local and a remote endpoint never match); credentials only as set or not', () => {
+  test('provider routing values enter with their value (a local and a remote endpoint never match); credentials never do, and a different one is refused', () => {
     homeWithConfig('a');
     const env = (extra: Record<string, string>) => identity({ env: { GBRAIN_HOME: '/home/alice-example', ...extra } });
     expect(cliSocketIdentityMismatch(env({ OPENAI_BASE_URL: 'http://127.0.0.1:11434/v1' }), env({ OPENAI_BASE_URL: 'https://api.openai.com/v1' }))).toBe('env OPENAI_BASE_URL');
+    expect(cliSocketIdentityMismatch(env({ GOOGLE_GENERATIVE_AI_BASE_URL: 'http://127.0.0.1:9/v1beta' }), env({}))).toBe('env GOOGLE_GENERATIVE_AI_BASE_URL');
     const callable = { OPENROUTER_API_KEY: 'k', OPENAI_API_KEY: 'k', MINIMAX_API_KEY: 'k', AZURE_OPENAI_ENDPOINT: 'https://azure.acme-example.test', AZURE_OPENAI_DEPLOYMENT: 'd' };
     for (const name of ['OLLAMA_BASE_URL', 'LMSTUDIO_BASE_URL', 'LLAMA_SERVER_BASE_URL', 'LLAMA_SERVER_RERANKER_BASE_URL', 'LITELLM_BASE_URL', 'OPENROUTER_BASE_URL',
       'ANTHROPIC_BASE_URL', 'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_DEPLOYMENT', 'AZURE_OPENAI_API_VERSION', 'OPENAI_ORG_ID', 'OPENAI_PROJECT', 'MINIMAX_GROUP_ID']) {
       expect(cliSocketIdentityMismatch(env({ ...callable, [name]: 'value-one' }), env({ ...callable, [name]: 'value-two' })), name).toBe(`env ${name}`);
     }
     for (const name of ['OPENAI_API_KEY', 'AZURE_OPENAI_API_KEY', 'LLAMA_SERVER_API_KEY', 'VOYAGE_API_KEY']) {
-      expect(cliSocketIdentityMismatch(env({ [name]: 'value-one' }), env({ [name]: 'value-two' })), name).toBeNull();
+      expect(cliSocketIdentityMismatch(env({ [name]: 'value-one' }), env({ [name]: 'value-one' })), name).toBeNull();
+      expect(cliSocketIdentityMismatch(env({ [name]: 'value-one' }), env({ [name]: 'value-two' })), name).toBe(`provider key ${name}`);
       expect(cliSocketIdentityMismatch(env({}), env({ [name]: 'value-one' })), name).toBe(`provider key ${name}`);
     }
     expect(cliSocketIdentityMismatch(env({}), env({ VOYAGE_API_KEY: '' }))).toBeNull();
@@ -250,6 +343,61 @@ describe('identity', () => {
     expect(cliSocketIdentityMismatch(env({ OLLAMA_BASE_URL: 'http://127.0.0.1:11434' }), env({}))).toBe('env OLLAMA_BASE_URL');
     homeWithConfig('a', JSON.stringify({ engine: 'postgres', azure_openai_endpoint: 'https://azure.acme-example.test', azure_openai_deployment: 'd' }));
     expect(cliSocketIdentityMismatch(env({ AZURE_OPENAI_API_VERSION: 'a' }), env({}))).toBe('env AZURE_OPENAI_API_VERSION');
+  });
+
+  test('a routing variable is compared when only the brain\'s database holds the provider\'s key', () => {
+    homeWithConfig('a');
+    const env = { GBRAIN_HOME: '/home/alice-example' };
+    const mergedConfig = { engine: 'postgres', openrouter_api_key: 'k' } as GBrainConfig;
+    const proxy = { ...env, OPENROUTER_BASE_URL: 'https://proxy.acme-example.test/v1' };
+    expect(cliSocketIdentityMismatch(identity({ env, mergedConfig }), identity({ env: proxy }))).toBe('env OPENROUTER_BASE_URL');
+    expect(cliSocketIdentityMismatch(identity({ env: proxy, mergedConfig }), identity({ env }))).toBe('env OPENROUTER_BASE_URL');
+    expect(cliSocketIdentityMismatch(identity({ env: proxy, mergedConfig }), identity({ env: proxy }))).toBeNull();
+    expect(cliSocketIdentityMismatch(identity({ env, mergedConfig }), identity({ env: { ...env, AZURE_OPENAI_API_VERSION: 'a' } }))).toBeNull();
+    expect(cliSocketIdentityMismatch(identity({ env }), identity({ env: proxy }))).toBeNull();
+  });
+
+  test('what else receives query text is compared: the claude CLI a model runs through, and the guardrail module\'s contents', () => {
+    homeWithConfig('a');
+    const env = (extra: Record<string, string>) => identity({ env: { GBRAIN_HOME: '/home/alice-example', ...extra } });
+    for (const name of ['GBRAIN_CLAUDE_CLI_BIN', 'GBRAIN_CLAUDE_CLI_HERMETIC_CONFIG', 'GBRAIN_CLAUDE_CLI_USER_SETTINGS']) {
+      expect(cliSocketIdentityMismatch(env({ [name]: 'a' }), env({ [name]: 'b' })), name).toBe(`env ${name}`);
+    }
+    const module = join(root, 'guardrail.ts');
+    writeFileSync(module, 'export default { id: "a" };');
+    const base = env({ GBRAIN_GUARDRAILS_MODULE: module });
+    expect(cliSocketIdentityMismatch(base, env({ GBRAIN_GUARDRAILS_MODULE: module }))).toBeNull();
+    writeFileSync(module, 'export default { id: "b" };');
+    expect(cliSocketIdentityMismatch(base, env({ GBRAIN_GUARDRAILS_MODULE: module }))).toBe('env GBRAIN_GUARDRAILS_MODULE');
+  });
+
+  test('a guardrail module replaced after the serve loaded it is refused: the serve still runs the text it loaded', async () => {
+    homeWithConfig('a');
+    const module = join(root, 'guardrail.mjs');
+    const text = (id: string) => `export default { id: '${id}', classify() {} };`;
+    writeFileSync(module, text('a'));
+    const env = { GBRAIN_GUARDRAILS_MODULE: module };
+    const caller = () => JSON.parse(Bun.spawnSync([process.execPath, '-e', `import { behaviorEnv } from ${JSON.stringify(join(import.meta.dir, '../src/core/cli-socket/identity.ts'))};
+      console.log(JSON.stringify(behaviorEnv(${JSON.stringify(env)})));`]).stdout.toString());
+    try {
+      await loadGuardrailProvidersFromEnv(env);
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBeNull();
+      writeFileSync(module, text('b'));
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+      await loadGuardrailProvidersFromEnv(env);
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+      // Edited while it is imported (here by itself): the text read around the import is no proof of the text that runs.
+      const moving = join(root, 'moving', 'guardrail.mjs');
+      mkdirSync(join(root, 'moving'));
+      const first = `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(moving)}, 'edited');\n${text('c')}`;
+      writeFileSync(moving, first);
+      env.GBRAIN_GUARDRAILS_MODULE = moving;
+      await loadGuardrailProvidersFromEnv(env);
+      expect(readFileSync(moving, 'utf8')).toBe('edited');
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+      writeFileSync(moving, first);
+      expect(behaviorEnvMismatch(identity({ env }).env, caller())).toBe('env GBRAIN_GUARDRAILS_MODULE');
+    } finally { __resetGuardrailProvidersForTests(); }
   });
 
   test('narrowing never lets a caller borrow a credential or a provider it did not configure (who may connect is the uid check below, never the identity)', () => {
@@ -472,6 +620,86 @@ describe('serve listener', () => {
     expect(printed).toContain('env AZURE_OPENAI_API_VERSION differs');
     expect(printed).toContain('gbrain doctor --only cli_socket_refusals --json');
     expect(printed.match(/socket_identity_mismatch/g)!.length).toBe(1);
+  });
+
+  test('a serve counts from zero: opening the socket replaces an earlier serve\'s count, and an exited serve\'s count is ignored', async () => {
+    const dir = runDir();
+    const earlier = (pid: number) => writeFileSync(join(dir, REFUSALS_FILE), JSON.stringify({ v: 1, pid, started_at: new Date().toISOString(),
+      parts: { 'config contents': { count: 40, first_at: new Date().toISOString(), last_at: new Date().toISOString() } } }));
+    const exited = Bun.spawnSync(['true']).pid;
+    earlier(exited);
+    expect(readRefusals(dir)).toBeNull();
+    earlier(process.pid);
+    expect(readRefusals(dir)!.parts['config contents']!.count).toBe(40);
+    // Linux says when a process started, so another process that got the exited serve's pid is told apart.
+    if (process.platform === 'linux') {
+      writeFileSync(join(dir, REFUSALS_FILE), readFileSync(join(dir, REFUSALS_FILE), 'utf8').replace('{', '{"pid_start":"1",'));
+      expect(readRefusals(dir)).toBeNull();
+    }
+    await start();
+    expect(readRefusals(dir)).toMatchObject({ pid: process.pid, parts: {} });
+  });
+
+  test('a serve whose own environment changed after the socket opened (a ~/.gbrain/.env line it loaded) refuses a caller that matches the old one', async () => {
+    await withEnv({ GBRAIN_SEARCH_EXCLUDE: undefined, VOYAGE_API_KEY: undefined, CLAUDE_CONFIG_DIR: undefined }, async () => {
+      const { path } = await start();
+      const ask = () => exchangeCliSocket(path, request(serveIdentity()), 5_000);
+      expect(await ask()).toEqual({ frame: okFrame });
+      for (const [name, part] of [['GBRAIN_SEARCH_EXCLUDE', 'env'], ['VOYAGE_API_KEY', 'provider key']] as const) {
+        await withEnv({ [name]: 'synthetic' }, async () => expect(await ask()).toEqual({ reason: `refused (identity_mismatch): ${part} ${name}` }));
+        expect(await ask()).toEqual({ frame: okFrame });
+      }
+      // The claude login is compared per request, only when a model runs through that command.
+      await withEnv({ CLAUDE_CONFIG_DIR: 'synthetic' }, async () => expect(await ask()).toEqual({ frame: okFrame }));
+    });
+  });
+
+  test('doctor names the restart when a setting changed under the serve, and the caller when its environment differs', async () => {
+    const { binding, path } = await start();
+    await exchangeCliSocket(path, request({ ...serveIdentity(), config_sha256: 'edited' }), 5_000);
+    binding!.close();
+    bindings.length = 0;
+    const doctor = () => withEnv({ GBRAIN_HOME: join(root, 'home') }, async () =>
+      (await cliSocketRefusalsEntry.run({} as never) as unknown as Array<{ status: string; message: string; fix: { actor: string; verify?: unknown } }>)[0]!);
+    const stale = await doctor();
+    expect(stale.status).toBe('warn');
+    expect(stale.message).toContain("config contents differs from the serve's (1,");
+    expect(stale.message).toContain(`Restart the serve (pid ${process.pid})`);
+    expect(stale.message).toContain('config.json was changed after the serve started');
+    expect(stale.message).not.toContain('Run the caller');
+    expect(stale.fix).toMatchObject({ actor: 'user' });
+    expect(stale.fix.verify).toBeDefined();
+  });
+
+  test('a config.json edited while the serve was starting refuses every call: the serve runs on the settings it read first', async () => {
+    const { file } = homeWithConfig('home', '{"engine":"postgres","chat_model":"provider-a:new"}');
+    const connect = async (connected: Record<string, unknown>) => {
+      const started = { kind: 'postgres', connectedDatabaseUrl: 'postgresql://alice-example@db.acme-example.test/brain' } as unknown as BrainEngine;
+      FILE_CONFIG_BY_ENGINE.set(started, connected as unknown as GBrainConfig);
+      const { binding, path } = await start({ engine: started, identity: undefined });
+      const sent = cliSocketIdentity({ config: { engine: 'postgres', database_url: 'postgresql://alice-example@db.acme-example.test/brain' }, brainId: 'host',
+        configDir: join(root, 'home', '.gbrain'), configFile: file, version: VERSION, env: process.env });
+      try { return await exchangeCliSocket(path, request(sent), 5_000); } finally { binding!.close(); }
+    };
+    await withEnv({ GBRAIN_HOME: join(root, 'home'), GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
+      const read = loadConfig()!;
+      expect(await connect({ ...read, chat_model: 'provider-a:old' })).toEqual({ reason: 'refused (identity_mismatch): config contents' });
+      expect(await connect({ ...read, skills: { resolver: { enabled: true } } })).toEqual({ frame: okFrame });
+      expect(await connect({ ...read })).toEqual({ frame: okFrame });
+    });
+    // The serve takes the brain's merged config into its identity: a key only the database holds makes the provider callable.
+    const started = { kind: 'postgres', connectedDatabaseUrl: 'postgresql://alice-example@db.acme-example.test/brain' } as unknown as BrainEngine;
+    MERGED_CONFIG_BY_ENGINE.set(started, { engine: 'postgres', openrouter_api_key: 'synthetic' } as GBrainConfig);
+    await withEnv({ GBRAIN_HOME: join(root, 'home'), OPENROUTER_BASE_URL: undefined, OPENROUTER_API_KEY: undefined }, async () => {
+      const { binding, path } = await start({ engine: started, identity: undefined });
+      const sent = cliSocketIdentity({ config: { engine: 'postgres', database_url: 'postgresql://alice-example@db.acme-example.test/brain' }, brainId: 'host',
+        configDir: join(root, 'home', '.gbrain'), configFile: file, version: VERSION, env: { ...process.env, OPENROUTER_BASE_URL: 'https://proxy.acme-example.test/v1' } });
+      try { expect(await exchangeCliSocket(path, request(sent), 5_000)).toEqual({ reason: 'refused (identity_mismatch): env OPENROUTER_BASE_URL' }); } finally { binding!.close(); }
+    });
+    const base = { engine: 'postgres' } as GBrainConfig;
+    const edited = { engine: 'postgres', embedding_multimodal: true } as GBrainConfig;
+    expect(readSettingsChanged(base, edited, {})).toBe(true);
+    expect(readSettingsChanged(base, edited, { GBRAIN_EMBEDDING_MULTIMODAL: 'true' })).toBe(false);
   });
 
   test('a client that goes away before its answer aborts the request\'s signal, and the serve logs it', async () => {

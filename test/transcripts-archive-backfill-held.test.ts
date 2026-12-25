@@ -49,7 +49,7 @@ describe('backfill embedding hold (pglite)', () => {
     const holds = await engine.executeRaw<{ slug: string; state: string; reason: string }>(
       'SELECT p.slug, b.state, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id ORDER BY p.slug');
     expect(holds.filter(h => slugs.includes(h.slug)).map(h => [h.state, h.reason])).toEqual([['held', ARCHIVE_BACKFILL_HOLD_REASON], ['held', ARCHIVE_BACKFILL_HOLD_REASON]]);
-    expect((await readBudgetLimited(engine, { sourceId: 'conversations' })).held_reasons[ARCHIVE_BACKFILL_HOLD_REASON]).toBe(2);
+    expect((await readBudgetLimited(engine, { sourceId: 'conversations' })).held_reasons[ARCHIVE_BACKFILL_HOLD_REASON]).toBe(4); // the two days and the page that lists each
     for (const slug of slugs) {
       expect((await planPageEmbedding(engine, await pageRow(slug), stale)).kind).toBe('held');
       expect((await planPageEmbedding(engine, await pageRow(slug), stale, { approvedCapUsd: 0.01 })).kind).not.toBe('held');
@@ -67,7 +67,7 @@ describe('backfill embedding hold (pglite)', () => {
     const page = await pageRow(slug);
     await engine.executeRaw('DELETE FROM page_embedding_budget WHERE page_id = $1', [page.id]);
     expect(await planPageEmbedding(engine, page, stale)).toEqual({ kind: 'held', reason: ARCHIVE_BACKFILL_HOLD_REASON });
-    expect((await readBudgetLimited(engine, { sourceId: 'conversations' })).held_reasons[ARCHIVE_BACKFILL_HOLD_REASON]).toBe(1);
+    expect((await readBudgetLimited(engine, { sourceId: 'conversations' })).held_reasons[ARCHIVE_BACKFILL_HOLD_REASON]).toBe(2); // the day and the page that lists it
   }, 60_000);
 
   test('an ordinary small page and a forward-run closed day stay unmetered', async () => {

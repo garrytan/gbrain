@@ -47,7 +47,7 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
-import { getFtsLanguage, FTS_REINDEX_MARKER_KEY, pageSearchVectorTriggerFnSql, chunkSearchVectorTriggerFnSql } from '../core/fts-language.ts';
+import { getFtsLanguage, FTS_REINDEX_CHECKPOINT as CHECKPOINT_NAME, FTS_REINDEX_MARKER_KEY, pageSearchVectorTriggerFnSql, chunkSearchVectorTriggerFnSql } from '../core/fts-language.ts';
 import { FUNCTION_SEARCH_PATH_HARDENING_SQL } from '../core/function-search-path.ts';
 import { checkpointKey } from '../core/backfill-base.ts';
 import { ensureFactsFtsIndex } from '../core/facts/fts-index.ts';
@@ -68,9 +68,6 @@ export interface ReindexSearchVectorResult {
   triggersRecreated: number;
   durationMs: number;
 }
-
-/** Checkpoint names (→ `backfill.<name>.last_id`), one per backfilled table. */
-const CHECKPOINT_NAME = { pages: 'fts_pages', content_chunks: 'fts_content_chunks' } as const;
 
 /**
  * Programmatic entrypoint — takes a typed opts object. Used by tests and

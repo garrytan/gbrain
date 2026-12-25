@@ -94,7 +94,7 @@ function answerability(ctx: Ctx, policy: SlotPolicy): ThinkDecide['answerability
   return async ({ pages, takes, trajectory }) => {
     if (policy.requested === 'off') return null;
     const sourceOf = new Map(pages.map((p) => [p.slug, p.source_id ?? 'default']));
-    // Takes held by anyone but `world` are private: never sent to a third party without decide.egress.private=allow.
+    // Takes held by anyone but `world` are private: decide.egress.private=deny holds them back.
     const thirdParty = policy.provider.startsWith('typesafe:');
     const sendable = takes.filter((t) => !thirdParty || ctx.cfg.egressPrivate === 'allow' || t.holder === 'world');
     const evidence: EvidenceItem[] = [

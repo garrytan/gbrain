@@ -167,11 +167,10 @@ fn mcp_err(id: &Value, err: &Error) -> Value {
     )
 }
 fn rpc_err(id: &Value, code: i32, msg: &str) -> Value {
-    let clean: String =
-        gbrain_next_domain::inert_text(&gbrain_next_domain::redact_secrets_and_urls(msg))
-            .chars()
-            .take(256)
-            .collect();
+    let clean: String = gbrain_next_domain::inert_text(msg)
+        .chars()
+        .take(256)
+        .collect();
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": clean } })
 }
 

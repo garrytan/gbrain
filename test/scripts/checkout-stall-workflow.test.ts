@@ -34,9 +34,12 @@ describe('a stalled checkout is bounded and tried again', () => {
         const retry = steps[i + 1];
         // A retry may fail quietly only when the next step runs on a successful checkout alone.
         const guarded = `steps.${first.id}.outcome == 'success' || steps.${retry?.id}.outcome == 'success'`;
+        // A checkout that runs only under a condition may repeat it on the retry: skipped is never a failure, so it says the same.
+        const failed = `steps.${first.id}.outcome == 'failure'`;
+        const condition = first.if && retry?.if === `${first.if} && ${failed}` ? retry.if : failed;
         const continueOnError = retry?.id && steps[i + 2]?.if === guarded ? true : undefined;
         expect({ where, retry: retry && { if: retry.if, uses: retry.uses, with: retry.with, timeout: retry['timeout-minutes'], continueOnError: retry['continue-on-error'] } })
-          .toEqual({ where, retry: { if: `steps.${first.id}.outcome == 'failure'`, uses: first.uses, with: first.with, timeout: first['timeout-minutes'], continueOnError } });
+          .toEqual({ where, retry: { if: condition, uses: first.uses, with: first.with, timeout: first['timeout-minutes'], continueOnError } });
         i++;
       }
     }

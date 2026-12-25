@@ -1921,9 +1921,9 @@ for (const backend of testBackends()) {
         const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
         await linkFactToPages(engine, Number(fDerived!.id), [srcSnap!.page.id]);
         const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
-        const reqUuid = randomUUID();
+        const reqUuid = randomUUID(), archivedAt = new Date().toISOString(), purgedAt = new Date(Date.now() + 1_000).toISOString();
         const replay = await replayPurges(engine, {
-          archivedAt: new Date(Date.now() - 60_000).toISOString(),
+          archivedAt,
           apply: true,
           lines: [
             {
@@ -1934,14 +1934,15 @@ for (const backend of testBackends()) {
               source_incarnation: srcRow!.incarnation,
               scope: 'page',
               slug: SOURCE_A,
-              recorded_at: new Date().toISOString(),
+              recorded_at: purgedAt,
               purge_epoch: 1,
+              page_id: srcSnap!.page.id,
               content_hashes: [srcSnap!.page.content_hash!],
               facts: [],
               takes: [],
               lifetimes: [],
             },
-            { kind: 'committed', request: reqUuid, recorded_at: new Date().toISOString() },
+            { kind: 'committed', request: reqUuid, recorded_at: purgedAt },
           ],
         });
         expect(replay.state).toBe('complete');

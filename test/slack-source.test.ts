@@ -124,6 +124,31 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
   });
 
+  test('a day stored before forwards were read gains the forwarded words once; other days are not read again (#13085)', async () => {
+    const fake = workspace();
+    const general = fake.channels[0]!;
+    general.messages.push({ ts: slackTs(at(1, 12)), user: 'UBOB000001', text: '' });
+    const { id, cfg } = await slackSource(fake);
+    await run(id, cfg, fake);
+    const slug = daySlug('CGENERAL01', 1);
+    const body = async () => (await pages(id)).find(r => r.slug === slug)!.body;
+    fake.users.UDORA00001 = { name: 'Dora Example' };
+    const forward = (text: string) => { general.messages.at(-1)!.attachments = [{ is_share: true, author_id: 'UDORA00001', author_name: 'dora', text, ts: slackTs(at(4, 9)) }]; };
+    forward('Contract signed by Acme Example.');
+    fake.calls.length = 0;
+    const first = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect([first.added, first.modified, first.deleted]).toEqual([0, 1, 0]);
+    expect(await body()).toContain(`**Dora Example** (${dayOf(1)} 12:00 PM): ↪ (forwarded by Bob Example, written ${dayOf(4)} 9:00 AM) Contract signed by Acme Example.`);
+    expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
+    const again = await run(id, cfg, fake, { now: NOW + 120_000 });
+    expect(again.added + again.modified + again.deleted).toBe(0);
+    await addFact(id, slug, 'The contract is signed');
+    forward('Contract declined by Acme Example.');
+    expect((await run(id, cfg, fake, { now: NOW + 180_000 })).modified).toBe(1);
+    expect(await body()).toContain('Contract declined by Acme Example.');
+    expect(await activeFacts(id)).toEqual([]);
+  });
+
   test('an edit upstream rebuilds the day and retires its facts; a day emptied upstream is deleted and its facts retired', async () => {
     const fake = workspace();
     const { id, cfg } = await slackSource(fake);

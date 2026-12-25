@@ -122,13 +122,13 @@ describe('#6712 PR 4b deletion markers (pglite)', () => {
     expect((await performManagedSync(engine, SYNC)).status).toBe('first_sync');
     const page = (await pageRow(engine, 'notes/epsilon'))!;
     const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
-    const request = randomUUID();
+    const request = randomUUID(), archivedAt = new Date().toISOString(), purgedAt = new Date(Date.now() + 1_000).toISOString();
     const lines: PurgeMirrorLine[] = [
-      { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'page', recorded_at: new Date().toISOString(),
+      { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'page', recorded_at: purgedAt,
         purge_epoch: 0, slug: 'notes/epsilon', content_hashes: [page.content_hash], facts: [], takes: [], lifetimes: [] },
-      { kind: 'committed', request, recorded_at: new Date().toISOString() },
+      { kind: 'committed', request, recorded_at: purgedAt },
     ];
-    const replay = await replayPurges(engine, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), apply: true });
+    const replay = await replayPurges(engine, { lines, archivedAt, apply: true });
     expect(replay.replays.map(r => r.request)).toEqual([request]);
     expect(await pageRow(engine, 'notes/epsilon')).toBeNull();
     expect((await markers(engine)).get('notes/epsilon.md')).toMatchObject({ kind: 'deleted', slug: 'notes/epsilon', blob_oids: await recordOids(engine, 'notes/epsilon.md') });
