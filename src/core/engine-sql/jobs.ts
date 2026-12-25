@@ -8,6 +8,8 @@
  */
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+import { settledTransaction } from '../settled-transaction.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
@@ -102,6 +104,18 @@ async function releaseIdempotencyKey(tx: Raw, row: JobRow, key: string): Promise
         AND (submission_authority IS NULL) = $4::boolean`,
     [row.id, JSON.stringify({ __released_idempotency_key: key }), key, row.legacy_authority_is_null === true, row.status === 'completed'],
   );
+}
+
+/**
+ * Frees `keys` held by `name` jobs that completed before `before`, so each can be queued again (#13113): a job that
+ * skipped its page, and one with neither `field` in its result nor `marker` in its data.
+ */
+export async function releaseUnsettledCompletedKeys(tx: Raw, name: string, keys: readonly string[], field: string, marker: string, before: string | null): Promise<void> {
+  await tx.executeRaw(
+    `UPDATE minion_jobs SET idempotency_key = NULL, data = data || jsonb_build_object('__released_idempotency_key', idempotency_key)
+      WHERE name = $1 AND status = 'completed' AND idempotency_key = ANY($2::text[]) AND result->>$3::text IS NULL
+        AND (data->>$4::text IS NULL OR result->>'skip_reason' IS NOT NULL) AND finished_at < $5::text::timestamptz`,
+    [name, keys, field, marker, before]);
 }
 
 /** The row holding `key`, when `decide` coalesces onto it; null once a releasable key was freed (or none exists). */
@@ -269,7 +283,7 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
  * reads or writes, and its native `admitJob` member then serves the same admission inside this transaction.
  */
 export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobSpec, policy: AdmitJobPolicy): Promise<AdmitJobResult> {
-  return engine.transaction(async tx => {
+  return admitJobSettled(engine, async tx => {
     try {
       return await admitJob(tx, spec, policy);
     } catch (error) {
@@ -277,4 +291,20 @@ export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobS
       return await tx.admitJob(spec, policy);
     }
   });
+}
+
+/**
+ * Runs an admission's transaction so that a connection lost around its commit never queues the job twice: the original
+ * transaction is settled first, and one that stays unknown names the job to read instead of inviting a second submit.
+ */
+export function admitJobSettled(engine: BrainEngine, admit: (tx: BrainEngine) => Promise<AdmitJobResult>): Promise<AdmitJobResult> {
+  return settledTransaction(engine, admit, { unknown: ({ row }) => jobAdmissionUnknown(String(row.id)) });
+}
+
+export function jobAdmissionUnknown(id: string): OperationError {
+  return opError('write_outcome_unknown', `The database connection dropped while job ${id} was being queued, so whether it is queued is unknown.`,
+    `Read job ${id} before doing anything else. If it exists, it was queued: do not submit it again. If it does not exist, submit it again.`,
+    { reason: 'job_admission_unknown', retryable: false,
+      fix: { argv: ['gbrain', 'jobs', 'get', id], consent: [], actor: 'agent', requires_exclusive: false,
+        why: `Reads job ${id}, read-only: whether it exists is the answer the dropped connection could not deliver.` } });
 }

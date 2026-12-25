@@ -246,6 +246,7 @@ export function buildSingleSyncJsonEnvelope(
     chunksCreated: number;
     embedded: number;
     failedFiles?: number;
+    messages_truncated?: number;
     failureCodes?: Array<{ code: string; count: number }>;
     failures?: ManagedSyncFailure[];
     runId?: string;

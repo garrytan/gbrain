@@ -24,7 +24,7 @@ import { forwardWholeOperation } from '../rust-engine/owner-ipc/whole-op.ts';
 import { snapshotStore, type SnapshotStatus } from '../rust-engine/store-snapshot.ts';
 import { openRustStore, verifyStoreDir, type StoreSnapshotManifest, type StoreVerifyReport } from '../rust-engine/store.ts';
 import type { RestoreCensus } from '../rust-engine/restore-types.ts';
-import { PURGE_MIRROR_FILE, replayState, type PurgeMirrorIntent, type PurgeMirrorLine, type PurgeReplayResult, type ReplayRecord } from '../belief/purge-mirror.ts';
+import { PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeRecord, replayState, lacksOnlyMarker, startPurgeRecord, type PurgeMirrorIntent, type PurgeMirrorLine, type PurgeReplayResult, type ReplayRecord } from '../belief/purge-mirror.ts';
 import { validateSharedSkillRestoreMode, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { hashFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { protectNewBackupPath } from './private-path.ts';
@@ -33,7 +33,7 @@ import { relativeBackupPath, type RestoredSource } from './quarantine.ts';
 import { settingsKeptOnRestore } from './restored-sources.ts';
 import { actingSetting, recordedValue, removedSettingNotice, withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
-import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource } from './source-files.ts';
+import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
 import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreAddonSupportsSafety, restoreRefusal, restoreRefusalFor } from './rust-restore-safety.ts';
@@ -63,7 +63,7 @@ interface RustBackupMetadata {
   installation: AgentInstallReceipt | null;
 }
 
-export interface RustBackupOptions {
+export interface RustBackupOptions extends SourceFileOptions {
   output: string; root?: string;
   /** The addon to use instead of the one gbrain's loader finds (tests). */
   addon?: RustAddon;
@@ -186,7 +186,7 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     }
     const snapshot = manifest;
     const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config,
-      used: [...STORE_ENTRIES.map(path => ({ path, size: statSync(join(snapshotDir, path.slice(6))).size })), ...inventoryBefore] });
+      used: [...STORE_ENTRIES.map(path => ({ path, size: statSync(join(snapshotDir, path.slice(6))).size })), ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
     const archive = await publishWithOutside(outside, work, state.config, async outside => {
       const archivedPaths = [...managedPaths, ...outside.managed];
       const credentialReferences: string[] = [], externalPaths: string[] = [];
@@ -302,7 +302,7 @@ export interface RustRestoreResult {
   cleanup_warning?: string;
 }
 
-export async function restoreRustBackup(options: { archive: string; into: string; purgeMirror?: string; addon?: RustAddon } & SharedSkillRestoreOptions): Promise<RustRestoreResult> {
+export async function restoreRustBackup(options: { archive: string; into: string; purgeMirror?: string; recordConfirmed?: boolean; addon?: RustAddon } & SharedSkillRestoreOptions): Promise<RustRestoreResult> {
   const mode = validateSharedSkillRestoreMode(options);
   const root = checkedRoot(options.into);
   if (!existsSync(dirname(root))) throw new AgentInstallError('parent_missing', 'Restore parent directory must already exist.');
@@ -361,18 +361,24 @@ export async function restoreRustBackup(options: { archive: string; into: string
     if (phase1.verdict !== 'ok') throw new AgentInstallError('restore_verify_failed', `The restored store does not equal the archived snapshot (${phase1.verdict}: ${phase1.mismatches.join(', ') || phase1.integrity || 'no detail'}). Preserve the archive and use a verified backup.`);
 
     // Purges, by request id: a committed purge the snapshot lacks would come back (F2).
-    const mirror = readMirrorForRestore(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE));
+    const mirrorPath = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
+    const mirror = readMirrorForRestore(mirrorPath), kept = readPurgeRecord(mirrorPath), { lost, state: mirrorState } = kept;
+    const unmarked = kept.last === undefined && kept.lines.some(l => l.kind === 'intent'), confirmed = unmarked && options.recordConfirmed === true && lacksOnlyMarker(kept), gap = kept.gap === true;
     // Phase 2: one writable open for the census and the quarantine. The quarantine moves the generation once; a kept source setting or a removed acting one moves it again.
     const store = await openRustStore(addon, dbPath);
     const settingNotices: string[] = [];
     const removedSettings: Array<{ key: string; value: string }> = [];
-    let census: RestoreCensus, quarantine, unverified: PurgeMirrorIntent[] = [];
+    let census: RestoreCensus, quarantine, unverified: PurgeMirrorIntent[] = [], lostNow: string[] = [];
     try {
       // The purge check trusts source identities only from the verified store: the archive's own inventory must say the same, source for source.
       const archived = await store.brain.listAllSources({ includeArchived: true }) as Array<SnapshotSource & { config: unknown }>;
       bindSourceInventory(metadata.sources, archived);
       const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
       census = await store.restoreCensus(toCheck.committed.map(i => i.request));
+      if (mirror.state !== 'corrupt' && lost.length) {
+        const missing = new Set((await store.restoreCensus(lost.map(p => p.request))).purges_missing.map(id => id.toLowerCase()));
+        lostNow = lost.filter(p => missing.has(p.request.toLowerCase())).map(p => p.request_id ?? p.request);
+      }
       // The generation and the format are the ones phase 1 verified against the archive: this open moves the generation (the
       // quarantine) and moves a validated seeded store from an older format to 28, so the census reads the numbers after the open.
       checkStoreIdentity(metadata, { ...census.store, generation: phase1.generation ?? census.store.generation,
@@ -424,6 +430,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
     privateWrite(join(home, 'config.json'), JSON.stringify(config, null, 2) + '\n');
     privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...quarantine, removed_settings: removedSettings, generation: { snapshot: phase1.generation, restored: phase2.generation } }, null, 2) + '\n');
     recordRestoredSources(home, metadata.sources, keptFiles.managed);
+    startPurgeRecord(home);
     privateWrite(join(home, 'autopilot-paused'), `Paused by backup restore ${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
     for (const path of keptFiles.managed) {
       const from = confinedPath(join(payload, 'files'), path);
@@ -455,10 +462,12 @@ export async function restoreRustBackup(options: { archive: string; into: string
     published = true;
     // As on PGLite, a purge the snapshot already holds is not a replay; one it lacks and never confirmed is `unverified`.
     const replays = unverified.map(i => record(i, 'unverified'));
-    const purgeReplay: PurgeReplayResult = { state: mirror.state === 'unavailable' ? 'unavailable' : replayState(replays), replays };
-    const replayWarning = purgeReplay.state === 'unavailable'
-      ? [`Purges made after the archive (${metadata.created_at}) could not be checked: no purge mirror could be read under ${metadata.original_root}. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise purge the content again.`]
-      : unverified.length ? [`Purge(s) ${unverified.map(i => i.request).join(', ')} were recorded but never confirmed committed, and the snapshot does not hold them: review them and run those purges again if the content is still present.`] : [];
+    const short = lostNow.length > 0 || gap || unmarked && !confirmed;
+    const purgeReplay: PurgeReplayResult = short ? { state: 'incomplete', replays, record: { state: 'incomplete', ...(lostNow.length ? { lost_requests: lostNow } : {}), ...(unmarked ? { unmarked: true } : {}), ...(gap ? { gap: true } : {}) } }
+      : { state: mirror.state === 'unavailable' ? 'unavailable' : replayState(replays), replays, ...(mirrorState === 'missing' || mirrorState === 'empty' ? { record: { state: 'missing' as const } } : { as_of: kept.as_of ?? kept.lines.at(-1)?.recorded_at ?? metadata.created_at }), ...(confirmed ? { record_confirmed: true as const } : {}) };
+    const replayWarning = short ? purgeReplayNotes(purgeReplay, metadata.created_at) : purgeReplay.state === 'unavailable' || purgeReplay.record
+      ? [`This backup can't show what was purged after it was made. Purges made after the archive (${metadata.created_at}) could not be checked: no purge mirror could be read under ${metadata.original_root}, so GBrain cannot tell whether there were any. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise purge the content again.`]
+      : unverified.length ? [`Purge(s) ${unverified.map(i => i.request).join(', ')} were recorded but never confirmed committed, and the snapshot does not hold them: review them and run those purges again if the content is still present.`, ...purgeReplayNotes({ ...purgeReplay, replays: [] })] : purgeReplayNotes(purgeReplay);
     const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...named.notices, ...keptFiles.notices, ...detachedConfig, ...settingNotices, ...quarantine.reconnect,
       ...restoredSourceLines(metadata.sources, keptFiles.managed, root, replays.length > 0),
       `Brain id changed by this restore: ${quarantine.previous_brain_id} (the original) -> ${quarantine.brain_id} (this restored brain). Anything that names the old id (a shared-skills member, a receipt) does not reach this brain.`,
@@ -489,10 +498,10 @@ export async function restoreRustBackup(options: { archive: string; into: string
 }
 
 /** `gbrain backup create`: a Rust brain takes the Rust path, any other brain the unchanged PGLite one (which also owns the Postgres refusal). */
-export async function createBackup(options: { output: string; root?: string } & Partial<Pick<RustBackupOptions, 'addon' | 'retake'>>): Promise<RustBackupResult | Awaited<ReturnType<typeof createPgliteBackup>>> {
+export async function createBackup(options: RustBackupOptions): Promise<RustBackupResult | Awaited<ReturnType<typeof createPgliteBackup>>> {
   const root = checkedRoot(options.root ?? dirname(configDir()));
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
-  return state.kind === 'present' && isRustConfig(state.config) ? createRustBackup({ ...options, root }) : createPgliteBackup({ output: options.output, root: options.root });
+  return state.kind === 'present' && isRustConfig(state.config) ? createRustBackup({ ...options, root }) : createPgliteBackup(options);
 }
 
 /** `gbrain backup restore`: the archive's own `kind` chooses; an archive that cannot be read goes to the PGLite path, which reports it as before. */

@@ -48,7 +48,7 @@ import {
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
-import { changesQuoting } from './hidden-text.ts';
+import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
 import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
@@ -1285,8 +1285,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     if (located && row.authority.remote && located.replacements.some(r => Buffer.from(r.bytes).includes(', arguments omitted]'))) {
       await assertToolCallsKept(engine, row, stored.page, 'edit_page', () => storedBodyChunks(engine, stored.page, located.replacements));
     }
-    // #13053: the whole-page path compares what such an edit would turn live, or into an example.
-    if (located && row.authority.remote && await changesQuoting(engine, stored.page, located.replacements, omitRows)) return null;
+    if (located && row.authority.remote) await assertSplicedTablesKeepTheirKind(engine, row, stored.page, located.replacements, omitRows);
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
 }

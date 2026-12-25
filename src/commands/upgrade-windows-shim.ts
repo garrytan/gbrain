@@ -10,9 +10,10 @@
  * only a regular file small enough to be Bun's launcher is moved (a compiled gbrain release binary is tens of MB), and
  * nothing happens off Windows.
  */
-import { existsSync, lstatSync, readdirSync, renameSync, rmSync } from 'fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
+import { BUN_START_FLAGS } from '../core/bun-start-flags.ts';
 import { execFileSync } from '../core/spawn.ts';
 
 const SHIM = 'gbrain.exe';
@@ -103,4 +104,26 @@ export function moveAsideOrphanedShim(dir: string, platform: NodeJS.Platform = p
   }
   console.error(`Moved the old Bun launcher ${from} aside to ${to}.`);
   return { from, to };
+}
+
+/**
+ * Bun copies the first line of `src/cli.ts` into `gbrain.bunx` when it links the launcher, and an upgrade of a clone
+ * (`bun link`) only moves the clone. When the launcher in `dir` starts this clone with other flags than this version
+ * names, `bun link` writes it again; Bun does that also while `gbrain.exe` runs. Returns whether it had to.
+ */
+export function relinkCloneLauncher(repoRoot: string, dir: string, flags: readonly string[] = BUN_START_FLAGS, link: () => void = () => { execFileSync('bun', ['link'], { cwd: repoRoot, stdio: ['ignore', 'ignore', 'pipe'], timeout: 60_000 }); }): boolean {
+  let launcher: string;
+  try {
+    launcher = readFileSync(inBinDir(dir, 'gbrain.bunx'), 'utf16le');
+    if (realpathSync(resolve(dir, '..', launcher.slice(0, launcher.indexOf('"')))) !== realpathSync(inBinDir(inBinDir(repoRoot, 'src'), 'cli.ts'))) return false;
+  } catch { // silent-read-ok: no launcher of Bun's here, or one whose target is gone; there is nothing of this clone to renew
+    return false;
+  }
+  if (flags.every((flag) => launcher.includes(` ${flag} `))) return false;
+  try {
+    link();
+  } catch (err) {
+    console.error(`Could not renew the gbrain launcher in ${dir} (${err instanceof Error ? err.message : String(err)}). Run bun link in ${repoRoot}.`);
+  }
+  return true;
 }

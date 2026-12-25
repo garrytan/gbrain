@@ -10,7 +10,8 @@
  *    purge deletes the texts only that page's manifests referenced with it, as delete_page purge:true does.
  * 2. Fails when: the replay rewrites segmented bodies but leaves the replaced texts or the staging-held text to segment
  *    GC (or forever, while the staging pins it): the probe reads incomplete; or a replayed page purge deletes the page
- *    row and leaves its segment texts behind.
+ *    row and leaves its segment texts behind; or hiding a fact of an unproven purge saves a version, which pushes out the oldest one,
+ *    or saves none on a page without that limit, whose text at the old revision is then gone.
  * 3. PGLite always; PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt). pages.segmented_storage is forced on.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -22,8 +23,11 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
-import { readPageBodyPolicy } from '../../src/core/page-body/limits.ts';
+import { LARGE_PAGE_VERSIONS_KEPT, readPageBodyPolicy } from '../../src/core/page-body/limits.ts';
+import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
 import { segmentedBodyContains } from '../../src/core/page-body/segment-rewrite.ts';
+import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
+import { preimageGaps } from '../../src/core/belief/preimages.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -118,7 +122,7 @@ for (const kind of testBackends()) {
       const request = randomUUID();
       const lines: PurgeMirrorLine[] = [
         { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'fact', recorded_at: new Date().toISOString(),
-          purge_epoch: 1, facts: [{ fact_hash: purged.fact_hash, visibility: 'world', subject: '*' }], takes: [], lifetimes: [] },
+          purge_epoch: 1, facts: [{ fact_hash: purged.fact_hash, visibility: 'world', subject: '*' }], takes: [], lifetimes: [], fact_ids: [purged.id] },
         { kind: 'committed', request, recorded_at: new Date().toISOString() },
       ];
       const result = await engine.transaction(tx => replayPurgesInRestore(tx, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), restoreId: randomUUID() }));
@@ -135,6 +139,68 @@ for (const kind of testBackends()) {
       const receipt = await verifyFactPurge(engine, { target: purged, plan, dryRun: false, removed: {} });
       expect(receipt.stores.find(s => s.store === 'page_segment_texts')).toMatchObject({ status: 'not_present' });
       for (const store of ['pages', 'page_versions', 'facts']) expect({ store, status: receipt.stores.find(s => s.store === store)?.status }).toEqual({ store, status: 'not_present' });
+    }), 300_000);
+
+    // Two kept versions is the limit here, so a third would push the oldest one out for good.
+    for (const ledger of [false, true]) test(`a fact the replay only hides leaves the page's saved versions as they were, at their limit too (belief ledger ${ledger ? 'on' : 'off'})`, async () => withEnv(env, async () => {
+      const slug = 'notes/hidden-' + randomUUID().slice(0, 8), claim = 'Locker code is ' + (ledger ? '5117' : '5226');
+      await engine.setConfig('versions.segmented_max_per_page', '2');
+      try {
+        for (const tail of ['one', 'two', 'three']) {
+          if (tail !== 'one') await coordinated(engine, tx => tx.createVersion(slug, { sourceId: 'default' }));
+          await importFromContent(engine, slug, page('Hidden', withFence(slug, 'Tail ' + tail + '.').replaceAll(CLAIM, claim)), { sourceId: 'default', noEmbed: true });
+        }
+        if (ledger) await enableBeliefLedger(engine, 'default');
+        const { id } = await segmentedPageRow(engine, slug);
+        const versions = () => engine.executeRaw('SELECT id, body_generation, content_hash FROM page_versions WHERE page_id = $1 ORDER BY id', [id]);
+        const before = await versions();
+        expect(before).toHaveLength(2);
+        const [fact] = await coordinated(engine, tx => tx.executeRaw<{ id: number; hash: string }>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
+          VALUES ('default',$1,$2,'world','test',$2,1) RETURNING id, gbrain_fact_fingerprint(fact) AS hash`, [claim, slug]));
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        const request = randomUUID();
+        // No committed line: the purge may have rolled back, so its fact is hidden and nothing is deleted.
+        const lines: PurgeMirrorLine[] = [{ kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'fact', recorded_at: new Date().toISOString(),
+          purge_epoch: 1, facts: [{ fact_hash: fact!.hash, visibility: 'world', subject: slug }], takes: [], lifetimes: [], fact_ids: [Number(fact!.id)] }];
+        const { replays } = await engine.transaction(tx => replayPurgesInRestore(tx, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), restoreId: randomUUID() }));
+        expect(replays.map(r => [r.request, r.withheld])).toEqual([[request, [Number(fact!.id)]]]);
+        expect(await segmentedBodyContains(engine, id, 'default', ['~~' + claim + '~~'])).toBe(true);
+        expect(await versions()).toEqual(before);
+      } finally { await engine.unsetConfig('versions.segmented_max_per_page'); }
+    }), 300_000);
+
+    // Just under the limit, the marks of the first hidden fact already push the text a reader gets over it.
+    for (const size of ['small', 'just under the limit of an ordinary page']) test(`facts the replay hides on an ordinary page leave it readable at every old revision, and push out no saved version (${size}, belief ledger on)`, async () => withEnv(env, async () => {
+      const slug = 'notes/hidden-' + randomUUID().slice(0, 8), claims = ['Bike lock is ' + slug.slice(-4), 'Gate code is ' + slug.slice(-4)];
+      await enableBeliefLedger(engine, 'default');
+      const read = async () => (await engine.executeRaw<{ id: number; revision: string; compiled_truth: string; body_storage: string; bytes: number }>(`SELECT id, knowledge_revision::text AS revision, compiled_truth, body_storage,
+        octet_length(compiled_truth) + octet_length(COALESCE(timeline, '')) AS bytes FROM pages WHERE source_id='default' AND slug=$1`, [slug]))[0]!;
+      const save = (pad: number) => importFromContent(engine, slug, page('Hidden', FENCE.replaceAll(CLAIM, claims[0]!).replaceAll('Likes green tea', claims[1]!) + '\n\n' + 'Notes. '.repeat(20) + 'x'.repeat(pad)), { sourceId: 'default', noEmbed: true });
+      await save(1);
+      if (size !== 'small') {
+        await save(1 + PAGE_INLINE_MAX_BYTES - 2 - Number((await read()).bytes));
+        for (let i = 0; i < LARGE_PAGE_VERSIONS_KEPT + 2; i++) await coordinated(engine, tx => tx.createVersion(slug, { sourceId: 'default' }));
+      }
+      const before = await read();
+      expect(before.body_storage).not.toBe('segmented');
+      if (size !== 'small') expect(Number(before.bytes)).toBe(PAGE_INLINE_MAX_BYTES - 2);
+      const saved = () => engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id', [before.id]);
+      const old = await saved();
+      const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+      const facts: Array<{ id: number; hash: string }> = [];
+      for (const [i, claim] of claims.entries()) facts.push((await coordinated(engine, tx => tx.executeRaw<{ id: number; hash: string }>(`INSERT INTO facts(source_id,fact,entity_slug,visibility,source,source_markdown_slug,row_num)
+        VALUES ('default',$1,$2,'world','test',$2,$3) RETURNING id, gbrain_fact_fingerprint(fact) AS hash`, [claim, slug, i + 1])))[0]!);
+      const lines = facts.map((fact, i): PurgeMirrorLine => {
+        const request = randomUUID();
+        return { kind: 'intent', request, request_id: request, source_id: 'default', source_incarnation: source!.incarnation, scope: 'fact', recorded_at: new Date().toISOString(),
+          purge_epoch: i + 1, facts: [{ fact_hash: fact.hash, visibility: 'world', subject: slug }], takes: [], lifetimes: [], fact_ids: [Number(fact.id)] };
+      });
+      const { replays } = await engine.transaction(tx => replayPurgesInRestore(tx, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), restoreId: randomUUID() }));
+      expect(replays.map(r => r.withheld)).toEqual(facts.map(fact => [Number(fact.id)]));
+      expect((await read()).revision).not.toBe(before.revision);
+      expect((await saved()).slice(0, old.length)).toEqual(old);
+      expect(await engine.executeRaw('SELECT DISTINCT compiled_truth FROM page_versions WHERE page_id = $1 AND knowledge_revision = $2::uuid', [before.id, before.revision])).toEqual([{ compiled_truth: before.compiled_truth }]);
+      expect((await preimageGaps(engine, 'default')).filter(gap => gap.slug === slug)).toEqual([]);
     }), 300_000);
 
     test('a replayed page purge deletes the segment texts only that page referenced', async () => withEnv(env, async () => {

@@ -186,12 +186,12 @@ import { assertEmbeddedEmbedding, embeddedSchemaEmbedding, isEmbeddedEngine } fr
 import { DELETE_BATCH_SIZE, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from './engine-constants.ts';
 import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
-import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
+import { acquireLock, pgliteLockDirFor, publishHeldOwner, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
-import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
+import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
 import { getFtsLanguage } from './fts-language.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import type {
@@ -1025,6 +1025,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!config.database_path || !lock.acquired) throw new Error('A held-lock open needs a persistent datastore and its held kernel lock');
     if (lock.lockDir !== pgliteLockDirFor(config.database_path)) throw new Error('The held kernel lock does not belong to this datastore');
     if (this._db || this._connectPromise) throw new Error('PGLite engine is already connected or connecting');
+    publishHeldOwner(config.database_path, lock);
     this._adoptedLock = lock;
     return this._connectWithRootRegistration(config, true);
   }
@@ -1060,7 +1061,7 @@ export class PGLiteEngine implements BrainEngine {
     const dataDir = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined; // undefined = in-memory
     this._savedConfig = dataDir !== undefined ? { ...config, database_path: dataDir } : config; // #2034: remember for reconnect()
     // Automatic repair failed earlier: never open (lock + create write the data dir); refuse with the consented repair.
-    const failedRepair = dataDir ? readRepairFailedMarker(dataDir) : null;
+    const failedRepair = dataDir ? repairFailedMarkerForOpen(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
     if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
@@ -1068,9 +1069,9 @@ export class PGLiteEngine implements BrainEngine {
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
-    let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
+    let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof repairFailedMarkerForOpen> = null;
     if (dataDir) {
-      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); } }
+      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = repairFailedMarkerForOpen(canonicalDir, true); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); } }
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
       if (lockedFailed) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir!, lockedFailed); } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     }
@@ -1738,10 +1739,10 @@ export class PGLiteEngine implements BrainEngine {
    */
   /** Cat 40 Hard F2 strict keyword count and keyword-mode pages; SQL in engine-sql/keyword-pages.ts. */
   async countKeywordPages(query: string, opts?: SearchOpts & { timeoutMs?: number }): Promise<number> {
-    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, {});
+    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, { titleProbe: true });
   }
   async searchKeywordPages(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): Promise<SearchResult[]> {
-    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, {});
+    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, { titleProbe: true });
   }
 
   async searchTitles(query: string, opts?: SearchOpts): Promise<SearchResult[]> {

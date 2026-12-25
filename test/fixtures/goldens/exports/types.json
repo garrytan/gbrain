@@ -151,7 +151,7 @@
           "countPendingTextChunks: (pageId: number, column: KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -162,7 +162,7 @@
           "countSourcePages: (sourceId: string, opts?: { includeDeleted?: boolean; }) => Promise<number>",
           "countStaleChunks: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "countStaleFrontmatterKeyPages: (opts: { sourceIds: string[]; }) => Promise<Array<{ source_id: string; n: number; }>>",
-          "countStalePagesForExtraction: (opts?: { sourceId?: string; versionTs?: string; attendance?: \"exclude\" | \"blocked\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
+          "countStalePagesForExtraction: (opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: \"blocked\" | \"exclude\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
           "countStaleTakes: (opts?: StaleTakeOpts) => Promise<number>",
           "countTimelineCommentMarkupRows: (sourceIds: readonly string[]) => Promise<number>",
           "countUncomparableFacts: (q: UncomparableFactsQuery) => Promise<Array<{ source_id: string; n: number; }>>",
@@ -566,7 +566,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<Array<{ id: string; page_id: number; }>>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; }>>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; slug: string; }>>",
           "listPageStatusByRef: (refs: ReadonlyArray<{ source_id: string; slug: string; }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<Array<{ source_id: string; slug: string; status: unknown; }>>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<PageTimelineReceiptRow[]>",
@@ -1295,7 +1295,8 @@
           "schema_version?: \"1\" | undefined",
           "stale_pages: number",
           "timeline_coverage: number | null",
-          "timeline_coverage_score: number"
+          "timeline_coverage_score: number",
+          "timeline_graded_scope?: \"all_pages\" | \"entity_and_event\" | undefined"
         ],
         "name": "BrainHealth"
       },
@@ -1531,7 +1532,7 @@
         "kind": "variable",
         "name": "DEGRADED_STAGES",
         "signature": [
-          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"supersede_chain_truncated\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\"]"
+          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"supersede_chain_truncated\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\", \"steps_failed\", \"steps_incomplete\"]"
         ]
       },
       {
@@ -1545,14 +1546,14 @@
         "kind": "type",
         "name": "DegradedStage",
         "signature": [
-          "\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
+          "\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ]
       },
       {
         "kind": "interface",
         "members": [
           "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
-          "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
+          "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ],
         "name": "DegradedStageEntry"
       },
@@ -2186,7 +2187,7 @@
           "completeSyncedRefresh: (refreshId: string) => Promise<boolean>",
           "completeWriteRow: (completion: WriteCompletion) => Promise<CompletedWriteRow | null>",
           "computeFactFingerprints: (texts: string[]) => Promise<string[]>",
-          "connect: (config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine; }) => Promise<void>",
+          "connect: (given: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine; }) => Promise<void>",
           "connectedDatabaseUrl: string | undefined",
           "connectionManager: ConnectionManager | null",
           "consolidateFact: (id: number, takeId: number) => Promise<void>",
@@ -2220,7 +2221,7 @@
           "countPendingTextChunks: (pageId: number, column: KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -2637,7 +2638,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<{ id: string; page_id: number; }[]>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; }[]>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; slug: string; }[]>",
           "listPageStatusByRef: (refs: ReadonlyArray<{ source_id: string; slug: string; }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<Array<{ source_id: string; slug: string; status: unknown; }>>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<PageTimelineReceiptRow[]>",
@@ -2853,12 +2854,14 @@
           "private engineSqlOn",
           "private engineSqlRead",
           "private getBulkRetryOpts",
+          "private home",
           "private jitOffRead",
           "private keywordStatementTimeout",
           "private keywordStatementTimeoutSetting",
           "private keywordTimeouts",
           "private linkRead",
           "private onPoisoned",
+          "private open",
           "private ownRawRead",
           "private poisonedDiscards",
           "private poolHealth",
@@ -3416,7 +3419,7 @@
         "kind": "variable",
         "name": "RANKING_ONLY_DEGRADED_STAGES",
         "signature": [
-          "ReadonlySet<\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\">"
+          "ReadonlySet<\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\">"
         ]
       },
       {
@@ -4439,6 +4442,13 @@
       },
       {
         "kind": "function",
+        "name": "freshGatewayConfig",
+        "signature": [
+          "(engine: BrainEngine, config: AIGatewayConfig) => Promise<AIGatewayConfig>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "generateOcrText",
         "signature": [
           "(imageBytes: Buffer, mime: string) => Promise<string>"
@@ -4697,6 +4707,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "withPinnedGateway",
+        "signature": [
+          "<T>(fn: (release: () => void) => Promise<T>) => Promise<T>"
+        ]
+      },
+      {
         "kind": "function",
         "name": "withoutBudgetTracker",
         "signature": [
@@ -4809,6 +4826,13 @@
       },
       {
         "kind": "function",
+        "name": "hasAIInvocationPreflightOnly",
+        "signature": [
+          "() => boolean"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "invokeAI",
         "signature": [
           "<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>, rejected?: (error: unknown) => AIInvocationUsage | null) => Promise<T>"
@@ -4826,6 +4850,13 @@
         "name": "observeAIInvocations",
         "signature": [
           "(observer: AIInvocationObserver) => () => void"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "preflightRetries",
+        "signature": [
+          "<M>(model: M, call: AIInvocation) => M"
         ]
       },
       {
@@ -4867,7 +4898,7 @@
         "kind": "function",
         "name": "withAIInvocationPreflight",
         "signature": [
-          "<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>) => Promise<T>"
+          "<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts?: { keepRetries?: boolean; }) => Promise<T>"
         ]
       }
     ],
@@ -5021,6 +5052,7 @@
           "retrieval_reflex?: boolean | undefined",
           "retrieval_reflex_lexical_arms?: boolean | undefined",
           "retrieval_reflex_max_pointers?: number | undefined",
+          "retrieval_reflex_surname_push?: boolean | undefined",
           "retrieval_reflex_volunteer?: boolean | undefined",
           "retrieval_reflex_window_turns?: number | undefined",
           "schema_pack?: string | undefined",
@@ -5245,6 +5277,13 @@
       },
       {
         "kind": "function",
+        "name": "loadedGuardrailSource",
+        "signature": [
+          "(spec: string) => string | undefined"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "registerGuardrailProvider",
         "signature": [
           "(provider: GuardrailProvider) => void"
@@ -5312,7 +5351,7 @@
         "kind": "variable",
         "name": "CANONICAL_PRICING_VERSION",
         "signature": [
-          "\"2026-12-11.v1\""
+          "\"2026-12-23.v1\""
         ]
       },
       {
@@ -5948,7 +5987,7 @@
           "countPendingTextChunks: (pageId: number, column: KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -5959,7 +5998,7 @@
           "countSourcePages: (sourceId: string, opts?: { includeDeleted?: boolean; }) => Promise<number>",
           "countStaleChunks: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "countStaleFrontmatterKeyPages: (opts: { sourceIds: string[]; }) => Promise<Array<{ source_id: string; n: number; }>>",
-          "countStalePagesForExtraction: (opts?: { sourceId?: string; versionTs?: string; attendance?: \"exclude\" | \"blocked\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
+          "countStalePagesForExtraction: (opts?: { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: \"blocked\" | \"exclude\"; held?: \"exclude\" | \"only\"; wantedProducers?: readonly string[]; }) => Promise<number>",
           "countStaleTakes: (opts?: StaleTakeOpts) => Promise<number>",
           "countTimelineCommentMarkupRows: (sourceIds: readonly string[]) => Promise<number>",
           "countUncomparableFacts: (q: UncomparableFactsQuery) => Promise<Array<{ source_id: string; n: number; }>>",
@@ -6363,7 +6402,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<Array<{ id: string; page_id: number; }>>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; }>>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<Array<{ source_path: string; slug: string; }>>",
           "listPageStatusByRef: (refs: ReadonlyArray<{ source_id: string; slug: string; }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<Array<{ source_id: string; slug: string; status: unknown; }>>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<PageTimelineReceiptRow[]>",
@@ -8407,7 +8446,7 @@
         "kind": "function",
         "name": "extractLinksFromFile",
         "signature": [
-          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; }) => Promise<ExtractedLink[]>"
+          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; slug?: string; }) => Promise<ExtractedLink[]>"
         ]
       },
       {
@@ -8674,21 +8713,21 @@
         "kind": "variable",
         "name": "importFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; }) => Promise<ImportResult>"
         ]
       },
       {
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {
         "kind": "function",
         "name": "importFromFile",
         "signature": [
-          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, filePath: string, relativePath: string, opts?: { noEmbed?: boolean; inferFrontmatter?: boolean; sourceId?: string; forceRechunk?: boolean; activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string>; }>; }; firstCommitAt?: Date; history?: VersionHistory; bodyPolicy?: PageBodyPolicy; content_author?: string | null; text?: string; }) => Promise<ImportResult>"
         ]
       },
       {
@@ -8737,7 +8776,7 @@
         "kind": "function",
         "name": "withImportTransaction",
         "signature": [
-          "(engine: BrainEngine, spec: ImportTransactionSpec) => Promise<void>"
+          "(engine: BrainEngine, spec: ImportTransactionSpec, paid?: boolean) => Promise<void>"
         ]
       }
     ],
@@ -10341,7 +10380,8 @@
           "surfaceSetBy?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
           "token: string",
-          "tokenTtlSeconds?: number | null | undefined"
+          "tokenTtlSeconds?: number | null | undefined",
+          "workOnly?: boolean | undefined"
         ],
         "name": "AuthInfo"
       },
@@ -10780,7 +10820,7 @@
           "countPendingTextChunks: (pageId: number, column: projectionRebuildImpl.KeepColumn) => Promise<{ chunks: number; chars: number; }>",
           "countPendingWakeForgets: () => Promise<number>",
           "countPeopleFolderPages: () => Promise<accessSetupImpl.PeopleFolderCount[]>",
-          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string) => Promise<{ facts: number; takes: number; }>",
+          "countPurgeFingerprintResidue: (sourceId: string, factHash: string, subject: string, visibility?: string) => Promise<{ facts: number; takes: number; }>",
           "countPurgeProbe: (probe: factsPurgePlanImpl.PurgeProbe, rows: number) => Promise<number>",
           "countPurgeReviewRows: (sourceId: string, refs: string[], factIds: number[]) => Promise<factsPurgeImpl.PurgeReviewCounts>",
           "countPurgeVersionsCarryingClaim: (sourceId: string, needle: string, escaped: string, reason: string) => Promise<number>",
@@ -11197,7 +11237,7 @@
           "listPageRefsByIds: (ids: readonly number[]) => Promise<trustTierReads.PageIdRef[]>",
           "listPageSecretOccurrences: (pageIds: readonly number[]) => Promise<{ id: string; page_id: number; }[]>",
           "listPageSegmentShas: (sourceId: string, slug: string, pageId: number) => Promise<string[]>",
-          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; }[]>",
+          "listPageSourcePathsForPurge: (pageIds: number[]) => Promise<{ source_path: string; slug: string; }[]>",
           "listPageStatusByRef: (refs: readonly { source_id: string; slug: string; }[], scope: { excludePrivate: boolean; includeQuarantined?: boolean; }) => Promise<{ source_id: string; slug: string; status: unknown; }[]>",
           "listPageTakeRowNums: (pageId: number) => Promise<number[]>",
           "listPageTimelineReceipts: (sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean) => Promise<pagePurgeSweepImpl.PageTimelineReceiptRow[]>",
@@ -12138,6 +12178,7 @@
           "argv?: string[] | undefined",
           "boot_id?: string | null | undefined",
           "command?: string | undefined",
+          "kernel_lock?: string | null | undefined",
           "owner_token?: string | undefined",
           "pid?: number | undefined",
           "pid_ns?: string | null | undefined",
@@ -12283,6 +12324,13 @@
         "name": "processStartTime",
         "signature": [
           "(pid: number) => string | null"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "publishHeldOwner",
+        "signature": [
+          "(dataDir: string, lock: LockHandle) => void"
         ]
       },
       {
@@ -14152,7 +14200,8 @@
           "schema_version?: \"1\" | undefined",
           "stale_pages: number",
           "timeline_coverage: number | null",
-          "timeline_coverage_score: number"
+          "timeline_coverage_score: number",
+          "timeline_graded_scope?: \"all_pages\" | \"entity_and_event\" | undefined"
         ],
         "name": "BrainHealth"
       },
@@ -14388,7 +14437,7 @@
         "kind": "variable",
         "name": "DEGRADED_STAGES",
         "signature": [
-          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"supersede_chain_truncated\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\"]"
+          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"supersede_chain_truncated\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\", \"steps_failed\", \"steps_incomplete\"]"
         ]
       },
       {
@@ -14402,14 +14451,14 @@
         "kind": "type",
         "name": "DegradedStage",
         "signature": [
-          "\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
+          "\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ]
       },
       {
         "kind": "interface",
         "members": [
           "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
-          "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
+          "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ],
         "name": "DegradedStageEntry"
       },
@@ -14982,7 +15031,7 @@
         "kind": "variable",
         "name": "RANKING_ONLY_DEGRADED_STAGES",
         "signature": [
-          "ReadonlySet<\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\">"
+          "ReadonlySet<\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"steps_failed\" | \"steps_incomplete\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\">"
         ]
       },
       {

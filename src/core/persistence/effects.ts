@@ -172,6 +172,7 @@ async function recordSkippedTarget(engine: BrainEngine, effect: PersistenceEffec
 /** Record a scan target as skipped and move past it without writing the page or its file. */
 async function skipTarget(engine: BrainEngine, effect: PersistenceEffect, snapshot: PageSnapshot, reason: SkippedTarget['reason']): Promise<void> {
   await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
     await recordSkippedTarget(tx, effect, { slug: snapshot.page.slug, reason });
     await finishPage(tx, effect, snapshot);
   });
@@ -910,13 +911,14 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   if (CONTENTION_CODES.includes(code)) { await retryEffect(engine, effect, code, 250); return; }
   // A lost connection, a failed transaction or an abort is never the effect's own failure (GBRA-130); for links and
   // facts-backstop effects neither is a run-scoped refusal.
+  // An abort is this process stopping, so nothing needs to recover: whoever claims next may start at once.
   const derivedKind = DERIVED_KINDS.includes(effect.kind);
   // #13794: a stopping process interrupted it, so whoever runs next (this command's own last pass included) need not wait.
   if (signal?.aborted && (effect.kind === 'git' || effect.kind === 'withdrawal-mirror')) { await retryEffect(engine, effect, code, 0); return; }
   const classified = classifyItemFailure(error);
   const runScoped = classified.scope !== 'item' && (derivedKind || !(error instanceof OperationError));
   if (DEPENDENCY_CODES.includes(code) || signal?.aborted || runScoped || (!derivedKind && transientDatabaseFailure(error))) {
-    await retryEffect(engine, effect, code, 30_000); return;
+    await retryEffect(engine, effect, code, signal?.aborted ? 0 : 30_000); return;
   }
   if (derivedKind) {
     const failureCode = error instanceof OperationError || classified.code === 'internal' ? code : classified.code;

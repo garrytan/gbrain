@@ -37,6 +37,7 @@ const load_learned = () => import('./ops/learned.ts') as Promise<Record<string, 
 const load_ledger = () => import('./ops/ledger.ts') as Promise<Record<string, unknown>>;
 const load_libraries = () => import('./ops/libraries.ts') as Promise<Record<string, unknown>>;
 const load_links = () => import('./ops/links.ts') as Promise<Record<string, unknown>>;
+const load_list_pages = () => import('./ops/list-pages.ts') as Promise<Record<string, unknown>>;
 const load_loops = () => import('./ops/loops.ts') as Promise<Record<string, unknown>>;
 const load_memory_settings = () => import('./ops/memory-settings.ts') as Promise<Record<string, unknown>>;
 const load_notices = () => import('./ops/notices.ts') as Promise<Record<string, unknown>>;
@@ -63,6 +64,7 @@ const load_secrets = () => import('./ops/secrets.ts') as Promise<Record<string, 
 const load_skillopt = () => import('./ops/skillopt.ts') as Promise<Record<string, unknown>>;
 const load_skills_catalog = () => import('./ops/skills-catalog.ts') as Promise<Record<string, unknown>>;
 const load_sources = () => import('./ops/sources.ts') as Promise<Record<string, unknown>>;
+const load_stats = () => import('./ops/stats.ts') as Promise<Record<string, unknown>>;
 const load_storage_manifest = () => import('./ops/storage-manifest.ts') as Promise<Record<string, unknown>>;
 const load_sync_status = () => import('./ops/sync-status.ts') as Promise<Record<string, unknown>>;
 const load_tags = () => import('./ops/tags.ts') as Promise<Record<string, unknown>>;
@@ -81,14 +83,14 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "entity": [load_verbs, "verbOperations"],
   "synthesize": [load_verbs, "verbOperations"],
   "forget": [load_verbs, "verbOperations"],
-  "get_page": [load_pages, "pagesOperations"],
-  "put_page": [load_pages, "pagesOperations"],
-  "delete_page": [load_pages, "pagesOperations"],
-  "list_pages": [load_pages, "pagesOperations"],
-  "restore_page": [load_pages, "pagesOperations"],
-  "purge_deleted_pages": [load_pages, "pagesOperations"],
-  "capture": [load_pages, "pagesOperations"],
-  "fetch": [load_pages, "pagesOperations"],
+  "get_page": [load_pages, "pagesCoreOperations"],
+  "put_page": [load_pages, "pagesCoreOperations"],
+  "delete_page": [load_pages, "pagesCoreOperations"],
+  "list_pages": [load_list_pages, "listPagesOperations"],
+  "restore_page": [load_pages, "pagesLifecycleOperations"],
+  "purge_deleted_pages": [load_pages, "pagesLifecycleOperations"],
+  "capture": [load_pages, "pagesLifecycleOperations"],
+  "fetch": [load_pages, "pagesLifecycleOperations"],
   "find_pages": [load_find_pages, "findPagesOperations"],
   "edit_page": [load_page_edit, "pageEditOperations"],
   "append_page": [load_page_append, "pageAppendOperations"],
@@ -126,7 +128,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "get_timeline": [load_timeline, "timelineOperations"],
   "find_conflicts": [load_views, "viewsOperations"],
   "entity_timeline": [load_views, "viewsOperations"],
-  "get_stats": [load_admin, "adminOperations"],
+  "get_stats": [load_stats, "statsOperations"],
   "get_health": [load_admin, "adminOperations"],
   "run_doctor": [load_admin, "adminOperations"],
   "get_brain_health": [load_admin, "adminOperations"],

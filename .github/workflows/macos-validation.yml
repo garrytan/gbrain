@@ -103,9 +103,7 @@ jobs:
           # verify job keeps the default 120 s.
           GBRAIN_VERIFY_TIMEOUT: '240'
           GBRAIN_VERIFY_MAX_PARALLEL: '2'
-        # tsc peaks near 3.5 GB of heap; the typecheck script sets its own
-        # --max-old-space-size, so no NODE_OPTIONS here (it reached every node
-        # process verify spawns).
+        # No NODE_OPTIONS here: it would reach every node process verify spawns.
         run: |
           node -p '"default node heap limit MB " + require("v8").getHeapStatistics().heap_size_limit / 1048576'
           mkdir -p "$RUNNER_TEMP/bash32"
@@ -144,6 +142,8 @@ jobs:
     # differ up to threefold in speed). A log-normal fit puts 1 run in 7 past
     # 750 s and 1 in 2,000 past 1500 s. One attempt fits the 27-minute step and
     # the 30-minute job.
+    # Every number above is TypeScript 5.9.3. The script runs TypeScript 7 since
+    # 2026-12-23; the bounds stay until this job has enough runs to measure.
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos-validation')
     runs-on: macos-26-intel
     timeout-minutes: 30

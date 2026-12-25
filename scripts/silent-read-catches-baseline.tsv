@@ -453,7 +453,6 @@ src/commands/reindex-multimodal.ts#runReindexMultimodal	promise_catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis	catch_empty	1
 src/commands/reindex-synopsis.ts#runReindexSynopsis<anon@7>	capability_refusal_swallowed	1
 src/commands/schema.ts#readDbSchemaPackConfig	catch_empty	1
-src/commands/schema.ts#runLintCmd>lint	catch_empty	1
 src/commands/search-diagnose.ts#runSearchDiagnose	catch_empty	1
 src/commands/self-upgrade.ts#runSelfUpgrade	catch_empty	1
 src/commands/serve-health.ts#readSelfExits	catch_empty	1
@@ -613,6 +612,7 @@ src/core/ai/base-url-probe.ts#maybeAttachVersionSuffixHint	catch_empty	1
 src/core/ai/build-gateway-config.ts#buildGatewayConfig	catch_empty	1
 src/core/ai/chat-fallback-planes.ts#readChatFallbackPlanes	catch_empty	3
 src/core/ai/decide/index.ts#runLlm	catch_empty	1
+src/core/ai/gateway-model-sources.ts#gatewaySettings>file	catch_empty	1	moved from src/core/ai/gateway.ts#resolveGatewayModels
 src/core/ai/gateway.ts#<module><anon@6>	catch_empty	1
 src/core/ai/gateway.ts#<module><anon@7>	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
@@ -620,7 +620,6 @@ src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
 src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
-src/core/ai/gateway.ts#resolveModelsFrom	catch_empty	1	moved unchanged out of resolveGatewayModels (#13461)
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1
@@ -681,7 +680,6 @@ src/core/behavior-change-notice.ts#takeHttpBehaviorNotice	promise_catch_empty	1
 src/core/behavior-change-notice.ts#upgradedAcrossRelease	catch_empty	1
 src/core/belief/changes.ts#readBodySubjects	promise_catch_empty	1
 src/core/belief/changes.ts#readCreationSubjects	promise_catch_empty	1
-src/core/belief/purge-mirror.ts#readPurgeMirror	catch_empty	1
 src/core/binary-self-update.ts#fetchAlphaRelease	catch_empty	1
 src/core/binary-self-update.ts#fetchReleaseJson	catch_empty	1
 src/core/bootstrap/format.ts#readReceipt	catch_empty	1
@@ -1113,8 +1111,6 @@ src/core/google/loops-extract.ts#runLoopsExtract	catch_empty	1
 src/core/google/loops-reciprocity.ts#ownerWroteToFor	catch_empty	1
 src/core/google/loops-spend.ts#loopsSpendGate	catch_empty	1
 src/core/google/loops-spend.ts#readLoopsExtractDailyCap	catch_empty	1
-src/core/google/people-calendar-sweep.ts#calendarPageRelPathByEventId	capability_refusal_swallowed	1
-src/core/google/people-calendar-sweep.ts#contactPageRelPathByContactId	capability_refusal_swallowed	1
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
 src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1
@@ -1127,8 +1123,8 @@ src/core/imessage/imessage-source.ts#runIMessageSyncInner	capability_refusal_swa
 src/core/imessage/imessage-source.ts#runIMessageSyncInner	promise_catch_empty	1
 src/core/import-checkpoint.ts#clearCheckpoint	catch_empty	1
 src/core/import-checkpoint.ts#loadCheckpoint	catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened	promise_catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened<anon@4><anon@2>	catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened>readSettings	promise_catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened<anon@5><anon@2>	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened>applyPrepared	promise_catch_empty	1
 src/core/import-file.ts#importImageFile>spec.after	catch_empty	1
 src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
@@ -1419,7 +1415,7 @@ src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
-src/core/persistence/links-preparation.ts#prepareAutomaticLinks	promise_catch_empty	1
+src/core/persistence/links-preparation.ts#prepareFinishedLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1
 src/core/persistence/local-edit-adoption.ts#quietMs	promise_catch_empty	1
@@ -1527,8 +1523,7 @@ src/core/persistence/sync-status.ts#recoveryProbe	capability_refusal_swallowed	1
 src/core/persistence/sync-status.ts#unblockSync	promise_catch_empty	1
 src/core/persistence/sync-status.ts#workingHashOf	catch_empty	1
 src/core/persistence/sync-stop-class.ts#fileUnchangedSinceFreeze	catch_empty	1
-src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	2
-src/core/persistence/sync-tail.ts#runSyncTail	promise_catch_empty	1
+src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	1
 src/core/persistence/sync-waivers.ts#unchangedSyncImport	catch_empty	1
 src/core/persistence/sync-waivers.ts#waiveNoopRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-waivers.ts#waivePrescreenedRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1928,7 +1923,6 @@ src/core/transcripts/archive.ts#readersFor	promise_catch_empty	1
 src/core/transcripts/claude-code.ts#detect	catch_empty	1
 src/core/transcripts/codex-hook-lane.ts#discoverNewestCodexRollout>numericDesc	catch_empty	1
 src/core/transcripts/codex-hook-lane.ts#discoverNewestCodexRollout>rolloutsIn	catch_empty	1
-src/core/transcripts/discover.ts#walk	catch_empty	1
 src/core/transcripts/grok.ts#isGrokSessionSidecarStrict	catch_empty	1
 src/core/transcripts/grok.ts#readGrokSummary	catch_empty	1
 src/core/transcripts/secret-audit.ts#loadTranscriptSecretAudit	catch_empty	1

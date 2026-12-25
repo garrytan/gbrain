@@ -356,7 +356,7 @@ wrong with the page.
 | GitHub | warns at 50 MB, rejects at 100 MB | — |
 | Export | streams a page stored in segments, up to the page ceiling; aborts on an inline page whose payload is over 32 MiB, which the 24 MiB ceiling makes unreachable | — |
 | Company-brain inspection | 5 MB per file | unchanged |
-| Transcript ingest input (Claude Code `.jsonl`) | 10 MiB by default, 50 MiB hard cap | unchanged |
+| Transcript ingest and conversation archive input (Claude Code and Codex `.jsonl`) | no limit: read in pieces (`--max-bytes` sets one) | nothing to do |
 | Code files | 5 MB | unchanged |
 | Document conversion (`gbrain capture --file`, `gbrain import <file>`, `gbrain import <dir> --convert-documents`, inbox drops for `.docx`/`.xlsx`/`.pptx`/`.csv`/`.tsv`/`.svg`) | 32 MiB input (5 MiB `.svg`; ZIP 16 MiB/member, 64 MiB decompressed, 5,000 entries, default 200× ratio after 1 MiB grace via `ingestion.zip_max_ratio`; 50 sheets / 10,000 rows × 100 cols; output capped at 24 MiB minus 64 KiB headroom) | split or shrink the file, or raise `ingestion.zip_max_ratio` (1–10,000) for a known-safe archive |
 | HEIC / HEIF / AVIF image decoding (`gbrain import`, multimodal image sync) | 268,402,689 px default (`ingestion.max_image_pixels`), 32,768 max dimension, 15 s decode timeout | resize the image, or raise `ingestion.max_image_pixels` (1,024–2,000,000,000) for a known-safe photo |
@@ -518,7 +518,7 @@ mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.
-DB-only facts and pages (extract receipts included), revision history, the belief ledger (what the brain
+DB-only facts and pages (extract receipts included, and [facts about pages a connector writes](entity-scoped-facts.md#facts-about-connector-pages)), revision history, the belief ledger (what the brain
 had recorded, and when; `gbrain beliefs`), withdrawal state, jobs, settings,
 and authentication records may not be recoverable from Markdown. On a brain with
 several sources or members, an import of an export puts every page in one source
@@ -528,7 +528,8 @@ and verify a restore into a separate location:
 
 - **PGLite:** `gbrain backup create --output <absolute path>`, restored with
   `gbrain backup restore` ([isolated local backup guide](in-agent-setup.md#6-back-up-the-complete-local-database)).
-  The archive also holds each source's folder as it is on disk and a local attachment store.
+  The archive also holds each source's folder as it is on disk and a local attachment store;
+  `--skip-source <id>` and `--no-source-files` leave them out.
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
@@ -542,6 +543,48 @@ and verify a restore into a separate location:
   [embedding migrations](../embedding-migrations.md#postgresql-dump-into-a-separate-newly-created-database).
 
 Treat database backups as sensitive. See the [system-of-record contract](../architecture/system-of-record.md).
+
+<a id="deleted-pages"></a>
+## Getting a deleted page back
+
+**Say to your agent:** *"I deleted my plan page last week. Can you get it back?"*
+The agent tries `gbrain restore notes/plan`, and if the page is already gone it
+runs `gbrain pages kept notes/plan` and brings the copy back.
+
+`gbrain delete` hides a page. For 72 hours (`purge.retention_hours`),
+`gbrain restore <slug>` undoes that. After that the nightly cleanup erases the
+page, and keeps a copy first:
+
+- `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
+- `gbrain pages kept restore <id>` brings the page back with its text, labels, tags,
+  takes, timeline, raw data and attachments. If the name is in use again, nothing is
+  overwritten: add `--to <new slug>`.
+- `gbrain pages kept erase <id>` deletes a copy for good.
+
+**Links, facts and older versions don't come back by themselves yet,** and neither do
+takes and timeline entries that others couldn't see. They are in the copy:
+`gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
+aren't copied.
+
+A page never comes back more open than it was. If a folder rule or the page it was
+made from kept others out, it comes back private, even if that rule is gone by then.
+Only the owner can see the copies, on the machine the brain runs on; connected agents
+and other people aren't told about them. A database backup contains them, and
+`gbrain backup create` says so. A Markdown export doesn't.
+
+A purge you order keeps no copy: `gbrain delete <slug> --purge`,
+`gbrain pages purge-deleted`, `gbrain maintain --purge` and a submitted `purge` job.
+Older copies under the same name go too. `gbrain forget <id> --purge` cuts the claim
+out of every copy in that source. A copy of a page that was made from a purged page
+stays, readable only by you.
+
+gbrain sometimes moves a page into another one: when a file is renamed in Git and there
+already is a page at the new name, or when it merges a duplicate. The copy of the old page
+then belongs to the page that stays, and purging that page removes it too.
+
+Copies take up space until you erase them. An archived source isn't erased by itself
+either: `gbrain sources restore <id>` works at any time, and
+`gbrain sources purge <id> --confirm-destructive` deletes it for good.
 
 <a id="purge"></a>
 ## Expire versus purge
@@ -564,11 +607,13 @@ published in one write (one Git commit on a source that commits through
 gbrain), and the withdrawal commits with it. A forget waits for the source's
 writer like any other write, so while that writer is unavailable the forget is
 accepted and pending, and the fact is still recalled. The withdrawal itself is
-a database row, and only `forget` records one: a page write or sync of a struck
-row imports an expired fact and withdraws nothing, so a brain rebuilt from Git
-can save that claim again until it is forgotten there. A fact saved without an
-entity is a row of the `memory/unattributed` page, so its withdrawal has a file
-too.
+a database row, and it gets a small file of its own in the source's repository
+(`.gbrain/withdrawals/`) with a fingerprint of the claim, never its text. A brain
+rebuilt from Git reads those files and still refuses the claim. Some withdrawals
+have no such file, for example those on private pages that aren't in Git:
+[which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
+Only the database backup has them. A page write or sync of a struck row imports
+an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that
@@ -633,13 +678,70 @@ What one purge does, in one transaction:
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.
 
-On a terminal the CLI prints the dry-run receipt and asks you to type the
-fact's 8-character token; without a terminal it needs `--yes` and
-`--request-id`. `--match "<text>"` lists candidate ids and never purges.
-`--status --request-id <id>` reports completion: `committed` (effects such as
-the file rewrite still running, exit 10), `complete` (exit 0) or `incomplete`
-(an effect failed or a swept store still holds the claim, exit 75; retry with
-the same request id).
+**The dry run lists everything the purge would delete.** "The same claim"
+ignores capitals and punctuation, so purging `Clock drift was -5ms` also
+deletes `Clock drift was 5ms`. Under "Would delete", a fact with the same text
+says so and one that differs is printed in full, with its date and page row; the
+pages it would edit follow. Matching rows in those pages' saved versions go too
+and are only counted, and so are uploads in progress that hold the text. A timeline
+row linked to the fact is listed with its page, date and text.
+
+On a terminal the CLI prints that dry run and asks you to type the fact's
+8-character token. Without a terminal it needs `--yes` and `--request-id` with
+the `--expected-revision` that the dry run printed; the dry run prints the whole
+command, with `--brain` and `--source`. Without that revision, if anything it
+would delete changed since, or if it is another brain, the purge deletes
+nothing, prints the new preview with the full command and exits 3: show it to
+the user and ask again.
+Repeating the command with the same request id returns what `--status` returns for
+it, with the same exit code, and deletes nothing more; other input with that id is
+refused.
+`--match "<text>"` lists candidate ids and never purges. A purge works through its
+queued file and Git work for up to 10 seconds before it answers, with or without
+a running gbrain server; `--status` only looks. GBrain commits page files only
+where Git durability is on. Elsewhere the answer names each file (`last_commit`)
+whose last commit still holds the fact, until you commit the changed file.
+
+<a id="purge-text-elsewhere"></a>
+**A purge gives two answers.** `fact_deleted` says whether the fact is gone.
+`text_elsewhere` says whether its text is gone from every other place, and this
+version always answers `incomplete`: it cannot prove that no copy is left. That
+is not a failed purge. `--status --request-id <id>` reports both, with an exit
+code a script can act on:
+
+| Exit | `completion` | What it means | What to do |
+|---|---|---|---|
+| 10 | `committed` | the fact is deleted from the database; queued work, such as rewriting its page file, is not done. The message names the page files (`waiting`) that still hold it | run the `--status ... --continue` command the message prints, or look again later when it says a gbrain process does the work |
+| 75 | `incomplete`, `incomplete_reason: "temporary"` | an effect failed, a sweep is not done, or a `--match` search was cut short | run the same `--status` command again (with `--continue` for a stalled sweep) |
+| 19 | `incomplete`, `incomplete_reason: "search_cut_short"` | the fact is deleted; the search for other copies stopped early, and only a search with the purged text can finish it | do not retry; run the `--status ... --match` command the message prints |
+| 19 | `incomplete`, `incomplete_reason: "page_file_present"` | the fact is deleted; a page file that differs from its page still has the text, or this machine can't check it. GBrain left it alone (`held_files`) | take the text out of the file by hand, or preview `gbrain repair file-drift --source <id>`; then run the `--status` command again on the machine that holds the files |
+| 19 | `incomplete`, `incomplete_reason: "text_removal_not_supported"` | the fact is deleted; this version cannot remove or rule out every copy of its text | do not retry; look at the places it names |
+
+The message names the places where GBrain found the fact's words, or a mention
+of its id (`fact_id=<id>`), and the places it could not check. This helps you
+look; it proves nothing. GBrain reads its own tables and the source's Markdown
+files. It does not search other sources, Git history, backups, attachments and other files that
+are not Markdown, files outside the page folder, logs, or copies on other
+machines, and it recognizes other wordings only where they name the id. It never
+repeats the purged text, and withholds a file or page name that states it. One
+exception: `--status` without `--match` shows the name of a page or file created
+after the purge, whatever it says.
+
+- A confirmed purge deletes only what its preview showed. If a linked timeline row
+  was added, moved or changed since, it deletes nothing and prints a new preview.
+- A request id names one purge. Repeating it returns that purge's result, finishes
+  only its own cleanup, and is refused with other input, also in a restored brain.
+- A `--reason` that states the fact is refused, because the reason is kept.
+- Purge deletes timeline rows linked to the fact. No later write, running
+  extraction or restore files them again, also after the page is renamed. The
+  entry stays in page text, saved versions and write records: edit it out of
+  each named page.
+- The same statement saved about someone else is a separate fact and stays. The
+  message gives its fact id and whom it is about, or "a private record" when that
+  fact is private. `gbrain forget <id> --purge --dry-run` shows the owner whose it
+  is. Nothing about it is stored with the purge, and remote callers cannot ask.
+- GBrain does not keep the purged wording. To search for it again, add
+  `--match "<the fact's text>"` to `--status`.
 
 **The receipt lists residuals first.** Purge removes content from live stores;
 it is not physical erasure. Out of its reach, and named in every receipt: the
@@ -663,7 +765,10 @@ The tombstone fingerprint of a short claim is guessable: anyone who already
 knows the claim can confirm it was purged. It never reveals what an unknown
 claim said.
 
-`gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
+`gbrain delete <slug> --purge` purges a whole page the same way. `--dry-run` names
+the page and prints the command with its `--expected-revision`; without that, or
+when the page changed since, the purge is refused, also with `--force`. It removes
+facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
 write intents, attached file records and blobs, and the page row with its
 chunks, versions, timeline, links and raw data. It also strips derived fact rows
@@ -684,6 +789,28 @@ prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
 dropped, keeps no copy of that content in its stored write request.
 
+**When a page purge is done.** The answer first says what happened
+(`page_deleted: true`, `status: "purged"`), then what is left. Like a fact
+purge, it never says that the text is gone everywhere: `text_elsewhere` is
+always `incomplete`, and the exit code is 10, 19 or 75, never 0. A backup can also
+hold the folder of a source: if the file of a purged page comes back with it, the
+restore names that file. Delete it before you connect the folder.
+
+| Exit | `incomplete_reason` | What to do |
+|---|---|---|
+| 10 | (none, `completion: "committed"`) | run the printed `--status ... --continue` command; it does the queued work and tries a failed step again, with or without a server. A running server finishes the queued work by itself, usually within a minute; the same command without `--continue` checks |
+| 75 | `temporary` | the same |
+| 19 | `text_removal_not_supported` | nothing: the page, its file and the last commit are clean, and GBrain cannot rule out other copies |
+| 19 | `last_commit_not_updated` | the text is still in the last commit (`last_commit`) or staged for the next one (`staged`). Run the printed Git command: it takes out only the purged files and leaves your other changes alone. GBrain commits page files itself only where Git durability is on |
+| 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's. Or a file of another page that was edited by hand still has a fact made from the purged one (`held_files`); take it out by hand |
+| 19 | `page_folder_not_checked` | Git is missing or could not read the folder (`not_checked` says why), so look there yourself |
+| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there if no other page uses it. GBrain does not look again, so it stays listed |
+
+`--status --continue` never deletes a page or an attached file, and with
+`--dry-run` it changes nothing and only says whether there is work to do. A page
+purge that kept the
+page (`purge_held`) exits 19 too.
+
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 
 An owner purge held to keep a derived page private (`derived_origin_parked`)
@@ -698,6 +825,126 @@ live purge. A host that runs each gbrain writer in a home directory it removes
 after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
+A replayed fact purge also deletes the fact's linked timeline entries. A replay
+deletes only what is proven to be the purged fact: the recorded id, the text and
+the time it was made all match. A page needs its recorded lifetime, or its id,
+content and the time it was made. So a brain that was used since its backup keeps
+what it saved on its own, also when that has the number and text of a purged page
+or fact. The purged page itself stays there and is named when its text was changed
+since the backup. If its text is unchanged, it goes with everything on it, newer
+timeline entries and takes included. Whoever has the old name now, or says the same, keeps theirs. The dry run
+of `gbrain beliefs replay-purges` names each page it would delete. An earlier
+version did not record when a page was made; for its purges, a replay by hand from
+the record file names a page it cannot match by lifetime and leaves it. Your copies of
+deleted pages ([above](#deleted-pages)) follow the same rule: the ones the purge dropped go, and a copy of
+the purged page with something new written in it stays and is named. The restore names what the text is still in, as a live purge does.
+`gbrain backup restore` and `gbrain beliefs replay-purges --apply` exit 0 when
+every known purge was applied again. They exit 19 when a person has to look:
+
+- **The backup did not hold the fact.** GBrain cannot say that it is gone. The
+  same statement about that entity is refused from then on.
+- **The backup holds the same statement, and GBrain cannot tell whether it is the
+  purged one.** It deletes nothing and hides that fact until you open its source again. A purge
+  recorded by an earlier version stored no ids, so its fact always ends here.
+- **The purge may never have finished** (the record holds its start and not its
+  end). Nothing is deleted for it. Its fact is hidden, and the source of its fact
+  or page is closed until you decide.
+- **The purge record is incomplete**: a line is damaged or cut short, or it does
+  not hold the purges it was given, or the file that counts them is missing. GBrain
+  applies every whole line and names what is wrong. Every source is closed until you open it. Restore again with a whole
+  copy of the file, or purge the text again.
+
+<a id="hidden-after-restore"></a>
+**After a restore, a source with a hidden fact, or with a page whose purge may not
+have finished, is closed** until you open it again. A hidden fact does not show in recall or search. Only you, at the command line on the
+brain's own machine, can read the source. Every other connection, agents
+connected through MCP and your own remote logins included, can read and change
+nothing in it. They are told only that the source is closed after a restore and
+that its owner has to open it. Other sources stay open, and nothing derived from
+the closed one shows through them.
+
+Your own work goes on as before: you can read and change the source at the command
+line, and your jobs, such as embedding, extraction and the nightly cycle, still use
+the models you set up. What they make from a closed source is
+closed to others too, also when they save it in an open one, as `gbrain think --save`
+can. A fact, take or timeline entry made from it closes the whole page it is written
+on. All of it reads again once you open the source, unless GBrain saved it as private,
+as it does with an answer made from another source.
+`gbrain export` leaves the source and what was made from it out and says so.
+
+Run `gbrain beliefs open` at a terminal, for one source (`gbrain beliefs open <id>`)
+or for all of them. It shows everything GBrain could not decide, with its words or
+the page's title, and the command that deletes each. Then it asks once:
+
+- Delete first what should go, and run the command again.
+- Type `open` if the rest may stay. A page and what it says become readable again, but
+  a hidden fact or take stays out of search and recall. To use the statement again, save it in other words.
+- Anything else leaves the source closed.
+
+Nothing else opens a source. Deleting what is listed doesn't, and neither does a
+restart, a sync, an upgrade or another replay. If a restore adds something while you
+are asked, nothing opens and you see the new list the next time. Without a
+terminal, or in an agent's own terminal, the command refuses.
+`gbrain beliefs hidden` shows the same list by number and page, without the words, so
+an agent can tell you what is waiting. `gbrain doctor` shows a closed source and the
+command. If GBrain can't read whether a source is closed, it treats it as closed.
+A restore that leaves nothing undecided closes nothing, and neither does an ordinary
+upgrade, sync or purge.
+
+**Update GBrain on every machine that uses the brain before you restore a backup.**
+The database itself keeps a source closed, also when an older version of GBrain
+works on the same Postgres database. Its sync finishes and changes nothing about it.
+That version has no `gbrain beliefs open`: its `gbrain doctor` and `gbrain access
+rule list` blame the folder-rule file of the closed source, and other
+connections are told to wait for it. That file is fine, so don't change it. It also doesn't hide what was made from the closed source and saved
+in an open one. Run this version, or a newer one, to see
+why and to open the source. PostgreSQL also writes a warning with the command to
+its log. Removing a closed source with `gbrain sources remove` works as before.
+
+On Postgres, a database role that may not read `access_pending_coverage` learns
+that a source is closed, but not why. `gbrain beliefs hidden` and `gbrain doctor`
+then name the missing permission; see [Folder access
+tables](../reference/engines-internals.md#folder-access-tables).
+
+If a line of the purge record is damaged or lost, or the file that counts its
+purges is missing, GBrain cannot tell which source such a text was in, so every source of
+the backup closes. Look for what you purged after the backup and delete it, then
+open them. If you purged nothing, open them right away. GBrain doesn't ask again
+unless you restore again with such a record.
+
+**How far a record can speak.** `purge-events.last.json`, next to the record,
+counts its purges and says when the last one was written. With both whole, a
+restore says "complete as of" that time: a purge made later cannot be known from
+the backup. If the original PGLite brain is still at its place, the restore
+compares its database too, and applies purges the record lost. A record without
+that file exits 19, because later purges could be missing. If you know that none
+was made, run the restore at a terminal and confirm it when asked; an agent or
+script cannot. The confirmation is stored in the restored brain, so the restore
+doesn't close its sources for this. If an earlier run already closed them, open
+them with `gbrain beliefs open`. `gbrain doctor` warns when a brain's own record lacks that file; `gbrain
+post-upgrade`, a backup or the next purge writes it. When there is no
+record and no sign of a purge, the restore exits 0 and warns, with the backup's
+date, that whatever was purged since may be back.
+
+<a id="purge-replay-first"></a>
+**No purge before the replay.** After a restore, a new page or fact can have the
+name or number of one that was purged later. A purge command from before the
+restore would then delete the wrong one for good. So GBrain refuses every purge
+with `purge_replay_required` while the record beside the brain holds a purge the
+database does not know, or when a PostgreSQL database is not the one its last purge
+ran in. The refusal prints the replay command. A move to another server or a
+failover looks the same and needs that command once. A request id that a restore
+already applied is refused for every other purge.
+
+An older PostgreSQL backup, from before this check, restored on a machine without
+the purge record looks like a brain that never purged anything. An old purge
+command still deletes nothing newer there: each one carries the revision of what
+its preview showed, and another page or fact that has the name or number now has
+another revision. What was purged after that backup is back, though. Copy
+`purge-events.jsonl` and `purge-events.last.json` to that machine and run the replay.
+
+Restoring an archive into the Rust engine
+does not search for leftover text.
 
 ## Verify in the actual harness
 
