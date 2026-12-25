@@ -34,6 +34,7 @@ import { resolveBrainId as resolveBrainIdForDbMarker } from '../core/brain-resol
 import { captureHookSessionCwd } from '../core/session-cwd.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AIGatewayConfig } from '../core/ai/types.ts';
+import { timelineScopeLabel } from '../core/timeline-grading.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, type OperationMeta, opError, opOwnsSource } from '../core/ops/contract.ts';
 import { cliOps } from './op-manifest.ts';
@@ -57,7 +58,7 @@ import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-n
 import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
 import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue, parseTrailingPostDashJsonOrThrow } from './op-param-values.ts';
-import { parseGlobalFlags, setCliOptions, getCliOptions, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
+import { parseGlobalFlags, setCliOptions, getCliOptions, shownCommand, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
 import { runCliPreflight } from '../core/cli-preflight.ts';
 import { hasDryRunFlag, isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
 import { conceptNudge } from '../core/search/query-intent.ts';
@@ -91,7 +92,7 @@ import { formatEntityResult, markEntityMiss } from './entity-format.ts';
 import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedDegradedStamp } from './op-notices.ts';
 import { admitAcrossCliCalls } from '../core/notice-ledger.ts';
 import { searchTimingsDocument, searchTimingsLine, timeCliPhase } from './search-timings.ts';
-import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts';
+import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts'; import { isOneShotReadOperation } from './one-shot-read.ts';
 
 // db-availability loop: best-effort brain-id for the GBRAIN_DB_ACCESS marker,
 // so a MOUNT's DB failure reads as `brain=<id>` instead of masquerading as a
@@ -349,7 +350,7 @@ async function main() {
   // only, fail-open, never blocks. Skips the update path's own commands + sets
   // GBRAIN_SKIP_STARTUP_HOOKS for their children. Runs for every real command.
   let backupNagEmitted = false;
-  if (!helpRequested) {
+  if (command === 'custody') process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1'; else if (!helpRequested) { // custody prints only its own result and starts no other process
     maybeEmitUpdateMarker(command, args);
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
     backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
@@ -367,7 +368,7 @@ async function main() {
   let subArgs = routed.subArgs;
   dispatchedCommand = command; dispatchedArgs = subArgs;
   if (cliOpts.as !== undefined && !helpRequested) (await import('./as-preview.ts')).refuseAsOutsideOperations(command, subArgs, !CLI_ONLY.has(command) && (cliOps.has(command) || cliAliases.has(command))); // GBRA-218
-  if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); // GBRA-498: never refused
+  if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(shownCommand(command))); // GBRA-498: never refused
   {
     const { directPoolProfileForCommand, setDirectPoolProfile } = await import('../core/direct-pool-profile.ts');
     setDirectPoolProfile(directPoolProfileForCommand(command, subArgs));
@@ -554,7 +555,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   (await import('../core/persistence/claim-phase.ts')).markOneShotCommand();
   // Shared operations (fall through to aliases, e.g. link-add -> add_link)
   const meta = command === 'episodes' ? { name: 'episode_query' } : cliOps.get(command) ?? cliAliases.get(command);
-  if (!meta) exitCliError(usageError(`Unknown command: ${command}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), command);
+  if (!meta) exitCliError(usageError(`Unknown command: ${shownCommand(command)}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), shownCommand(command));
   const { loadOperation } = await import('../core/operation-load.ts');
   const op = (await loadOperation(meta.name))!;
   if (isSkillBundleWriter(op.name) && cliOpts.rawDryRun) exitCliError(skillBundlePreviewError(op.name), command);
@@ -597,7 +598,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   const queryHasAlt = op.name === 'query' && typeof params.image === 'string' && params.image.length > 0;
   for (const [key, def] of Object.entries(op.params)) {
     if (def.required && params[key] === undefined) {
-      if (queryHasAlt && key === 'query') continue;
+      if ((queryHasAlt || (op.name === 'query' && isRustNext(cfgPre))) && key === 'query') continue;
       const cliName = op.cliHints?.name || op.name;
       const positional = op.cliHints?.positional || [];
       const usage = positional.map(p => `<${p}>`).join(' ');
@@ -605,6 +606,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     }
   }
   if (op.name === 'edit_page') (await import('./edit-file-args.ts')).validateEditCliParamsOrExit(params, command);
+  if (isRustNext(cfgPre) && (await import('../core/brain-resolver.ts')).resolveBrainId(cliOpts.brain) === 'host') return (await import('./rust-next/command.ts')).runRustNextOperation(op.name, cfgPre!, params, cliOpts, enforcedClass !== undefined).catch(e => exitCliError(e, command));
   if (isThinClient(cfgPre)) {
     // A thin client has no local mounts — an explicit --brain cannot be
     // honored and must not be silently dropped (same loud-beats-silent rule
@@ -645,8 +647,8 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   }
 
   const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
-  // No live serve owns the selected brain; connect through the normal lock path.
-  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' || (op.mutating === true && params.dry_run === true), readOnly: op.mutating === true && params.dry_run === true }));
+  const oneShotRead = isOneShotReadOperation(op, params); // No live serve owns the selected brain; connect through the normal lock path.
+  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead, readOnly: op.mutating === true && params.dry_run === true }));
   // #2084: the teardown contract (bounded drain of every background-work sink,
   // bounded disconnect, computed-deadline backstop) lives in finishCliTeardown
   // — see src/core/cli-force-exit.ts for the full design. The hard-deadline
@@ -667,7 +669,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // timeout the abandoned handler may hold ref'd sockets — harmless here,
   // because the import.meta.main seam exits explicitly on every one-shot path.
   const READ_OP_TIMEOUT_MS = 180_000;
-  const configSnapshot = op.scope === 'read' ? takeStartupConfigSnapshot(engine) ?? openRequestConfigSnapshot(engine) : null;
+  const configSnapshot = oneShotRead ? takeStartupConfigSnapshot(engine) ?? openRequestConfigSnapshot(engine) : null;
   const asPreview = await (await import('./as-preview.ts')).openAsPreview(engine, cliOpts.as, command, op.mutating === false); // GBRA-218 local --as <member>; GST-2490: owner lineage on reads only
   // GST-2476 G2: an enforced read runs as the member's stdio server would answer it; an enforced write is checked first.
   const enforced = enforcedClass ? await import('./enforced-member.ts') : null;
@@ -746,7 +748,8 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         throw e;
       }
     } else {
-      rawResult = await (await import('../core/persistence/write-wait.ts')).runDirectOpWithWriteWait(op, params, () => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params))));
+      const runOp = () => (configSnapshot ? configSnapshot.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))) : withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params))));
+      rawResult = op.mutating && !params.dry_run ? await (await import('../core/persistence/write-wait.ts')).runDirectOpWithWriteWait(op, params, runOp) : await runOp();
       if (op.mutating && !params.dry_run && !isReadOnlyEngine(engine)) await captureCapacityNotices(engine); // #6696 (A4)
       if (enforced && enforcedClass === 'write') await enforced.recordEnforcedReceipts(op.name, rawResult, params);
     }
@@ -1331,7 +1334,7 @@ export { findUnknownFlag, buildCliAliases, cliAliases, findUnknownOpFlag, valida
 setSkillSurfaceProvider(cliSurface);
 
 
-const SELECTED_CONFIG_BY_ENGINE = FILE_CONFIG_BY_ENGINE as WeakMap<BrainEngine, GBrainConfig>;
+const SELECTED_CONFIG_BY_ENGINE = FILE_CONFIG_BY_ENGINE;
 
 /**
  * Adversarial-review fixup (PR #4186): which BrainEngine instances came from
@@ -1685,7 +1688,7 @@ export function formatResult(
         lines.push(`Timeline coverage (entity pages): ${entityNa}`);
       }
       if (h.timeline_coverage_score !== undefined) {
-        lines.push(`Timeline density (entity and event pages): ${h.timeline_coverage_score}/15 (brain-score component)`);
+        lines.push(`Timeline density (${timelineScopeLabel(h.timeline_graded_scope)}): ${h.timeline_coverage_score}/15 (brain-score component)`);
       }
       if (Array.isArray(h.most_connected) && h.most_connected.length > 0) {
         lines.push('Most connected entities:');
@@ -2511,6 +2514,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
  * @cliPipelineStage
  */
 async function connectCliOnlyEngine(command: string, args: string[]): Promise<BrainEngine | null> {
+  if (command === 'serve' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try { return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args); } catch (e) { exitCliError(e, command); }
   // All remaining CLI-only commands need a DB connection.
   // db-availability loop (4c): `serve` alone survives a dead POSTGRES here —
   // degraded mode keeps the MCP server present in the harness (the classified
@@ -2672,6 +2676,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';

@@ -105,6 +105,8 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
       added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   }
   if (result.errors > 0) return { ...empty, status: 'blocked_by_failures', added: result.imported, chunksCreated: result.chunksCreated, failedFiles: result.errors };
+  if (result.pending) return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: result.imported, pagesAffected: [], chunksCreated: result.chunksCreated,
+    added: result.imported + result.pending, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   // A managed brain fences source checkpoints to coordinated writers; the classic import stamps last_sync_at itself.
   if (managed) {
     const attribution = await maintenanceAttribution(engine);

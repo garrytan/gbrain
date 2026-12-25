@@ -119,7 +119,7 @@
     "ci:ubicloud": "bun run scripts/ci-ubicloud.ts",
     "ci:ubicloud:diff": "bun run scripts/ci-ubicloud.ts --diff",
     "ci:select-e2e": "bun run scripts/select-e2e.ts",
-    "typecheck": "node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo",
+    "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo",
     "check:jsonb": "bash scripts/check-jsonb-pattern.sh",
     "check:jsonb-params": "node scripts/check-jsonb-params.mjs",
     "check:search-path": "bash scripts/check-search-path.sh",
@@ -164,8 +164,7 @@
     "check:getpage-scope": "node scripts/check-getpage-scoped-write.mjs",
     "check:relative-dotdot": "node scripts/check-relative-dotdot.mjs",
     "check:origin-assignment": "node scripts/check-origin-assignment.mjs",
-    "prepublish:clawhub": "bun run build:all",
-    "publish:clawhub": "clawhub package publish . --family bundle-plugin",
+    "pack:openclaw-plugin": "bun scripts/pack-openclaw-plugin.ts",
     "check:skill-refs": "bun scripts/check-skill-refs.mjs",
     "gate:skills": "bash scripts/skills-commit-gate.sh",
     "check:guard-self-test": "bash scripts/guard-self-test.sh",
@@ -216,6 +215,7 @@
     "check:vendor-postgres": "bash scripts/check-vendor-postgres.sh",
     "check:structural-manifest": "bash scripts/check-structural-manifest.sh",
     "regen:all": "bun scripts/regen-all.ts",
+    "merge:master": "bun scripts/merge-master.ts",
     "release:restamp": "bun scripts/release-restamp.ts",
     "release:unstamp": "bun scripts/release-restamp.ts --unstamp",
     "migrations:renumber": "bun scripts/release-restamp.ts --renumber",
@@ -247,6 +247,7 @@
     "@jsquash/avif": "^2.1.1",
     "@jsquash/png": "^3.1.1",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "age-encryption": "0.3.1",
     "ai": "^6.0.168",
     "chokidar": "^4.0.3",
     "cookie-parser": "^1.4.7",
@@ -277,7 +278,8 @@
     "ajv": "8.18.0",
     "bun-types": "^1.3.13",
     "fast-check": "^4.8.0",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "typescript-7": "npm:typescript@7.1.2"
   },
   "trustedDependencies": [
     "@electric-sql/pglite"
@@ -286,7 +288,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.885.0",
+  "version": "0.60.887.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",

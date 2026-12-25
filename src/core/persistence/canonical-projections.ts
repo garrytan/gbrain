@@ -1,3 +1,4 @@
+import { notPurgedMirrorSql } from '../engine-sql/timeline.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -24,10 +25,11 @@ import { OperationError } from '../ops/contract.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
+import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows, withheldTimelineRows } from '../trust/fence-guard.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
-import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
+import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { projectFactFenceGeneration } from '../generations/adapters/fact-rows.ts';
 import { openedFactRowSql } from './context.ts';
 import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
@@ -483,10 +485,12 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
 /**
  * A row `get_timeline` filters although its page is readable stays as it is, out of the page's text. Only a diary entry is
  * deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
- * normalized key. A respaced bullet replaces it only when no other stored row has that key.
+ * normalized key. A respaced bullet replaces it only when no other stored row has that key. An entry copied from a meeting
+ * follows that meeting's settings, which the page's text would not: it is never written there, and is deleted as any other.
  */
 async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],
   exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
+  rows = rows.map(row => row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
   const asked = rows.filter(row => row.action !== 'keep' && (row.action !== 'refresh_detail' || exactIncoming.get(exactTimelineKey(row)) !== row.detail)).map(row => Number(row.id));
   const withheld = new Map((await withheldTimelineRows(engine, asked)).map(row => [Number(row.id), row.own]));
   return rows.map(row => withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
@@ -639,6 +643,7 @@ function insertCanonicalTimeline(tx: BrainEngine, pageId: number, entries: Extra
     summary: sanitizeForJsonb(entry.summary), detail: sanitizeForJsonb(entry.detail || '') })));
   return tx.executeRaw(`INSERT INTO timeline_entries (page_id,date,source,summary,detail)
     SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
+    WHERE ${notPurgedMirrorSql('r.detail', '(SELECT source_id FROM pages WHERE id=$1)')}
     ORDER BY r.ord
     ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`, [pageId, rows]);
 }
@@ -664,9 +669,12 @@ export function compileCanonicalProjections(page: ParsedPage, slug: string, sour
  * Refuse, rather than silently delete, rows a fence quoted in markdown code
  * still holds: readers project nothing from such a fence, so a real fence
  * wrapped in a code block would otherwise expire its facts and drop its takes.
+ * Facts everyone may read are the exception (GST-7254): a code fence with no partner makes a quoted example live and
+ * stores its rows, and the write that closes the block takes them back. They expire with their before-state recorded, and
+ * the page keeps their text. Returns whether every stored row of the page is in such an example and no fence is live.
  */
 async function refuseQuotedFenceLoss(tx: BrainEngine, pageId: number, quoted: { facts: Map<string, FenceSection>; takes: Map<string, FenceSection> },
-  takeRowsGone: number[], factRows: ReturnType<typeof extractFactsFromFenceText>, slug: string, sourceId: string): Promise<void> {
+  takeRowsGone: number[], factRows: ReturnType<typeof extractFactsFromFenceText>, read: FenceRead['state'], slug: string, sourceId: string): Promise<boolean> {
   const refuse = (fence: 'facts' | 'takes', lost: Array<{ row_num: number; section: FenceSection }>) => fenceOperationError({ reason: 'quoted_fence_rows', fence,
     section: lost[0]!.section, rows: [...new Set(lost.map(r => Number(r.row_num)))].slice(0, FENCE_ROWS_MAX), columns: [], line: null }, slug, sourceId);
   if (quoted.takes.size && takeRowsGone.length) {
@@ -674,14 +682,17 @@ async function refuseQuotedFenceLoss(tx: BrainEngine, pageId: number, quoted: { 
     const lost = gone.flatMap(r => { const section = quoted.takes.get(`${r.row_num}:${r.claim}`); return section ? [{ row_num: r.row_num, section }] : []; });
     if (lost.length) throw refuse('takes', lost);
   }
-  if (quoted.facts.size) {
-    const kept = new Set(factRows.map(f => `${f.row_num}:${f.fact}:${f.visibility}`));
-    const live = await tx.executeRaw<{ row_num: number; fact: string; visibility: string }>(`SELECT row_num,fact,visibility FROM facts
-      WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL`, [sourceId, slug]);
-    const lost = live.flatMap(r => { const section = kept.has(`${r.row_num}:${r.fact}:${r.visibility}`) ? undefined : quoted.facts.get(`${r.row_num}:${r.fact}`);
-      return section ? [{ row_num: r.row_num, section }] : []; });
-    if (lost.length) throw refuse('facts', lost);
-  }
+  if (!quoted.facts.size) return false;
+  const kept = new Set(factRows.map(f => `${f.row_num}:${f.fact}:${f.visibility}`));
+  const stored = (await tx.executeRaw<{ row_num: number; fact: string; visibility: string; extracted: boolean }>(`SELECT row_num,fact,visibility,
+      COALESCE(source,'') LIKE 'cli:extract-conversation-facts%' AS extracted FROM facts
+    WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL`, [sourceId, slug]))
+    .map(r => ({ ...r, section: kept.has(`${r.row_num}:${r.fact}:${r.visibility}`) ? undefined : quoted.facts.get(`${r.row_num}:${r.fact}`) }));
+  const lost = stored.flatMap(r => r.section ? [{ ...r, section: r.section }] : []);
+  if (!lost.length) return false;
+  const example = read === 'absent' && stored.every(r => r.section || r.extracted);
+  if (lost.some(r => r.visibility !== 'world') || !example && read !== 'parsed') throw refuse('facts', lost);
+  return example;
 }
 
 /** A new fence row's number already names a different stored take: typed `invalid_fence`, wire `take_row_collision` (E4). */
@@ -762,7 +773,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const heldTimeline = await heldRows(tx, 'timeline_entries', [...pinnedRows.keys()].filter(rowId => !withheld.has(rowId)));
     const stays = (row: { id: number }) => withheld.has(Number(row.id)) || heldTimeline.has(Number(row.id));
     const deletions = JSON.stringify(deletionRows.filter(row => !stays(row)));
-    const refreshes = JSON.stringify(refreshRows.filter(row => !stays(row)));
+    const refreshes = refreshRows.filter(row => !stays(row));
     const entries = new Map(timeline);
     for (const row of deletionRows) if (row.drifted && withheld.has(Number(row.id))) entries.delete(row.key);
     const heldTakes = projectFences ? await guardFenceTakes(tx, id, takes, takeRowsGone) : [];
@@ -773,7 +784,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         rows: [...heldTimeline].map(([rowId, tier]) => ({ id: rowId, tier, change: deletionRows.some(row => Number(row.id) === rowId) ? 'removed' as const : 'detail_changed' as const })) }),
       ...await contestHeldRows(tx, { sourceId, slug, table: 'takes', proposer: 'fence_projection', rows: heldTakes }),
     ];
-    if (quoted && projectFences) await refuseQuotedFenceLoss(tx, id, quoted, takeRowsGone, factRows, slug, sourceId);
+    const exampleAgain = !!quoted && projectFences && await refuseQuotedFenceLoss(tx, id, quoted, takeRowsGone, factRows, fenceReads.facts.state, slug, sourceId);
     // Fact IDs in permanent receipts remain meaningful when a canonical row is
     // removed/replaced. Expire and detach its row position instead of deleting it.
     // Conversation-extractor rows share the page coordinate without a fence
@@ -849,8 +860,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [id, deletions])
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(entries).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
-      () => tx.executeRaw(`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`, [id, refreshes]),
+      () => tx.updateTimelineDetails(id, refreshes),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];
@@ -866,7 +876,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       }
       // GBRA-161 PR 2: the fact and take generations decide first. A held one (its fence absent from this body) retires and
       // overwrites nothing, so its rows stay as they are; every row a published one retires is recorded with its before-state.
-      const factGeneration = await step('fact_generation', () => projectFactFenceGeneration(tx, { sourceId, slug, read: fenceReads.facts, incoming, rows: factRows,
+      const factGeneration = await step('fact_generation', () => projectFactFenceGeneration(tx, { sourceId, slug, read: exampleAgain ? { state: 'parsed', blocks: { body: null, timeline: null } } : fenceReads.facts, incoming, rows: factRows,
         writer: 'projection', prior: priorFenceKeys }));
       const factsHeld = factGeneration.state === 'held';
       // #8819: a row the fence never held stays active; a fence row claiming its number takes it, and the row moves past the page's rows.

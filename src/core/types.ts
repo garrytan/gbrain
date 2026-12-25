@@ -2050,6 +2050,8 @@ export interface BrainHealth {
   embed_coverage_score: number;     // 0-35
   link_density_score: number;        // 0-25
   timeline_coverage_score: number;   // 0-15
+  /** Which linkable pages timeline_coverage_score graded; absent on older servers. */
+  timeline_graded_scope?: 'entity_and_event' | 'all_pages';
   no_orphans_score: number;          // 0-15
   no_dead_links_score: number;       // 0-10
   /**
@@ -2175,7 +2177,7 @@ export const DEGRADED_STAGES = [
   'keyword_candidates_incomplete',
   'projection_pending', 'projection_by_design',
   'projection_status_unknown',
-  'keyword_count_unavailable', 'saved_facts_withheld', 'fact_observed_date_unavailable', 'contested_unavailable', 'facts_history_unavailable',
+  'keyword_count_unavailable', 'saved_facts_withheld', 'fact_observed_date_unavailable', 'contested_unavailable', 'facts_history_unavailable', 'steps_failed', 'steps_incomplete',
 ] as const;
 export type DegradedStage = (typeof DEGRADED_STAGES)[number];
 

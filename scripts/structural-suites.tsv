@@ -5,7 +5,8 @@
 test/access-folder-scoped-role.test.ts	(file-level)	8	readFileSync
 test/agent-install.test.ts	(file-level)	10	readFileSync
 test/agent-job-surface-9669.test.ts	agent jobs keep their submitter's tool surface (${kind}, repo-less)	6	exec-scan
-test/agent-journey-upgrade.serial.test.ts	(file-level)	13	readFileSync
+test/agent-journey-upgrade-jobs.serial.test.ts	(2) scheduled jobs: cron and autopilot invocations, non-TTY	3	readFileSync
+test/agent-journey-upgrade.serial.test.ts	(1) existing scripts after the upgrade	3	readFileSync
 test/agent-register.test.ts	PGLite integration (pre-flight → tx → audit → exchange)	3	readFileSync
 test/agent-register.test.ts	resolvePreset	7	readFileSync
 test/agent-register.test.ts	structural guards	2	readFileSync
@@ -71,7 +72,6 @@ test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync
 test/check-bootstrap-guards.test.ts	check-opencode-pin.sh	6	readFileSync
 test/check-bootstrap-guards.test.ts	verify + workflow wiring	5	readFileSync
 test/check-skill-refs.test.ts	check-skill-refs CLI-ref lane (#6197)	4	exec-scan
-test/check-skill-refs.test.ts	check-skill-refs on the shipped trees	1	exec-scan
 test/check-skill-refs.test.ts	check-skill-refs outside-root links (#6198)	3	exec-scan
 test/check-update.test.ts	check-update CLI	3	source-surface-helper
 test/child-worker-supervisor.test.ts	issue #1801 — restartCurrentChild + killChild liveness fix	4	readFileSync
@@ -102,15 +102,17 @@ test/company-brainify-export-purge.test.ts	company-brainify purge: zero remote w
 test/compile-context-core.serial.test.ts	compile-context core arm	5	readFileSync
 test/compile-view.test.ts	compileView — determinism	3	readFileSync
 test/compile-view.test.ts	compileView — source isolation + read errors	5	readFileSync
+test/compiled-file-location-13523.test.ts	(file-level)	15	readFileSync
 test/config.test.ts	config source correctness	1	readFileSync
 test/connection-resilience.test.ts	Eng-review D3 — executeRaw has no per-call retry wrapper	3	readFileSync,source-surface-helper
 test/connector-install-links.test.ts	docs carry the hosted gbrain.io links the helpers build	2	readFileSync
 test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	readFileSync
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
-test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSync
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
 test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
+test/custody-guide-script.test.ts	(file-level)	19	readFileSync
+test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
 test/cycle-abort.test.ts	CycleOpts.signal contract (v0.20.5)	3	readFileSync
@@ -137,8 +139,6 @@ test/docs-navigation.test.ts	primary documentation navigation	2	readFileSync
 test/doctor-atom-provenance-drift.test.ts	computeAtomProvenanceDriftCheck	21	doctor-source-helper
 test/doctor-embedding-env-override.test.ts	cross-surface parity (source-grep regression guard)	1	doctor-source-helper
 test/doctor-fix.test.ts	gbrain doctor --fix CLI integration	3	readFileSync
-test/doctor-frontmatter-partial.test.ts	doctor frontmatter_integrity — load-bearing render strings	5	doctor-source-helper
-test/doctor-frontmatter-partial.test.ts	doctor frontmatter_integrity — structural rendering (source-grep)	6	doctor-source-helper
 test/doctor-orphan-ratio.test.ts	cross-surface parity contract	3	doctor-source-helper,readFileSync
 test/doctor-orphan-ratio.test.ts	runOrphanRatioCheck — thin-client surface (D11)	1	readFileSync
 test/doctor-schema-column-diff.test.ts	doctor schema_version wires the column diff (#4421)	1	doctor-source-helper
@@ -235,8 +235,8 @@ test/harness-onboarding.test.ts	harness identity and private handoff	6	readFileS
 test/hook-command.serial.test.ts	user-prompt	18	source-surface-helper
 test/hook-push-spawn-env.test.ts	spawnDetachedPush env handoff	2	readFileSync
 test/hook-push-spawn-env.test.ts	tryExecAsync env handoff	1	readFileSync
-test/imessage-owned-folder.test.ts	owned folder (${kind})	29	readFileSync
-test/imessage-source.test.ts	repo-less brain (${kind})	10	readFileSync
+test/imessage-owned-folder.test.ts	owned folder (${kind})	30	readFileSync
+test/imessage-source.test.ts	repo-less brain (${kind})	11	readFileSync
 test/import-calls.test.ts	operations filter guard	1	exec-scan
 test/import-private-hold-callers-7897.test.ts	import entry points hold a non-canonical private request (#7897)	2	readFileSync
 test/init-first-value.test.ts	gbrain init on a new brain: setup migrations and the first-run memory check	8	readFileSync
@@ -303,8 +303,10 @@ test/openclaw-context-engine-plugin-slim.test.ts	slim standalone plugins/gbrain-
 test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing bundled points at a non-bundled skill)	1	readFileSync
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
+test/openclaw-plugin.test.ts	setup	2	readFileSync
+test/openclaw-plugin.test.ts	the package	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	111	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	121	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
@@ -330,6 +332,8 @@ test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines th
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the shared-skill membership census line (Part 8)	2	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
+test/purge-replay-identity-and-record.test.ts	fact purge by identity (${kind})	15	readFileSync
+test/purge-replay-identity-and-record.test.ts	the purge record on disk	4	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
 test/readers-noncanonical.test.ts	the readers_noncanonical fix text says what the rename does and how to check it	4	readFileSync
@@ -356,6 +360,7 @@ test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
 test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
+test/rust-next-query-engine.test.ts	(file-level)	3	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync
@@ -371,6 +376,8 @@ test/scripts/check-master-preserved.test.ts	(file-level)	86	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
+test/scripts/check-shown-mixed.test.ts	mixed checks	13	readFileSync
+test/scripts/check-shown-mixed.test.ts	public-surface	5	readFileSync
 test/scripts/check-shown.test.ts	checks with a guard fixture	2	readFileSync
 test/scripts/check-shown.test.ts	generated docs	4	readFileSync
 test/scripts/check-shown.test.ts	inputs a check could not judge stop, also beside a finding	16	exec-scan,readFileSync
@@ -445,6 +452,7 @@ test/scripts/pregate-remote-gate.test.ts	reuse of GitHub full runs on the identi
 test/scripts/pregate-remote-gate.test.ts	ship_lanes_from (/ship lanes carried from CI, docs/ci-event-parity.md#ship-lanes)	3	readFileSync
 test/scripts/promote-stable.test.ts	promote against real git	3	bun-file
 test/scripts/promote-stable.test.ts	promote-stable.yml	2	readFileSync
+test/scripts/ready-check.test.ts	workflow	1	readFileSync
 test/scripts/regen-all.test.ts	regen:all	8	readFileSync
 test/scripts/release-pointer-guard.test.ts	scripts/release-pointer-guard.ts unit & contract tests (GST-6566)	5	readFileSync
 test/scripts/release-restamp.test.ts	release-restamp --stamp-only	2	readFileSync
@@ -464,12 +472,12 @@ test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
-test/scripts/stress-gate.test.ts	gate plan	9	readFileSync
+test/scripts/stress-gate.test.ts	gate plan	11	readFileSync
 test/scripts/stress-plan.test.ts	execution profiles	3	readFileSync
 test/scripts/test-env-opt-ins-guard.test.ts	check-test-env-opt-ins	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — LPT balance contract	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — exclusion contract	8	readFileSync
-test/scripts/test-stress-postgres.test.ts	(file-level)	7	readFileSync
+test/scripts/test-stress-postgres.test.ts	(file-level)	8	readFileSync
 test/scripts/tier2-openclaw-mcp.test.ts	Tier 2 OpenClaw MCP wiring (#8002)	9	readFileSync
 test/scripts/ubi-runner-run.test.ts	run leftover line	2	readFileSync
 test/scripts/ubicloud-typecheck-state.test.ts	(file-level)	3	readFileSync
@@ -597,10 +605,12 @@ test/tool-reference.test.ts	docs/mcp/TOOL_REFERENCE.md generator	7	readFileSync
 test/transcription-injection.test.ts	transcription — command injection (#245)	2	readFileSync
 test/trust-write-gate-drift.test.ts	(file-level)	1	readFileSync
 test/unmanaged-push-every-site-gst2456.serial.test.ts	gbrain git commit-push	8	readFileSync
+test/upgrade-clone-packages.test.ts	(file-level)	8	bun-file,readFileSync
 test/upgrade-post-swap-imports.test.ts	#6604 upgrade post-swap tail	3	readFileSync
 test/upgrade-transcript-archive-notice.test.ts	the conversation archive upgrade notice	3	readFileSync
 test/upgrade.serial.test.ts	detectInstallMethod — package-install classification (in-process)	5	readFileSync
 test/upgrade.serial.test.ts	runUpgrade target verification (#4366)	11	readFileSync
+test/user-file-rewrites.serial.test.ts	gbrain compile-context	7	readFileSync
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane A — defaults sweep	8	source-surface-helper
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane B — init paths	3	source-surface-helper
 test/v0_37_fix_wave.serial.test.ts	v0.37 Lane C.3 — Voyage key reaches buildGatewayConfig	2	source-surface-helper
