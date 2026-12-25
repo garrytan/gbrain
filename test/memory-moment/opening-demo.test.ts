@@ -987,6 +987,59 @@ for (const backend of testBackends()) {
       expect(dead.coverage.failures.some((f) => f.code === 'deadline_exceeded')).toBe(true);
     });
 
+    test('PR4-ENABLED-READ-03: slow reads of every setting still run the rule check', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const originalGetConfig = engine.getConfig.bind(engine);
+      const slowEngine = Object.create(engine) as BrainEngine;
+      slowEngine.getConfig = async (key: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        return originalGetConfig(key);
+      };
+
+      const result = await preActionCheckAdapter(slowEngine, {
+        source_id: sourceId,
+        project: 'project-beacon-example',
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T15:00:00Z',
+        deadline_at_ms: Date.now() + 2_000,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 test suite succeeded on automatic retry #2.' },
+      });
+      expect(result.enabled).toBe(true);
+      expect(result.outcome).toBe('items');
+      expect(result.items.length).toBeGreaterThan(0);
+    });
+
+    test('PR4-ENABLED-READ-04: failed setting reads do not silently disable the check', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const brokenEngine = Object.create(engine) as BrainEngine;
+      brokenEngine.getConfig = async () => {
+        throw new Error('settings unavailable');
+      };
+
+      const result = await preActionCheckAdapter(brokenEngine, {
+        source_id: sourceId,
+        project: 'project-beacon-example',
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T15:00:00Z',
+        deadline_at_ms: Date.now() + 2_000,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 test suite succeeded on automatic retry #2.' },
+      });
+      expect(result.enabled).toBe(true);
+      expect(['items', 'degraded_empty']).toContain(result.outcome);
+    });
+
     test('PR4-MATRIX-01 (Simulated, COO 259834629054873600): parameterized matrix varying project, GREEN + RED failing build, phrasing, and exception with hidden rubric', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
