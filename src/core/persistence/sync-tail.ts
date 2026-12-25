@@ -53,12 +53,14 @@ export interface TailBacklogShare { maxPages: number; deadlineAtMs: number; owed
 /**
  * The pages the owed runs imported, as many as one tail takes, each with how many there are in all: a cursor run's from its manifest, a pass's from its committed import receipts.
  * #10605: the receipt arm is served by persistence_requests_pass (source, passId), so it reads only the pass's receipts.
+ * The `ANY` repeats the join on the pass as a condition the index takes in every plan: a hash join alone read every import of the source, each with its page text.
  */
 export const SYNC_TAIL_IMPORTED_SLUGS_SQL = `SELECT slug, count(*) OVER ()::int AS total FROM (SELECT e->>'slug' AS slug FROM op_checkpoints m, jsonb_array_elements(m.completed_keys) e
         WHERE m.op='managed-sync-manifest' AND m.fingerprint=ANY($1::text[]) AND e->>'action'='import' AND e->>'slug' IS NOT NULL
         UNION SELECT r.slug FROM persistence_requests r, jsonb_to_recordset($2::text::jsonb) AS p(run_id text, since timestamptz, at timestamptz)
         WHERE r.recovery IS NULL AND NOT r.compacted AND r.state='committed' AND r.completed_at BETWEEN p.since AND p.at AND r.source_id=$3
-          AND r.intent ? 'passId' AND r.intent->>'passId'=p.run_id AND r.intent->>'kind'='managed_sync_import') imported GROUP BY slug LIMIT ${SYNC_TAIL_MAX_PAGES}`;
+          AND r.intent ? 'passId' AND r.intent->>'passId'=ANY(ARRAY(SELECT o->>'run_id' FROM jsonb_array_elements($2::text::jsonb) o))
+          AND r.intent->>'passId'=p.run_id AND r.intent->>'kind'='managed_sync_import') imported GROUP BY slug LIMIT ${SYNC_TAIL_MAX_PAGES}`;
 
 /**
  * With `deferBacklog` the link extraction derives only the pages the run imported; what is left of the tail's page cap and
