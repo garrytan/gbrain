@@ -208,6 +208,7 @@ src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
 src/commands/migrate-engine.ts	execute_raw	25	#13003: the target facts check moved to migrate-takes.ts (-1), +1 clears the tags and raw data of a page copied again; #13091: tableColumns and readMigrationConfigRows moved to migrate-files.ts (-2); #10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
 src/commands/migrate-files.ts	execute_raw	11	#13003: +1 migrationReadPolicy, shared with migrate-takes.ts; #13091: copyMigrationFiles (6: read source files with scoped page-guards CTE, deleteAllTargetFiles, resolve live target page_id fail-closed, verify target read-guard parity fail-closed, insert row with COALESCE jsonb metadata and UTC microsecond created_at, advance files_id_seq) + tableColumns (1, moved from migrate-engine.ts) + readMigrationConfigRows (1, moved from migrate-engine.ts) + tableHasRows (1) + countMigrationFiles (1); sibling module keeps migrate-engine.ts under the 1500-line cap
+src/commands/migrate-kept-pages.ts	execute_raw	5	the kept copies of deleted pages in the page-by-page engine copy: fills the target's two tables with the source's rows, as migrate-files.ts does for files
 src/commands/migrate-needs-rederive.ts	execute_raw	7	#13003: +1 read which marked takes the copy already brought; #10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
 src/commands/migrate-takes.ts	execute_raw	34	#13003: readCommitted (1), purgeCount (1), holdAccess (2) and emptyRefilledTables (4) compare the two brains, and lock what decides who may read a take or is copied again, before anything is replaced or switched; assertCopyUnchanged and pageDigest (3) lock a page's earlier copy and compare it before the copier replaces it; copyMigrationTakes reads takes and every table tied to one from the source brain and writes them in one target transaction, across two engines that no engine method spans; assertTakesCanMove, changedSinceCopied, resumeConflict, occupiedTakeTable and clearForcedTarget are the checks and the clean-up around it, and markCopyRun records on the target which move filled it
 src/commands/migrations/v0_14_0.ts	execute_raw	2
@@ -345,7 +346,7 @@ src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
-src/core/belief/purge-mirror.ts	execute_raw	19
+src/core/belief/purge-mirror.ts	execute_raw	16
 src/core/belief/purge.ts	execute_raw	19
 src/core/belief/retier.ts	execute_raw	3
 src/core/belief/state.ts	execute_raw	4
@@ -418,7 +419,7 @@ src/core/cycle/extract-atoms-input.ts	execute_raw	6
 src/core/cycle/extract-atoms-page-state.ts	execute_raw	16	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check; #10922 adds withdrawn/purged fallback reads against fact_withdrawals/fact_purges, facts and prior page_versions when a withdrawn row was removed before empty rescan; +1 the stored visibility of the page's atoms, also under its earlier slugs (storedAtomVisibility), beside the other renamed-origin reads
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	6
-src/core/cycle/extract-facts.ts	execute_raw	11	#12022: filterPurgedExtractedFacts, filterRederiveHiddenInserts, and locked writeFenceReconcile re-check against fact_purges and needs_rederive until extract-facts moves behind typed engine methods
+src/core/cycle/extract-facts.ts	execute_raw	10	#12022: filterPurgedExtractedFacts, filterRederiveHiddenInserts, and locked writeFenceReconcile re-check against fact_purges and needs_rederive until extract-facts moves behind typed engine methods
 src/core/cycle/extract-takes.ts	execute_raw	10
 src/core/cycle/grade-takes.ts	execute_raw	4
 src/core/cycle/inline-drain.ts	execute_raw	3
@@ -515,6 +516,7 @@ src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1
 src/core/facts/ontology-rekey.ts	execute_raw	4
 src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts
+src/core/facts/pending-legacy-rows.ts	execute_raw	1	#13121: pendingLegacyRows moved here from cycle/extract-facts.ts, whose count falls by one
 src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
@@ -784,7 +786,7 @@ src/core/persistence/atom-preservation.ts	execute_raw	3	GST-6951: readTranscript
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
-src/core/persistence/canonical-projections.ts	execute_raw	16
+src/core/persistence/canonical-projections.ts	execute_raw	15
 src/core/persistence/capacity-forecast.ts	execute_raw	1
 src/core/persistence/capacity-view.ts	execute_raw	1
 src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the purged page's copies from the Postgres write capture's side tables (they exist only while a shadow runs, with no migration): one catalog read for the tables and the role's privileges, then the delete and its gap rows; review pass 4 added the source removal sweep (the read of the source's captured page slugs, after the same privilege check)
@@ -867,6 +869,9 @@ src/core/persistence/import-prepare.ts	execute_raw	1
 src/core/persistence/import-reads.ts	execute_raw	7
 src/core/persistence/intent-redaction.ts	execute_raw	10
 src/core/persistence/journal.ts	execute_raw	55	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
+src/core/persistence/kept-claims.ts	execute_raw	13	takes purged claims out of the owner's copies of deleted pages, in the purge's own transaction, next to the purge SQL it follows (facts/purge.ts, page-purge.ts)
+src/core/persistence/kept-orders.ts	execute_raw	8	what the nightly cleanup notes in a kept copy, and the copies an ordered purge that came too late drops, next to the kept_page_rows SQL it follows (kept-pages.ts)
+src/core/persistence/kept-pages.ts	execute_raw	34	the owner's copies of deleted pages (kept_pages, kept_page_rows): written, redacted, dropped and put back inside the purge's or restore's own transaction, next to the purge SQL it follows (page-purge.ts, purge-deleted.ts)
 src/core/persistence/landing-gaps.ts	execute_raw	3
 src/core/persistence/legacy-locks.ts	execute_raw	1
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
@@ -884,6 +889,7 @@ src/core/persistence/memory-mutations.ts	execute_raw	5	GST-2897 B (#9670, opened
 src/core/persistence/memory-prepare.ts	execute_raw	4
 src/core/persistence/memory-proposals.ts	execute_raw	16
 src/core/persistence/mirror-read-only.ts	execute_raw	2
+src/core/persistence/moved-on.ts	execute_raw	9	which live page has the text of the owner's copy of a deleted page, written in the transaction that moves the page's records, next to the kept_page_rows SQL it follows (kept-pages.ts)
 src/core/persistence/moved-pages.ts	execute_raw	7	GST-3623: readMoveCandidates reads the live pages a ghost may have moved to (by file name, renamed path or blob path) in one query; the moved-pages area is still raw SQL and converts with it
 src/core/persistence/noop-kernel.ts	execute_raw	2
 src/core/persistence/onboarding.ts	execute_raw	1

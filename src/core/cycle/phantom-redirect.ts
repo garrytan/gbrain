@@ -76,6 +76,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
 import { phantomHasUnmovedRows, recordPhantomRedirectTombstone, repointMovedFactDerivationInputs } from '../engine-sql/phantom-residue.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -461,6 +462,7 @@ async function commitPhantomRedirectTx(
       await tx.softDeletePage(page.slug, { sourceId });
       await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
       await renewSlugAlias(tx, sourceId, page.slug);
+      await markMovedOn(tx, page.id, canonicalPage.id);
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {

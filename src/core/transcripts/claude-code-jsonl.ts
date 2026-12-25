@@ -58,7 +58,7 @@ import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
-import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -1002,20 +1002,20 @@ export interface ParsedClaudeSession {
 
 /**
  * Full-file parse for imports: unlike `parseTranscript`, this NEVER
- * tail-reads (the slug date needs the session start) — a file over
- * `maxBytes` throws so the caller can reject it loudly. One .jsonl file is
- * one Claude Code session.
+ * tail-reads (the slug date needs the session start). The file is read in
+ * pieces, so without `maxBytes` its size has no limit; over an explicit
+ * `maxBytes` it throws, so the caller can reject the file loudly. One .jsonl
+ * file is one Claude Code session.
  */
 export function parseClaudeSessionFile(
   path: string,
   opts: { maxBytes?: number } = {},
 ): ParsedClaudeSession {
-  const cap = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_HARD_CAP_BYTES));
+  const cap = opts.maxBytes === undefined ? Infinity : Math.max(1, Math.floor(opts.maxBytes));
   const size = statSync(path).size;
   if (size > cap) {
     throw new Error(`transcript too large for import: ${size} bytes (cap ${cap})`);
   }
-  const raw = readFileSync(path, 'utf8');
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   const turns: TimedTurn[] = [];
   let sessionId = '';
@@ -1026,7 +1026,7 @@ export function parseClaudeSessionFile(
   const relayedReports: TimedTurn[] = [];
   const userEntrypoints = new Set<unknown>();
   const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
-  for (const line of raw.split('\n')) {
+  for (const line of jsonlLines(path)) {
     const t = line.trim();
     if (!t) continue;
     let entry: unknown;

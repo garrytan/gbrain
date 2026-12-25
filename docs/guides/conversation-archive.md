@@ -57,6 +57,12 @@ a time, never when the archive is off, and never fails the pass: its outcome, er
 `transcripts.archive.backfill_days_per_run` older days) and by time: after 120 seconds it starts no new conversation,
 and the next pass picks up the rest.
 
+When passes are further apart than the run window (a laptop closed from Friday evening to Monday), the next pass runs
+the same capped backfill from the last day complete passes reached (`through` in `transcripts.archive.backfill_state`),
+so the rest of Friday and any day no pass ran on are archived too. Like other backfilled days, they are searchable by
+keyword at once and their embedding waits for your approval. A brain archived by an earlier release catches up once,
+from the day its first backfill finished.
+
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
 maintenance turned off (`maintenance.auto false`), and `gbrain transcripts archive status` says so when it is off.
 On a PGLite brain whose agent `gbrain serve` is still shutting down after its session, `run` waits up to 15 seconds
@@ -74,7 +80,16 @@ exists.
 On a managed brain the pass writes each day page as a `put_page` write request through the write coordinator, under the
 same local identity as `gbrain transcripts archive run` (`local_cli`). Waiting for the coordinator counts against the
 120 seconds; a write it accepted but has not published yet counts as archived, publishes on the coordinator's next turn,
-and is not written again.
+and is not written again. Turns the chat gains in the meantime are added by the first pass after it was published.
+
+## Grok sessions
+
+Grok records no time per message, so the archive dates its turns from the session's `summary.json`: the last turn to
+the session's last activity, the ones before it to the day the session was created. An archived turn keeps its day as
+the session grows. The creation day can be older than the run window, or `summary.json` can still show only an old
+time (for example after a crash). A pass that finds turns on such a day that are not archived runs the same capped
+backfill for it, and `archive run` names how many days are waiting. The first pass after an upgrade checks every Grok
+log once, so turns an earlier release left out are archived too, for as long as Grok keeps the log.
 
 ## Search
 
@@ -95,7 +110,8 @@ false` turns both off.
 - the archive is on but no maintenance pass has run it in that long. The fix is `gbrain autopilot --install`
   (a persistent service, so it asks first);
 - a session on this machine is missing from the archive or saved only in part, because its file could not be read or is
-  over 50 MiB. The message says how many sessions of each harness that is. The run prints the same line and its `--json`
+  over the size limit of its harness (50 MiB for OpenClaw, Grok and Gemini CLI, none for Claude Code and Codex unless
+  `transcripts.archive.max_bytes` sets one below that). The message says how many sessions of each harness that is. The run prints the same line and its `--json`
   has it under `unread`, but it doesn't fail for it. Claude Code deletes its session files after 30 days by default, so
   set `cleanupPeriodDays` higher in its `settings.json` to keep them until gbrain can read them;
 - days are held (each is listed with its code, such as `archive_owner_unset` or `archive_redaction_failed`), a reader
@@ -130,6 +146,14 @@ Days are local days in `transcripts.archive.timezone` (an IANA name such as `Ame
 zone when unset). The first run pins the zone for the archive source, so a later timezone change never re-slices
 days already written. `run` covers today and the previous `transcripts.archive.run_window_days` days (default 2).
 
+## Long Claude Code and Codex sessions
+
+A session file of any size is saved whole. Releases before this one skipped a Claude Code file over 50 MiB and left out
+the middle of a Codex one. After the upgrade, the next maintenance pass on each machine goes over the old ones once and
+adds what is missing, as long as the harness still has the file. A file it can't read then is tried again on the next
+pass. `gbrain transcripts archive backfill --from <day>` does it at once.
+A page that was saved with a gap keeps its address, and the messages on it stay as they are.
+
 ## Large Hermes stores (`transcripts.archive.max_bytes`)
 
 By default, the Hermes SQLite adapter caps `state.db` plus its `-wal` and `-shm` sidecars at 512 MiB. When a long-lived store grows past that cap, `run`, `backfill`, and unattended maintenance fail visibly with an `archive_reader_failed` error naming the store size and cap instead of reporting no readable sessions.
@@ -146,7 +170,7 @@ Three safety guards apply whenever the cap is raised:
 
 - **Hard ceiling (16 GiB):** values above `16gb` are rejected at `config set` time, on `--max-bytes`, and at runtime.
 - **Single snapshot + tmpdir free-space guard:** each archive run takes at most one transactional SQLite snapshot (`VACUUM INTO` / copy) per Hermes store, reuses it across scan and per-session loads, and removes the temp directory in `finally`. Before writing any snapshot bytes, gbrain checks available free space in `TMPDIR` (requiring `ceil(1.25 * storeBytes) + 64 MiB`) and fails closed if space is insufficient or unreadable.
-- **Separate JSONL cap (50 MiB):** raising `transcripts.archive.max_bytes` or `--max-bytes` for Hermes never widens single-file JSONL harnesses (`claude-code`, `codex`, `openclaw`, `grok`, `gemini-cli`) past their 50 MiB per-file memory cap.
+- **Separate JSONL cap (50 MiB):** raising `transcripts.archive.max_bytes` or `--max-bytes` for Hermes never widens the harnesses whose files are read whole into memory (`openclaw`, `grok`, `gemini-cli`) past their 50 MiB per-file cap. `claude-code` and `codex` files are read in pieces and have no size limit; only a value below 50 MiB limits them.
 
 ## Backfill
 

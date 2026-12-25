@@ -6,11 +6,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -84,8 +85,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   const local = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, run);
   const context = (source: string) => makeContext(engine, { source, dry_run: false });
-  const ingest = (turns: readonly Said[], startedAt?: string) => local(async () => {
-    write(turns, startedAt);
+  const ingest = (turns: readonly Said[], startedAt?: string) => { write(turns, startedAt); return ingestFile(); };
+  const ingestFile = () => local(async () => {
     const { pages, sessionsErrored } = await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt', ...(managed ? { context: await context('default') } : {}) });
     expect(sessionsErrored).toBe(0);
     return pages;
@@ -363,6 +364,70 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const { text, timeline } = await page('default');
     for (const words of [...MORE.map(turn => turn[2]), NOTE]) expect(text.split(words)).toHaveLength(2);
     expect(timeline).toContain(SUMMARY);
+  }, 180_000);
+
+  for (const [what, reply] of [['', 'Radishes.'], [', one with a secret too', 'DB_PASSWORD=hunter2horse9staple is the one.']] as const) test(`a note under a reply an older version saved in full stays a note when the reply is left out now${what}`, async () => {
+    const turns: Said[] = [...FIRST.slice(0, 3), [3, 'assistant', reply]];
+    await ingest(turns);
+    const shown = what ? [...turns.slice(0, 3), [3, 'assistant', (await page('default')).text.match(/DB_PASSWORD=<REDACTED:[^>]+> is the one\./)![0]] as Said] : turns;
+    await annotate('default');
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
+    const excerpt = fenceLibraryExcerpt({ librarySlug: 'lib-a', citationId: 'cit:v1:lib-a:0123456789abcdef:doc:p1#raw_bytes=0-9;slice=0123456789abcdef', text: 'Synthetic report of tents.' });
+    const read = [{ type: 'function_call', name: 'mcp__gbrain__query', call_id: 'c', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: JSON.stringify({ content: [{ type: 'text', text: excerpt }] }) }];
+    const [head, question, ...rows] = readFileSync(file, 'utf8').trim().split('\n');
+    writeFileSync(file, [head, question, ...read.map(payload => JSON.stringify({ timestamp: at(0), type: 'response_item', payload })), ...rows].join('\n') + '\n');
+    for (let run = 0; run < 2; run++) {
+      await ingestFile();
+      await holds('default', shown);
+    }
+  }, 180_000);
+
+  for (const [what, short] of [['', 'Yes.'], [' with a secret', 'DB_PASSWORD=hunter2horse9staple is the one.']] as const) test(`a longer reply${what} stays whole when a left-out reply of the same minute begins it`, async () => {
+    const long = `${short}\nDo not deploy until Friday.`;
+    const excerpt = fenceLibraryExcerpt({ librarySlug: 'lib-a', citationId: 'cit:v1:lib-a:0123456789abcdef:doc:p1#raw_bytes=0-9;slice=0123456789abcdef', text: 'Synthetic report of tents.' });
+    const read = [{ type: 'function_call', name: 'mcp__gbrain__query', call_id: 'c', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: JSON.stringify({ content: [{ type: 'text', text: excerpt }] }) }];
+    const [first, second, asked, answered, next]: Said[] = [[0, 'user', 'Should we deploy?'], [1, 'assistant', long], [1, 'user', 'Confirmed?'], [1, 'assistant', short], [10, 'user', 'Next step?']];
+    /** `before`, then a library lookup, then `after`. */
+    const chat = (before: Said[], after: Said[]) => {
+      write([...before, ...after]);
+      const rows = readFileSync(file, 'utf8').trim().split('\n');
+      rows.splice(1 + before.length, 0, ...read.map(payload => JSON.stringify({ timestamp: at(1), type: 'response_item', payload })));
+      writeFileSync(file, rows.join('\n') + '\n');
+      return ingestFile();
+    };
+    await chat([first!, second!, asked!], [answered!]);
+    await annotate('default');
+    const shown = (await page('default')).text;
+    expect(shown).toContain('Do not deploy until Friday.');
+    for (const before of [[first!, second!, asked!], [second!, asked!], [asked!]]) {
+      await chat(before, [answered!, next!]);
+      const { text } = await page('default');
+      expect(text.split('Do not deploy until Friday.')).toHaveLength(2);
+      expect(text.match(/^\*\*(?:User|Assistant)\*\* /gm)).toHaveLength(5);
+      expect(text.slice(0, text.indexOf('**User**')).trim()).toBe(NOTE);
+    }
+  }, 180_000);
+
+  for (const created of [true, false]) for (const from of [0, 1]) test(`a note under the last reply of a Grok chat an older version imported stays a note when the chat goes on${created ? '' : ', without a start time'}${from ? ', its first message gone' : ''}`, async () => {
+    const id = '01a2b3c4-1111-7222-8333-444455556666';
+    const dir = join(home, 'grok', '%2Fw', id);
+    mkdirSync(dir, { recursive: true });
+    const grok = (turns: readonly Said[], active: number) => {
+      const log = join(dir, 'chat_history.jsonl');
+      writeFileSync(log, [{ type: 'system', content: 'You are Grok.' }, ...turns.map(([, role, text]) => (role === 'user' ? { type: 'user', content: [{ type: 'text', text }] } : { type: 'assistant', content: text }))].map(row => JSON.stringify(row)).join('\n') + '\n');
+      writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id, cwd: '/w' }, ...(created ? { created_at: at(0) } : {}), last_active_at: at(active) }));
+      return local(async () => {
+        const { sessionsErrored } = await runTranscriptsIngest(engine, { paths: [log], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt', ...(managed ? { context: await context('default') } : {}) });
+        expect(sessionsErrored).toBe(0);
+      });
+    };
+    await grok(FIRST, 10);
+    await annotate('default');
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
+    for (const active of [30, 40]) {
+      await grok(MORE.slice(from), active);
+      await holds('default', MORE);
+    }
   }, 180_000);
 
   test('what gbrain records of a page holds none of its words', async () => {

@@ -43,6 +43,7 @@ import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthorit
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { lockPhantomPageRow, movePhantomWithdrawals, recordPhantomRedirectTombstone } from '../engine-sql/phantom-residue.ts';
 import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
   try {
@@ -390,6 +391,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
       await mergePhantomLinks(tx, Number(row.page_id), canonical.page.id);
       const outcome = await page.apply(tx);
       await recordPhantomRedirectTombstone(tx, Number(row.page_id), row.source_id, row.slug);
+      await markMovedOn(tx, Number(row.page_id), canonical.page.id);
       await movePhantomWithdrawals(tx, row.source_id, row.slug, canonicalSlug);
       await renewSlugAlias(tx, row.source_id, row.slug);
       await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);

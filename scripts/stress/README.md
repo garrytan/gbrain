@@ -71,6 +71,15 @@ PgBouncer fixture (`GBRAIN_PGBOUNCER_URL`) that a workflow step setting
 `GBRAIN_CI_REQUIRE_PGBOUNCER` runs it with, is listed as not stressed with that
 reason; any other run with zero executed tests fails.
 
+A file that only a helper sample picked may also be switched off here: every
+test is recorded as skipped and the file reads a `GBRAIN_TEST_*` or
+`GBRAIN_REAL_*` variable that is not set. The run then reports `nothing ran`
+for it, not a pass, and stresses the next importer of the same helper in its
+place. When the file's iterations are split over shards, each shard needs its
+own replacement. If nothing runs in any replacement either, the run fails. A changed test
+file, a helper's own test and an importer of a narrow helper get no
+replacement: nothing running there is a failure.
+
 ## Isolation and receipts
 
 Each database iteration gets its own database, `CREATE DATABASE … TEMPLATE`
@@ -106,7 +115,8 @@ group and a dispatch still run 10.
 
 - **Helper fan-in.** A changed helper with at most 25 direct test importers
   stresses all of them. Above 25 it stresses the helper's own tests and 10
-  importers sampled deterministically from the head SHA, and lists the rest;
+  importers sampled deterministically from the head SHA (the next 10 in that
+  order stand by as replacements), and lists the rest;
   their Postgres arms join that night's race hunt. Changed test files are
   never sampled or skipped.
 - **Shards.** Work items (a file's iterations, split when ten exceed the

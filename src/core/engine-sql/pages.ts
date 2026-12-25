@@ -52,6 +52,7 @@ import * as factsPurge from './facts-purge.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
 import { EXACT_AUTHOR_MARK } from '../persistence/content-author-schema.ts';
+import { followRename } from '../persistence/moved-on.ts';
 
 /**
  * PGLite can return zero rows from `INSERT ... ON CONFLICT DO UPDATE ...
@@ -1235,6 +1236,7 @@ export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, 
       if (moved.length > 0) {
         await recordRenameAlias(tx, sourceId, oldSlug, newSlug);
         await moveSlugBindings(tx, sourceId, oldSlug, newSlug);
+        for (const row of moved) await followRename(tx, Number(row.id));
       }
       // #3056: rows moved — a zero-row UPDATE does not throw, so the count is
       // the only way callers can see the no-op.

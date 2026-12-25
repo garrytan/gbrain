@@ -86,7 +86,7 @@ assignments (quoted values may contain punctuation), and typed passwords
 after a credential label (see [Credential redaction](#credential-redaction)) become `<REDACTED:…>` placeholders (preview with
 `--dry-run`; no pattern set is complete, so if a secret still lands see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain):
-rotate it, then `gbrain delete <slug> --purge`). Embedding is off by default
+rotate it, then run the command `gbrain delete <slug> --purge --dry-run` prints). Embedding is off by default
 for bulk backfills, and re-runs are free — unchanged sessions skip on content hash:
 
 ```bash
@@ -100,6 +100,13 @@ gbrain transcripts status                    # found vs imported, per harness
 
 Importing a chat again adds what is new. It keeps the turns already on its page, also when the tool has shortened the
 chat file since, and the notes and dated entries someone added to the page ([which turns stay](conversation-archive.md#when-a-tool-shortens-its-chat-file)).
+
+`--since last` starts from the newest turn the previous clean run saw, or from the time that run started if that is
+earlier, so a turn written while it was reading is picked up by the next run. A session resumed into a new file (Claude
+Code, Codex) gets its own page beside the page of the session it continues, and a Gemini CLI session resumed from a
+legacy `.json` is read from that file and the `.jsonl` beside it together, whichever of the two you name. Releases before these rules could overwrite one page with the
+other file's text; `gbrain transcripts ingest <file>` on that session's files rewrites its page, if you still have
+them.
 
 Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
 
@@ -209,8 +216,8 @@ never the text. The doctor check `transcript_secret_exposure` reads the
 audit's cached summary (it never scans pages itself) and says when no audit
 has run or what the last one found and how long ago. Review, edit and
 removal are separate steps: `gbrain get <slug>`, then `gbrain put <slug> <
-edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
-asking the user. Rotate any real credential that reached a page (see
+edited.md` to remove the credential, or the command `gbrain delete <slug> --purge --dry-run`
+prints, after asking the user. Rotate any real credential that reached a page (see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
 then re-run the audit.
 

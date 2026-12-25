@@ -110,9 +110,9 @@ interface DecisionRow extends RevisionRow {
   origin: 'database' | 'git'; home_source_id: string | null; git_blob: string | null; evidence: unknown; git_export: 'never' | null;
 }
 
-/** The name member `m` of decision `r` has now; a purged page's is its marker without the hashes of its names, which may not reach a decision file. */
+/** The name member `m` of decision `r` has now (a rename row from a name to itself only marks that a second page had it, engine-sql/old-slug-facts.ts); a purged page's is its marker without the hashes of its names, which may not reach a decision file. */
 const MEMBER_SLUG = `COALESCE((SELECT regexp_replace(h.new_slug, '^(~purged/[^/]+)/.*$', '\\1') FROM slug_rename_history h
-    WHERE h.source_id = m.member->>'source_id' AND h.old_slug = m.member->>'slug' AND h.created_at >= GREATEST(r.decided_at, (m.member->>'since')::timestamptz)
+    WHERE h.source_id = m.member->>'source_id' AND h.old_slug = m.member->>'slug' AND h.new_slug <> h.old_slug AND h.created_at >= GREATEST(r.decided_at, (m.member->>'since')::timestamptz)
     ORDER BY h.created_at, h.new_slug LIMIT 1), m.member->>'slug')`;
 
 const STAMP = "extract(epoch FROM r.decided_at)::text || '/' || md5(r.members::text)";
@@ -204,7 +204,7 @@ export async function listIdentityDecisions(exec: LegacyUnscopedRead, renamesOf:
      ORDER BY r.decision_id, 2, 3`);
   const { rows: renames } = renamesOf.length ? await exec.run<IdentityRename>(sqlFragment`
     SELECT h.source_id, h.old_slug AS slug, h.created_at::text AS at,
-           h.new_slug || ARRAY(SELECT o.old_slug FROM slug_rename_history o WHERE o.source_id = h.source_id AND o.new_slug = h.new_slug ORDER BY o.old_slug) AS names
+           h.new_slug || ARRAY(SELECT o.old_slug FROM slug_rename_history o WHERE o.source_id = h.source_id AND o.new_slug = h.new_slug AND o.old_slug <> o.new_slug ORDER BY o.old_slug) AS names
       FROM slug_rename_history h
      WHERE h.new_slug <> h.old_slug AND EXISTS (SELECT 1 FROM unnest(${renamesOf.map(m => m.source_id)}::text[], ${renamesOf.map(m => m.slug)}::text[]) AS n(source_id, slug)
        WHERE n.source_id = h.source_id AND n.slug = h.old_slug)`) : { rows: [] };

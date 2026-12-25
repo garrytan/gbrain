@@ -9,30 +9,37 @@
  */
 
 import { existsSync, lstatSync } from 'node:fs';
+import { basename } from 'node:path';
 import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
-import { discoverTranscriptFiles } from './discover.ts';
+import { codexArchivedSibling, discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
-import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
+import { archiveMessageId, type ArchiveConversation, type ArchiveReader, type ArchiveScanOpts } from './archive.ts';
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
-import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
+import { effectiveArchiveMaxBytes, isReadInPieces, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
 import { unreadBySize, type UnreadKind } from './archive-unread.ts';
-import { filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { TRANSCRIPT_JSONL_HARD_CAP, filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
 export function fileReader(root: HarnessRoot): ArchiveReader {
-  const present = existsSync(root.root);
+  const archived = root.format === 'codex' ? codexArchivedSibling(root.root) : undefined;
+  const present = existsSync(root.root) || (archived !== undefined && existsSync(archived));
   return {
     harness: root.format,
     name: root.format + '-files',
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
-    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian, onUnread }) {
-      const floor = minMtimeMs ?? sinceMs;
+    async *scan({ sinceMs, minMtimeMs, everyGrokLog, dayOf, maxBytes, snapshotPool, includeGuardian, pinDays, onUnread, longFilesOnly }) {
+      const floor = everyGrokLog && root.format === 'grok' ? undefined : minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
-      for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
+      if (longFilesOnly && !isReadInPieces(root.format)) return;
+      const files = discoverTranscriptFiles([root], { includeArchived: true, onUnreadable: () => onUnread?.('skipped'), ...(includeGuardian ? { includeGuardian: true } : {}) });
+      // A session moved between folders keeps its file name, so a shorter file of the same name can hold more of it.
+      const long = new Set(files.filter(f => f.bytes > TRANSCRIPT_JSONL_HARD_CAP).map(f => basename(f.path)));
+      for (const file of files) {
+        if (longFilesOnly && !long.has(basename(file.path))) continue;
         if (floor !== undefined) {
           try {
             if (lstatSync(file.path).mtimeMs < floor) {
@@ -50,6 +57,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             ...(includeGuardian ? { includeGuardian: true } : {}),
             ...(onUnread ? { onUnread } : {}),
           })) {
+            await pinDays?.(session);
             const key = session.meta.harness + '\u0000' + session.meta.sessionId;
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
             found.set(key, seen);
@@ -75,6 +83,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
             ...(includeGuardian ? { includeGuardian: true } : {}),
+            ...(pinDays ? { pinDays } : {}),
           }),
         };
       }
@@ -93,10 +102,11 @@ export async function* parseFile(
   const effectiveMaxBytes = effectiveArchiveMaxBytes(format, opts.maxBytes);
   const sqlite = isSqliteTranscriptFormat(format);
   const parseOpts: ParseSessionsOpts | undefined =
-    effectiveMaxBytes !== undefined || opts.includeGuardian || (sqlite && (opts.sessionId !== undefined || opts.snapshotPool !== undefined))
+    format === 'gemini-cli' || effectiveMaxBytes !== undefined || opts.includeGuardian || (sqlite && (opts.sessionId !== undefined || opts.snapshotPool !== undefined))
       ? {
           ...(effectiveMaxBytes !== undefined ? { maxBytes: effectiveMaxBytes } : {}),
           ...(opts.includeGuardian ? { includeGuardian: true } : {}),
+          ...(format === 'gemini-cli' ? { stalePairCopy: true } : {}),
           ...(sqlite && opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
           ...(sqlite && opts.snapshotPool !== undefined ? { snapshotPool: opts.snapshotPool } : {}),
         }
@@ -125,7 +135,7 @@ export async function loadSession(
   harness: TranscriptFormat,
   sessionId: string,
   paths: string[],
-  opts: { maxBytes?: number; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
+  opts: { maxBytes?: number; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean; pinDays?: ArchiveScanOpts['pinDays'] } = {},
 ): Promise<ArchiveConversation | null> {
   let meta: ParsedSession['meta'] | undefined;
   let metaNewest = '';
@@ -145,6 +155,7 @@ export async function loadSession(
       ...(opts.includeGuardian ? { includeGuardian: true } : {}),
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
+      await opts.pinDays?.(session);
       bases.add(session.meta.ownerBasis);
       const last = session.messages[session.messages.length - 1]?.timestamp ?? '';
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
@@ -180,7 +191,7 @@ export async function loadSession(
   if (!meta || messages.length === 0) return null;
   // GST-3216: the user turns are the owner's only when every file of the session says so on the same signal.
   if (bases.size !== 1) { const { ownerBasis: _mixed, ...rest } = meta; meta = rest; }
-  messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
+  messages.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
   const session = { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
   setScanOnlyTurns(session, turns);
   setFilteredMessages(session, removed.filter(m => !seen.has(archiveMessageId(m))));

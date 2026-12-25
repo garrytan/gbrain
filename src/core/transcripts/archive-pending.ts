@@ -21,6 +21,7 @@ export interface ArchivePendingLedger {
   parts?: number;
   messages?: number;
   ids?: string[];
+  times?: string[];
   reread?: boolean;
   source?: string;
   redaction?: string;
@@ -44,6 +45,7 @@ export interface ArchiveLedgerEntry {
   messages?: number;
   /** Identities (archiveMessageId) of the messages the page holds; a rewrite that would drop one is kept instead. */
   ids?: string[];
+  times?: string[]; // each id's time, when the format records none (pinLedgerDays)
   /** The page may hold turns, or know secrets, that the source alone no longer shows: it is read before it is written again unless this is false. */
   reread?: boolean;
   /** Signature of the source's message identities for the day when it was written; backfill skips a finished day whose source still matches. */
@@ -106,6 +108,7 @@ export function pendingSnapshot(entry: ArchiveLedgerEntry): ArchivePendingSnapsh
     parts: p.parts ?? (legacy ? entry.parts : undefined),
     messages: p.messages ?? (legacy ? entry.messages : undefined),
     ids: p.ids ?? (legacy ? entry.ids : undefined),
+    times: p.times ?? (legacy ? entry.times : undefined),
     reread: p.reread ?? (legacy ? entry.reread : undefined),
     source: p.source ?? (legacy ? entry.source : undefined),
     redaction: p.redaction ?? (legacy ? entry.redaction : undefined),
@@ -117,7 +120,7 @@ export function pendingSnapshot(entry: ArchiveLedgerEntry): ArchivePendingSnapsh
 
 export function promotePendingLedger(entry: ArchiveLedgerEntry): ArchiveLedgerEntry {
   const snap = pendingSnapshot(entry)!;
-  const { pending: _pending, held: _held, reread: _reread, ...rest } = entry;
+  const { pending: _pending, held: _held, reread: _reread, times: _times, ...rest } = entry;
   return {
     ...rest,
     hash: snap.hash,
@@ -126,6 +129,7 @@ export function promotePendingLedger(entry: ArchiveLedgerEntry): ArchiveLedgerEn
     ...(snap.parts !== undefined ? { parts: snap.parts } : {}),
     ...(snap.messages !== undefined ? { messages: snap.messages } : {}),
     ...(snap.ids !== undefined ? { ids: snap.ids } : {}),
+    ...(snap.times !== undefined ? { times: snap.times } : {}),
     ...(snap.reread !== undefined ? { reread: snap.reread } : {}),
     ...(snap.source !== undefined ? { source: snap.source } : {}),
     ...(snap.redaction !== undefined ? { redaction: snap.redaction } : {}),
@@ -313,6 +317,7 @@ export function buildAcceptedLedgerEntry(
     ...(ledger.parts !== undefined ? { parts: ledger.parts } : {}),
     ...(ledger.messages !== undefined ? { messages: ledger.messages } : {}),
     ...(ledger.ids !== undefined ? { ids: ledger.ids } : {}),
+    ...(ledger.times !== undefined ? { times: ledger.times } : {}),
     ...(ledger.reread !== undefined ? { reread: ledger.reread } : {}),
     ...(ledger.source !== undefined ? { source: ledger.source } : {}),
     ...(ledger.redaction !== undefined ? { redaction: ledger.redaction } : {}),
@@ -331,26 +336,19 @@ export function buildAcceptedLedgerEntry(
   return { ...base, pending: pendingEntry };
 }
 
-export function pendingPromotionChangedIndex(
-  pendingState: PendingReceiptState | null,
-  confirmedBefore: ArchiveLedgerEntry | undefined,
-  effectiveBefore: ArchiveLedgerEntry | undefined,
-): boolean {
-  return pendingState === 'committed'
-    && Boolean(confirmedBefore && effectiveBefore)
-    && (confirmedBefore!.slug !== effectiveBefore!.slug || confirmedBefore!.messages !== effectiveBefore!.messages);
-}
-
 export async function persistSettledLedger(
   engine: BrainEngine,
   ledger: Map<string, ArchiveLedgerEntry>,
   dayKey: string,
   entry: ArchiveLedgerEntry,
-  indexSync?: { pendingKey: string; touched: Set<string>; day: string; changed: boolean },
+  resolved: ResolvedPendingDay,
+  index: { touched: Set<string>; save: () => Promise<void> },
 ): Promise<void> {
-  if (indexSync?.changed) {
-    indexSync.touched.add(indexSync.day);
-    await engine.setConfig(indexSync.pendingKey, JSON.stringify([...indexSync.touched].sort()));
+  // The day's list page names its pages and counts their messages as the last confirmed write had them.
+  const listed = resolved.confirmedBefore;
+  if (listed && (listed.slug !== entry.slug || listed.messages !== entry.messages)) {
+    index.touched.add(entry.day);
+    await index.save();
   }
   await writeArchiveLedger(engine, entry);
   ledger.set(dayKey, entry);
