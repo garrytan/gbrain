@@ -296,6 +296,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/connector-fact-retirement.ts` (1): the `retire_connector_facts` preparer expires a connector's own facts rows inside the page's coordinated publication.
 - `src/core/persistence/connector-google-receipts.ts` (2): request preparer.
 - `src/core/persistence/connector-sync.ts` (2): connector publication inside `withCoordinatedWrite`.
+- `src/core/persistence/context-facts.ts` (4): facts known only by a page's context, re-keyed or narrowed on the caller's transaction (rename, purge, purge give-back).
 - `src/core/persistence/derived-facts.ts` (1): the gated conversation fact insert (`insertDerivedFacts`) on unmanaged brains, in `writeDerivedFacts`' `maintenanceTransaction` at the page's derived tier.
 - `src/core/persistence/derived-retirement-hold.ts` (3): `retireDerivedPages` versions, soft-deletes and stamps retired derived pages (unmanaged extract_atoms stale atoms) in 500-page `maintenanceTransaction` chunks. `stampDerivedRetirement` is the one retirement stamp (`retired_by`, `retired_at`) every derived writer calls inside its own attributed or coordinated write (managed atom and generation retirements, `gbrain repair stale-atoms`, a journaled chronicle retire); it keeps the page's stored trust tier and write origin (#9456).
 - `src/core/persistence/facts-prepare.ts` (3): managed `extract_facts` request preparer.

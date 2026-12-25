@@ -79,6 +79,7 @@ import { appendPurgeIntent, type PurgeMirrorFact, type PurgeMirrorIntent } from 
 import { listFilesInUse, listRecordedPurges, readCreatedTimes } from '../engine-sql/facts-purge.ts';
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
+import { claimContextFacts, closeDoubtfulFacts } from './context-facts.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
 import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
@@ -566,7 +567,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     return { status: 'soft_deleted', slug, source_id: sourceId, noop: !!page.deleted_at, ...(prepared.retention ? { retention: true } : {}), purge_held: midPurgeHold(owner) };
   }
   const keepCopy = !prepared.ordered;
+  await claimContextFacts(tx, sourceId, [slug]);
   if (keepCopy) await keepPages(tx, [Number(page.id)]);
+  await closeDoubtfulFacts(tx, [Number(page.id)]);
   const actor = `${row.principal_kind}:${row.principal_id}`;
   const [stored] = await tx.executeRaw<{ content_hash: string | null; body_generation: number | string }>('SELECT content_hash,body_generation FROM pages WHERE id=$1', [page.id]);
   const storedHash = stored?.content_hash ?? null, created = await readCreatedTimes(tx.executeRaw.bind(tx), { pages: [page.id] });
