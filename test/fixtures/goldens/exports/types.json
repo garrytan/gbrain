@@ -1303,6 +1303,7 @@
       {
         "kind": "interface",
         "members": [
+          "archived_page_count: number",
           "chunk_count: number",
           "embedded_count: number",
           "link_count: number",
@@ -14209,6 +14210,7 @@
       {
         "kind": "interface",
         "members": [
+          "archived_page_count: number",
           "chunk_count: number",
           "embedded_count: number",
           "link_count: number",
