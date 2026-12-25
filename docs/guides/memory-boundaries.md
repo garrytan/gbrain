@@ -678,11 +678,21 @@ What one purge does, in one transaction:
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.
 
-On a terminal the CLI prints the dry-run receipt and asks you to type the
-fact's 8-character token. Without a terminal it needs `--yes` and
-`--request-id` with the `--expected-revision` that the dry run printed. Without
-that revision, or if anything changed since, the purge deletes nothing, prints
-the preview with the full command and exits 3.
+**The dry run lists everything the purge would delete.** "The same claim"
+ignores capitals and punctuation, so purging `Clock drift was -5ms` also
+deletes `Clock drift was 5ms`. Under "Would delete", a fact with the same text
+says so and one that differs is printed in full, with its date and page row; the
+pages it would edit follow. Matching rows in those pages' saved versions go too
+and are only counted, and so are uploads in progress that hold the text. A timeline
+row linked to the fact is listed with its page, date and text.
+
+On a terminal the CLI prints that dry run and asks you to type the fact's
+8-character token. Without a terminal it needs `--yes` and `--request-id` with
+the `--expected-revision` that the dry run printed; the dry run prints the whole
+command, with `--brain` and `--source`. Without that revision, if anything it
+would delete changed since, or if it is another brain, the purge deletes
+nothing, prints the new preview with the full command and exits 3: show it to
+the user and ask again.
 Repeating the command with the same request id returns what `--status` returns for
 it, with the same exit code, and deletes nothing more; other input with that id is
 refused.

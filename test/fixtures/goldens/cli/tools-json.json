@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366855,
-    "stdoutSha256": "17a9b458fd3d17b2629db4193b84208d5c62a317dfad3c1c97687b6940309a48",
+    "stdoutBytes": 366939,
+    "stdoutSha256": "2bf00656a812a7e4d52920b9b2a4c1a712a27bd8da1dc47b93e99e0be0faa6fd",
     "toolNames": [
       "remember",
       "entity",
@@ -9052,11 +9052,11 @@
               "type": "boolean"
             },
             "dry_run": {
-              "description": "Return the receipt with would-remove counts and the confirmation token; changes nothing.",
+              "description": "List what the purge would delete (would_delete, would_edit_pages, would_edit_kept_copies) with counts, the confirmation token and expected_revision; changes nothing.",
               "type": "boolean"
             },
             "expected_revision": {
-              "description": "The expected_revision from the dry run; required for a real run, which refuses when the target set changed since.",
+              "description": "Required to purge: the expected_revision from the dry run the user saw; refuses when what it would delete changed since.",
               "type": "string"
             },
             "id": {
