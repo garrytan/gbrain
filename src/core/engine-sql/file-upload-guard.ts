@@ -276,9 +276,9 @@ async function keptCopyNeeds(exec: RawExec, row: FileUploadOwnerRow, storagePath
 async function copySharesFile(exec: RawExec, row: FileUploadOwnerRow, storagePath: string): Promise<boolean> {
   const [table] = await exec.executeRaw<{ readable: boolean }>(KEPT_ROWS_READABLE_SQL);
   if (!table?.readable) return false;
-  const { HALFWAY_SQL } = await import('../persistence/kept-pages.ts');
   return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.tbl = 'files' AND r.data->>'storage_path' = $1
-    AND regexp_replace(COALESCE(r.data->>'content_hash', $2), '^sha256:', '') = $2 AND (k.restored_at IS NULL OR ${HALFWAY_SQL}) LIMIT 1`, [storagePath, normalizeFileHash(row.content_hash)])).length > 0;
+    AND regexp_replace(COALESCE(r.data->>'content_hash', $2), '^sha256:', '') = $2 AND (k.restored_at IS NULL
+      OR EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)) LIMIT 1`, [storagePath, normalizeFileHash(row.content_hash)])).length > 0;
 }
 
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
