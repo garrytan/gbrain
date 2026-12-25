@@ -36,7 +36,7 @@ import { storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
@@ -181,7 +181,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     await writeConnectorDbCursor(engine, cursorKey, state, final ? { run_id: runId, finished_at: new Date(now()).toISOString(),
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
-  const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Slack', tag: 'slack', record: cfg.record, dir: cfg.dir };
+  const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Slack', tag: 'slack', record: cfg.record, dir: cfg.dir,
+    owed: await connectorOwedFacts(engine, sourceId, managed, opts) };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
@@ -345,6 +346,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);
     if (runScoped(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
+      if (!(error instanceof ConnectorRunLimitError)) await afterStoppedConnectorRun(ctx, opts);
     }
     // The per-run request cap (T11) ends the run partial; the open windows resume next run.
     if (!(error instanceof ConnectorRunLimitError)) throw translate(sourceId, cfg, error);

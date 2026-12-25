@@ -128,6 +128,7 @@ test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
+test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
@@ -531,6 +532,7 @@ test/facts-relink-owner-gst3216.test.ts
 test/facts-stranded-recovery-6991.test.ts
 test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
+test/facts-survive-early-stop-13122.test.ts
 test/facts-survive-serve-exit-13122.test.ts
 test/facts-table-note.test.ts
 test/facts-takes-own-text-13031.test.ts
@@ -804,6 +806,7 @@ test/link-preparation-shared-index.test.ts
 test/link-transitions-source-migration-gst2228.test.ts
 test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
+test/links-fence-rename-softdelete-13094.test.ts
 test/links-resolution-connection-loss.test.ts
 test/links-to-renamed-and-accented-pages-12528.test.ts
 test/lint-data-loss-13005.test.ts
@@ -927,7 +930,9 @@ test/page-write-crlf-checkout-13834.test.ts
 test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
+test/paid-calls-off.test.ts
 test/paid-phases-refresh-13967.test.ts
+test/paid-step-switches.test.ts
 test/parallel-projection-drain-9192.test.ts
 test/part6-source-lock-invariant.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
@@ -1108,6 +1113,7 @@ test/purge-closing-mark-database.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
 test/purge-deleted-overlong-filename-11404.test.ts
+test/purge-derived-cascade-13501.test.ts
 test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact-markers-matrix.test.ts

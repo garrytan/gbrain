@@ -1,12 +1,12 @@
 import type { BrainEngine } from '../engine.ts';
 import { engineKey } from '../engine-key.ts';
-import { isMissingSchemaObject } from '../utils.ts';
+import { loadScopedLiveSlugAliases } from '../engine-sql/links-fence-targets.ts';
 import type { ParsedPage } from '../import-file.ts';
 import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeResolver, type ExtractPageLinksOptions,
   type PageLinksResult } from '../link-extraction.ts';
 import { loadActivePackForLocalEngine } from '../schema-pack/best-effort.ts';
 import { DerivedLinkEndpointChangedError } from '../derived-links.ts';
-import { capturedLinkEndpoints, followSlugAliases, indexLinkSources, isSelfSupersedesLinkRow, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
+import { capturedLinkEndpoints, indexLinkSources, isSelfSupersedesLinkRow, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readLineGrammarSettings, type LineGrammarSettings } from '../line-grammar.ts';
@@ -25,19 +25,10 @@ const raced = (error: unknown): null => {
   throw error;
 };
 
-/** The renames of a source that `targets` still name: no live page has the old slug, and the page it leads to is live. */
+/** The renames of a source that `targets` still name, by the rule of `loadScopedLiveSlugAliases`. */
 export async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
-  if (!targets.length) return new Map();
-  try {
-    const rows = await engine.executeRaw<{ alias_slug: string; canonical_slug: string }>(`SELECT a.alias_slug, a.canonical_slug FROM slug_aliases a
-      WHERE a.source_id=$1 AND a.alias_slug IN (SELECT unnest($2::text[]))
-        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=a.source_id AND p.slug=a.alias_slug AND p.deleted_at IS NULL)
-        AND EXISTS (SELECT 1 FROM pages c WHERE c.source_id=a.source_id AND c.slug=a.canonical_slug AND c.deleted_at IS NULL)`, [sourceId, [...new Set(targets)]]);
-    return new Map(rows.map(row => [row.alias_slug, row.canonical_slug]));
-  } catch (error) {
-    if (isMissingSchemaObject(error, 'table', 'slug_aliases')) return new Map();
-    throw error;
-  }
+  const found = await loadScopedLiveSlugAliases(engine, sourceId, targets.map(targetSlug => ({ sourceId, targetSlug })));
+  return new Map([...found].map(([key, canonical]) => [key.slice(sourceId.length + 1), canonical]));
 }
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
@@ -134,9 +125,23 @@ async function prepareFinishedLinks(engine: BrainEngine, slug: string,
     referenced.add(target);
     if (targetSrc && targetSrc !== sourceId) foreignTargets.add(target);
   } });
-  const retarget = followSlugAliases(await liveSlugAliases(engine, sourceId, initial.candidates.map(c => c.targetSlug)), sourceId);
-  const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
-  for (const c of initial.candidates) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
+  // A link written against a renamed page's old slug follows its slug alias, like get_page does.
+  // Cross-source alias lookups are gated strictly on link policy and exclude archived foreign sources.
+  const crossSourceAllowed = policy.allowCrossSource || policy.crossSource;
+  const aliasPairs = initial.candidates.flatMap(c => {
+    const targetSrc = c.targetSourceId ?? sourceId;
+    return targetSrc === sourceId || crossSourceAllowed ? [{ sourceId: targetSrc, targetSlug: c.targetSlug }] : [];
+  });
+  const aliases = await loadScopedLiveSlugAliases(engine, sourceId, aliasPairs);
+  const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T => {
+    const targetSrc = c.targetSourceId ?? sourceId;
+    if (targetSrc !== sourceId && !crossSourceAllowed) return c;
+    const canonical = aliases.get(`${targetSrc}\u0000${c.targetSlug}`);
+    return canonical ? { ...c, targetSlug: canonical } : c;
+  };
+  const retargetedInitial = initial.candidates.map(retarget);
+  const keys = [...new Set([...referenced, ...retargetedInitial.flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
+  for (const c of retargetedInitial) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
   const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; source_kind?: string | null; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
     [sourceId, keys, [...foreignTargets]]);

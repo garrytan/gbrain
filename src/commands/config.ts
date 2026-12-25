@@ -430,6 +430,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
     if (err) { console.error(`[config] ${err}`); process.exit(1); }
   }
   if (key.startsWith('loops.')) (await import('./config/loops-values.ts')).refuseInvalidLoopsConfigValue(key, value);
+  if (key === 'mcp.paid_calls_off') { const err = await (await import('./config/paid-calls-off-value.ts')).paidCallsOffValueRefusal(engine, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'google.gmail.redact_credentials') { const err = (await import('../core/google/gmail-redact.ts')).gmailRedactValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'google_contacts.identity_links') { const err = (await import('../core/google/contact-identity.ts')).googleContactsIdentityLinksValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'dream.claim_conflicts.mode') { const err = (await import('../core/facts/claim-conflicts.ts')).claimConflictsModeRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
@@ -830,6 +831,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       const preNoiseCount = keys.filter(k => k === 'facts.agent_noise_scrubber' || k === 'facts.extract_cron_jobs').length;
       fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
       if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
+      const reportPaidSwitches = await (await import('./config/paid-switch-zero.ts')).beforeBulkUnset(engine, keys);
       const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
       if (dualPlaneMatches.includes(BRAIN_AUDIENCE_KEY)) await engine.unsetConfig((await import('../core/facts/writeback-audience.ts')).BRAIN_AUDIENCE_ORIGIN_KEY);
       if (deleted > 0) { const cap = await import('../cli/capacity-shared-cache.ts'); if (keys.some(k => cap.isCapacityConfigKey(k))) cap.invalidateSharedCapacityCache(engine); } console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
@@ -838,7 +840,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         if (!keys.includes(k)) console.log(`  - ${k} (file mirror)`);
       }
       if (fileSwept.length > 0) console.log(`File mirror cleared for: ${fileSwept.join(', ')}`);
-      return;
+      return reportPaidSwitches();
     }
 
     const key = args[1];
@@ -944,8 +946,10 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       return;
     }
+    const reportPaidSwitch = await (await import('./config/paid-switch-zero.ts')).beforePaidSwitchChange(engine, key, null);
     const n = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, [key], { single: true });
     if (n > 0) {
+      await reportPaidSwitch();
       const cap = await import('../cli/capacity-shared-cache.ts'); if (cap.isCapacityConfigKey(key)) cap.invalidateSharedCapacityCache(engine); console.log(`Unset ${key}${(await import('./config/unset-default.ts')).defaultOnUnsetNote(key)}`);
       if (key === 'facts.default_visibility') await restampVisibilityPosture(null);
     } else {
@@ -1512,10 +1516,12 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
     }
 
+    const reportPaidSwitch = await (await import('./config/paid-switch-zero.ts')).beforePaidSwitchChange(engine, key, value);
     await setConfigWithDecideHooks(engine, key, value, forceFlag);
     // #892: keep credentials out of confirmation output and scrollback. #6795: a model pin says whether it took effect.
     if (isLegacyModelKey(key)) await reportLegacyModelWrite(engine, key, value, tail.includes('--json'));
     else console.log(`Set ${key} = ${redactConfigValue(key, value)}`);
+    await reportPaidSwitch();
     if (key === 'facts.default_visibility') await restampVisibilityPosture(value);
 
     // v0.40.3.0 (D3 + Phase 2B): mode-switch UX. Fires only on

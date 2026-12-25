@@ -19,6 +19,7 @@
  */
 
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { currentAIAttribution, withAIAttribution, type AIAttribution } from '../ai/invocation-guard.ts';
 import { registerBackgroundWorkDrainer } from '../background-work.ts';
 import { currentEngineScope, runInEngineScope } from '../engine-scope.ts';
@@ -110,7 +111,7 @@ export class FactsQueue {
     this.pending.push({ job, sessionId, enqueuedAt: Date.now(), attribution: { ...currentAIAttribution(), effect: 'facts-queue' }, engine: currentEngineScope() });
     this.counters.enqueued += 1;
     // Non-blocking pump: schedule on microtask so callers stay sync. GBRA-218: outside the enqueuing caller's access record.
-    withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); }));
+    withoutPaidCallsOff(() => withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); })));
     return this.pending.length;
   }
 

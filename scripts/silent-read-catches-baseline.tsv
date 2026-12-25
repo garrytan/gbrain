@@ -7,8 +7,6 @@
 # finding (docs/research/gbrain-behavior-audit.md "The silent-failure class") that the fix for the row deletes.
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
 src/cli/commands/notability-eval.ts#run	catch_empty	1
-src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
-src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
 src/cli/fix-routing-provider.ts#cliRoutingProvider<anon@1>	catch_empty	2
@@ -606,9 +604,9 @@ src/core/ai/gateway.ts#<module><anon@6>	catch_empty	1
 src/core/ai/gateway.ts#<module><anon@7>	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
-src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
+src/core/ai/gateway.ts#touchpointReady	catch_empty	1	renamed from isAvailable, which now also checks mcp.paid_calls_off
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1
@@ -942,7 +940,6 @@ src/core/eligibility/stamp.ts#stampRowTrust	catch_empty	1
 src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1
 src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
-
 src/core/embed-facts.ts#embedStaleFacts	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embed-stale.ts#embedStalePages	capability_refusal_swallowed	1
@@ -999,7 +996,6 @@ src/core/extract-takes-from-pages.ts#resolveBudgetUsd	promise_catch_empty	1
 src/core/extract/rollup-writer.ts#readRecordedHaltReasons7d	capability_refusal_swallowed	1
 src/core/extract/rollup-writer.ts#upsertExtractRollup	capability_refusal_swallowed	2
 src/core/extract/rollup-writer.ts#upsertExtractRollup	catch_empty	1
-src/core/extraction-watermark.ts#readExtractionReceipt	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#readPageWatermark	capability_refusal_swallowed	1
 src/core/extraction-watermark.ts#setExtractionReceipt	capability_refusal_swallowed	1
 src/core/facts/absorb-log.ts#pendingReceipt	capability_refusal_swallowed	1
@@ -1402,7 +1398,6 @@ src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
 src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
-src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
 src/core/persistence/links-preparation.ts#prepareFinishedLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1

@@ -25,6 +25,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'think.trajectory_enabled', // think/index.ts: trajectory substrate on temporal intents, default on
   'think.remote_models', // ops/takes.ts (GBRA-437): comma-separated models a remote think may pick; default empty, so remote callers get the host think model
   'cycle.propose_takes.budget_usd', 'cycle.grade_takes.budget_usd', 'cycle.calibration_profile.budget_usd', // cycle/base-phase.ts: per-run USD caps of the calibration phases, 0 spends nothing (GST-3490)
+  'maintenance.embed', 'cycle.grade_takes.enabled', 'cycle.calibration_profile.enabled', 'cycle.standing_questions.refresh', 'cycle.extract_atoms.enabled', 'cycle.synthesize_concepts.enabled', 'dream.triage.enabled', // paid-step-switch.ts, cycle/pack-phase-gate.ts: off switches of paid steps, default on (the last two also need a pack that declares the phase)
   'cycle.grade_takes.auto_resolve.enabled', // cycle/grade-takes.ts: apply verdicts at or above the 0.95 confidence threshold, default off (#7542)
   'embedding_image_ocr_max_images', 'embedding_image_ocr_max_usd', // import-file.ts image-OCR per-run caps, default 200 images / $1
   'agent.search_snippet_chars', // ops/search.ts subagent snippet cap, default 300 (0 = full text)
@@ -41,6 +42,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms
   'sources.refresh_publish_diverged', // persistence/worktree-refresh.ts (#7686): refresh publishes a diverged checkout's local commits merged with the upstream before fast-forwarding; unset = on when Git durability is on
   'serve.vector_prewarm', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve prewarms the HNSW indexes into shared_buffers at start when they fit, default off
+  'mcp.paid_calls_off', // paid-calls-off.ts: MCP client or token ids (comma-separated, or all) whose calls make no paid model call
   'mcp.stdio_member', // access/caller.ts (GBRA-218): binds a local stdio MCP server to one member; unbound, stdio reads no page that names readers
   'persistence.adopt_quiet_ms', // persistence/local-edit-adoption.ts (GST-1601): how long a local edit must be quiet before it is adopted, default 5000
   'persistence.fast_import_ahead', 'persistence.uncommitted_precheck', 'persistence.three_way_head_fence', 'persistence.drift_classifier_shadow', // persistence/switches.ts (GST-5715): off-by-default switches for inline fast-import, uncommitted precheck/probe, three-way HEAD fence, and shadow drift classifier

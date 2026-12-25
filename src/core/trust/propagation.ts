@@ -15,7 +15,7 @@
  * `needs_rederive` (reason `input_lowered`) instead.
  */
 import type { BrainEngine } from '../engine.ts';
-import { derivedRowsFrom, KEEP_HIDDEN_AT, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { derivedRowsFrom, KEEP_HIDDEN_AT, PRESERVE_PAGE_HOLD_REASON_SQL, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { appendRetierEvents, retierInputCauses } from '../belief/retier.ts';
@@ -80,7 +80,7 @@ export async function propagateTierLowering(tx: BrainEngine, inputs: readonly De
     await tx.executeRaw(`WITH marked AS (
       INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason)
       SELECT d.derived_table, d.derived_id, d.source_id, 'input_lowered' FROM jsonb_to_recordset($1::text::jsonb) AS d(derived_table text, derived_id text, source_id text)
-      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = EXCLUDED.reason, marked_at = ${KEEP_HIDDEN_AT}
+      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = ${PRESERVE_PAGE_HOLD_REASON_SQL}, marked_at = ${KEEP_HIDDEN_AT}
       RETURNING derived_table, derived_id
     )
     UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL

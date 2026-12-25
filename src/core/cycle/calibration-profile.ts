@@ -37,6 +37,7 @@ import { patternStatementTemplate, type PatternStatementSlots } from '../calibra
 // extras scorecards stored in calibration_profiles.domain_scorecards JSONB.
 import { aggregateDomainScorecards, type DomainScorecards } from '../calibration/domain-aggregators.ts';
 import { GBrainError } from '../types.ts';
+import { CALIBRATION_PROFILE_SWITCH } from '../paid-step-switch.ts';
 import type { OperationContext } from '../operations.ts';
 import type { BrainEngine, TakesScorecard } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
@@ -339,6 +340,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
   readonly name = 'calibration_profile' as CyclePhase;
   protected readonly budgetUsdKey = 'cycle.calibration_profile.budget_usd';
   protected readonly budgetUsdDefault = 0.5;
+  protected override readonly enabledKey = CALIBRATION_PROFILE_SWITCH;
 
   protected override mapErrorCode(err: unknown): string {
     if (err instanceof GBrainError) return err.problem;

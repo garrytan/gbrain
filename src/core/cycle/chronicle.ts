@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { sweepPaidCalls } from '../ai/paid-call.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { PhaseResult, PhaseStatus } from '../cycle.ts';
 import { getChatModel, isAvailable } from '../ai/gateway.ts';
 import { loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
@@ -73,7 +74,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
   }>(
     `SELECT p.id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.body_storage, p.body_bytes, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash, p.updated_at
        FROM pages p
-      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
+      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
         AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'
         AND ((NOT ${retiredPageSql('p')} AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[])))
           OR EXISTS (SELECT 1 FROM chronicle_page_state e
@@ -113,7 +114,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
 async function candidates(engine: BrainEngine, sourceId: string, enabled: boolean, limit: number): Promise<ChronicleLedgerRow[]> {
   return engine.executeRaw<ChronicleLedgerRow>(
     `SELECT c.* FROM chronicle_page_state c
-       JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL
+       JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
       WHERE c.source_id=$1 AND c.extractor_version=$2
         AND (c.next_attempt_at IS NULL OR c.next_attempt_at <= now())
         AND ((c.state='pending' AND ($3 OR c.trigger='backfill') AND (c.max_attempts IS NULL OR c.attempts < c.max_attempts))
