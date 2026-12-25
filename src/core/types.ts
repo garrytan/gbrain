@@ -2050,6 +2050,8 @@ export interface BrainHealth {
   embed_coverage_score: number;     // 0-35
   link_density_score: number;        // 0-25
   timeline_coverage_score: number;   // 0-15
+  /** Which linkable pages timeline_coverage_score graded; absent on older servers. */
+  timeline_graded_scope?: 'entity_and_event' | 'all_pages';
   no_orphans_score: number;          // 0-15
   no_dead_links_score: number;       // 0-10
   /**
