@@ -12,7 +12,7 @@ import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middlew
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { isValidRepoName } from '../core/github-source.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import type { AuthInfo } from '../core/operations.ts';
+import type { AuthInfo, OperationContext } from '../core/operations.ts';
 import { executeRawJsonb } from '../core/sql-query.ts';
 import { MinionQueue } from '../core/minions/queue.ts';
 import { coalesceOnIdempotencyKey } from '../core/minions/idempotency-coalesce.ts';
@@ -28,12 +28,14 @@ import {
 } from '../core/ingestion/types.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 import { NO_SOURCES } from '../core/source-id.ts';
-import { noSourceGrantError, sharedWriteSourceMemberError } from '../core/ops/context.ts';
+import { noSourceGrantError, sharedWriteSourceMemberError, validatePageSlug } from '../core/ops/context.ts';
 import { renderAction } from '../core/agent-output.ts';
 import { assertWebhookWriterMayReplace } from '../core/minions/handlers/ingest-capture.ts';
 import { defaultSourceMemberWriter } from '../core/persistence/page-visibility.ts';
 import type { WriteAuthority } from '../core/persistence/model.ts';
 import { validateSlug } from '../core/utils.ts';
+import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
+import { suffixedSlugDryRun } from '../core/persistence/suffixed-slug.ts';
 import { RevisionBackfillPendingError } from '../core/page-state/types.ts';
 
 /**
@@ -288,6 +290,19 @@ function ingestTargetSlug(callerSlug: string): string {
   const bytes = Buffer.byteLength(callerSlug, 'utf8');
   if (bytes > MAX_INGEST_SLUG_BYTES) throw new Error(`Invalid slug: X-Gbrain-Slug is ${bytes} bytes; the limit is ${MAX_INGEST_SLUG_BYTES}.`);
   return validateSlug(callerSlug);
+}
+
+/**
+ * The target slug of a capture, refused here when the job could never store it: on a managed brain the job writes
+ * through put_page, whose slug grammar and suffix rules are stricter than the storage guard, so a 202 would queue a
+ * capture that ends refused with nothing written. An unmanaged brain imports such a slug, so it is admitted there.
+ */
+async function admitIngestSlug(engine: BrainEngine, writeSourceId: string, callerSlug: string): Promise<string> {
+  const slug = ingestTargetSlug(callerSlug);
+  if (!(await managedPersistenceEnabled(engine))) return slug;
+  validatePageSlug(slug);
+  await suffixedSlugDryRun({ engine, remote: true, transport: 'http' } as OperationContext, writeSourceId, slug);
+  return slug;
 }
 
 /**
@@ -585,7 +600,7 @@ async function handleIngest(
   let targetSlug = '';
   if (callerSlug) {
     try {
-      targetSlug = ingestTargetSlug(callerSlug);
+      targetSlug = await admitIngestSlug(engine, writeSourceId, callerSlug);
     } catch (err) {
       res.status(400).json({ error: 'invalid_slug', message: err instanceof Error ? err.message : String(err) });
       return;
