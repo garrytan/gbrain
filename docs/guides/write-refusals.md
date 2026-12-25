@@ -267,6 +267,12 @@ and target bytes are kept. Doctor `parked_effects`, writer status, the bulk retr
 and `sync status` skip settled effects. `--unsettle` with the same selector
 previews, and with `--apply --expect` reverses, a settlement.
 
+### extraction_retry_paused
+
+The same conversation section failed on three full extraction runs. Earlier
+facts remain intact. Inspect the [pause and free preview](../operations/conversation-backfill-outcomes.md#retry-paused-pages)
+before asking whether to pay for another attempt.
+
 <a id="held-files-and-content-refusals"></a>
 ## Held files and content refusals
 

@@ -609,6 +609,7 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
         ? 'facts: stopped because a model has no pricing; pages after the stop have no facts yet (raising --max-cost-usd cannot fix this)'
         : `facts: stopped at the ${factsSummary.budgetReason ?? 'cost'} budget; pages after the stop have no facts yet (re-run with a higher --max-cost-usd to continue)`);
       if (factsSummary.pagesSkippedTooLarge) console.log(`facts: ${factsSummary.pagesSkippedTooLarge} page(s) skipped as too large to extract`);
+      if (factsSummary.pagesSkippedRetryPaused || factsSummary.pagesRetryPaused) console.log(`facts: ${factsSummary.pagesRetryPaused ?? 0} newly paused, ${factsSummary.pagesSkippedRetryPaused ?? 0} paused and skipped`);
       if (factsSummary.pagesLockSkipped) console.log(`facts: ${factsSummary.pagesLockSkipped} page(s) skipped while another run held them (re-run to finish them)`);
     }
     const firstImported = result.files.flatMap((f) => f.sessions).find((s) => !s.error && s.baseSlug);
