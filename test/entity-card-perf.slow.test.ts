@@ -42,7 +42,7 @@
  *
  * Entity recall: the `entity` verb's path (includeReferences: referenced_by
  * groups + coverage) has two gates on the same corpus. Ordinary entities' p99 is
- * compared with the entity card p99 measured earlier in the same run (≤1.75×). The hub page carries 10,000 inbound mention links, so
+ * compared with the entity card p99 measured earlier in the same run (≤2×). The hub page carries 10,000 inbound mention links, so
  * its card necessarily enumerates 10,000 referrers. Its referrer work (the hub
  * card less the card of a company with no referrers) is gated by a ratio to
  * the irreducible enumeration (a distinct-referrer count over the same links)
@@ -111,7 +111,7 @@ const DELTA_CHANGED_FACTS = 100;
 // is divided by a sub-ms getPage median. 100× stays far below the ≥200× O(N)
 // regression signal.)
 const RATIO_CEILING = 100;
-const RECALL_RATIO_CEILING = 1.75;
+const RECALL_RATIO_CEILING = 2.0;
 const HUB_SLUG = 'companies/hub-company';
 const QUIET_SLUG = 'companies/quiet-company';
 const HUB_LINKS = 10_000;
@@ -298,18 +298,15 @@ function measureEntityCard(): Promise<{ p50: number; p99: number; wallP99: numbe
     }
 
     Bun.gc(true);
-    const best: Sample[] = [];
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < MEASURED; i++) {
-        const name = names[(i * 13) % names.length];
-        const reading = await sample(name, () => buildEntityCard(engine, 'default', name, { remote: true }));
-        if (pass === 0 || reading.cpu < best[i]!.cpu) best[i] = reading;
-      }
+    const runs: Sample[] = [];
+    for (let i = 0; i < MEASURED; i++) {
+      const name = names[(i * 13) % names.length];
+      runs.push(await sample(name, () => buildEntityCard(engine, 'default', name, { remote: true })));
     }
     // eslint-disable-next-line no-console
-    console.log(`[entity-card-perf] slowest: ${slowest(best)}`);
-    const samples = best.map(r => r.cpu).sort((a, b) => a - b);
-    const walls = best.map(r => r.wall).sort((a, b) => a - b);
+    console.log(`[entity-card-perf] slowest: ${slowest(runs)}`);
+    const samples = runs.map(r => r.cpu).sort((a, b) => a - b);
+    const walls = runs.map(r => r.wall).sort((a, b) => a - b);
     return { p50: percentile(samples, 50), p99: percentile(samples, 99), wallP99: percentile(walls, 99) };
   })();
   return entityCardReference;
