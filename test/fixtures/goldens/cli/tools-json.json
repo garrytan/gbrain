@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367199,
-    "stdoutSha256": "d011c40b07d14cbf7dcbd3d084a868761ab0526d97d744487f90c338a80ce9e0",
+    "stdoutBytes": 367231,
+    "stdoutSha256": "d5ee17371f14cbd69882a931cdc7b0127c11ca7846911847433aa7ca9c3e4620",
     "toolNames": [
       "remember",
       "entity",
@@ -9513,7 +9513,7 @@
         "scope": "read"
       },
       {
-        "description": "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth (sub-linear match score), relationship recency (exp decay with 6-month half-life), and salience. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
+        "description": "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth, relationship recency and salience. Rows with match: weak mean nobody clearly matches: say so, then offer them as possibilities. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

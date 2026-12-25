@@ -553,4 +553,6 @@ test/user-file-rewrites.serial.test.ts	global-state	global-state: replaces fs.op
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server
 test/loops-unread-count-13281.serial.test.ts	global-state	global-state: process-wide test seam __setChatTransportForTests; configureGateway changes the process-wide AI gateway
 test/repair-mark-folder-13387.serial.test.ts	global-state	global-state: process.chdir for a relative --path and a console.log spy around gbrain pglite-repair, both restored in finally; opens many on-disk PGLite brains
+test/embeddings-paid-once-12110.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway, which points at a local loopback embedding server; setSystemTime moves the process clock
 test/sync-no-embed-14120.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway; spyOn console and process stdout/stderr
+test/whoknows-clear-matches.serial.test.ts	global-state	global-state: configures the module-level AI gateway and replaces its embedding and rerank transports, and sets GBRAIN_SOURCE via withEnv
