@@ -105,6 +105,14 @@ export async function listSegmentChunkRows(tx: Raw, pageId: number, occurrenceId
   return tx.executeRaw<SegmentChunkRowRow>(text, params);
 }
 
+/** The text of the live chunks of a segmented page at `chunkIndexes`, in text order. */
+export async function readSegmentChunkTexts(tx: Raw, pageId: number, chunkIndexes: readonly number[]): Promise<Array<{ chunk_text: string }>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT cc.chunk_text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc.page_id = ${pageId} AND cc.chunk_index = ANY(${[...chunkIndexes]}::int[]) AND ${trustedSql(currentTextProjectionFilter('p'))} AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
+      ORDER BY cc.chunk_index`);
+  return tx.executeRaw<{ chunk_text: string }>(text, params);
+}
+
 export async function setMaterializingRevision(tx: Raw, revision: string): Promise<void> {
   await tx.executeRaw("SELECT set_config('gbrain.materializing_revision', $1, true)", [revision]);
 }

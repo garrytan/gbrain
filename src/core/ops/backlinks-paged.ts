@@ -138,11 +138,14 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
  * own `status` (the relationship's temporal state) and the `status` input
  * filter are unchanged.
  */
-export async function withLinkPageStatus(ctx: OperationContext, policy: () => Promise<PageReadPolicy>, links: Link[]): Promise<Array<Link & { page_status?: string }>> {
-  if (!links.length || !(await readRowPageStatus(ctx.engine))) return links;
-  const excludePrivate = (await policy()).excludePrivate === true;
-  const status = await readPageStatusByRef(ctx.engine, links.map(l => ({ source_id: l.from_source_id, slug: l.from_slug })), { excludePrivate })
+export async function readLinkPageStatus(ctx: OperationContext, policy: PageReadPolicy, links: Link[]): Promise<Map<string, string>> {
+  if (!links.length || !(await readRowPageStatus(ctx.engine))) return new Map();
+  return readPageStatusByRef(ctx.engine, links.map(l => ({ source_id: l.from_source_id, slug: l.from_slug })), { excludePrivate: policy.excludePrivate === true })
     .catch(() => new Map<string, string>());
+}
+
+/** Puts each referring page's status from `readLinkPageStatus` on its link row. */
+export function withLinkPageStatus(status: Map<string, string>, links: Link[]): Array<Link & { page_status?: string }> {
   return links.map(l => {
     const value = status.get(`${l.from_source_id}:${l.from_slug}`);
     return value ? { ...l, page_status: value } : l;

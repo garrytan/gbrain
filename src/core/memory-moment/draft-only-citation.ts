@@ -11,10 +11,11 @@ import {
   hasExplicitSendSignal,
   matchesScopedIdentifier,
   matchRuleRelevanceForShadow,
+  whenShown,
 } from './shadow-observer.ts';
 import { isBlanketSendRule, matchesSingleTargetSendRule } from '../policy/draft-only-narrow.ts';
 import { classifyOpenClawSessionKeyClass } from '../context/session-scope.ts';
-import { resolveOwnerDirectRules } from '../facts/scoped-correction-capture.ts';
+import { DISPOSITION_STRICTNESS, resolveOwnerDirectRules } from '../facts/scoped-correction-capture.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -68,17 +69,20 @@ export async function resolveDraftOnlyCorrectionLines(
     const remainingBeforeResolve = opts.deadlineAt !== undefined ? opts.deadlineAt - Date.now() : undefined;
     if (remainingBeforeResolve !== undefined && remainingBeforeResolve <= MIN_CITATION_REMAINING_MS) return [];
     const ac = new AbortController();
-    const resolvePromise = resolveOwnerDirectRules(engine, {
-      source_id: opts.sourceId,
+    const roomKey = opts.ownerSession.room_key;
+    const resolveIn = (source_id: string) => resolveOwnerDirectRules(engine, {
+      source_id,
       session,
       max_rules: MAX_CITATION_CANDIDATE_RULES,
       include_unfiltered_entity_and_project: true,
       skip_tenancy_when_no_rules: true,
       ...(remainingBeforeResolve !== undefined ? { signal: ac.signal } : {}),
-      ...(opts.ownerSession.room_key ? { room_key: opts.ownerSession.room_key } : {}),
+      ...(roomKey ? { room_key: roomKey } : {}),
       ...(opts.project ? { project_id: opts.project } : {}),
     });
-    let resolved: Awaited<ReturnType<typeof resolveOwnerDirectRules>>;
+    // The owner's default source holds what he saves without naming one, so his sessions in every source show it.
+    const resolvePromise = Promise.all([...new Set([opts.sourceId, 'default'])].map(resolveIn));
+    let resolved: Awaited<typeof resolvePromise>;
     if (remainingBeforeResolve !== undefined) {
       const budgetMs = Math.max(10, remainingBeforeResolve);
       const raced = await Promise.race([
@@ -100,14 +104,17 @@ export async function resolveDraftOnlyCorrectionLines(
     } else {
       resolved = await resolvePromise;
     }
-    if (resolved.wire.outcome !== 'items' || resolved.wire.items.length === 0) return [];
+    const items = resolved.flatMap(r => r.wire.outcome === 'items' ? r.wire.items : [])
+      .sort((a, b) => (DISPOSITION_STRICTNESS[b.disposition] ?? 0) - (DISPOSITION_STRICTNESS[a.disposition] ?? 0));
+    if (items.length === 0) return [];
     const explicitProject = Boolean(opts.project?.trim());
     const promptHasSendSignal = hasExplicitSendSignal(prompt);
-    const matched = resolved.wire.items
+    const matched = items
       .filter((item) => {
         if (item.entity_slug && !matchesScopedIdentifier(prompt, item.entity_slug)) return false;
         if (item.project_id && !explicitProject && !matchesScopedIdentifier(prompt, item.project_id)) return false;
-        if (matchRuleRelevanceForShadow(prompt, item)) return true;
+        const when = whenShown(item).kind;
+        if (when !== 'words' || matchRuleRelevanceForShadow(prompt, item)) return true;
         if (promptHasSendSignal && (item.action_class === 'send' || item.action_class === '*')) {
           const hasScopedSendMatch =
             (Boolean(item.entity_slug) || Boolean(item.project_id)) &&
@@ -115,11 +122,10 @@ export async function resolveDraftOnlyCorrectionLines(
           return isBlanketSendRule(item) || hasScopedSendMatch || matchesSingleTargetSendRule(prompt, item);
         }
         return false;
-      })
-      .slice(0, MAX_DRAFT_ONLY_CORRECTION_LINES);
+      });
     return matched.map(
       (item) =>
-        `- [${item.disposition}] ${neutralizeForPrompt(item.claim).text} — source: ${neutralizeForPrompt(item.provenance_display).text}`,
+        `- ${item.action_class === 'guidance' ? '' : `[${item.disposition}] `}${neutralizeForPrompt(item.claim).text} — source: ${neutralizeForPrompt(item.provenance_display).text}`,
     );
   } catch (err) { // silent-read-ok: draft_only citation arm degrades silently on transient lookup failure unless capability refusal fires
     rethrowCapabilityRefusal(err);
@@ -132,12 +138,18 @@ export async function resolveDraftOnlyCorrectionLines(
 function fitCorrectionBlock(lines: readonly string[], maxBlockBytes: number): { block: string; fitted: number } {
   if (lines.length === 0 || maxBlockBytes <= 0) return { block: '', fitted: 0 };
   const kept: string[] = [];
-  for (const line of lines) {
+  for (const line of lines.slice(0, MAX_DRAFT_ONLY_CORRECTION_LINES)) {
     const candidate = [CORRECTIONS_HEADER, ...kept, line].join('\n');
     if (byteLen(candidate) <= maxBlockBytes) kept.push(line);
     else break;
   }
   if (kept.length === 0) return { block: '', fitted: 0 };
+  if (kept.length < lines.length) {
+    for (const n of kept.length > 1 ? [kept.length, kept.length - 1] : [1]) {
+      const block = [CORRECTIONS_HEADER, ...kept.slice(0, n), `- ${lines.length - n} more apply to this prompt; gbrain correct explain lists them.`].join('\n');
+      if (byteLen(block) <= maxBlockBytes) return { block, fitted: n };
+    }
+  }
   return { block: [CORRECTIONS_HEADER, ...kept].join('\n'), fitted: kept.length };
 }
 

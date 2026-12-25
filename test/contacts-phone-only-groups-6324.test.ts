@@ -187,7 +187,8 @@ function harness(state: Partial<GoogleSourceState> = {}, opts: { idLookup?: bool
     async executeRaw(sql: string, params: unknown[]) {
       if (sql.includes("frontmatter->>'google_contact_id'")) {
         if (opts.idLookup === false) return [];
-        return [...pages.values()].filter((p) => p.contact_id === params[1]).map((p) => ({ source_path: p.source_path }));
+        return [...pages.values()].filter((p) => p.contact_id === params[1])
+          .map((p) => ({ rel_path: p.source_path, slug: p.slug, type: 'person', title: '', frontmatter: { google_contact_id: p.contact_id }, text: true }));
       }
       if (sql.includes('source_path = $2')) return [...pages.values()].filter((p) => p.source_path === params[1]).map((p) => ({ slug: p.slug }));
       return [];

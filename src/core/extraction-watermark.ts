@@ -102,15 +102,18 @@ function newestWindow(text: string, cap: number): string {
  * Decide what one extraction reads. `emptyTail` says what a matching
  * watermark with nothing appended means: `skip` (nothing new to extract) or
  * `head` (the caller re-reads on purpose, e.g. after the cap rose).
+ * `shorten` is applied to text over the cap before it is cut to the cap.
  */
 export function planExtraction(body: string, stored: StoredWatermark | null,
-  opts: { cap: number; pipeline: ExtractionPipeline; emptyTail: 'skip' | 'head' }): ExtractionPlan {
-  const { cap, pipeline } = opts;
+  opts: { cap: number; pipeline: ExtractionPipeline; emptyTail: 'skip' | 'head'; shorten?: (text: string) => string }): ExtractionPlan {
+  const { cap, pipeline, shorten = (text: string) => text } = opts;
   const buf = Buffer.from(body, 'utf8');
   const next = { bytes: buf.length, sha256: sha256(buf) };
   if (body.length <= cap) return { pipeline, mode: 'full', text: body, truncated: null, next };
-  const head = (reason: HeadFallbackReason): ExtractionPlan => ({ pipeline, mode: 'head', text: truncateUtf8(body, cap), next,
-    truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, body.length), total_chars: body.length, reason } });
+  const head = (reason: HeadFallbackReason): ExtractionPlan => {
+    const text = truncateUtf8(shorten(body), cap);
+    return { pipeline, mode: 'head', text, next, truncated: { kind: 'head', pipeline, processed_chars: Math.min(cap, text.length), total_chars: body.length, reason } };
+  };
   if (!stored) return head('no_watermark');
   if (stored.pipelineVersion !== EXTRACTION_PIPELINE_VERSION[pipeline]) return head('version_changed');
   const offset = stored.bytes;
@@ -119,7 +122,8 @@ export function planExtraction(body: string, stored: StoredWatermark | null,
   const tail = buf.subarray(offset).toString('utf8');
   if (!tail.trim()) return opts.emptyTail === 'skip' ? { pipeline, mode: 'tail', text: '', truncated: null, next } : head('no_new_text');
   if (tail.length <= cap) return { pipeline, mode: 'tail', text: tail, truncated: null, next };
-  const window = newestWindow(tail, cap);
+  const short = shorten(tail);
+  const window = short.length <= cap ? short : newestWindow(short, cap);
   return { pipeline, mode: 'tail', text: window, next,
     truncated: { kind: 'tail_window', pipeline, processed_chars: window.length, total_chars: tail.length } };
 }

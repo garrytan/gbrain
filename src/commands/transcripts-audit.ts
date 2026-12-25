@@ -22,7 +22,7 @@ summary is cached for \`gbrain doctor --only transcript_secret_exposure\`.
 Next actions are separate and each is yours to choose:
   review   gbrain get <slug>
   edit     gbrain put <slug> < edited.md   (remove the credential, keep the page)
-  remove   gbrain delete <slug> --purge    (ask the user first; no recovery window)
+  remove   gbrain delete <slug> --purge --dry-run    (then the command it prints; ask the user first, no recovery window)
 A credential that reached a page should also be rotated (SECURITY.md,
 "If a secret reached the brain"): edits and deletes do not reach git history,
 synced copies or exports.
@@ -53,7 +53,7 @@ export async function runTranscriptsAuditSecrets(engine: BrainEngine, args: stri
   const nextActions = result.pages_affected === 0 ? [] : [
     { action: 'review', argv: ['gbrain', 'get', '<slug>'], inputs: slug, why: 'Read the page at the listed lines to confirm each hit is a real credential.' },
     { action: 'edit', argv: ['gbrain', 'put', '<slug>'], inputs: slug, why: 'Rewrite the page with the credential removed (page content on stdin); the rest of the conversation stays searchable.' },
-    { action: 'remove', next: 'ask_user', argv: ['gbrain', 'delete', '<slug>', '--purge'], inputs: slug, why: 'Purging a conversation page loses the whole session with no recovery window; ask the user before running it.' },
+    { action: 'remove', next: 'ask_user', argv: ['gbrain', 'delete', '<slug>', '--purge', '--dry-run'], inputs: slug, why: 'Prints the purge command. Purging a conversation page loses the whole session with no recovery window; ask the user before running it.' },
     { action: 'rotate', next: 'ask_user', why: 'A credential that reached a page may also sit in git history, synced copies or exports; ask the user to rotate it (SECURITY.md, "If a secret reached the brain").' },
   ];
   if (json) {
@@ -66,7 +66,7 @@ export async function runTranscriptsAuditSecrets(engine: BrainEngine, args: stri
     console.log(`  ${p.source_id}:${p.slug}  ${counts}${p.lines.length ? `  (lines ${p.lines.join(', ')})` : ''}`);
   }
   if (result.pages_affected > 0) {
-    console.log('Next (separately): review with `gbrain get <slug>`, edit with `gbrain put <slug> < edited.md`, or remove with `gbrain delete <slug> --purge` after asking the user; ask the user to rotate any real credential.');
+    console.log('Next (separately): review with `gbrain get <slug>`, edit with `gbrain put <slug> < edited.md`, or remove with the command `gbrain delete <slug> --purge --dry-run` prints, after asking the user; ask the user to rotate any real credential.');
   }
   if (!cached) {
     console.error('[transcripts] the audit summary could not be cached; `gbrain doctor` will keep asking for an audit.');

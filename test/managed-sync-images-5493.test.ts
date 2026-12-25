@@ -214,6 +214,9 @@ describe('managed sync imports images when multimodal embedding is on (#5493 hel
         expect(renamed.renamed).toBe(1);
         expect(await lastCommit(engine, sourceId)).toBe(next);
         expect([await live('notes/moved.png'), await live('notes/archived.png')]).toEqual([0, 1]);
+        // The copy the nightly cleanup makes of the old page belongs to the new one.
+        expect(await engine.executeRaw(`SELECT n.slug FROM op_checkpoints o JOIN pages p ON p.id::text = o.fingerprint JOIN pages n ON n.id::text = o.completed_keys->0->>'to'
+          WHERE o.op = 'page-moved-on' AND p.source_id = $1 AND p.slug = 'notes/moved.png' AND (o.completed_keys->0->>'deleted_at')::timestamptz = p.deleted_at`, [sourceId])).toEqual([{ slug: 'notes/archived.png' }]);
         expect(await imagePage(engine, sourceId, 'notes/archived.png')).toMatchObject({ source_path: 'notes/archived.png', has_vector: true });
         expect(await heldPaths(engine, sourceId)).toEqual([]);
       }

@@ -1,6 +1,6 @@
 /**
- * File reads the library mark needs beyond a parser's own window: tool results a
- * harness moved to a side file, and the part of a large transcript a bounded read skips.
+ * Reads of a transcript in pieces, and the file reads the library mark needs beyond a parser's own window: tool results
+ * a harness moved to a side file, and the part of a large transcript a bounded read skips.
  */
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,36 @@ const NEWLINE = 0x0a;
 const BULKY_LINE_BYTES = 64 * 1024;
 /** A skipped range without any of these holds no library result and no call that leads to one. The names cover a gbrain server registered under another name. */
 const RELEVANT = ['gbrain', 'cli.ts', 'saved to', 'written to', 'query"', 'search"', 'recall"', 'library_cite"'];
+
+/**
+ * The lines of `[from, to)`, or of the whole file: what reading that range as text and splitting it at `\n` gives. It
+ * reads in pieces, so a file of any size takes no more memory than its longest line and what the caller keeps.
+ */
+export function* jsonlLines(path: string, from = 0, to = Infinity): Generator<string, void> {
+  const fd = openSync(path, 'r');
+  try {
+    let buffer = Buffer.allocUnsafe(2 * CHUNK_BYTES);
+    let held = 0; // bytes at the start of the buffer whose line has not ended yet
+    for (let at = from; at < to;) {
+      if (buffer.length - held < CHUNK_BYTES) {
+        const larger = Buffer.allocUnsafe(2 * buffer.length);
+        buffer.copy(larger, 0, 0, held);
+        buffer = larger;
+      }
+      const n = readSync(fd, buffer, held, Math.min(CHUNK_BYTES, to - at), at);
+      if (n === 0) break;
+      at += n;
+      const end = buffer.subarray(held, held + n).lastIndexOf(NEWLINE);
+      if (end === -1) { held += n; continue; }
+      yield* buffer.toString('utf8', 0, held + end).split('\n');
+      buffer.copy(buffer, 0, held + end + 1, held + n);
+      held = n - end - 1;
+    }
+    yield buffer.toString('utf8', 0, held);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** Reads a side file only inside the session's own folder (`<transcript without .jsonl>/`). */
 export function sessionSideFileReader(transcriptPath: string): (path: string) => string | null {

@@ -1,0 +1,13 @@
+[package]
+name = "gbrain-steps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+unicode-normalization = { workspace = true }

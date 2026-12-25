@@ -568,6 +568,7 @@ function printHuman(report: CycleReport, databaseConnected = true) {
     const line = `  ${icon} ${p.phase.padEnd(10)}  ${p.summary}`;
     console.log(line);
     const details = p.details as Record<string, unknown> | undefined;
+    if (p.phase === 'lint' && Array.isArray(details?.changed)) for (const page of details.changed) console.log(`      changed ${page}`);
     const failures = Array.isArray(details?.failures) ? details.failures : [];
     if (failures.length > 0) {
       for (const f of failures) {

@@ -1,7 +1,7 @@
 {
   "id": "gbrain-context-engine",
   "name": "GBrain Context Engine",
-  "version": "0.60.885.0",
+  "version": "0.60.887.0",
   "description": "Personal knowledge brain with Postgres + pgvector hybrid search",
   "kind": "context-engine",
   "configSchema": {
@@ -57,7 +57,7 @@
           "tail_ephemeral",
           "legacy"
         ],
-        "description": "Prompt-cache layout for OpenClaw turns: tail_ephemeral (default, byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with direct legacy fallback; explicit tail_ephemeral also enables before_prompt_build fallback) or legacy (opt-out, all context in systemPromptAddition)"
+        "description": "Prompt-cache layout for OpenClaw turns: tail_ephemeral (default, byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with direct legacy fallback; explicit tail_ephemeral also enables before_prompt_build fallback; for Claude on OpenClaw's own runner, each turn's context stays in the chat where it was first added, so earlier thinking stays valid) or legacy (opt-out, all context in systemPromptAddition)"
       },
       "excludedAgentIds": {
         "type": "array",
