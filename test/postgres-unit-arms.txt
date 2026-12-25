@@ -1254,6 +1254,7 @@ test/scripts/postgres-arm-databases.test.ts
 test/scripts/test-stress-postgres.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
 test/search-entity-facts-eligibility.test.ts
+test/search-entity-title-pieces.test.ts
 test/search-keyword-evidence-label-gbra449.test.ts
 test/search-operator-meeting-quote.test.ts
 test/search-read-keyword-bound.test.ts
