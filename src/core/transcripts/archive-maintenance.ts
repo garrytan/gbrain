@@ -9,13 +9,16 @@
  * archive at once (a repository write still takes the checkout's writer lock through gbrain git commit-push). One
  * pass archives the forward window (archive run) and then one bounded backfill run over older days
  * (transcripts.archive.backfill_days_per_run, newest first, embedding held as archive_backfill) until backfill has
- * nothing left. One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
+ * nothing left. The backfill state then records how far complete passes reached (ArchiveBackfillState), and a pass whose
+ * window starts later than that (the machine was off for longer than the window) runs the same backfill over the days
+ * in between (#12354). The same backfill archives the older days where a Grok session's turns are missing
+ * (daysMissingTurns): the first pass after an upgrade reads every Grok log for them, later ones when a run finds one. One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
  * backfill_days_per_run) and by time (ARCHIVE_MAINTENANCE_BUDGET_MS: no further reader or conversation starts after
  * it once one conversation has been written, so a slow reader still moves forward every pass).
  * On a managed brain each day page is a put_page write request through the write coordinator (submitPageMutation),
  * under the same local_cli identity as gbrain transcripts archive run; the wait for it counts against the budget, and a
- * write the coordinator accepted but has not published yet is submitted again by later runs until it is published, and
- * keeps the backfill open, as a held day does.
+ * write the coordinator accepted but has not published yet keeps the backfill open, as a held day does. Later runs leave that
+ * day alone until the whole write has settled, and then add what the chat has gained since.
  *
  * Never throws: every outcome, an archive error included, is recorded in transcripts.archive.last_maintenance, which
  * the transcript_archive_freshness doctor check reads. No fact extraction, no Dream synthesis, and no embedding call
@@ -50,6 +53,38 @@ const LOCK_TTL_MIN = 30;
 export const ARCHIVE_MAINTENANCE_BUDGET_MS = 120_000;
 /** Run refusals that end this pass's archive step as a recorded skip the next pass retries (the floor ignores a skip). */
 export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', 'archive_audience_unproven', 'archive_audience_changed'];
+
+/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. `long_files`: the machines whose sessions over 50 MiB were all read. */
+interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true; long_files?: string[] }
+
+const validDay = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day));
+
+function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
+  try {
+    const parsed = raw ? JSON.parse(raw) as Partial<ArchiveBackfillState> | null : null;
+    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}), ...(parsed.owed ? { owed: true } : {}), ...(Array.isArray(parsed.long_files) ? { long_files: parsed.long_files } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The first day a backfill still has to look at: all of them until the first one finished, then the day complete
+ * passes reached. A state written before `through` existed, or a `through` from a clock that was ahead, counts from
+ * the day before the first backfill finished (`at` is UTC, days are local), unless that clock was ahead too.
+ */
+function backfillFrom(state: ArchiveBackfillState | null, today: string, now: string): string {
+  if (!state) return ARCHIVE_BACKFILL_EARLIEST;
+  if (state.through && state.through <= today) return state.through;
+  const finished = state.at.slice(0, 10);
+  return validDay(finished) && state.at <= now ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
+}
+
+/** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
+function forwardReach(forward: ArchiveRunResult): string | null {
+  if (!forward.to || forward.stopped_at_deadline || forward.errors.some(e => e.reader)) return null;
+  return forward.days.filter(d => d.day >= forward.from && (d.status === 'error' || d.status === 'held' || d.status === 'accepted')).map(d => d.day).sort()[0] ?? forward.to;
+}
 
 export interface ArchiveMaintenanceError { code: string; message: string }
 
@@ -151,27 +186,42 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         if (forward.accepted) record.accepted = (record.accepted ?? 0) + forward.accepted;
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
-        const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const finished = (state ? JSON.parse(state) : {}) as { done?: boolean; long_files?: unknown };
-        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is opened once more for those
-        // only, on every machine (each has its own session files), and until each of them could be read.
+        const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
+        const from = forward.from && backfillFrom(state, forward.to, at);
+        const behind = !state?.through || state.owed || from < forward.from || forward.deferred_days.length > 0;
+        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is followed by one over those
+        // only, on every machine (each has its own session files), until each of them could be read.
         const machine = hostname();
-        const machinesDone: string[] = Array.isArray(finished.long_files) ? finished.long_files : [];
-        const longFilesOnly = finished.done === true && !machinesDone.includes(machine);
-        const done = finished.done === true && !longFilesOnly;
+        const longDone = state?.long_files ?? [];
+        const longDue = !!state && !longDone.includes(machine);
+        let next: ArchiveBackfillState | null = state;
+        const saveState = (value: ArchiveBackfillState) => engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify(next = value));
+        if (state && forward.from && behind && !state.owed) await saveState({ ...state, owed: true });
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         // After two passes in a row without time left, old days get their turn anyway: a backfill saves at least one conversation.
-        if (!done && forward.from && (prior?.stopped_at_deadline || (!record.stopped_at_deadline && Date.now() < deadlineAtMs))) {
-          const backfill = await run(engine, { mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(longFilesOnly ? { longFilesOnly } : {}), ...(readers ? { readers } : {}) });
+        const hasTurn = () => prior?.stopped_at_deadline || (!record.stopped_at_deadline && Date.now() < deadlineAtMs);
+        const backfillOnce = async (scope: { from: string; catchUp?: true; longFilesOnly?: true }) => {
+          const backfill = await run(engine, { mode: 'backfill', ...scope, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;
           if (backfill.accepted) record.accepted = (record.accepted ?? 0) + backfill.accepted;
           record.held += backfill.held;
           record.errors.push(...errors);
-          record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-          const unread = Object.entries(backfill.unread ?? {}).some(([harness, u]) => isReadInPieces(harness) && u.skipped + u.cut > 0);
-          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, long_files: [...machinesDone, ...(unread ? [] : [machine])], at }));
+          const done = backfill.enabled && backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted;
+          record.backfill = { written: (record.backfill?.written ?? 0) + backfill.written, deferred: (record.backfill?.deferred ?? 0) + backfill.deferred_days.length, done: done && record.backfill?.done !== false };
+          return { done, unread: Object.entries(backfill.unread ?? {}).some(([harness, u]) => isReadInPieces(harness) && u.skipped + u.cut > 0) };
+        };
+        const caughtUp = behind && forward.from && hasTurn() ? await backfillOnce({ catchUp: true, from: from < forward.from ? from : forward.from }) : null;
+        if (forward.from && (!behind || caughtUp?.done)) {
+          // Nothing older than this window is missing, so even a forward run cut short reached the window's first day.
+          const through = forwardReach(forward) ?? (behind ? forward.from : from);
+          const long_files = state ? state.long_files : caughtUp?.unread ? [] : [machine];
+          if (behind || through !== state?.through) await saveState({ done: true, at: state?.at || at, through, ...(long_files ? { long_files } : {}) });
+        }
+        if (longDue && forward.from && hasTurn()) {
+          const long = await backfillOnce({ longFilesOnly: true, from: ARCHIVE_BACKFILL_EARLIEST });
+          if (long.done && !long.unread) await saveState({ ...next!, long_files: [...longDone, machine] });
         }
         if (record.errors.length) {
           record.status = 'partial';

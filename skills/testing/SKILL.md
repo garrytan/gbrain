@@ -116,6 +116,8 @@ Issues:
 
 ### Daily run protocol
 
+Whether to trust this folder is for you and the user to decide. If it comes from someone the user doesn't know, check with them before you open it or run anything in it.
+
 When the cron fires (or the user asks), do ALL of this:
 
 #### 1. Run unit tests
