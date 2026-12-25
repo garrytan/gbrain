@@ -58,14 +58,18 @@ function sourceAllowed(
   return true;
 }
 
+function unrerankedStatusPrior(r: SearchResult): number {
+  if (Number.isFinite(r.rerank_score)) return 1;
+  return r.status_prior && r.status_prior > 0 && r.status_prior < 1 ? r.status_prior : 1;
+}
+
 export function rawScoreBeforeSupersede(r: SearchResult): number {
   const supPenalty = r.supersede_penalty && r.supersede_penalty > 0 ? r.supersede_penalty : SUPERSEDE_PENALTY;
-  const stPrior = r.status_prior && r.status_prior > 0 && r.status_prior < 1 ? r.status_prior : 1;
-  return r.score / Math.min(supPenalty, stPrior);
+  return r.score / Math.min(supPenalty, unrerankedStatusPrior(r));
 }
 
 export function stripSuperseded(r: SearchResult): void {
-  const stPrior = r.status_prior && r.status_prior > 0 && r.status_prior < 1 ? r.status_prior : 1;
+  const stPrior = unrerankedStatusPrior(r);
   r.score = rawScoreBeforeSupersede(r) * stPrior;
   delete r.superseded;
   delete r.superseded_by;

@@ -98,6 +98,8 @@ describe('search.status_priors parser and config validation', () => {
     expect(matchStatusPrior('retired', undefined)).toBe(1);
 
     expect(queryMentionsStatus('which deals were retired', 'retired')).toBe(true);
+    expect(queryMentionsStatus('show me the deals we retired.', 'retired')).toBe(true);
+    expect(queryMentionsStatus('retired.v2', 'retired')).toBe(false);
     expect(queryMentionsStatus('list RETIRED proposals', 'retired')).toBe(true);
     expect(queryMentionsStatus('closed-gifted deals', 'closed-gifted')).toBe(true);
     expect(queryMentionsStatus('retirement savings plan', 'retired')).toBe(false);
@@ -107,6 +109,7 @@ describe('search.status_priors parser and config validation', () => {
     expect(resolveStatusPriors(undefined, 'retired:0.5')).toEqual({ retired: 0.5 });
     expect(resolveStatusPriors({}, 'retired:0.5')).toBeUndefined();
     expect(resolveStatusPriors({ RETIRED: 0.4 }, 'retired:0.5')).toEqual({ retired: 0.4 });
+    expect(resolveStatusPriors({ retired: 2 }, 'retired:0.5')).toEqual({ retired: 0.5 });
   });
 
   test('normalizeStatusPriorsKey is order-independent, exact, and empty when unset', () => {
@@ -244,6 +247,9 @@ describe('applyRankPriors status_priors unit behavior', () => {
     expect(outReranked.map(r => r.slug)).toEqual(['notes/live', 'notes/old']);
     expect(outReranked[1]!.rank_prior).toBeCloseTo(0.3, 6);
     expect(outReranked[1]!.rank_score).toBeCloseTo(0.3, 6);
+    expect(rawScoreBeforeSupersede(outReranked[1]!)).toBeCloseTo(1.0, 6);
+    stripSuperseded(outReranked[1]!);
+    expect(outReranked[1]!.score).toBeCloseTo(1.0, 6);
   });
 
   test('does not cascade status demotion to derived atoms without status', () => {

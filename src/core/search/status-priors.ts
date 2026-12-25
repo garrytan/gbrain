@@ -79,13 +79,15 @@ export function resolveStatusPriors(
   configRaw: string | undefined | null,
 ): Record<string, number> | undefined {
   if (perCall !== undefined) {
+    const entries = Object.entries(perCall);
+    if (entries.length === 0) return undefined;
     const out: Record<string, number> = {};
-    for (const [rawKey, factor] of Object.entries(perCall)) {
+    for (const [rawKey, factor] of entries) {
       const key = rawKey.trim().toLowerCase();
       if (!STATUS_NAME_RE.test(key) || typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0 || factor >= 1) continue;
       out[key] = factor;
     }
-    return Object.keys(out).length > 0 ? out : undefined;
+    if (Object.keys(out).length > 0) return out;
   }
   const parsed = parseStatusPriors(configRaw);
   return Object.keys(parsed).length > 0 ? parsed : undefined;
@@ -95,7 +97,7 @@ export function resolveStatusPriors(
 export function queryMentionsStatus(query: string, status: string): boolean {
   const key = status.trim().toLowerCase();
   if (!key) return false;
-  return new RegExp(`(?:^|[^a-z0-9._-])${escapeRegExp(key)}(?:$|[^a-z0-9._-])`, 'i').test(query);
+  return new RegExp(`(?:^|[^a-z0-9._-])${escapeRegExp(key)}(?:$|\\.(?![a-z0-9])|[^a-z0-9._-])`, 'i').test(query);
 }
 
 /** Lookup a normalized frontmatter status in `priors`; returns `1` when unconfigured or unmatched. */
