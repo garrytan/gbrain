@@ -66,7 +66,10 @@ export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record
     description: 'Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.',
     params: { names: 'Or up to 50 names/codes at once: compact rows.' },
   },
-  find_experts: { params: { source_ids: V5_SOURCE_IDS_DESC } },
+  find_experts: {
+    description: "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth (sub-linear match score), relationship recency (exp decay with 6-month half-life), and salience. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
+    params: { source_ids: V5_SOURCE_IDS_DESC },
+  },
   get_timeline: { params: { source_ids: V5_SOURCE_IDS_DESC } },
   query: {
     params: {
