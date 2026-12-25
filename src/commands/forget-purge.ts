@@ -163,7 +163,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const idArg = (await forgetFactIds(args))[0];
     if (!args.includes('--purge') && hasFlag(args, '--expected-revision')) {
       throw opError('invalid_params', '--expected-revision confirms a purge; a plain forget checks no dry run, so nothing was forgotten.',
-        idArg ? `Add --purge to purge fact ${idArg} as its dry run showed, or run gbrain forget ${idArg}${from} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
+        idArg ? `Add --purge to purge fact ${idArg} as its dry run showed, or run ${commandOnThisBrain('forget', idArg, ...named)} to forget the fact.` : 'Run gbrain forget --help for the forget and purge forms.');
     }
     if (!args.includes('--purge')) {
       throw opError('invalid_params', '--dry-run previews a purge only; a plain forget has no dry run, so nothing was forgotten.',
