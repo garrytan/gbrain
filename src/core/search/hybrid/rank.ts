@@ -50,6 +50,7 @@ import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-time
 import { hasCJK } from '../../cjk.ts';
 import { isDatetimeInputError } from '../../utils.ts';
 import { RERANK_POOL_TAIL_CAP_RATIO } from '../supersession-chain.ts';
+import { paidModelBlocked } from '../../paid-calls-off.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
@@ -466,6 +467,7 @@ function canExecuteReranker(rerankerOpts: RerankerOpts, fallbackModel: string): 
   try {
     const gw = requireConfig();
     const model = rerankerOpts.model ?? getRerankerModel() ?? fallbackModel;
+    if (paidModelBlocked(model, 'rerank')) return false;
     return rerankerReadiness(model, gw.env ?? {}, { baseUrlOverrides: gw.base_urls ?? null }).ready;
   } catch { // silent-read-ok: unconfigured or unscoped gateway skips rerank with no_key inside applyReranker
     return false;

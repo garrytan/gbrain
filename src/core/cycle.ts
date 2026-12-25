@@ -2750,7 +2750,7 @@ async function runCycleUnscoped(
           checkAborted(cycleSignal);
           progress.start('cycle.grade_takes');
           const { runPhaseGradeTakes } = await import('./cycle/grade-takes.ts');
-          const { result, duration_ms } = await timePhase(() => runPhaseGradeTakes(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null }) as Promise<PhaseResult>, 'grade_takes');
+          const { result, duration_ms } = await timePhase(() => runPhaseGradeTakes(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'grade_takes' }) as Promise<PhaseResult>, 'grade_takes');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();
@@ -2761,7 +2761,7 @@ async function runCycleUnscoped(
           checkAborted(cycleSignal);
           progress.start('cycle.calibration_profile');
           const { runPhaseCalibrationProfile } = await import('./cycle/calibration-profile.ts');
-          const { result, duration_ms } = await timePhase(() => runPhaseCalibrationProfile(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null }) as Promise<PhaseResult>, 'calibration_profile');
+          const { result, duration_ms } = await timePhase(() => runPhaseCalibrationProfile(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'calibration_profile' }) as Promise<PhaseResult>, 'calibration_profile');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();

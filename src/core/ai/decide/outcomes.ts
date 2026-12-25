@@ -37,7 +37,7 @@ export const SKIP_REASONS = [
   'no_calibration', 'pack_shape_mismatch', 'action_precision_low', 'no_qualification', 'pinned_model_unavailable',
   'payload_too_large', 'llm_capability', 'egress_private_denied', 'egress_class_denied', 'missing_provenance',
   'denied_source', 'shadow_queue_full', 'reranker_not_jev', 'cache_hit', 'no_candidates', 'egress_denied',
-  'unpriced_model',
+  'unpriced_model', 'remote_off',
 ] as const;
 export type SkipReason = typeof SKIP_REASONS[number];
 
