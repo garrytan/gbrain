@@ -26,6 +26,7 @@ import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { pendingRequestId } from '../cycle/dream-write-deferral.ts';
 import { OWED_PURGE_OP } from './derived-origin-hold.ts';
+import { claimContextFacts, closeFactsOfClosedPages } from './context-facts.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { PRIVACY_ALIASES, privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { preservedConceptSections } from '../cycle/concept-sections.ts';
@@ -232,7 +233,9 @@ async function purgeHeldConcept(tx: BrainEngine, sourceId: string, slug: string,
   if ((await parkUncarriedInPurge(tx, [rebuild.page_id])).length) {
     return { parked: 'A page written since depends on the concept for its privacy, so the concept is parked until the next purge labels it and the rebuild wrote nothing.' };
   }
+  await claimContextFacts(tx, sourceId, [slug]);
   await keepPages(tx, [rebuild.page_id]);
+  await closeFactsOfClosedPages(tx, [rebuild.page_id]);
   const purged = await tx.purgeDeletedPages(0, { onlyIds: [rebuild.page_id] });
   if (purged.count !== 1 || !access) return 'The tombstone is held by another purge rule, so the rebuild wrote nothing and it stays held.';
   await redactExpiredPageJournal(tx, sourceId, [slug]);

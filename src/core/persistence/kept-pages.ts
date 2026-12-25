@@ -66,7 +66,7 @@ const COPIED: ReadonlyArray<readonly [tbl: string, data: string, from: string]> 
 ];
 
 /** Something other than the page's own labels keeps readers from it: a folder rule, its origins, an owner-only source, or an ordered purge that hid it. */
-const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')} OR gbrain_owner_only_lineage_strict('pages', p.id)
+export const LIMITED_SQL = `(${folderRestrictedSql('p')} OR NOT ${originAllowedSql('p')} OR gbrain_owner_only_lineage_strict('pages', p.id)
   OR EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text))`;
 
 /**

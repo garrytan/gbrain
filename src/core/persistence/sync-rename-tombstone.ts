@@ -8,6 +8,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { withTrustKeep } from './context.ts';
 import { lockedPhantomTombstoneHasResidue, recordPhantomRedirectTombstone, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
+import { setAsideContextFacts } from './context-facts.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './sync-delete-tombstones.ts';
 
 const MISSING_ACCESS_FN_RE = /^function (?:[a-z_]+\.)?(?:gbrain_access_state_unreadable|gbrain_access_folder_rules)\([^)]*\) does not exist$/i;
@@ -233,6 +234,7 @@ export async function vacateTombstoneForRename(
     if ((moved[0]!.prev_rules ?? []).some(rule => !nextRules.has(rule))) throw input.onAccessRestricted();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
     if (keepPhantomMarker) await recordPhantomRedirectTombstone(tx, input.tombstoneId, input.sourceId, aside);
+    await setAsideContextFacts(tx, input.sourceId, input.slug, aside);
     await recordRenameAlias(tx, input.sourceId, input.slug, aside);
     await moveTombstoneOwnedStores(tx, input.sourceId, input.slug, aside, input.tombstoneId, preimage.page.source_path ?? null);
     return aside;
