@@ -181,7 +181,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(JSON.stringify(copies)).not.toContain('QX7731');
   });
 
-  if (managed) it('an ordered purge waiting behind a nightly cleanup also takes out a fact made from a page that stands on its own', async at => {
+  if (managed) for (const [first, order] of [['a nightly cleanup', {}], ['a purge of all deleted pages', { by_order: true }]] as const) it(`an ordered purge waiting behind ${first} also takes out a fact made from a page that stands on its own`, async at => {
     const { engine } = at, live = 'notes/made-live', id = await fill(at);
     await at.put(live, note('Also made from the plan.'));
     await at.put(PERSON, beliefPage({ title: 'Alice', type: 'person', facts: [CLAIM] }));
@@ -190,8 +190,8 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id: await at.id(live) });
     await at.remove(PAGE);
     const { revision } = (await engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!;
-    await admitPageMutation(at.ctx, { operation: 'delete_page', waitMs: 1, params: { slug: PAGE, source_id: 'default', purge: true, retention: true, expected_revision: revision, request_id: randomUUID() } } as never);
-    await at.call('delete_page', { slug: PAGE, purge: true }).catch(() => undefined);
+    await admitPageMutation(at.ctx, { operation: 'delete_page', waitMs: 1, params: { slug: PAGE, source_id: 'default', purge: true, retention: true, ...order, expected_revision: revision, request_id: randomUUID() } } as never);
+    expect(await at.call('delete_page', { slug: PAGE, purge: true })).toMatchObject({ status: 'purged' });
     expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
     expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1 AND deleted_at IS NOT NULL', [live])).length).toBe(1);
     expect((await engine.readPageSnapshot(PERSON, { sourceId: 'default' }))!.page.compiled_truth).not.toContain('QX7731');

@@ -924,10 +924,10 @@ export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, 
 
 /** #13501: a cleanup leaves live pages made from the page alone, a purge of that one page doesn't. While such a purge waits for its turn, the cleanup leaves the page to it. */
 async function assertNoOrderedPurgeWaits(tx: BrainEngine, row: WriteRequest): Promise<void> {
-  const waiting = await tx.executeRaw(`SELECT 1 FROM persistence_requests WHERE state IN ('queued','running','recovering') AND id <> $1::uuid
+  const waiting = await tx.executeRaw(`SELECT 1 FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') AND id <> $1::uuid
     AND source_id = $2 AND page_id = $3 AND operation = 'delete_page' AND intent->>'purge' = 'true' AND intent->>'retention' IS DISTINCT FROM 'true' LIMIT 1`, [row.id, row.source_id, row.page_id]);
   if (!waiting.length) return;
-  throw opError('revision_conflict', 'A purge of this page is already waiting, so the retention cleanup left the page to it.',
+  throw opError('revision_conflict', 'A purge of this page is already waiting, so this cleanup of deleted pages left the page to it.',
     `Page ${row.slug} in source ${row.source_id} has a waiting \`gbrain delete --purge\`, which erases it.`,
     { fix: readFix(`Inspect ${row.slug} in source ${row.source_id} (read-only).`, { argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json'] }) });
 }
@@ -936,9 +936,9 @@ async function assertNoOrderedPurgeWaits(tx: BrainEngine, row: WriteRequest): Pr
 export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, preparedPurge: PreparedPagePurge | null | undefined) {
   if (!preparedPurge) return {};
   return {
-    ...((preparedPurge.derivedSlugs.length && row.worktree_id) || preparedPurge.automaticPhantomPageId !== undefined || !preparedPurge.ordered ? {
+    ...((preparedPurge.derivedSlugs.length && row.worktree_id) || preparedPurge.automaticPhantomPageId !== undefined || preparedPurge.retention ? {
       validate: async (tx: BrainEngine) => {
-        if (!preparedPurge.ordered) await assertNoOrderedPurgeWaits(tx, row);
+        if (preparedPurge.retention) await assertNoOrderedPurgeWaits(tx, row);
         if (preparedPurge.derivedSlugs.length && row.worktree_id) await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
         if (preparedPurge.automaticPhantomPageId !== undefined && await lockedPhantomTombstoneHasResidue(tx, preparedPurge.automaticPhantomPageId, row.source_id)) {
           throw Object.assign(
