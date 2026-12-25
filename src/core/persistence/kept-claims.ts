@@ -156,6 +156,33 @@ export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: 
     AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($2::text[]) RETURNING 1`, [sourceId, details])).length;
 }
 
+/** A copy, by its number and the name its page had. */
+export interface KeptCopyRef { id: number; page: string }
+/** One statement a fact purge deletes from a copy. `id` is the copy's, `page` the name the page had. */
+export interface KeptStatement { store: 'kept_facts' | 'kept_takes' | 'kept_timeline_entries'; id: number; about: string | null; page: string; row: number | null; date: string | null; text: string }
+
+/**
+ * Read-only: the facts, takes and timeline entries redactKeptClaims and dropKeptLinkedEntries delete for one purged claim, for the
+ * purge's dry run; gbrain's own erased_claims rows go too and are not listed. `edited`
+ * names every copy the purge changes, also where only its text states the claim. A copy is inserted under a share lock on its source's row, so
+ * the list holds for a purge that has locked the source.
+ */
+export async function listKeptStatements(tx: Sql, sourceId: string, claim: { text: string; hash: string }, factIds: readonly number[]): Promise<{ statements: KeptStatement[]; edited: KeptCopyRef[] }> {
+  const rows = await tx.executeRaw<KeptStatement>(`SELECT 'kept_' || r.tbl AS store, k.id, r.data->>'entity_slug' AS about, k.slug AS page, (r.data->>'row_num')::int AS row,
+      CASE r.tbl WHEN 'facts' THEN ((r.data->>'valid_from')::timestamptz AT TIME ZONE 'UTC')::date::text WHEN 'takes' THEN r.data->>'since_date' ELSE r.data->>'date' END AS date,
+      COALESCE(r.data->>'fact', r.data->>'claim', r.data->>'summary', '') AS text
+    FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1
+      AND ((r.tbl IN ('facts', 'takes') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) = $2)
+        OR (r.tbl = 'timeline_entries' AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($3::text[])))
+    ORDER BY r.id`, [sourceId, claim.hash, mirroredFactTimelineDetails(factIds)]);
+  const needles = needleForms([claim.text]);
+  const edited = await tx.executeRaw<KeptCopyRef>(`SELECT k.id, k.slug AS page FROM kept_pages k WHERE k.source_id = $1
+    AND (EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl <> 'page_segment_texts'
+        AND ((r.tbl IN ('facts', 'takes', 'erased_claims') AND gbrain_fact_fingerprint(COALESCE(r.data->>'fact', r.data->>'claim')) = $2) OR ${statesSql('r.data::text', '$3')}))
+      OR ${segmentedClaimSql('$4')}) ORDER BY k.id`, [sourceId, claim.hash, searched(needles.map(likeJson)), searched(needles)]);
+  return { statements: rows.map(row => ({ ...row, id: Number(row.id), row: row.row === null ? null : Number(row.row) })), edited: edited.map(row => ({ ...row, id: Number(row.id) })) };
+}
+
 /** The parts of a copied row that hold somebody's writing: without what gbrain sets itself, such as the labels a restore puts in the frontmatter. */
 function writings(tbl: string, data: Record<string, unknown>): unknown[] {
   if (tbl === 'page_segment_texts') return [data.body];
