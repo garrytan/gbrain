@@ -13,7 +13,7 @@ import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { embedBatch } from '../embedding.ts';
 import { readFactsEmbeddingDim } from '../embedding-dim-check.ts';
 import { resolveMaxChunkTokens } from '../embedding-input-limit.ts';
-import { effectsWithFactsToEmbed, listPageFactsWithoutEmbedding } from '../facts/embedding-identity.ts';
+import { effectsWithFactsToEmbed, listPageFactsWithoutEmbedding, lockFactsForInstall } from '../facts/embedding-identity.ts';
 import { acquireFactBackfillLease, acquirePageEmbeddingLease, factBackfillLeaseUnavailable, pageEmbeddingLeaseUnavailable } from '../page-embedding-lease.ts';
 import type { FactEmbeddingInstall } from '../engine-members/part7-facts.ts';
 import type { PersistenceEffect } from './effect-model.ts';
@@ -100,12 +100,13 @@ export async function embedPageFacts(engine: BrainEngine, effect: PersistenceEff
         return kept;
       });
     const usable = rows.flatMap((row, i) => vectors[i]?.length === dims
-      ? [{ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]!).join(',')}]` }] : []);
+      ? [{ id: row.id, fact: row.fact, embedding: `[${Array.from(vectors[i]!).join(',')}]` }] : []);
     if (usable.length) installed += await engine.transaction(async tx => {
       await opts.assertOwned(tx);
       await lease.assertHeld(tx);
+      const ready = await lockFactsForInstall(tx, effect.source_id, usable);
       return (await tx.installFactEmbeddings({ sourceId: effect.source_id, incarnation: effect.source_incarnation, model, dims, columnType,
-        expect: { model, dims: String(dims) }, signal: opts.signal, rows: usable })).installed;
+        expect: { model, dims: String(dims) }, signal: opts.signal, rows: ready.map(({ id, version, embedding }) => ({ id, version, embedding })) })).installed;
     });
     if (failure !== undefined) throw failure;
   }

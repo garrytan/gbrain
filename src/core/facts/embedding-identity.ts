@@ -106,6 +106,23 @@ export async function listPageFactsWithoutEmbedding(engine: Pick<BrainEngine, 'e
     ORDER BY f.id DESC LIMIT $7`, [opts.sourceId, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.slug, opts.beforeId, opts.limit]);
 }
 
+/**
+ * Locks the pages of these facts for an install, as every writer of a page's facts does, and returns the facts whose
+ * text is still the one embedded, with their current version. Without the lock an install and an extraction that
+ * re-anchors the same page's facts lock rows in different orders and deadlock; without the re-read a vector already
+ * paid for is dropped because another column of its fact changed. Call it before any fact row is locked.
+ */
+export async function lockFactsForInstall<R extends { id: string; fact: string }>(tx: Pick<BrainEngine, 'executeRaw' | 'lockPageKeys'>,
+  sourceId: string, rows: readonly R[]): Promise<Array<R & { version: string }>> {
+  const ids = rows.map(row => row.id);
+  const pages = await tx.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM facts f JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug
+    WHERE f.source_id=$1 AND f.id=ANY($2::text[]::bigint[])`, [sourceId, ids]);
+  if (pages.length) await tx.lockPageKeys(pages.map(({ slug }) => ({ sourceId, slug })));
+  const now = new Map((await tx.executeRaw<{ id: string; fact: string; version: string }>(
+    'SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f WHERE f.source_id=$1 AND f.id=ANY($2::text[]::bigint[])', [sourceId, ids])).map(row => [row.id, row]));
+  return rows.flatMap(row => now.get(row.id)?.fact === row.fact ? [{ ...row, version: now.get(row.id)!.version }] : []);
+}
+
 /** Of these embedding effects (persistence_effects ids), the ones whose page has a fact without a current vector. */
 export async function effectsWithFactsToEmbed(engine: Pick<BrainEngine, 'executeRaw'>,
   opts: { ids: readonly string[]; model: string; dims: number }): Promise<string[]> {

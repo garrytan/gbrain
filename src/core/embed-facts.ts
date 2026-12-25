@@ -15,7 +15,7 @@ import { readFix } from './ops/op-fix.ts';
 import { validateEmbedFactsOptions, type EmbedFactsOptions } from './embed-facts-options.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateTokens } from './chunkers/token-estimate.ts';
-import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX, factsTheBackfillLeaves, AUDIT_ROW_SOURCES } from './facts/embedding-identity.ts';
+import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX, factsTheBackfillLeaves, lockFactsForInstall, AUDIT_ROW_SOURCES } from './facts/embedding-identity.ts';
 import { acquireFactBackfillLease } from './page-embedding-lease.ts';
 import { factFingerprintsLateralSql } from './facts/withdrawal-join-sql.ts';
 
@@ -204,6 +204,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         const current = await tx.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false FOR SHARE',
           [opts.sourceId, source.incarnation]);
         if (!current.length) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+        const ready = await lockFactsForInstall(tx, opts.sourceId, fitting.map((row, i) => ({ id: row.id, fact: row.fact, embedding: `[${Array.from(vectors[i]).join(',')}]` })));
         await authorize(tx, true);
         await tx.executeRaw("SELECT key FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE");
         await assertEnabled(tx);
@@ -214,7 +215,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         // One install call per batch: its config and source re-checks run once, and the rows install whole.
         const { installed } = await tx.installFactEmbeddings({ sourceId: opts.sourceId, incarnation: source.incarnation,
           model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' }, signal,
-          rows: fitting.map((row, i) => ({ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]).join(',')}]` })) });
+          rows: ready.map(({ id, version, embedding }) => ({ id, version, embedding })) });
         signal.throwIfAborted();
         return installed;
       });

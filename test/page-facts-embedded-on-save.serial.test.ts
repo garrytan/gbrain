@@ -239,6 +239,50 @@ for (const kind of testBackends()) {
       expect((await facts('notes/partial')).every(fact => fact.embedded && fact.current)).toBe(true);
     }, 120_000);
 
+    test('a fact touched while its vector was being made keeps the vector, by the page effect and by the backfill', async () => {
+      const one = await vector();
+      const { dimensions } = await resolveActiveEmbeddingColumnFromEngine(brain.engine);
+      for (const [slug, viaEffect] of [['notes/touched-effect', true], ['notes/touched-backfill', false]] as const) {
+        const row = `Acme-example was touched in ${slug}`;
+        await saveUnembedded(slug, row);
+        const touch = () => brain.engine.executeRaw("UPDATE facts SET context='touched' WHERE source_markdown_slug=$1", [slug]);
+        if (viaEffect) expect(await embedFacts(slug, async texts => { await touch(); return texts.map(one); })).toBe(2);
+        else {
+          __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+            await touch();
+            return { embeddings: values.map(() => Array.from({ length: dimensions }, (_, k) => (k === 0 ? 1 : 0))), usage: { tokens: values.length } };
+          }) as never);
+          expect(await embedStaleFacts(brain.engine, { sourceId: 'default', yes: true, maxCostUsd: 1 })).toMatchObject({ failures: 0 });
+        }
+        expect((await facts(slug)).every(fact => fact.embedded && fact.current)).toBe(true);
+      }
+    }, 120_000);
+
+    test('an install waits for the page before it locks a fact, so it cannot deadlock with an extraction of that page', async () => {
+      if (kind === 'pglite') return;
+      const one = await vector();
+      const row = 'Acme-example waits for the page';
+      await saveUnembedded('notes/ordered', row);
+      let held!: () => void;
+      const holding = new Promise<void>(resolve => { held = resolve; });
+      const extraction = brain.engine.transaction(async tx => {
+        await tx.lockPageKeys([{ sourceId: 'default', slug: 'notes/ordered' }]);
+        held();
+        await waitFor(async () => {
+          await tx.executeRaw('SELECT pg_stat_clear_snapshot()');
+          const [waiting] = await tx.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%page_write_guards%' AND pid<>pg_backend_pid()");
+          return waiting!.n > 0;
+        }, { timeoutMs: 30_000, label: 'the install to wait for the page' });
+        await tx.executeRaw("SET LOCAL lock_timeout='2s'");
+        return tx.executeRaw("UPDATE facts SET context='re-anchored' WHERE source_markdown_slug='notes/ordered' RETURNING id");
+      });
+      await holding;
+      const install = embedFacts('notes/ordered', async texts => texts.map(one));
+      expect(await extraction).not.toHaveLength(0);
+      expect(await install).toBeGreaterThan(0);
+      expect((await facts('notes/ordered')).every(fact => fact.embedded && fact.current)).toBe(true);
+    }, 120_000);
+
     test('a page with more waiting facts than one effect embeds gets its newest ones first and the rest later', async () => {
       const count = PAGE_FACTS_PER_EFFECT + 1;
       const row = (i: number) => `| ${i} | Acme-example logged item ${i} | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |`;
