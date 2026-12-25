@@ -18,5 +18,5 @@ export function settingEndsLine(key: string, value: string): string | null {
 export function flagEndsNotice(argv: readonly string[]): string | null {
   const typed = argv.map(arg => arg.split('=')[0]!).find(arg => FLAGS.includes(arg));
   if (!typed || readSpendHook()) return null;
-  return `${typed} limits this run as before. From a release on or after ${SPEND_LIMITS_END} on, GBrain only passes the amount to your own program and refuses ${typed} when there is none. ${INSTEAD}.`;
+  return `${typed} limits this run as before. From a release on or after ${SPEND_LIMITS_END} on, GBrain only passes the amount to your own program and refuses ${typed} when there is none. To set one, follow examples/spend-limits/README.md (the ${SPEND_HOOK_KEY} setting).`;
 }
