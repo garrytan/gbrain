@@ -13501,7 +13501,7 @@
           "block: { token_cap: number; tokenizer: string; }",
           "build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number; }",
           "bundled_content_hash?: string | undefined",
-          "catalog: { name: string; catalog_hash: string; source: { kind: \"bundled\" | \"claude_plugins\" | \"dir\" | \"json\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"project\" | \"user\"; hints: \"names_only\" | \"shown\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; composes?: 1; }",
+          "catalog: { name: string; catalog_hash: string; source: { kind: \"bundled\" | \"claude_plugins\" | \"dir\" | \"json\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"project\" | \"user\"; hints: \"names_only\" | \"shown\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; lesson_policy?: 1; declared_jobs?: number; composes?: 1; applicability?: ApplicabilityReceipt; }",
           "gbrain_commit: string | null",
           "gbrain_version: string",
           "index: { file: \"index.bin\"; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number; }",
@@ -13544,7 +13544,7 @@
         "kind": "type",
         "name": "CatalogTurnOptions",
         "signature": [
-          "{ audience?: \"others\" | \"owner\"; failOpen?: boolean; deadlineMs?: number; sessionTokenBudget?: number; loadHint?: string; readRoot?: string; pathRouted?: boolean; hidden?: readonly string[]; preloaded?: readonly string[]; namesOnly?: boolean; explainTarget?: string; router?: boolean | \"openclaw\"; offline?: boolean; verifyDigest?: boolean; env?: NodeJS.ProcessEnv; now?: (() => number) | undefined; beforeExpandCompose?: ((primaryId: string) => void) | undefined; }"
+          "{ audience?: \"others\" | \"owner\"; failOpen?: boolean; deadlineMs?: number; sessionTokenBudget?: number; loadHint?: string; readRoot?: string; pathRouted?: boolean; actorId?: string; callerScope?: CallerScope; revocations?: RevocationSnapshot; hidden?: readonly string[]; hostShadowed?: readonly string[]; hostShadowedReasons?: Readonly<Record<string, HostShadowedReason>>; preloaded?: readonly string[]; disabledClaudePlugins?: readonly string[]; namesOnly?: boolean; explainTarget?: string; router?: boolean | \"openclaw\"; offline?: boolean; verifyDigest?: boolean; env?: NodeJS.ProcessEnv; now?: (() => number) | undefined; applicabilityLayer?: (ApplicabilityMode | string); allowOptInHint?: boolean; confirmedRead?: boolean; confirmedSkills?: readonly string[]; beforeExpandCompose?: ((primaryId: string) => void) | undefined; }"
         ]
       },
       {
@@ -13573,6 +13573,7 @@
           "catalog: string | null",
           "deduped: boolean",
           "excluded: boolean",
+          "failure_mode?: { id: string; invariant: string; matched: string[]; } | undefined",
           "fields: Record<string, string[]>",
           "in_block: boolean",
           "indexed: boolean",
@@ -13581,7 +13582,8 @@
           "session: { turn: number; spent: number; budget: number; remaining: number; } | null",
           "skip_reason: string | null",
           "target: string",
-          "vector?: { cosine: number; floor: number; } | undefined"
+          "vector?: { cosine: number; floor: number; } | undefined",
+          "veto?: ApplicabilityVeto | undefined"
         ],
         "name": "Explain"
       },
@@ -13683,11 +13685,13 @@
           "catalog: string",
           "compose_mode?: \"optional\" | \"required\" | undefined",
           "composed_for?: string[] | undefined",
+          "hardening_docs?: string[] | undefined",
           "id: string",
           "match_strength: MatchStrength | \"composed\"",
           "name: string",
           "path?: string | undefined",
           "reason: string",
+          "rev?: string | undefined",
           "role?: string | undefined",
           "score: number",
           "sections?: string[] | undefined",
@@ -13700,8 +13704,15 @@
         "members": [
           "activated?: { ctx: string; ids: string[]; } | undefined",
           "activationOnly?: boolean | undefined",
+          "active_task?: ActiveTaskState | null | undefined",
+          "checks_resurfaced_inc?: number | undefined",
+          "checks_surfaced?: [string, string][] | undefined",
           "dep_suggested?: string[] | undefined",
+          "expected_active_task_rev?: number | undefined",
+          "forget_suggested?: string[] | undefined",
+          "hinted_set?: string | undefined",
           "history?: number | undefined",
+          "pending_task?: PendingTaskState | null | undefined",
           "picker_cache?: CacheReceipt | undefined",
           "reset: boolean",
           "resuggested: string[]",
@@ -13713,6 +13724,8 @@
       {
         "kind": "interface",
         "members": [
+          "active_task_ttl_ms?: number | undefined",
+          "actor_id?: string | undefined",
           "exclude?: string[] | undefined",
           "expected_catalog_hash?: string | undefined",
           "harness?: string | undefined",
@@ -13720,8 +13733,10 @@
           "min_match_strength?: MatchStrength | undefined",
           "previous_user_message?: string | undefined",
           "reset_session?: boolean | undefined",
+          "scheduled_resume?: boolean | undefined",
           "session_id?: string | undefined",
           "shadow?: boolean | undefined",
+          "task_lifecycle?: \"cancel\" | \"pause\" | \"retry\" | undefined",
           "top_gate?: number | undefined",
           "top_k?: number | undefined"
         ],
@@ -13730,6 +13745,7 @@
       {
         "kind": "interface",
         "members": [
+          "active_task?: ActiveTaskReport | undefined",
           "block: string",
           "block_reason: BlockReason | null",
           "block_tokens: number",
@@ -13741,16 +13757,18 @@
           "error?: TurnError | undefined",
           "gbrain_version: string",
           "index_hash: string | null",
-          "meta: { timing_ms: number; index_age_s: number | null; index_stale: boolean; }",
+          "meta: { timing_ms: number; index_age_s: number | null; index_stale: boolean; applicability_config_invalid?: string; }",
           "no_skill: boolean",
-          "no_skill_reason: \"ack\" | \"no_match\" | null",
+          "no_skill_reason: \"ack\" | \"domain_abstained\" | \"no_match\" | null",
+          "opt_in_hint?: { set: string; representative_skill: string; command: string; preview_command?: string; } | undefined",
           "ranker: { id: string; version: number; variant: string | null; k: number; }",
           "router?: RouterReport | undefined",
           "schema_version: 1",
           "shadow: boolean",
           "suggestions: Suggestion[]",
           "tokenizer: string",
-          "vectors?: VectorsReport | undefined"
+          "vectors?: VectorsReport | undefined",
+          "vetoes?: ApplicabilityVeto[] | undefined"
         ],
         "name": "TurnOutput"
       },
