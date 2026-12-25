@@ -34,6 +34,7 @@ import { dirname, join, resolve } from 'node:path';
 import { VERSION } from '../version.ts';
 import { configPath, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
@@ -1642,6 +1643,7 @@ async function runVerify(ws: string, rest: string[], home: string): Promise<numb
   const engine = await createEngine(engineConfig);
   await engine.connect(engineConfig);
   try {
+    await adoptBrainFtsLanguage(engine);
     // #4328 — initialized manifest wins; uninit resolves via the standard source chain (never the unregistered 'workspace' literal, whose probe writes died on the sources FK).
     const sourceId = await resolveVerifySourceId(engine, ws);
     const result = await verifyWorkspace(engine, ws, { sourceId, gbrainHomeDir: home });

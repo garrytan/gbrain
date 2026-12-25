@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
 import { peekLock } from '../core/pglite-lock.ts';
@@ -247,6 +248,7 @@ async function probeLocalOrMountedEngine(
     engine = await createEngine(engineConfig);
     await engine.connect(engineConfig);
     connected = true;
+    await adoptBrainFtsLanguage(engine);
     await runEngineChecks(engine, cfg, caps, declinedProviders, receiptSource, opts, gbrainHomeDir, checks);
   } catch (e) {
     checks.push({ id: 'doctor_green', ok: false, detail: `engine connect failed: ${(e as Error).message}` });

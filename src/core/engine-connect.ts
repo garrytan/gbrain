@@ -26,6 +26,7 @@ import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { assertNotForeignDatabase } from './foreign-database-guard.ts';
+import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
 import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
@@ -748,6 +749,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
       case 'pglite': case 'rust': break;
       default: { const unreachable: never = config.engine; void unreachable; }
     }
+    await adoptBrainFtsLanguage(guarded ?? engine);
     if (!probeOnly && opts.oneShotRead) {
       const snapshot = openRequestConfigSnapshot(engine);
       startupSnapshots.set(engine, snapshot);

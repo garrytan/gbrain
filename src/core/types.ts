@@ -333,11 +333,11 @@ export interface PageFilters {
    * `sort: 'updated_asc'` (a total order: updated_at, slug, source_id, id —
    * slug alone is unique only per source). Used by the `delta` verb's session
    * cursor so a >limit same-timestamp cluster pages cleanly instead of
-   * livelocking. `slug` empty ⇒ start of the `ts` bucket. `updatedAt` should
-   * be the row's `updated_at_iso` (column precision); a millisecond-rounded
-   * value re-selects same-millisecond rows.
+   * livelocking. `slug` empty ⇒ start of the `ts` bucket. Without `sourceId` (the last row's), another
+   * source's page with the same slug is skipped. `updatedAt` should be the row's `updated_at_iso`
+   * (column precision); a millisecond-rounded value re-selects same-millisecond rows.
    */
-  updatedAfterKeyset?: { updatedAt: string; slug: string };
+  updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string };
   /**
    * Slug keyset cursor: `WHERE p.slug > slugAfter`, paired with `sort: 'slug'`.
    * Single-source contract (#6500): slug is a total order only inside one
@@ -480,7 +480,7 @@ export const PAGE_SORT_SQL: Record<NonNullable<PageFilters['sort']>, string> = {
   // only per source, so a federated listing needs source_id + id behind it to
   // stay a total order (same tiebreakers as `slug` below).
   updated_asc:  'p.updated_at ASC, p.slug ASC, p.source_id ASC, p.id ASC',
-  created_desc: 'p.created_at DESC',
+  created_desc: 'p.created_at DESC, p.id DESC',
   // Slug uniqueness is per (source_id, slug), so a federated listing can hold
   // the same slug from several sources; source_id + id make slug+offset paging
   // a TOTAL order (same class as the updated_asc tiebreaker above).
