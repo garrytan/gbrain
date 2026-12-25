@@ -191,14 +191,6 @@ export function isDreamOutput(content: string, bypass = false): boolean {
   return DREAM_OUTPUT_MARKER_RE.test(content);
 }
 
-/**
- * Sensitivity categories dream excludes from transcript ingestion by default.
- * The single source for this vocabulary: `dream.synthesize.exclude_patterns`
- * overrides it at runtime, and test/frontmatter-inference.test.ts asserts no
- * shipped DIRECTORY_RULE binds a path to one of these.
- */
-export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = ['medical', 'therapy'];
-
 /** One compiled exclude pattern plus the configured string it came from. */
 interface CompiledExclude {
   re: RegExp;
