@@ -152,6 +152,9 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     for (const slug of [live, viaLive]) await at.put(slug, note(`Also made from the plan, as ${slug}.`));
     await made(at, { table: 'pages', id: await at.id(live) }, { table: 'pages', id });
     await made(at, { table: 'pages', id: await at.id(viaLive) }, { table: 'pages', id: await at.id(live) });
+    const loose = await at.raw(() => engine.insertFact({ fact: 'The plan has a stage two', kind: 'fact', source: 'test', entity_slug: '/stage/two' } as never, { source_id: 'default' }));
+    await made(at, { table: 'facts', id: Number(loose.id) }, { table: 'pages', id: await at.id(live) });
+    const [{ trust_tier: tier }] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE slug = $1', [live]) as [{ trust_tier: string }];
     for (const slug of [dependent, viaLive]) await at.remove(slug);
     await at.night();
     expect(await at.copies(dependent)).toMatchObject([{ closed: false, limited: false }]);
@@ -172,8 +175,9 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(copies.find(copy => copy.slug === dependent)).toMatchObject({ closed: true, limited: true });
     expect(copies.find(copy => copy.slug === viaLive)).toMatchObject({ closed: single, limited: single });
     expect(copies).toHaveLength(2);
-    expect(await engine.executeRaw('SELECT p.deleted_at IS NOT NULL AS hidden, n.reason FROM pages p LEFT JOIN needs_rederive n ON n.derived_table = $2 AND n.derived_id = p.id::text WHERE p.slug = $1', [live, 'pages']))
-      .toEqual([single ? { hidden: true, reason: 'explicit page purge' } : { hidden: false, reason: null }]);
+    expect(await engine.executeRaw('SELECT p.deleted_at IS NOT NULL AS hidden, p.trust_tier, n.reason FROM pages p LEFT JOIN needs_rederive n ON n.derived_table = $2 AND n.derived_id = p.id::text WHERE p.slug = $1', [live, 'pages']))
+      .toEqual([{ hidden: single, trust_tier: tier, reason: single ? 'explicit page purge' : null }]);
+    if (single) expect((await engine.executeRaw('SELECT 1 FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [loose.id])).length).toBe(1);
     expect(JSON.stringify(copies)).not.toContain('QX7731');
   });
 

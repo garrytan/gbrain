@@ -68,7 +68,7 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
-import { deleteSettledFiles, settleOrderedRequest } from './kept-orders.ts';
+import { deleteSettledFiles, hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 
 interface PreparedMutationBase {
@@ -444,6 +444,7 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
+  await hideDerivedOfErased(engine, row, failure.code);
   let files: string[] = [];
   const done = await engine.transaction(async tx => {
     files = await settleOrderedRequest(tx, row, failure.code);
