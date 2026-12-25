@@ -78,5 +78,7 @@ and start time: that is expected while an agent session is open and needs no fix
 When Claude Code and Codex are both open on one PGLite brain, the second session's gbrain server cannot open the brain
 and answers `gbrain_status` with `lock_held`. That is expected: the answer names the server that owns the brain (PID
 and start time), carries `expected: true`, and says nothing needs fixing. Session-start context still reaches the second
-session through the owner's server, so the first-session suggestion works in both. For memory tools in both sessions at
-once, run one shared server (`gbrain serve --http`).
+session through the owner's server, so the first-session suggestion works in both. When the first session closes, the
+second one's server opens the brain by itself within a few seconds: pushed memory and the full tool list come back
+without a tool call or a restart. If several sessions wait, one of them gets the brain and the others keep waiting. For
+memory tools in both sessions at once, run one shared server (`gbrain serve --http`).
