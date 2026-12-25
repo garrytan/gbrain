@@ -26,9 +26,9 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { claudeUserMemoryPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
+import { claudePluginProvidesName, claudeUserMemoryPath, claudeUserSettingsPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
 import { configDir } from '../config.ts';
-import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
+import { probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type BlockMarkers } from '../managed-block.ts';
 import { ensureGitExcluded } from '../context/compiled-core.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
@@ -50,6 +50,15 @@ export function isBrainFirstHarness(v: string | undefined): v is BrainFirstHarne
 
 /** How the agent reaches the brain, which decides the tool names the block uses. */
 export type BrainFirstAccess = { kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several' } | { kind: 'cli'; launcher: string };
+
+/**
+ * The access the agent has now. Claude Code's gbrain plugin lists only the memory verbs, correct and
+ * request_tools, so a block written for a wider surface names tools the agent cannot call until it loads them.
+ */
+export function servedAccess(harness: string, access: BrainFirstAccess): BrainFirstAccess {
+  if (harness !== 'claude-code' || access.kind !== 'mcp' || access.server !== 'gbrain' || access.surface === 'verbs') return access;
+  return claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') ? { ...access, surface: 'verbs' } : access;
+}
 
 /** GST-363: on a brain that serves several people the connection is bound to the person asking, so the agent does no scoping of its own. */
 export const SERVES_SEVERAL_LINE = 'This connection reads only what the person asking may read.';
@@ -132,7 +141,7 @@ export function brainFirstTurnRule(harness: string, cwd: string = process.cwd())
   const userDeclined = entries.some((e) => !isProjectSurface(e.harness, e.path) && e.status === 'declined');
   const installed = entries.filter((e) => e.status === 'installed' && (isProjectSurface(e.harness, e.path) ? isInside(cwd, projectRootOf(e.harness, e.path)) : !userDeclined))
     .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))[0];
-  return installed ? renderBrainFirstTurnRule(installed.access) : null;
+  return installed ? renderBrainFirstTurnRule(servedAccess(harness, installed.access)) : null;
 }
 
 /** A block written into one project (Claude Code's CLAUDE.local.md, a Cursor rule), not a user-global file. */
@@ -468,6 +477,8 @@ export interface BrainFirstOutcome {
   action: 'write' | 'keep' | 'remove' | 'skip' | 'preserve';
   state_before: BrainFirstState;
   detail: string;
+  /** The file is not UTF-8 text, so its bytes were kept and the block was neither written nor removed (#13615). */
+  reason?: 'file_not_utf8';
   /** GST-3216 A1: the owner card `gbrain setup` keeps beside the block (setup/owner-card.ts). */
   owner_card?: import('./owner-card.ts').OwnerCardOutcome;
 }
@@ -510,8 +521,15 @@ export function syncBrainFirst(opts: { target: BrainFirstTarget; access: BrainFi
   }));
 }
 
+/** The blocks an opt-out at `target` also strips: this harness's recorded ones at its other user-global paths. */
+function otherInstalledBlocks(target: { harness: string; path: string; project?: boolean }): BrainFirstLedgerEntry[] {
+  if (target.project || target.harness === 'openclaw') return [];
+  return readBrainFirstLedger().filter((e) => e.harness === target.harness && !sameLedgerPath(e.path, target.path) && e.status === 'installed' && !isProjectSurface(e.harness, e.path));
+}
+
 function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFirstAccess; decision: BrainFirstDecision; writer: string; dryRun: boolean }): BrainFirstOutcome {
-  const { target, access, decision } = opts;
+  const { target, decision } = opts;
+  const access = servedAccess(target.harness, opts.access);
   const body = renderBrainFirstBlock(target.harness, access);
   const before = inspectBrainFirst(target.path, body);
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>
@@ -526,15 +544,18 @@ function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFir
     if (before.state === 'damaged') {
       return out('preserve', `the brain-first markers in ${target.path} were hand-edited (duplicate, orphan or out of order); fix or delete them, then re-run`);
     }
+    const unreadable = decision.value === 'declined' ? unreadableFileRefusal(target.path, BRAIN_FIRST_BEGIN) : before.state === 'current' ? null : unreadableFileRefusal(target.path);
+    if (unreadable) return { ...out('preserve', unreadable.message), reason: 'file_not_utf8' };
     if (decision.value === 'declined') {
       // The target moved (Codex: a non-empty AGENTS.override.md now wins), so an opt-out also strips the
       // blocks this harness still has at its other user-global paths; otherwise their records keep the per-turn rule on.
       // Each OpenClaw workspace is another agent's own file, so opting one out leaves the others.
-      if (!target.project && target.harness !== 'openclaw') {
-        for (const other of readBrainFirstLedger().filter((e) => e.harness === target.harness && !sameLedgerPath(e.path, target.path) && e.status === 'installed' && !isProjectSurface(e.harness, e.path))) {
-          syncBrainFirst({ ...opts, target: { ...target, path: other.path }, access: other.access });
-        }
+      let kept: BrainFirstOutcome | undefined;
+      for (const other of otherInstalledBlocks(target)) {
+        const o = syncBrainFirst({ ...opts, target: { ...target, path: other.path }, access: other.access });
+        if (o.reason) kept ??= o;
       }
+      if (kept) return { ...out('preserve', kept.detail), reason: kept.reason };
       if (before.state === 'no_file' || before.state === 'absent') {
         record('declined', false);
         return out('skip', `no brain-first block in ${target.path}; opt-out recorded`);
@@ -589,6 +610,8 @@ function removeBrainFirstLocked(opts: { harness: string; path: string; dryRun: b
     if (opts.server !== undefined && prior?.status === 'installed' && prior.access.kind === 'mcp' && prior.access.server !== opts.server) {
       return out('skip', `the brain-first block in ${opts.path} was last written for the \`${prior.access.server}\` connection, so removing \`${opts.server}\` leaves it`);
     }
+    const unreadable = unreadableFileRefusal(opts.path, BRAIN_FIRST_BEGIN);
+    if (unreadable) return { ...out('preserve', unreadable.message), reason: 'file_not_utf8' };
     if (before.state === 'no_file' || before.state === 'absent') {
       if (!opts.dryRun) dropLedger(opts.harness, opts.path);
       return out('skip', `no brain-first block in ${opts.path}`);
@@ -624,6 +647,20 @@ export function installerBrainFirst(opts: { target: BrainFirstTarget; access: Br
   }
   const decision = resolveBrainFirstDecision(opts.instructions, priorBrainFirst(opts.target.harness, opts.target.path));
   return syncBrainFirst({ target: opts.target, access: opts.access, decision, writer: opts.writer, dryRun: opts.dryRun ?? false });
+}
+
+/**
+ * #13615: the refusal of an install or removal whose instruction file gbrain cannot read exactly, for a caller to raise before
+ * it registers, mints, revokes or writes anything. A run that adds no block refuses only a file that holds a block it may strip,
+ * and an opt-out also looks at the files this harness used before.
+ */
+export function instructionFileRefusal(target: { harness: string; path: string; project?: boolean }, opts: { instructions?: boolean; remove?: boolean }): Error | null {
+  const adds = !opts.remove && resolveBrainFirstDecision(opts.instructions, priorBrainFirst(target.harness, target.path)).value === 'accepted';
+  // silent-read-ok: a file that cannot be opened at all is reported by the step that opens it, as before
+  const refusal = (path: string, begin?: RegExp) => { try { return unreadableFileRefusal(path, begin); } catch { return null; } };
+  if (adds) return refusal(target.path);
+  const files = [target, ...(opts.remove ? [] : otherInstalledBlocks(target))];
+  return files.map((f) => refusal(f.path, /<!-- gbrain:(?!compiled-context:)[a-z-]+:begin -->/)).find((e) => e !== null) ?? null;
 }
 
 /** One human line per outcome, matching setup's step lines. */

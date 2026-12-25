@@ -75,8 +75,9 @@ LLM pass.** A conformance benchmark's difficulty must be controlled, not
 incidental: the templates place exact capitalization patterns, near-miss
 aliases, stopword collisions, ambiguous shared aliases, and budget-exceeding
 entity counts. Several know-to-ask variants intentionally exercise documented
-v1 reflex limits (lowercase mentions, surname-only references — see
-`src/core/context/entity-salience.ts`); gold records what SHOULD happen, the
+v1 reflex limits (lowercase mentions — see
+`src/core/context/entity-salience.ts`), and one names a person by last name
+only, where gold says stay silent; gold records what SHOULD happen, the
 baseline records what the current system does, and the gap is the measured
 roadmap. An optional Opus prose-polish layer (cache-keyed, cost-capped) is a
 documented future extension.
@@ -94,9 +95,7 @@ teambrain-only page, and a default-only leak canary, replayed with
 
 1. Conform to `schema/fixture.schema.json` + `schema/gold.schema.json`
    (`bun test test/brainbench-fixtures.test.ts` validates the corpus).
-2. **String privacy:** placeholder/synthetic names only; dates within
-   2024–2026; `$X` instead of real amounts (`scripts/check-synthetic-corpus-privacy.sh`
-   enforces in `bun run verify`).
+2. **String privacy:** made-up names only. Made-up amounts and dates are fine.
 3. **Scenario privacy:** invent scenarios whole-cloth. Do NOT anonymize a real
    situation — no real deal shapes, amount patterns, timeline mirrors, or
    recognizable fund behavior. If someone in your network could recognize the

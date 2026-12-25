@@ -49,11 +49,13 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
           brain: cli.brain,
           source: sourceId,
           timeoutMs: cli.timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS,
+          refuseEnvMismatch: true,
         });
-        if (delegated.handled) return delegated.result;
+        const { keepHostNotices, keepOpNotice } = await import('../op-notices.ts');
+        if (delegated.handled) { keepHostNotices(delegated.meta?.gbrain_notices); return delegated.result; }
         engine = await ctx.connectEngine();
         const { handleToolCall } = await import('../../mcp/server.ts');
-        return handleToolCall(engine, 'open_loops', params, { sourceId });
+        return handleToolCall(engine, 'open_loops', params, { sourceId, emitNotice: keepOpNotice });
       },
       args,
       { thinClient },

@@ -38,6 +38,7 @@ import { isOwnedContentSchemaMissing, ownedContentFreshness } from '../../../cor
 import { readOnlyCatalogPackSourceIds } from '../../../core/shared-skills/adopted-packs.ts';
 import { connectorAuthorities } from '../../../core/persistence/connector-authority.ts';
 import { parseSourceConfig } from '../../../core/sources-load.ts';
+import { EXTRACT_ATOMS_SWITCH, paidStepOff } from '../../../core/paid-step-switch.ts';
 import { checkError } from '../check-fix.ts';
 import { checkpointMovedFix, firstSyncRunning, noSuccessfulSync, receiptContentDirectory, stoppedConnectorIssues, type SyncOutcomeEntry } from '../sync-outcome.ts';
 import { activeProviderAuthOutageCheck, haltReasonsWithUnknown, readRecordedHaltReasons7d, topHaltReason } from '../../../core/extract/rollup-writer.ts';
@@ -692,6 +693,14 @@ async function extractAtomsBacklogCheck(
     const { extractAtomsPhaseStaleWarning } = await import('../../../core/cycle/extract-atoms-stamp.ts');
     const gate = await resolvePackPhaseGate(engine, 'extract_atoms').catch(() => ({ declared: false, consent_required: false }));
     const declared = gate.declared && !gate.consent_required;
+
+    if (await paidStepOff(engine, EXTRACT_ATOMS_SWITCH)) {
+      return {
+        name, status: 'ok',
+        message: `atom extraction is off (${EXTRACT_ATOMS_SWITCH}); ${backlog} page(s) would be eligible`,
+        details: { backlog, pack_declares_phase: declared, switched_off: true, known_approximation: approx },
+      };
+    }
 
     if (backlog === 0) {
       return {

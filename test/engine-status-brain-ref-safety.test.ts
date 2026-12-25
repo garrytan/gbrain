@@ -56,9 +56,9 @@ describe('the PGLite lock is unchanged', () => {
       registerPgliteReopen: digest(functionText(lifecycle, 'export function registerPgliteReopen(')),
       notifyPgliteOpened: digest(functionText(lifecycle, 'export function notifyPgliteOpened(')),
     }).toEqual({
-      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown. The other digests stay master's.
-      acquireLock: '9fb644b069f2d76f',
-      acquireKernelLockOnly: '032f1bcef451a37c',
+      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss; GST-6295 waits with bounded backoff when a held serve wrote a fresh owner-matched .gbrain-lock/closing hint instead of failing fast mid-teardown. #13740 refuses, in acquireLock and acquireKernelLockOnly, while the owner recorded in the data dir may still run under a kernel lock this process cannot see, and records which lock file the owner holds. The other digests stay master's.
+      acquireLock: 'fb7678ea9b29cc52',
+      acquireKernelLockOnly: 'f9dfd210208e1afc',
       releaseLock: 'ba777d1371424ba4',
       inspectHolderMetadata: '300b297dba3a8d26',
       inspectLockHolder: 'ad79eda60c28558f',
@@ -76,7 +76,7 @@ describe('the PGLite lock is unchanged', () => {
       expect(inspectLockHolder(dataDir)).toMatchObject({ held: true, pid: process.pid });
       const metadata = readMetadata(join(dataDir, '.gbrain-lock'))!;
       expect(Object.keys(metadata).sort()).toEqual(
-        ['acquired_at', 'argv', 'boot_id', 'command', 'owner_token', 'pid', 'pid_ns', 'protocol', 'refreshed_at', 'subcommand'].filter(k => k in metadata).sort());
+        ['acquired_at', 'argv', 'boot_id', 'command', 'kernel_lock', 'owner_token', 'pid', 'pid_ns', 'protocol', 'refreshed_at', 'subcommand'].filter(k => k in metadata).sort());
       expect(Object.keys(metadata).some(k => k.includes('brain'))).toBe(false);
       expect(liveHolderToken(dataDir)).toBe(metadata.owner_token!);
     } finally {

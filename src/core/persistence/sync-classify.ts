@@ -198,6 +198,15 @@ function firstMatch(s: SyncPathState, strict = false): Matched {
   return rest;
 }
 
+/**
+ * Whether a page's class can depend on its proof (`attested`, `published`). A path without a file at the level settles
+ * before `afterHold` reads the proof when its page is deleted, is under a declared `storage.db_only` dir, or still has its
+ * file on disk (`present`; false for a strict source, which never reads the disk). The pass reads no proof for those.
+ */
+export function proofMatters(page: { live: boolean; level: string | null; dbOnly: () => SyncPathState['dbOnly']; present: () => boolean }): boolean {
+  return page.level !== null || (page.live && page.dbOnly() !== true && !page.present());
+}
+
 function afterHold(s: SyncPathState): Matched {
   const live = s.page?.live === true;
   const tombstone = s.page !== null && !s.page.live;

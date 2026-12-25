@@ -17,6 +17,8 @@ mutating: true
 when_to_use: "Use when the user asks: \"schedule a job\", \"cron\", \"quiet hours\", \"what jobs are running\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Cron Scheduler
 
 > **Convention:** See `skills/conventions/test-before-bulk.md` — test every cron job on 3-5 items first.

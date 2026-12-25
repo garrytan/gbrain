@@ -16,7 +16,7 @@ export type DecideSlot = typeof DECIDE_SLOTS[number];
 export type DecideMode = 'off' | 'on' | 'shadow';
 export type DecideLane = 'hot' | 'background';
 
-/** Data classes a provider needs consent for (decide.egress.typesafe.<class>). */
+/** Data classes an owner can turn off for a provider (decide.egress.typesafe.<class>=deny). */
 export const EVIDENCE_CLASSES = ['query', 'candidates', 'facts', 'conversation'] as const;
 export type EvidenceClass = typeof EVIDENCE_CLASSES[number];
 
@@ -120,7 +120,7 @@ export interface DecideResult {
 export type DecideFailureReason =
   | 'timeout' | 'rate_limited' | 'provider_error' | 'malformed_response' | 'mixed_model'
   | 'budget_exhausted' | 'no_key' | 'no_provider' | 'pinned_model_unavailable' | 'payload_too_large'
-  | 'egress' | 'late' | 'llm_capability' | 'unpriced_model';
+  | 'egress' | 'late' | 'llm_capability' | 'unpriced_model' | 'remote_off';
 
 /**
  * Answers a failed decision's settled batches returned before it failed (#6519).

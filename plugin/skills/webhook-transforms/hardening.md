@@ -1,10 +1,10 @@
 # webhook-transforms — Hardening notes (#11257)
 
-Companion eval-loop hardening for `skills/webhook-transforms/SKILL.md` (referenced via `hardening_docs` in frontmatter and surfaced automatically by GBrain's skill loaders so the calibrated `v0.60.781.0` <4,096-byte BM25F routing prefix stays byte-identical).
+Companion eval-loop hardening for `skills/webhook-transforms/SKILL.md` (referenced via `hardening_docs` in frontmatter and surfaced automatically by GBrain's skill loaders so `SKILL.md` stays inside the 4,096-byte BM25F routing prefix).
 
 ## Authoritative Override of SKILL.md Summary (Reconciling `_dead-letter/`)
 
-Because `skills/webhook-transforms/SKILL.md` is byte-locked inside `[0, 4096)` for calibrated routing (`#11257`), **this document and [RUNNER.md](RUNNER.md) supersede `SKILL.md` wherever they conflict**. In particular, **do NOT follow `SKILL.md` Phase 4's legacy instruction to log raw payloads to `_dead-letter/{timestamp}.md` inside the brain directory**:
+Because `skills/webhook-transforms/SKILL.md` is a short summary pinned inside `[0, 4096)` for calibrated routing (`#11257`), **this document and [RUNNER.md](RUNNER.md) supersede `SKILL.md` wherever they conflict**. In particular, **do NOT follow `SKILL.md` Phase 4's legacy instruction to log raw payloads to `_dead-letter/{timestamp}.md` inside the brain directory**:
 - Unauthenticated (`401`), disallowed-route (`404`), oversized (`413`), and malformed (`400`) requests are **never** written to disk.
 - Authenticated failures write **closed-set metadata only** (`source`, `eventId`, `error_code`, `failedAt`, optional `replay_path`) into private `0700`/`0600` `$WT_DIR/dead-letter/*.json` outside the git-synced brain checkout.
 - Any continuation needed for operator replay lives strictly in private `0700`/`0600` `$WT_DIR/replay/`, is **deleted immediately** when `requeueDeadLetter()` or `finishPageAndSync()` resolves the event, and is pruned on the 14-day retention schedule alongside `dead-letter/`.
