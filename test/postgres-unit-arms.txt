@@ -1146,6 +1146,7 @@ test/purge-withheld-from-others.test.ts
 test/purged-change-reason-8635.test.ts
 test/purged-change-reasons-repair-gst2886.test.ts
 test/purged-claim-leaves-file-13472.test.ts
+test/purged-event-derived-report.test.ts
 test/qm-attest-write-boundary.test.ts
 test/qm-memory-propose.test.ts
 test/qm-memory-tools.test.ts
