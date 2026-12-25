@@ -133,7 +133,7 @@ export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'ar
  */
 async function readHolds(engine: BrainEngine, pageId: number): Promise<{ marker: string | null; state: string | null; reason: string | null }> {
   const [row] = await engine.executeRaw<{ marker: string | null; state: string | null; reason: string | null }>(
-    `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason
+    `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason
      FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.id = $1`, [pageId]);
   return row ?? { marker: null, state: null, reason: null };
 }
@@ -142,6 +142,14 @@ async function readHolds(engine: BrainEngine, pageId: number): Promise<{ marker:
 export async function holdPageEmbedding(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, reason: string): Promise<void> {
   await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2)
     ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()`, [pageId, reason]);
+}
+
+/** Whether `page` waits for the owner's approval or used up its own cap, so nothing of it is sent. A hold for a page of any size counts before its row exists. */
+export async function pageEmbeddingOnHold(engine: Pick<BrainEngine, 'readPageEmbeddingBudget'>, page: BudgetPage): Promise<boolean> {
+  const { marker, state, reason } = await engine.readPageEmbeddingBudget(page.id);
+  if (state !== null && state !== 'open' && (isSegmentedPage(page) || isLargePageBytes(pageBodyBytes(page)))) return true;
+  const hold = state === null ? marker : state === 'held' ? reason : null;
+  return hold !== null && ANY_SIZE_HOLD_REASONS.includes(hold);
 }
 
 /**

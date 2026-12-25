@@ -8,6 +8,8 @@ Provenance labels: **[code]** = read in the source; **[doc]** = quoted from `doc
 
 I did not execute the pipeline, the tests, or any benchmark. The eval repo (`gbrain-evals`, commit `9ecc5b20`) was only checked for layout. Benchmark figures below are doc quotes.
 
+This describes what TypeScript does, not what to port: some opt-in features named here [stay out of the rewrite](../../../../../docs/architecture/rust-roadmap.md#search-features-that-stay-out-of-the-rewrite).
+
 ## 1. Entry points
 
 | Op | File | Retrieval path | Expansion | Relational | Facts |

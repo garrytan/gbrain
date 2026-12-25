@@ -1,16 +1,19 @@
-# Stress runner, PR stress gate and race hunt
+# Stress runner, PR stress gate, READY check and race hunt
 
 `bun run test:stress` runs test files repeatedly on one checkout to prove they
-are deterministic. The same runner drives three callers: local runs, the PR
-stress gate (`stress-changed-tests`, inside `test-status`) and the nightly
-race hunt (`race-hunt`, outside `test-status`). Both CI lanes live in
-`.github/workflows/stress.yml`, called from `test.yml`.
+are deterministic. The same runner drives four callers: local runs, the PR
+stress gate (`stress-changed-tests`, inside `test-status`), the
+[READY check](#ready-check) and the nightly race hunt (`race-hunt`, outside
+`test-status`). The CI lanes live in `.github/workflows/stress.yml`, called
+from `test.yml` and `ready-check.yml`.
 
 | File | Role |
 | --- | --- |
 | `scripts/stress/run.ts` | The runner (`bun run test:stress`) |
 | `scripts/stress/plan.ts` | Changed files, helper fan-in, profiles, shards, reproduce lines |
-| `scripts/stress/gate.ts` | CI planner and reporter for both lanes (`plan`, `report`) |
+| `scripts/stress/gate.ts` | CI planner and reporter for every lane (`plan`, `report`) |
+| `scripts/stress/affected.ts` | READY check: orders test files by how closely they relate to a change |
+| `scripts/stress/ready.ts`, `merge-head.sh` | READY check: picks the commits, merges the change into master, runs failed files again on master |
 | `test/postgres-unit-arms.txt` | The race hunt's file list (shared with `unit-postgres-arms`) |
 
 ## Running it locally
@@ -68,6 +71,15 @@ PgBouncer fixture (`GBRAIN_PGBOUNCER_URL`) that a workflow step setting
 `GBRAIN_CI_REQUIRE_PGBOUNCER` runs it with, is listed as not stressed with that
 reason; any other run with zero executed tests fails.
 
+A file that only a helper sample picked may also be switched off here: every
+test is recorded as skipped and the file reads a `GBRAIN_TEST_*` or
+`GBRAIN_REAL_*` variable that is not set. The run then reports `nothing ran`
+for it, not a pass, and stresses the next importer of the same helper in its
+place. When the file's iterations are split over shards, each shard needs its
+own replacement. If nothing runs in any replacement either, the run fails. A changed test
+file, a helper's own test and an importer of a narrow helper get no
+replacement: nothing running there is a failure.
+
 ## Isolation and receipts
 
 Each database iteration gets its own database, `CREATE DATABASE … TEMPLATE`
@@ -97,12 +109,14 @@ Bun's test-order randomizer.
 `stress-changed-tests` runs on every event and always concludes success or
 failure: outside `pull_request` and `merge_group` it succeeds with "not a PR
 event"; if the changed-file list cannot be computed it fails with the fetch
-step. Otherwise every changed test file runs 10 times in Postgres-backed
-shards.
+step. On a pull request every changed test file runs once in Postgres-backed
+shards; its 10 iterations are part of the [READY check](#ready-check). A merge
+group and a dispatch still run 10.
 
 - **Helper fan-in.** A changed helper with at most 25 direct test importers
   stresses all of them. Above 25 it stresses the helper's own tests and 10
-  importers sampled deterministically from the head SHA, and lists the rest;
+  importers sampled deterministically from the head SHA (the next 10 in that
+  order stand by as replacements), and lists the rest;
   their Postgres arms join that night's race hunt. Changed test files are
   never sampled or skipped.
 - **Shards.** Work items (a file's iterations, split when ten exceed the
@@ -152,6 +166,39 @@ shards.
 - **Summary.** Files stressed, not-stressed files with reasons, touched files
   with an open issue, runner-minutes, and p95 queue and completion time of the
   shard jobs.
+
+## READY check
+
+`ready-check.yml` runs once per pull request, when its owner says it is ready
+to land. It is started by hand or by the merge lane, and it is not a required
+check: a red run means someone reads it before the change joins a group.
+
+```bash
+gh workflow run ready-check.yml -f pull_request=<number> -f head=<full commit>
+```
+
+- **What runs.** Every changed test file 10 times, then the test files most
+  related to the change once each until they fill 60 minutes of test time
+  (`READY_RELATED_BUDGET_MS`), spread over machines of about 12 minutes. The
+  full suite still runs before every merge; this finds most of its failures
+  before a group is built on the change.
+- **Against current master.** The plan job merges the pull request's head into
+  the newest master commit (`merge-head.sh`), and every shard applies that
+  result. GitHub's own merge
+  commit is not used because it can be many hours old. A pull request from a
+  fork is refused before any of its code runs.
+- **Which files are related** (`affected.ts`). The score adds four signals: how
+  few imports away a changed `src/` file is (up to three, less for a module
+  that many tests reach), a changed test helper it imports or changed fixture
+  it names, rare words it shares with the changed `src/` lines, and file names
+  that match. Type-only imports don't count. Of 22 older full-suite failures
+  that came back in a second run, 60 minutes would have found 14, 20 minutes 7
+  and 240 minutes 17. A failure this check doesn't reach still stops the change
+  in the full suite.
+- **A broken master.** A file that fails runs once more on the plain master
+  commit. The same test failing there doesn't count against the change. New
+  files and files that need the Rust addon don't run there.
+- **Exemptions** work as in the stress gate.
 
 ## Race hunt
 

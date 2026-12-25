@@ -28,7 +28,7 @@
  * `--adopt-permissions` or `--adopt-columns` resolves it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { assertAllowedScopes, hasScope, operationScopesAllowed } from '../scope.ts';
+import { assertAllowedScopes, hasAnyWorkScope, hasScope, operationScopesAllowed, storedScopesForCli, workIsolatedScopes } from '../scope.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { executeRawJsonb, sqlQueryForEngine, type SqlQuery } from '../sql-query.ts';
 import { sharedReadSources } from './read-shared.ts';
@@ -148,6 +148,7 @@ export function parseRescopeTokenArgs(args: string[]): RescopeTokenArgs {
         out.scopes = csvOrNone(value.replaceAll(' ', ','));
         if (out.scopes.length === 0) throw new GrantError('invalid_grant', '--scopes needs at least one scope (to cut a token off, use --sources none or gbrain auth revoke)');
         assertAllowedScopes(out.scopes);
+        out.scopes = storedScopesForCli(out.scopes);
         break;
       case '--if-version':
         if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new GrantError('invalid_grant', '--if-version must be a non-negative integer');
@@ -253,6 +254,7 @@ export async function rescopeLegacyToken(engine: BrainEngine, args: RescopeToken
 }
 
 async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Promise<RescopeTokenResult> {
+  if (args.scopes) args = { ...args, scopes: workIsolatedScopes(args.scopes) };
   const rows = 'id' in args.target
     ? await tx.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL FOR UPDATE', [args.target.id])
     : await tx.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE name = $1 AND revoked_at IS NULL FOR UPDATE', [args.target.name]);
@@ -284,7 +286,8 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     next.sources = args.sources.length === 0 ? { kind: 'none' } : { kind: 'federated', writeSource: args.sources[0], readSources: args.sources };
   }
   if (args.takesHolders !== undefined) next.takesHolders = args.takesHolders;
-  const { all, grantable } = await grantableOperations(args.scopes ?? current.scopes);
+  const scopes = args.scopes ?? current.scopes, work = hasAnyWorkScope(scopes);
+  const { all, grantable } = await grantableOperations(scopes);
   const retained = base.allowedOperations ? new Set(base.allowedOperations) : undefined;
   if (args.operations !== undefined) {
     const unknown = args.operations.filter(op => !all.has(op) && !retained?.has(op));
@@ -296,6 +299,8 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     if (axis === 'takes-holders') next.takesHolders = ['world'];
     if (axis === 'operations') next.allowedOperations = null;
   }
+  // As storedClientGrant (model.ts): a work token keeps no source and no private read, whatever else this call asks for.
+  if (work) next.sources = { kind: 'none' };
   let refresh: RescopeTokenResult['refresh'];
   if (args.refreshOperations) {
     // #6663 (D17): a token with no snapshot reaches every operation its scopes allow except the membership
@@ -324,13 +329,13 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     ...(retained ? { retainedOperationNames: retained } : {}),
   });
 
-  const privatePages = args.privatePages ?? current.privatePages;
-  const privateFacts = args.privateFacts ?? current.privateFacts;
-  if (args.readShared === true && next.sources.kind === 'default') {
+  const privatePages = work ? 'none' : args.privatePages ?? current.privatePages;
+  const privateFacts = work ? 'none' : args.privateFacts ?? current.privateFacts;
+  if (!work && args.readShared === true && next.sources.kind === 'default') {
     throw new GrantError('invalid_grant', `Token "${name}" has no source list, so it already reads every shared source and --read-shared on has no write source to add shared reads to. `
       + `Ask the user which source the key writes to, then run gbrain auth rescope --token ${name} --sources <write-source> --read-shared on.`, ['read_shared_needs_source']);
   }
-  const readShared = (args.readShared ?? current.readShared === true) && next.sources.kind !== 'default';
+  const readShared = !work && (args.readShared ?? current.readShared === true) && next.sources.kind !== 'default';
   if (readShared && next.sources.kind === 'none') {
     if (args.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('token', name);
     throw new GrantError('invalid_grant', `Token "${name}" has no source (--sources none), so --read-shared on has no write source to add shared reads to. `

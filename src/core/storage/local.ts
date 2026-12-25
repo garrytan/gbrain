@@ -28,6 +28,8 @@ export interface LocalStorageOptions {
    * writes in both upload() and uploadFile().
    */
   privateMode?: boolean;
+  /** Only look: a missing folder is an error instead of being created, and permissions stay as they are. */
+  readOnly?: boolean;
 }
 
 const SHARED_WORLD_WRITABLE_ROOTS = new Set(['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp']);
@@ -129,7 +131,7 @@ function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: 
   }
 }
 
-function initPrivateBasePath(basePath: string): string {
+function initPrivateBasePath(basePath: string, readOnly: boolean): string {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basePath is the configured LocalStorage root; initPrivateBasePath validates ownership, permissions, and ancestors before returning canonicalBase
   const resolved = resolve(basePath);
   const uid = process.platform !== 'win32' && typeof process.getuid === 'function' ? process.getuid() : undefined;
@@ -169,10 +171,11 @@ function initPrivateBasePath(basePath: string): string {
         throw new StorageNotPrivateError(basePath, 'base path is not owned by the current user');
       }
       assertPrivateAncestors(basePath, canonical, st);
-      chmodSync(canonical, 0o700);
+      if (!readOnly) chmodSync(canonical, 0o700);
     }
     return canonical;
   }
+  if (readOnly) throw new StorageNotPrivateError(basePath, 'base path does not exist');
 
   const missing: string[] = [];
   let cur = resolved;
@@ -224,9 +227,9 @@ export class LocalStorage implements StorageBackend {
   constructor(private basePath: string, options?: LocalStorageOptions) {
     this.privateMode = options?.privateMode === true;
     if (this.privateMode) {
-      this.canonicalBase = initPrivateBasePath(basePath);
+      this.canonicalBase = initPrivateBasePath(basePath, options?.readOnly === true);
     } else {
-      mkdirSync(basePath, { recursive: true });
+      if (!options?.readOnly) mkdirSync(basePath, { recursive: true });
       this.canonicalBase = realpathSync(basePath);
     }
   }

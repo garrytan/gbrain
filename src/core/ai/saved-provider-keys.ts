@@ -23,7 +23,7 @@ import { getCliOptions } from '../cli-options.ts';
 import { configPath } from '../config.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
 import { readConfigFileStrict } from '../gbrain-home-guard.ts';
-import { credentialsPath, parseVaultFile, readUsedKeys, usedKeysPath, type CredentialEntry } from '../creds/vault.ts';
+import { credentialsPath, readUsedKeys, readVaultFileNow, usedKeysPath, type CredentialEntry } from '../creds/vault.ts';
 
 export interface SavedKeyProvider { provider: string; name: string; env: string }
 
@@ -71,7 +71,8 @@ function configReadable(): boolean {
   return configSeen.readable;
 }
 
-interface VaultRead { revision: string; entries: Record<string, CredentialEntry> | null; used: Record<string, string>; expiries: number[] }
+/** `keyFile`: where the machine key is that opens an encrypted vault. */
+interface VaultRead { revision: string; keyFile: string | null; entries: Record<string, CredentialEntry> | null; used: Record<string, string>; expiries: number[] }
 let cached: VaultRead | null = null;
 /** Every saved provider key this process has read, so a call that was under way when its key was removed is still scrubbed from the error. */
 const seen = new Set<string>();
@@ -81,8 +82,9 @@ export const seenSavedKeys = (): Record<string, string> => Object.fromEntries([.
 function readVault(): VaultRead {
   const vaultFile = fileRevision(credentialsPath);
   const usedFile = fileRevision(() => usedKeysPath(credentialsPath()));
-  const revision = `${vaultFile}|${usedFile}`;
-  if (cached?.revision === revision) return cached;
+  const revisionWith = (keyFile: string | null) => `${vaultFile}|${usedFile}|${keyFile === null ? '' : fileRevision(() => keyFile)}`;
+  if (cached?.revision === revisionWith(cached?.keyFile ?? null)) return cached;
+  let keyFile: string | null = null;
   let entries: Record<string, CredentialEntry> | null = {};
   let used: Record<string, string> = {};
   if (usedFile !== 'absent') {
@@ -94,15 +96,18 @@ function readVault(): VaultRead {
   if (entries && vaultFile !== 'absent') {
     try {
       const raw = readFileSync(credentialsPath(), 'utf-8');
-      const file = raw.trim() === '' ? null : parseVaultFile(raw);
-      entries = file?.credentials ?? {};
+      if (raw.trim() !== '') {
+        const read = readVaultFileNow(raw);
+        keyFile = read.keyFile;
+        entries = read.file?.credentials ?? null; // null: encrypted, and this computer's machine key doesn't open it
+      }
     } catch { // silent-read-ok: reported as state 'unreadable'; the parse error itself can quote a secret
       entries = null;
     }
   }
   const saved = SAVED_KEY_PROVIDERS.flatMap(p => entries?.[savedKeyId(p.provider)] ?? []);
   for (const { secret } of saved) if (secret?.token?.trim()) seen.add(secret.token.trim());
-  cached = { revision, entries, used, expiries: saved.map(e => Date.parse(e.secret?.expiry ?? '')).filter(Number.isFinite) };
+  cached = { revision: revisionWith(keyFile), keyFile, entries, used, expiries: saved.map(e => Date.parse(e.secret?.expiry ?? '')).filter(Number.isFinite) };
   return cached;
 }
 
@@ -178,7 +183,7 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
       return `A saved ${status.name} key (${status.id}) exists, but it belongs to this computer's main brain and isn't used for a mounted brain. Set ${status.env} to use a key here.`;
     case 'brain_unclear':
       return `A saved ${status.name} key (${status.id}) exists, but GBrain can't tell which brain is meant here, so it isn't used. Run \`gbrain mounts list\`, or set ${status.env}.`;
-    case 'unreadable': return `The saved keys can't be read, so none of them is used. Check ${credentialsPath()} and used-provider-keys.json beside it.`;
+    case 'unreadable': return `The saved keys can't be read, so none of them is used. ${cached?.keyFile != null ? 'They are encrypted and don\'t open with this computer\'s machine key. Run `gbrain creds encrypt`; it repairs that or says what is missing.' : `Check ${credentialsPath()} and used-provider-keys.json beside it.`}`;
     default: { const never: never = status.state; return never; }
   }
 }
