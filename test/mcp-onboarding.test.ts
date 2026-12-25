@@ -257,6 +257,36 @@ describe('opportunity notices on stdio', () => {
     });
   });
 
+  test('a brain too large for the counts is not read again: no features scan, and no new count for the next session', async () => {
+    await inHome(async () => {
+      await seedGaps();
+      const reads: string[] = [];
+      const large = new Proxy(engine, {
+        get(target, prop) {
+          if (prop === 'countOnboardSignal') {
+            return (kind: string, _types: unknown, opts: { signal: AbortSignal }) => new Promise<number>((_, reject) => {
+              reads.push(kind);
+              opts.signal.addEventListener('abort', () => reject(new Error('canceling statement')), { once: true });
+            });
+          }
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            if (prop === 'getStats' || prop === 'getHealth') reads.push(prop);
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+      await __warmOnboardingCacheForTests(large as never);
+      expect(reads).toEqual(['stale_chunks']);
+      newProcess();
+      await startOnboardingRefresher(large as never, { idle: () => true });
+      await __awaitOnboardingRefreshForTests();
+      expect(reads).toEqual(['stale_chunks']);
+      expect(onboard(await call('get_backlinks', { slug: 'people/alice-example' }))).toEqual([]);
+    });
+  }, 15_000);
+
   test('HTTP dispatch emits no onboarding notices', async () => {
     await inHome(async () => {
       await seedGaps();
