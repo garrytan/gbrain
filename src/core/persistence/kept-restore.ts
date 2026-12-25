@@ -4,7 +4,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import { assertKeptName, listKeptPages, putKeptPageBack } from './kept-pages.ts';
+import { assertKeptName, listKeptPages, putKeptPageBack, stoppedAt } from './kept-pages.ts';
 import type { WriteRequest } from './model.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -24,10 +24,13 @@ export async function restoreKeptPage(ctx: OperationContext, id: number, as?: st
   const [kept] = await listKeptPages(engine, { id });
   if (ctx.remote !== false || !kept) throw opError('not_found', `There is no kept copy ${id}.`, 'List the copies with gbrain pages kept.');
   const slug = as ?? kept.slug, sourceId = kept.source_id;
-  await assertKeptName(engine, sourceId, slug);
+  const half = await stoppedAt(engine, id), stopped = half === slug;
+  if (half !== null && !stopped) throw opError('kept_name_in_use', `An earlier restore of this copy stopped halfway at ${half}, and its attachments are there.`,
+    `Nothing was changed. Finish that one first: gbrain pages kept restore ${id}${half === kept.slug ? '' : ` --to ${half}`}. If a file is in its way, move the file. After the nightly cleanup has erased that page, 72 hours after it came back, any name works again.`);
+  if (!stopped) await assertKeptName(engine, sourceId, slug);
   const { submitPageMutation, validateMutationSlug } = await import('./page-mutations.ts');
   await validateMutationSlug(ctx, 'restore_page', slug, sourceId);
-  if (await managedPersistenceEnabled(engine)) {
+  if (stopped) { /* the rows are back already: only opening the page is left */ } else if (await managedPersistenceEnabled(engine)) {
     const { maintenancePreflight, submitDatabaseMaintenanceIntent } = await import('./prepared-maintenance.ts');
     const authority = await maintenancePreflight(engine, sourceId);
     if (!authority) throw new Error('The brain stopped being managed while the copy was being restored, so nothing was changed. Run the command again.');

@@ -1960,6 +1960,8 @@ export type AttributedPageVersion = import('./page-state/version-types.ts').Page
 // Stats + Health
 export interface BrainStats {
   page_count: number;
+  /** Live pages in archived sources — outside the readable page_count and every other counter. */
+  archived_page_count: number;
   chunk_count: number;
   embedded_count: number;
   link_count: number;
