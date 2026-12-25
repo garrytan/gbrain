@@ -66,7 +66,7 @@ impl Test {
                 frontmatter: fields,
                 ..Page::default()
             },
-            body: Body { truth: text, timeline: String::new() },
+            body: Body { truth: text, ..Body::default() },
             chunks: chunks.iter().map(|t| Chunk { text: (*t).into(), ..Chunk::default() }).collect(),
             links: vec![],
             entries: vec![],
