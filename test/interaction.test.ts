@@ -163,7 +163,7 @@ describe('readStdinBounded (injected stream)', () => {
 
   test('inactivity resets on every chunk: no total time cap', async () => {
     const s = new PassThrough();
-    const p = read(s, { firstByteMs: 2000, inactivityMs: 1000 });
+    const p = read(s, { firstByteMs: 1000, inactivityMs: 1000 });
     for (let i = 0; i < 8; i++) {
       s.write(String(i));
       await Bun.sleep(150);
