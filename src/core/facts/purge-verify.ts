@@ -52,6 +52,7 @@ import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
+import type { HeldDerivedPage, HeldDerivedPagesNotice } from '../engine-sql/derived-purge-filter.ts';
 import { readClaimFingerprint, type SeparateFact } from '../engine-sql/purge-places.ts';
 import { anyClaimHasFingerprint, hasQueuedPurgeWork, listFilesInUse, listPurgedFactHashes, listPurgeFilePages, readQueuedPurgeWork } from '../engine-sql/facts-purge.ts';
 import { readFolderCopies, type FolderCopies, type PageFile } from './folder-copies.ts';
@@ -704,7 +705,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
 }
 
 /** In-process context a page purge keeps for its receipt (never journaled): the page's claims as probe needles, and row ids. */
-export interface PagePurgeContext { needles: string[]; reasons?: string[]; factIds: number[]; pageId: number; paths: string[]; segmentShas: string[]; segmentClaims?: string[]; ledgerClaims?: string[]; ledger?: LedgerPurgeReport | null }
+export interface PagePurgeContext { needles: string[]; reasons?: string[]; factIds: number[]; pageId: number; paths: string[]; segmentShas: string[]; segmentClaims?: string[]; ledgerClaims?: string[]; ledger?: LedgerPurgeReport | null; heldDerivedPages?: readonly HeldDerivedPage[] }
 
 /** What the page receipt says about its own lists; not a step that finishes the purge. */
 export const PAGE_PURGE_RECEIPT_NOTE = 'Other pages listed under source_prose still state the purged claims; edit or purge them. gbrain pages purges list shows the tombstones.';
@@ -717,7 +718,7 @@ const outOfReach = (engine: BrainEngine): StoreReport[] => OUT_OF_REACH_RESIDUAL
  * other pages whose prose still carries one are listed as `source_prose`; residuals come first.
  */
 export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: string; slug: string; requestId: string; removed: StoreCount;
-  blobsRemaining: string[]; context: PagePurgeContext | null }): Promise<Record<string, unknown>> {
+  blobsRemaining: string[]; context: PagePurgeContext | null; hiddenDerivedPages?: HeldDerivedPagesNotice | null }): Promise<Record<string, unknown>> {
   const { sourceId: src, slug, removed, context } = input;
   const deadline = performance.now() + probeLimits.totalMs;
   const needles = context?.needles ?? [];
@@ -852,14 +853,42 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
     { store: 'fence_tmp_evidence', status: tmp.some(existsSync) ? 'incomplete' : tmp.length ? 'deleted' : 'not_present' },
     { store: 'file_blobs', status: input.blobsRemaining.length ? 'incomplete' : (removed.files ? 'deleted' : 'not_present'), ...(input.blobsRemaining.length ? { items: input.blobsRemaining } : {}) });
   const tombstones = await engine.countPagePurgeTombstones(src, slug);
+  const hiddenDerived = input.hiddenDerivedPages ?? null;
+  if (hiddenDerived) {
+    stores.push({
+      store: 'hidden_derived_pages',
+      status: 'retained_inactive',
+      remaining: hiddenDerived.count,
+      items: hiddenDerived.pages,
+      detail: hiddenDerived.summary,
+    });
+  }
   const residuals: StoreReport[] = [];
+  if (hiddenDerived) {
+    residuals.push({
+      store: 'hidden_derived_pages',
+      status: 'retained_inactive',
+      remaining: hiddenDerived.count,
+      items: hiddenDerived.pages,
+      detail: hiddenDerived.summary,
+    });
+  }
   if (localPath && context?.paths.length && needles.length) residuals.push(await gitResidualCommits(localPath, context.paths, needles[0]!));
   residuals.push(...outOfReach(engine).filter(r => !(r.store === 'git_history' && residuals.length)));
   residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported'));
   const row = await engine.readDeletePageRequest(src, input.requestId), done = row && await purgeCompletion(engine, row, { stores });
+  const next: string[] = [];
+  if (hiddenDerived) {
+    next.push(hiddenDerived.summary);
+    for (const hp of hiddenDerived.pages.slice(0, 20)) {
+      const label = hp.source_id === 'default' ? hp.slug : `${hp.source_id}:${hp.slug}`;
+      next.push(`Hidden derived page ${label}: preview permanent delete with "${hp.delete_preview_command}" (then "${hp.delete_command}"), or preview restore with "${hp.restore_preview_command}" (then "${hp.restore_apply_command}").`);
+    }
+  }
   return { summary: 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
+    ...(hiddenDerived ? { hidden_derived_pages: hiddenDerived } : {}),
     residuals, stores, page_tombstones: tombstones, ...done,
-    next: [...done?.next ?? [], PAGE_PURGE_RECEIPT_NOTE],
+    next: [...next, ...done?.next ?? [], PAGE_PURGE_RECEIPT_NOTE],
     ...(engine.kind === 'postgres' ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) pages, content_chunks, chunk_fts, page_versions, facts, takes, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}) };
 }

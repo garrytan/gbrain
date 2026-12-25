@@ -147,7 +147,15 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1 AND source_markdown_slug = $2', [CLAIM, PERSON]);
     await made(at, { table: 'pages', id: await at.id(dependent) }, { table: 'pages', id });
     await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id });
-    await at.remove(dependent);
+    // A page that stands on its own stays open when a cleanup erases what it was made from. A purge of that one page hides it, whoever erases first.
+    const live = 'notes/made-live', viaLive = 'notes/made-from-live';
+    for (const slug of [live, viaLive]) await at.put(slug, note(`Also made from the plan, as ${slug}.`));
+    await made(at, { table: 'pages', id: await at.id(live) }, { table: 'pages', id });
+    await made(at, { table: 'pages', id: await at.id(viaLive) }, { table: 'pages', id: await at.id(live) });
+    const loose = await at.raw(() => engine.insertFact({ fact: 'The plan has a stage two', kind: 'fact', source: 'test', entity_slug: '/stage/two' } as never, { source_id: 'default' }));
+    await made(at, { table: 'facts', id: Number(loose.id) }, { table: 'pages', id: await at.id(live) });
+    const [{ trust_tier: tier }] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE slug = $1', [live]) as [{ trust_tier: string }];
+    for (const slug of [dependent, viaLive]) await at.remove(slug);
     await at.night();
     expect(await at.copies(dependent)).toMatchObject([{ closed: false, limited: false }]);
     await at.remove(PAGE);
@@ -163,8 +171,49 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await (managed ? run() : at.raw(run));
     expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
     const copies = await at.copies();
-    expect(copies).toMatchObject([{ slug: dependent, closed: true, limited: true }]);
+    const single = name === 'gbrain delete --purge';
+    expect(copies.find(copy => copy.slug === dependent)).toMatchObject({ closed: true, limited: true });
+    expect(copies.find(copy => copy.slug === viaLive)).toMatchObject({ closed: single, limited: single });
+    expect(copies).toHaveLength(2);
+    expect(await engine.executeRaw('SELECT p.deleted_at IS NOT NULL AS hidden, p.trust_tier, n.reason FROM pages p LEFT JOIN needs_rederive n ON n.derived_table = $2 AND n.derived_id = p.id::text WHERE p.slug = $1', [live, 'pages']))
+      .toEqual([{ hidden: single, trust_tier: tier, reason: single ? 'explicit page purge' : null }]);
+    if (single) expect((await engine.executeRaw('SELECT 1 FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [loose.id])).length).toBe(1);
     expect(JSON.stringify(copies)).not.toContain('QX7731');
+  });
+
+  if (managed) for (const [first, order] of [['a nightly cleanup', {}], ['a purge of all deleted pages', { by_order: true }]] as const) it(`an ordered purge waiting behind ${first} also takes out a fact made from a page that stands on its own`, async at => {
+    const { engine } = at, live = 'notes/made-live', id = await fill(at);
+    await at.put(live, note('Also made from the plan.'));
+    await at.put(PERSON, beliefPage({ title: 'Alice', type: 'person', facts: [CLAIM] }));
+    const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1 AND source_markdown_slug = $2', [CLAIM, PERSON]);
+    await made(at, { table: 'pages', id: await at.id(live) }, { table: 'pages', id });
+    await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id: await at.id(live) });
+    await at.remove(PAGE);
+    const { revision } = (await engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!;
+    await admitPageMutation(at.ctx, { operation: 'delete_page', waitMs: 1, params: { slug: PAGE, source_id: 'default', purge: true, retention: true, ...order, expected_revision: revision, request_id: randomUUID() } } as never);
+    expect(await at.call('delete_page', { slug: PAGE, purge: true })).toMatchObject({ status: 'purged' });
+    expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
+    expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1 AND deleted_at IS NOT NULL', [live])).length).toBe(1);
+    expect((await engine.readPageSnapshot(PERSON, { sourceId: 'default' }))!.page.compiled_truth).not.toContain('QX7731');
+    expect(await at.copies(PAGE)).toEqual([]);
+  });
+
+  if (managed) it('an ordered purge whose page a cleanup erased all the same still hides what was made from it', async at => {
+    const { engine } = at, live = 'notes/made-live', viaLive = 'notes/made-from-live', id = await fill(at);
+    for (const slug of [live, viaLive]) await at.put(slug, note(`Also made from the plan, as ${slug}.`));
+    await made(at, { table: 'pages', id: await at.id(live) }, { table: 'pages', id });
+    await made(at, { table: 'pages', id: await at.id(viaLive) }, { table: 'pages', id: await at.id(live) });
+    await at.remove(PAGE);
+    const { revision } = (await engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!, request = randomUUID();
+    await admitPageMutation(at.ctx, { operation: 'delete_page', waitMs: 1, params: { slug: PAGE, source_id: 'default', purge: true, expected_revision: revision, request_id: request } } as never);
+    await at.raw(() => purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true }));
+    const hidden = () => engine.executeRaw('SELECT p.slug, p.deleted_at IS NOT NULL AS hidden, n.reason FROM pages p LEFT JOIN needs_rederive n ON n.derived_table = $2 AND n.derived_id = p.id::text WHERE p.slug = ANY($1::text[]) ORDER BY p.slug', [[live, viaLive], 'pages']);
+    expect(await hidden()).toEqual([viaLive, live].map(slug => ({ slug, hidden: false, reason: null })));
+    expect(await at.copies(PAGE)).toHaveLength(1);
+    await at.put(OTHER, note('Another write takes the queue along.'));
+    expect(await engine.executeRaw('SELECT state, error_code FROM persistence_requests WHERE request_id = $1', [request])).toEqual([{ state: 'conflict', error_code: 'revision_conflict' }]);
+    expect(await hidden()).toEqual([viaLive, live].map(slug => ({ slug, hidden: true, reason: 'explicit page purge' })));
+    expect(await at.copies(PAGE)).toEqual([]);
   });
 
   it('a refused purge of an older revision leaves the copy of the page as it was deleted', async at => {
