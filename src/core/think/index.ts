@@ -787,7 +787,7 @@ export async function runThink(
         const candidates = extractCandidateEntities(opts.question, retrievedSlugs);
         if (candidates.length > 0) {
           const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-          const { formatTrajectoryBlock } = await import('../trajectory-format.ts');
+          const { formatTrajectoryBlock, mergeTrajectoryPoints } = await import('../trajectory-format.ts');
           const sourceIdScalar = opts.sourceId ?? 'default';
           const excludePrivate = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
           // Per-candidate trajectory fetch. Concurrency cap = 3; each call
@@ -812,16 +812,19 @@ export async function runThink(
                 seenSlugs.add(resolved.slug);
                 // 5s per-candidate timeout (cleared on settle); a timeout
                 // is an empty trajectory, any other error rejects as before.
+                // One read per kind: 'all' also returns the entity's plain facts, which the block leaves out, and 100 newer
+                // ones fill the limit (#13377).
+                const read = (kind: 'metric' | 'event') => engine.findTrajectory({
+                  entitySlug: resolved.slug,
+                  ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
+                  ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
+                  ...(opts.remote !== undefined ? { remote: worldOnlyFacts(opts.remote) } : {}),
+                  excludePrivate,
+                  kind,
+                  limit: 100,
+                });
                 const points = await withTimeout(
-                  engine.findTrajectory({
-                    entitySlug: resolved.slug,
-                    ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
-                    ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
-                    ...(opts.remote !== undefined ? { remote: worldOnlyFacts(opts.remote) } : {}),
-                    excludePrivate,
-                    kind: 'all',
-                    limit: 100,
-                  }),
+                  Promise.all([read('metric'), read('event')]).then(reads => mergeTrajectoryPoints(...reads)),
                   5000,
                   'findTrajectory',
                 ).catch((err: unknown) => {

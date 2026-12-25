@@ -26,6 +26,7 @@ import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
 import { carryWithheld } from '../libraries/session-mark.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 
 export type TranscriptFormat =
   | 'claude-code'
@@ -44,6 +45,11 @@ export interface TranscriptMessage {
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
+  /**
+   * #12639: the message's place among its session's messages, from 0. Set only when the format records no time per
+   * message (Grok), so `timestamp` is a session time that moves as the session grows and other messages share it.
+   */
+  position?: number;
   /** Exact platform-verified originating event identity when explicitly supplied by the source (never inferred). */
   originatingEvent?: VoiceOriginatingEvent;
   /** Canonical opaque voice reference (`voice:v1:<sha256>`) derived strictly from originatingEvent or explicitly supplied. */
@@ -98,11 +104,24 @@ export interface TranscriptSessionMeta {
   harness: TranscriptFormat;
   /** Source-native session/conversation id (uniqueness suffix for the slug). */
   sessionId: string;
+  /**
+   * #12714: this file's own id, set when a harness went on with session `sessionId` in a new file (a resumed Claude
+   * Code transcript that starts with records of the session it continues, a resumed Codex thread's next rollout). A
+   * per-session page is keyed by it, so the files of one session never overwrite each other's page; the conversation
+   * archive merges them by `sessionId`.
+   */
+  segmentId?: string;
+  /** The path the session is imported under, when it is held by two files and every one of them yields it (#12640). */
+  sourcePath?: string;
   title?: string;
   cwd?: string;
   model?: string;
   /** ISO 8601 UTC session start; slug date derives from this (fallback: first message). */
   startedAt?: string;
+  /** When the session's log was last written, for a format that records no time per message (TranscriptMessage.position). */
+  lastActiveAt?: string;
+  /** When the tool itself says the session was created. Unset when `startedAt` was taken from another time. */
+  createdAt?: string;
   /**
    * Raw session metadata for engine.putRawData — a plain OBJECT, never a
    * pre-stringified JSON string (the postgres.js double-encode trap).
@@ -125,7 +144,7 @@ export interface ParsedSession {
   meta: TranscriptSessionMeta;
   /** Oldest → newest. Empty-message sessions are skipped by the caller. */
   messages: TranscriptMessage[];
-  /** Archive message IDs of recognized synthetic notices still present in the source store that the adapter filtered out. */
+  /** Archive message IDs of recognized synthetic notices, and of second copies of a kept message, still present in the source store that the adapter filtered out. */
   filteredMessageIds?: string[];
 }
 
@@ -170,8 +189,8 @@ export interface FileDiagnostics {
 
 export interface ParseSessionsOpts {
   /**
-   * Per-format byte budget. Most adapters REJECT a monolithic file over budget
-   * rather than truncating it; codex instead degrades to a bounded head+tail
+   * Per-format byte budget; claude-code and codex have none unless it is given.
+   * Most adapters REJECT a monolithic file over budget rather than truncating it; codex instead degrades to a bounded head+tail
    * read, so an over-budget rollout still imports.
    */
   maxBytes?: number;
@@ -185,6 +204,8 @@ export interface ParseSessionsOpts {
   tmpRoot?: string;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  /** #12640: read a Gemini `.json` whose resumed `.jsonl` cannot be read, as a partial copy that never replaces an archived day. */
+  stalePairCopy?: boolean;
 }
 
 export interface TranscriptAdapter {
@@ -195,9 +216,24 @@ export interface TranscriptAdapter {
   parse(path: string, opts?: ParseSessionsOpts): AsyncGenerator<ParsedSession, FileDiagnostics>;
 }
 
+let filtered: WeakMap<ParsedSession, readonly TranscriptMessage[]> | undefined;
+/** The messages behind `filteredMessageIds`, which a page saved earlier may still show (saved-turns.ts drops them there). */
+export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered?.get(session) ?? [];
+export function setFilteredMessages(session: ParsedSession, messages: readonly TranscriptMessage[]): void {
+  // Each once: a log can record a message several times, and every one named here takes one turn off the page.
+  if (messages.length) (filtered ??= new WeakMap()).set(session, [...new Map(messages.map((m) => [archiveMessageId(m), m])).values()]);
+}
+
+/** Whether the chat file dates its messages; Grok's has one time for the chat. */
+export const fileHasTimes = (session: ParsedSession) => (session.meta.raw as { timestamp_source?: unknown } | undefined)?.timestamp_source === undefined;
+
+/** Said when a log dropped turns and does not show whether the user did (`raw.unclear_removals`, Gemini CLI). */
+export const unclearRemovalsNote = (chats: number) =>
+  `${chats} chat(s) dropped turns without showing whether you took them back; gbrain kept those turns`;
+
 // ── Byte caps (format-specific; see adapter headers) ────────────────────────
 
-/** Hard cap for any single session-log file. */
+/** Hard cap for a session-log file that is read whole into memory. */
 export const TRANSCRIPT_JSONL_HARD_CAP = 50 * 1024 * 1024;
 /**
  * Monolithic consumer-export JSON cannot be partially parsed — over this the

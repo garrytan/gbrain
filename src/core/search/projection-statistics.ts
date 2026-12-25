@@ -287,6 +287,13 @@ export function guardSearchStatistics(engine: BrainEngine & { registerBeforeDisc
 }
 
 /**
+ * #7338: a GIN index keeps new entries in a pending list that every lookup reads whole until a vacuum merges it.
+ * PGLite has no autovacuum: after a 10,000-page import one title lookup read 456 pending pages.
+ */
+const FLUSH_GIN_PENDING_SQL = `SELECT gin_clean_pending_list(c.oid) FROM pg_class c JOIN pg_am a ON a.oid = c.relam
+  WHERE a.amname = 'gin' AND c.relkind = 'i' AND c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass)`;
+
+/**
  * Refreshes the planner statistics after a write pass that changed `changedPages` pages (omitted: always). A pass
  * `statisticsStillCurrent` vouches for skips the ANALYZE; PGLite then analyzes only the hot tables its row deltas
  * mark stale.
@@ -318,6 +325,7 @@ export async function refreshProjectionStatistics(engine: BrainEngine, changedPa
       // F4b: the full ANALYZE covers every hot table, so it publishes their planner-stats watermarks too.
       const publishWatermarks = full ? await beginFullAnalyze(tx) : async () => {};
       await tx.executeRaw(full ? 'ANALYZE' : engine.kind === 'postgres' ? SEARCH_PAGE_STATISTICS_SQL : 'ANALYZE pages(text_projection_revision, knowledge_revision)');
+      if (full) await tx.executeRaw(FLUSH_GIN_PENDING_SQL);
       if (!full && engine.kind === 'postgres') await analyzeChunkColumns(tx);
       await publishWatermarks();
       await verifyProjectionStatistics(tx);

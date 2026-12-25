@@ -27,7 +27,7 @@ import { assessRoom, readRoomDeclaration, roomResponseCapNotice, withUnjudgedLib
 import { audienceInArguments, audienceInArgumentsError, logAudienceAssertion, parseAudience, type AudienceAuditEvent, type AudienceChannels, type AudiencePrincipal } from '../core/access/audience.ts';
 import { ACTOR_ARGUMENT, actorNotAttested, EXTERNAL_ID_RE, resolveAttestedActor, type ActorChannels } from '../core/access/actor.ts';
 import { attestedReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused, withReadMode, type ReadMode } from '../core/access/scope-read.ts';
-import { attestedReadScope, boundMemberId, memberFloorScope } from '../core/access/member-sources.ts';
+import { attestedReadScope, boundMemberId, memberFloorScope, readSourcesOf } from '../core/access/member-sources.ts';
 import { collectReturnedPages, readLogged, readLogMember, recordAccessRead, resultCode } from '../core/access/read-log.ts';
 import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, unlinkedRecallResult } from '../core/ops/qm-memory.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -35,7 +35,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import { VERB_NAMES, MEMORY_VERBS_VERSION } from '../core/verbs.ts';
 import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
-import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
+import { hostFix, scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
 import { applySessionAdvisoryDedup, attachAdvisoryCallSidecar, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { logVerbUsage, recordsFiring, type RecordsFiring } from '../core/verbs/usage-log.ts';
@@ -45,7 +45,7 @@ import { dateLabelLine } from '../core/search/date-labels.ts';
 import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, recallInteropNotices, wantsTranscriptHint } from '../core/interop-notices.ts';
 import { degradedStampFor, degradedStampLine, emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY, type DegradedStamp } from '../core/degraded-stamp.ts';
 import { assertUnscopedReadReachesPages } from '../core/sources-not-readable.ts';
-import { accessPolicyNotices } from '../core/access/policy-notice.ts';
+import { accessPolicyNotices, closedSourceNotices } from '../core/access/policy-notice.ts';
 import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { takePostUpgradeMcpNotice } from '../core/post-upgrade-notice.ts';
@@ -65,7 +65,7 @@ import {
 } from './validate-params.ts';
 import { backupCheckDisabled, backupNagGate, backupNoticeText, loadBackupStatus } from '../core/backup/status-file.ts';
 import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
-import { operationScopesAllowed } from '../core/scope.ts';
+import { isWorkOnly, isWorkOperation, operationScopesAllowed } from '../core/scope.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
@@ -235,6 +235,7 @@ export interface DispatchOpts {
    * 'http', and an unset marker is treated as non-local, fail-closed.
    */
   transport?: OperationContext['transport'];
+  /** 'cli': the caller is this host's command line behind another transport marker (the owner's socket), so it runs a fix's command itself. */ fixesFor?: 'cli';
   /** The transport's inbound frame cap (OperationContext.inboundFrameBytes). */
   inboundFrameBytes?: number;
   /** false: a read the brain host makes with a member's key to prove what it reads (gbrain household template --status), never logged as that member's read. */
@@ -665,8 +666,7 @@ export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyErro
  * call it. Preapprovals never apply over MCP (they are a CLI consent path).
  */
 export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
-  const transport = opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http';
-  const surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
+  const transport = opts.fixesFor ?? (opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http'), surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
   const byName = new Map(operations.map(op => [op.name, op]));
   // A1: CLI fixes name the served brain and the request's source (ids only; the HTTP pass strips paths).
   const brain = servedBrainId();
@@ -1033,7 +1033,7 @@ export async function dispatchToolCall(
   // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
   // An engine without `access_control` (the Rust engine) answers only the trusted local caller (mcp/engine-access-refusal.ts).
   const accessRefusal = remoteAccessRefusal(engine, name, opts.scopedGrant ? true : opts.remote); if (accessRefusal) return opts.scopedGrant ? scopeRefusalForEngine(opts.scopedGrant, name) : errorResult(accessRefusal, opts, { op: name });
-  if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall);
+  if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall); const workRefusal = opts.remote === false ? null : workScopeRefusal(name, opts.auth); if (workRefusal) return errorResult(workRefusal, opts, { op: name });
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
@@ -1044,7 +1044,7 @@ export async function dispatchToolCall(
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
   const args = op && params ? normalizeOptionalParams(op, params) : params;
   const [privateSources, privateFactSources] = readOnly && opts.remote !== false && !WORLD_ONLY_PACK_OPS.has(name) ? [opts.auth?.privatePages?.sources, opts.auth?.privateFacts?.sources] : [];
-  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && !wantHotMemory ? { metaHook: undefined } : {}) };
+  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && (!wantHotMemory || isWorkOperation(name) || isWorkOnly(opts.auth)) ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
   const run = async () => {
@@ -1116,7 +1116,7 @@ export async function dispatchToolCall(
     }
     if (audience || attested?.actor) assertion('accepted');
     const callParams = attested ? attested.params : args;
-    return withCallerAccess({ ...access, privateFactSources: privateFactSources && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? privateFactSources : [], ...(access.owner && opts.auth && opts.transport !== 'stdio' && !roomDeclaration && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? { ownerReads: true } : {}) }, async () => {
+    return withCallerAccess({ ...access, ...readSourcesOf(scoped, !!(access.identity?.length || audience?.length || opts.stdioMember)), privateFactSources: privateFactSources && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? privateFactSources : [], ...(access.owner && opts.auth && opts.transport !== 'stdio' && !roomDeclaration && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? { ownerReads: true } : {}) }, async () => {
       // GST-2476 gap 1: a member's or audience's read is logged after the response (access/read-log.ts); every other read only pays the test.
       const logged = readOnly && opts.readLog !== false && readLogged(access, opts.enforcedMember);
       const { value: out, pageIds } = await collectReturnedPages(logged, () => withRequestIdentityMemo(() => withReadMode(readMode, () => dispatchResolvedCall(engine, name, callParams, scoped))));
@@ -1436,7 +1436,7 @@ async function dispatchResolvedCall(
       })
       : await op.handler(ctx, safeParams)), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
     if (result && typeof result === 'object' && (result as { bounded_memory?: { outcome?: string } }).bounded_memory?.outcome === 'opaque_unknown') { earlyMeta?.catch(() => undefined); return assembleToolResult({ name, result, batchError: false, evidence: () => [], tail: undefined, opts, params: safeParams }, result, [], [], {}, undefined); } // silent-read-ok: discard earlyMeta on opaque_unknown
-    if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
+    const closed = await closedSourceNotices(engine, ctx); notices.push(...closed); if (!closed.length && emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write is invalidated on every transport; #6696 (A4) capacity notices ride the receipt.
     if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
     // [E4] verb success metrics: budget drops + entity hit/miss when present.
@@ -1457,7 +1457,7 @@ async function dispatchResolvedCall(
     // consumers read the same facts from _meta.retrieval below.
     const emptyBlock = Array.isArray(result) && result.length === 0 && responseMeta.retrieval
       ? buildEmptyRetrievalBlock(responseMeta.retrieval) : null;
-    if (emptyBlock && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
+    if (emptyBlock && !closed.length && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
     // Cat 40 (#5932) evidence blocks (type-filter notice, other names, saved facts) are retrieval
     // data, not advice: they stay plain extra text blocks right after content[0], as measured.
     const evidence = (retrieval: unknown) => retrievalNoticeBlocks(result, retrieval, name).slice(emptyBlock ? 1 : 0);
@@ -1465,7 +1465,7 @@ async function dispatchResolvedCall(
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
     if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
       { config: ctx.config, transport: dispatchRenderContext(opts).transport, binding: ctx.explicitReadBinding, rerankDegradedCalls }));
-    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx), ...await hiddenContentNotices(engine, name, result, ctx, opts));
+    if (!currentScopedGrant()) notices.push(...accessPolicyNotices(name, ctx, closed.length > 0), ...await hiddenContentNotices(engine, name, result, ctx, opts));
     // Monthly backup-coverage: one AGGREGATE notice per process (counts only —
     // never a local path or source id). The refresher runs on the stdio
     // transport ONLY — the WP1/D7 locality axis localOnly ops use; 'http' or
@@ -1508,7 +1508,7 @@ async function dispatchResolvedCall(
   } catch (thrown: unknown) {
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
     const e = identityLookupUnavailable(thrown) ?? thrown;
-    logVerb(false);
+    logVerb(false); if (!notices.some(n => n.code === 'source_closed')) notices.push(...await closedSourceNotices(engine, ctx));
     if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
     // Agent contract v1 (A1): every failure — OperationError, classified DB
     // access errors, uncaught throws — goes through the one total normaliser,

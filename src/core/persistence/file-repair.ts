@@ -80,6 +80,7 @@ import { ADOPTED_CHANGE_REASON, adoptedHeadHolds, assertAdoptionCaller, commitAd
 import { recordSlugLineAlias } from '../page-state/rename-alias.ts';
 import type { WriteRequest } from './model.ts';
 import { bindOrigin } from './origin-guard.ts';
+import { isTombstoneRenameTarget, renamePageKeys, vacateTombstoneForRename } from './sync-rename-tombstone.ts';
 
 export interface ManagedFileRepairIntent extends Record<string, unknown> {
   kind: 'managed_file_repair';
@@ -358,12 +359,14 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
   const source = { sourceId: row.source_id };
   const snapshot = await engine.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
   assertPageRevision(snapshot, { expectedRevision: p.expected_revision ?? null }); // null: admitted against an absent page; still a revision_conflict if one appeared (#5385)
-  if ((snapshot?.page.id ?? null) !== row.page_id || (snapshot?.page.source_path != null && snapshot.page.source_path !== p.sourcePath)) {
+  const moved = p.renameFrom && p.renameFrom.slug !== row.slug ? p.renameFrom : undefined;
+  const tombstoneTarget = isTombstoneRenameTarget(moved, row.slug, snapshot);
+  const deletedHoldImport = !moved && snapshot?.page.deleted_at != null && p.holdObservedAt !== undefined;
+  if ((snapshot?.page.id ?? null) !== row.page_id || (!tombstoneTarget && !deletedHoldImport && snapshot?.page.source_path != null && snapshot.page.source_path !== p.sourcePath)) {
     throw opError('page_identity_changed', 'The repaired path no longer names the previewed page.',
       `Page ${row.slug} in source ${row.source_id} was replaced, removed, or now maps to a different file than ${p.sourcePath}, so repair request ${row.request_id} published nothing. Preview the repair again.`,
       { fix: previewFix(row.source_id, kind) });
   }
-  const moved = p.renameFrom && p.renameFrom.slug !== row.slug ? p.renameFrom : undefined;
   const assertRenameSource = async (tx: BrainEngine) => {
     if (!moved) return null;
     const previous = await tx.readPageSnapshot(moved.slug, { ...source, includeDeleted: true });
@@ -387,7 +390,7 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
   // afterCommit follows the import that published (a page stored in segments chunks what its publication left unsealed).
   let published = ready;
   return { observedRevision: snapshot?.revision ?? null, noop: ready.noop && !fileChanges && !moved, contentUnchanged: ready.noop && !fileChanges && !moved,
-    trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), deferEmbedding: p.noEmbed, ...(moved ? { additionalPageKeys: [{ sourceId: row.source_id, slug: moved.slug }] } : {}),
+    trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), deferEmbedding: p.noEmbed, ...(moved ? { additionalPageKeys: renamePageKeys(row.source_id, row.slug, moved, snapshot) } : {}),
     ...(ready.afterCommit || moved ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
     ...(fileChanges || adopted ? { file: { root, path: target, content: bytes, expectedBeforeHash: p.beforeHash,
       ...(adoptNote ? { commit: adoptNote }
@@ -414,6 +417,9 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
     apply: async tx => {
       let applied = ready;
       if (moved) {
+        if (tombstoneTarget) await vacateTombstoneForRename(tx, { sourceId: row.source_id, slug: row.slug, tombstoneId: snapshot!.page.id,
+          onMissing: () => changedSincePreview(row.source_id, p.path, `tombstone ${row.slug} changed before ${moved.slug} could move onto it`, kind),
+          onAccessRestricted: () => changedSincePreview(row.source_id, p.path, `deleted page ${row.slug} is protected by an exact page access rule and cannot be vacated until purged`, kind) });
         if (await tx.updateSlug(moved.slug, row.slug, source) !== 1) throw changedSincePreview(row.source_id, p.path, `page ${moved.slug} could not move to ${row.slug}`, kind);
         if (publication.renamedType) await tx.executeRaw('UPDATE pages SET type=$3 WHERE source_id=$1 AND slug=$2', [row.source_id, row.slug, publication.renamedType]);
         let movedImport: PreparedContentImport | undefined;

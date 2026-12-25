@@ -203,6 +203,22 @@ fn local_and_remote_trust_boundaries_and_purge_consent() {
     assert_eq!(cerr.fix().next, "ask_user");
     assert!(local.get_page(&src("notes"), &slug("public-doc")).is_ok());
 
+    // The user is asked about the page by its name, whatever the name looks like.
+    let named = local
+        .delete_page(
+            &src("notes"),
+            &slug("sk-learn-cheatsheet"),
+            DeleteMode::Purge {
+                confirm_purge: false,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        named.to_string().contains("'sk-learn-cheatsheet'"),
+        "{named}"
+    );
+
     // Local purge with confirm_purge succeeds
     let del = local
         .delete_page(

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const MAGIC: &[u8; 8] = b"GBLIST02";
+const MAGIC: &[u8; 8] = b"GBLIST04";
 const LIST: &str = "files";
 pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
@@ -508,7 +508,48 @@ impl Keywords {
         Ok(())
     }
 
-    /// The `count` best chunks for `query`, best first, among the pages in `within`, or among every page with `None`. Only the first
+    /// The pages in `within` that have every one of these words, each anywhere on the page.
+    pub fn with_all(&self, words: &str, within: &Pages) -> io::Result<Pages> {
+        let words = words::count(words).1;
+        let (parts, current, buffers) = {
+            let parts = self.parts.read().unwrap();
+            let held: Vec<_> = parts.buffers.iter().map(|b| b.read().unwrap()).collect();
+            (parts.clone(), self.current(), held.iter().map(|b| b.holding(&words)).collect::<Vec<_>>())
+        };
+        let mut lists: Vec<Vec<(&Table, Arc<Postings>)>> = Vec::with_capacity(words.len());
+        for (word, (hash, _)) in words.iter().enumerate() {
+            let mut list: Vec<_> = buffers.iter().map(|(table, lists)| (table, lists[word].clone())).collect();
+            for segment in &parts.segments {
+                match self.cache.get(segment, *hash) {
+                    Err(e) if unreadable(&e) => self.note(&e),
+                    read => list.push((&segment.table, read?)),
+                }
+            }
+            lists.push(list);
+        }
+        // The rarest word first, so the others have few pages left to look for.
+        lists.sort_by_cached_key(|list| list.iter().map(|(_, l)| u64::from(l.count)).sum::<u64>());
+        let mut left = within.clone();
+        for list in lists {
+            let mut on = Pages::new();
+            for (table, postings) in list {
+                postings.each(|chunk, _| {
+                    let place = table.chunks[chunk as usize].page as usize;
+                    let page = table.page[place];
+                    if left.contains(page) && current.get(page).0 == table.text_lsn[place] {
+                        on.insert(page);
+                    }
+                });
+            }
+            left = on;
+            if left.is_empty() {
+                break;
+            }
+        }
+        Ok(left)
+    }
+
+    /// The `count` best chunks for `query`, best first by BM25+ times `Hit::share`, among the pages in `within`, or among every page with `None`. Only the first
     /// `WORDS` different words of `query` count.
     pub fn search(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
         let words = words::count_first(query, WORDS).1;
@@ -572,6 +613,7 @@ impl Keywords {
             weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
+        let all: f64 = weights.iter().sum();
         let mut best = Best { hits: BinaryHeap::new(), count, least: f64::MIN };
         let few = within.filter(|w| w.len() * FEW < parts.segments.iter().map(|s| s.pages.len()).sum::<u64>());
         for (i, (table, lists)) in tables.iter().zip(&lists).enumerate() {
@@ -584,7 +626,9 @@ impl Keywords {
                     let mut on: Vec<_> = cursors.iter().filter(|x| x.chunk == chunk).collect();
                     on.sort_unstable_by_key(|x| x.word);
                     on.iter().for_each(|x| score += x.weight * worth(x.often[x.at], c.length, average));
-                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score });
+                    // What has all the words comes before what has some of them more often. A share is never above 1, so what `walk` skips is right.
+                    let share = on.iter().map(|x| x.weight).sum::<f64>() / all;
+                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score: score * share, share });
                 }
                 best.least
             };
