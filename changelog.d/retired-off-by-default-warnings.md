@@ -1,3 +1,0 @@
-### Added
-- Shared post-upgrade warning for retired and retiring off-by-default settings: brains that actually have one of the announced or removed off-by-default settings switched on now see a one-time plain-English notice after upgrading (on `gbrain post-upgrade`, CLI, stdio/HTTP MCP, and `gbrain doctor --only behavior_changes`) naming what to do instead and how to clear it. Brains that left these settings off see nothing.
-- Added `deprecations.d/` records (`remove_after: 2027-01-12`) for `memory_moment.{select_or_silent,bounded_response,pre_action_check,rule_resolution}`, `gbrain skillopt` / `run_skillopt` / `skillopt.*`, `gbrain setup --skill-loading`, `line_grammar.*`, and `writer.lint_on_put_page`.
