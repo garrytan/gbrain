@@ -1,5 +1,6 @@
 import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { paidCallsAreOff, paidCallsOffError, paidModelBlocked } from '../paid-calls-off.ts';
 
 export interface AIInvocation {
   operation: string;
@@ -75,7 +76,8 @@ export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => 
   guard.preflightOnly = opts.keepRetries === true && !hasAIInvocationGuard();
   return guards.run(guard, run);
 }
-export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined && !hasAIInvocationPreflightOnly(); }
+/** True where paid calls are off too: every call must then reach `invokeAI`, which refuses it. */
+export function hasAIInvocationGuard(): boolean { return paidCallsAreOff() || (guards.getStore() !== undefined && !hasAIInvocationPreflightOnly()); }
 /** True inside a `keepRetries` preflight with no guard around it: each call must still go through `invokeAI`. */
 export function hasAIInvocationPreflightOnly(): boolean { return guards.getStore()?.preflightOnly === true; }
 /** `model` for one `invokeAI` call: under a `keepRetries` preflight, the SDK's second and later attempts run the preflight again. */
@@ -191,6 +193,11 @@ async function admit(guard: AIInvocationGuard, call: AIInvocation): Promise<AIIn
 
 async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
   rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  if (paidModelBlocked(call.model, call.kind)) {
+    const error = paidCallsOffError('This request');
+    refused.add(error);
+    throw error;
+  }
   const guard = guards.getStore();
   if (!guard) return run();
   const permit = await admit(guard, call);
