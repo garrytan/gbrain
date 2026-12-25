@@ -281,7 +281,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     const tail: string[] = [];
     if (c('entity')) tail.push('Card: entity');
     if (c('synthesize')) tail.push(tail.length ? 'reasoning: synthesize' : 'Reasoning: synthesize');
-    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
+    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages; for a period: since + until' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
   },
   remember: c =>
     'Save {fact, provenance (required), `entity` (subject' + (c('recall') ? '; recall needs it' : '') + ')} or items[]. Branch on `status`' + (c('get_write_request') ? '; write_pending: poll get_write_request' : '') + '.',

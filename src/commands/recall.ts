@@ -83,6 +83,8 @@ export interface ParsedFlags {
   /** #4828/#7166: the entity came from --entity (never split or widened), not the bare positional. */
   entityExplicit: boolean;
   since: Date | null;
+  /** `--until`, as typed: the end of the period whose pages `--query` or `--question` puts first. */
+  until?: string;
   sessionId: string | null;
   grep: string | null;
   today: boolean;
@@ -169,6 +171,13 @@ export function parseFlags(args: string[]): ParsedFlags {
           });
       }
       out.since = since;
+      i++;
+      continue;
+    }
+    if (a === '--until') {
+      const raw = args[i + 1];
+      if (!raw || raw.startsWith('--')) throw usageError('--until requires a date or duration.', 'Pass a date such as 2026-08-31, or a duration such as 7d.');
+      out.until = raw;
       i++;
       continue;
     }
@@ -350,7 +359,7 @@ positional is an entity name, then a literal piece of fact text.
 
   gbrain recall <entity>                 facts about one entity (person, company, "user"); same as --entity <entity>
   gbrain recall --question "<q>"         facts ranked by relevance to a natural-language question
-  gbrain recall --query "<q>"            facts plus matching pages
+  gbrain recall --query "<q>"            facts plus matching pages; for a period add --since and --until
   gbrain recall --grep <text>            facts whose text contains <text>
   gbrain recall --since "8 hours ago"    facts from a time window (--today: today, rendered by kind)
   gbrain recall --session <id>           facts from one session
@@ -361,7 +370,9 @@ continues after the last one shown (local brains; a thin client warns instead).
 
 --since takes an ISO 8601 date or datetime, a duration ("8 hours ago", "30m",
 "2d") or a relative phrase ("6 weeks ago", "last month"). An unreadable
---since or a --session with no ID is refused (invalid_params, exit 2).
+--since or a --session with no ID is refused (invalid_params, exit 2). --until
+takes a date or "7d". With it, the pages dated from --since to --until
+come first, then the other results, and the facts keep their whole history.
 
 Options: --limit N, --include-expired, --json, --as-context, --source <id>,
 --budget-tokens N, --budget-policy facts_first|query_first, --supersessions,
@@ -397,7 +408,7 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
-  if (flags.query !== null || flags.budgetTokens !== null || flags.question !== null) {
+  if (isRecallVerbForm(flags)) {
     try {
       await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, routing));
     } catch (error) {
@@ -429,7 +440,7 @@ export function isOneShotRecall(flags: ParsedFlags): boolean {
 
 /** The recall forms that run the recall op (and only it) before rendering: one-shot, `--query`, `--budget-tokens`. */
 export function isRecallVerbForm(flags: ParsedFlags): boolean {
-  return isOneShotRecall(flags) || flags.query !== null || flags.budgetTokens !== null;
+  return isOneShotRecall(flags) || flags.query !== null || flags.budgetTokens !== null || flags.until !== undefined;
 }
 
 /** One-shot recall: validates the combination, resolves the source and runs the recall op. */
@@ -575,6 +586,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     ...(flags.query ? { query: flags.query } : {}),
     ...(flags.budgetTokens ? { budget_tokens: flags.budgetTokens } : {}),
     ...(verbReadSince ? { since: verbReadSince.toISOString() } : {}),
+    ...(flags.until !== undefined ? { until: flags.until } : {}),
     ...(verbReadSince && (flags.today || flags.sinceLastRun) ? { include_undated: true } : {}),
     ...(flags.grep ? { grep: flags.grep } : {}),
     include_expired: flags.includeExpired,
