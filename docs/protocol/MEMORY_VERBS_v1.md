@@ -114,7 +114,7 @@ have no per-client row: they serve the server-resolved surface directly.
 
 ## The verbs
 
-### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, session_id?, limit?, …) — read
+### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, until?, session_id?, limit?, …) — read
 
 Retrieve saved facts and (with `query`) budget-packed page snippets.
 
@@ -129,6 +129,12 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   which also returns undated facts saved inside the window. It composes with
   `entity` and `session_id` in the same query, before the per-arm limit. An
   unparseable value is rejected with `invalid_params`.
+- `until` (additive): the last day of a period, in the same date forms as
+  `query`. The pages dated from `since` to `until` come first and the normal
+  results fill the rest of `limit`. The facts then come back as if no period was
+  given, each with its own `valid_from`: a fact from before the period can still
+  hold in it. A call that searches no pages, or the supersession log, is refused
+  with `invalid_params`.
 - `limit` is a PER-ARM cap (facts and search results each).
 - `question`: optional string (at most 2,000 characters). The FACTS arm then
   returns active facts (every fact, expired and superseded included, with

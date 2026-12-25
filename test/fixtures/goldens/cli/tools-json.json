@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367046,
-    "stdoutSha256": "9b3ec434d0273f7048bceabb888973fa9bbf59f7ea00694442fb8ea03f7602fa",
+    "stdoutBytes": 367231,
+    "stdoutSha256": "d5ee17371f14cbd69882a931cdc7b0127c11ca7846911847433aa7ca9c3e4620",
     "toolNames": [
       "remember",
       "entity",
@@ -8610,7 +8610,7 @@
         "scope": "write"
       },
       {
-        "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
+        "description": "Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. Remote: world facts only. Card: entity; reasoning: synthesize.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8638,7 +8638,8 @@
           "since": "string?",
           "source_id": "string?",
           "source_ids": "array?",
-          "supersessions": "boolean?"
+          "supersessions": "boolean?",
+          "until": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -8722,7 +8723,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts and search pages (prose).",
+              "description": "As query, in prose.",
               "type": "string"
             },
             "return_unit": {
@@ -8745,7 +8746,7 @@
               "type": "string"
             },
             "since": {
-              "description": "ISO 8601 or \"8 hours ago\".",
+              "description": "ISO 8601 or 8 hours ago.",
               "type": "string"
             },
             "source_id": {
@@ -8762,6 +8763,10 @@
             "supersessions": {
               "description": "Supersession log only.",
               "type": "boolean"
+            },
+            "until": {
+              "description": "Period end; its pages come first.",
+              "type": "string"
             }
           },
           "required": [],
@@ -9508,7 +9513,7 @@
         "scope": "read"
       },
       {
-        "description": "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth (sub-linear match score), relationship recency (exp decay with 6-month half-life), and salience. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
+        "description": "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth, relationship recency and salience. Rows with match: weak mean nobody clearly matches: say so, then offer them as possibilities. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
