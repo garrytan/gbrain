@@ -25,6 +25,7 @@
  */
 import { eventHeldElsewhereSql } from '../engine-sql/rename-derived-bindings.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isSpendHookStop, SPEND_HOOK_RETRY_MS } from '../spend-hook/setting.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
 import { beginPaidCall, endPaidCall, mayAskAgain, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCall, type PaidCallKey } from '../ai/paid-call.ts';
@@ -426,6 +427,13 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   } catch (error) {
     if (ctx.signal?.aborted || (error as Error)?.name === 'AbortError') {
       if (mayAskAgain(ctx.signal)) await forget();
+      throw error;
+    }
+    if (isSpendHookStop(error)) {
+      // A pause: nothing was bought, the attempt is given back and the row waits, instead of counting as the page's failure.
+      await forget();
+      await engine.executeRaw(`UPDATE chronicle_page_state SET attempts=GREATEST(attempts-1, 0), next_attempt_at=now() + ($5::int * interval '1 millisecond')
+        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4`, [...key(row), SPEND_HOOK_RETRY_MS]);
       throw error;
     }
     thrown = error ?? new Error('judge failed');

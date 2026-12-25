@@ -40,6 +40,7 @@
  */
 
 import { createHash } from 'crypto';
+import { isSpendHookStop } from './spend-hook/setting.ts';
 import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
@@ -56,6 +57,7 @@ import {
   estimateSynopsisCallUsd,
   generatePerChunkSynopsis,
   segmentSynopsisWindows,
+  synopsisRequest,
   SYNOPSIS_MAX_TOKENS,
   SYNOPSIS_PROMPT_VERSION,
   SYNOPSIS_DOC_MAX_CHARS,
@@ -80,6 +82,7 @@ import { currentEmbeddingSignature } from './embedding.ts';
 import { estimatePageEmbedUsd, meterPaidCall, pageEmbeddingOnHold } from './page-embedding-budget.ts';
 import { derivationSweepCoversPage } from './page-body/segment-derive.ts';
 import { segmentSynopsisLead } from './page-body/segment-synopsis.ts';
+import { dropPaidSynopses, keepingPaidSynopses, type PaidSynopses } from './paid-synopses.ts';
 import { readSegmentChunkTexts } from './engine-sql/segmented-writes.ts';
 
 /**
@@ -441,7 +444,9 @@ async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<R
         }
         return true;
       });
-      return installed ? null : superseded;
+      if (!installed) return superseded;
+      await dropPaidSynopses(args.engine, page.id);
+      return null;
     } catch (err) {
       return { kind: 'transient_error', cause: 'db', detail: err instanceof Error ? err.message : String(err) };
     }
@@ -682,8 +687,8 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
       // Only the window's own rows are read again: an edit elsewhere on the page keeps their numbers.
       sending.refused = pageSendCheck(args, page, resolution.mode, async () => await segmentSynopsisLead(engine, page) === lead
         && digest((await readSegmentChunkTexts(engine, page.id, window.chunks.map(c => c.chunk_index))).map(r => r.chunk_text)) === digest(window.chunks.map(c => c.chunk_text)));
-      const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
-        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, sending, synopsisModel, synopsisMaxTokens });
+      const metered = await keepingPaidSynopses(engine, page.id, SYNOPSIS_DERIVATION_VERSION, paid => meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
+        const synopsized = await synopsisWrappedTexts({ paid, chunks: todo, sourceText: window.document, title: page.title, args, sending, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
         // A refused window may already hold its title vectors: only the missing ones are sent, and the refusal is kept either way.
@@ -695,7 +700,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
-      }).catch(async err => {
+      })).catch(async err => {
         // The run's cap or the owner stopped the segment, whose text still stands: keep the windows already settled at the title tier, so the next run does not pay for them again.
         const reason = !(err instanceof EmbeddingSendBlocked) ? isAIInvocationPolicyError(err) ? 'budget_limited' : null
           : err.result.kind === 'skipped' && TEXT_STANDS.has(err.result.reason) ? err.result.reason : null;
@@ -824,25 +829,27 @@ async function tryBuildPhase1(opts: {
   // generate synopsis per chunk through a bounded sliding pool, then
   // batch embed at the end (D27 P2-2).
   const sourceText = readSourceTextWithFallback(page, chunks);
-  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, sending: opts.sending, synopsisModel, synopsisMaxTokens });
-  if (!Array.isArray(wrappedTexts)) return wrappedTexts;
+  return keepingPaidSynopses(args.engine, page.id, SYNOPSIS_DERIVATION_VERSION, async paid => {
+    const wrappedTexts = await synopsisWrappedTexts({ paid, chunks, sourceText, title, args, sending: opts.sending, synopsisModel, synopsisMaxTokens });
+    if (!Array.isArray(wrappedTexts)) return wrappedTexts;
 
-  // All chunks synthesized successfully. Single batch embed (D27 P2-2).
-  try {
-    const embeddings = await sendEmbeddings(opts.sending, wrappedTexts, args.abortSignal);
-    return {
-      kind: 'success',
-      embeddedChunks: chunks.map((c, i) => ({
-        ...c,
-        chunk_text: c.chunk_text, // canonical (D20-T1)
-        embedding: embeddings[i],
-        token_count: Math.ceil(wrappedTexts[i].length / 4),
-      })),
-    };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    return classifyEmbedError(err, detail);
-  }
+    // All chunks synthesized successfully. Single batch embed (D27 P2-2).
+    try {
+      const embeddings = await sendEmbeddings(opts.sending, wrappedTexts, args.abortSignal);
+      return {
+        kind: 'success',
+        embeddedChunks: chunks.map((c, i) => ({
+          ...c,
+          chunk_text: c.chunk_text, // canonical (D20-T1)
+          embedding: embeddings[i],
+          token_count: Math.ceil(wrappedTexts[i].length / 4),
+        })),
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return classifyEmbedError(err, detail);
+    }
+  });
 }
 
 type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_source'>;
@@ -852,6 +859,7 @@ type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_sour
  * sliding pool (fenced code passes through raw), or the first failing chunk's Phase 1 result.
  */
 async function synopsisWrappedTexts(opts: {
+  paid: PaidSynopses;
   chunks: readonly SynopsisChunk[];
   sourceText: string;
   title: string;
@@ -895,6 +903,7 @@ class ChunkSynopsisPhase1Error extends Error {
 }
 
 async function buildWrappedChunkText(opts: {
+  paid: PaidSynopses;
   chunk: SynopsisChunk;
   sourceText: string;
   title: string;
@@ -932,7 +941,7 @@ async function buildWrappedChunkText(opts: {
       }
       leaseAcquired = true;
     }
-    synopsisResult = await sendChecked(opts.sending, () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await opts.paid.get(synopsisRequest(synopsisModel, synopsisMaxTokens, title, sourceText, c.chunk_text), () => sendChecked(opts.sending, () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -942,7 +951,7 @@ async function buildWrappedChunkText(opts: {
       model: synopsisModel,
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
-    }));
+    })));
   } finally {
     if (leaseAcquired && args.releaseSynopsisLease) {
       try {
@@ -1057,7 +1066,7 @@ function sameProjection(prepared: ProjectionSnapshot, current: ProjectionSnapsho
 }
 
 function classifyEmbedError(err: unknown, detail: string): Phase1Transient | Phase1Permanent {
-  if (err instanceof EmbeddingSendBlocked || isAIInvocationPolicyError(err)) throw err;
+  if (err instanceof EmbeddingSendBlocked || isAIInvocationPolicyError(err) || isSpendHookStop(err)) throw err;
   const e = err as { status?: number; code?: string; name?: string };
   if (e.status === 401 || e.status === 403) {
     return { kind: 'permanent', cause: 'embed', detail };

@@ -954,6 +954,7 @@ export async function reconcileDueFactsPages(
 
   let due: DueDerivedPageRow[];
   try {
+    if (!opts.dryRun) await (await import('./limit-stopped.ts')).releaseFewLimitStoppedFactsPages(engine);
     due = await discoverDueDerivedPagesSql(engine, {
       pipeline: 'facts_backstop',
       limit: opts.limit ?? 50,

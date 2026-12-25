@@ -366,7 +366,7 @@ src/core/calibration/think-ab.ts	execute_raw	2
 src/core/calibration/undo-wave.ts	execute_raw	10	+1 #13326: finds the page of each grade a managed brain undoes through the page writer
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
-src/core/chronicle/execute.ts	execute_raw	12	#12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet; GST-7217: the fenced claim before a paid call and the outcome of a call whose answer is unknown sit in the transactions that own chronicle_page_state
+src/core/chronicle/execute.ts	execute_raw	13	+1 spend.hook: a stopped extraction gives its attempt back, beside the claim of the same row; #12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet; GST-7217: the fenced claim before a paid call and the outcome of a call whose answer is unknown sit in the transactions that own chronicle_page_state
 src/core/chronicle/ledger-stats.ts	execute_raw	5
 src/core/chronicle/ledger.ts	execute_raw	10	#9636: add_link carries a still-pending automatic decision to its revision, read from chronicle_page_state by page; no typed engine method for the ledger exists yet
 src/core/chronicle/publish.ts	execute_raw	4
@@ -821,7 +821,7 @@ src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/deactivation.ts	execute_raw	21
 src/core/persistence/derived-origin-hold.ts	execute_raw	10
 src/core/persistence/derived-retirement-hold.ts	execute_raw	1
-src/core/persistence/detached-pages.ts	execute_raw	4
+src/core/persistence/detached-pages.ts	execute_raw	6	#13816: marks the import record of a republished page as a working-tree file in the publication's transaction, and reads which deleted pages a write brought back
 src/core/persistence/diagnostics.ts	execute_raw	8	GST-5715: exact uncapped fast_import_active_count query for rollback drain verification (guarded by !lacksRawSql)
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
@@ -834,7 +834,7 @@ src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	14
 src/core/persistence/effect-settle.ts	execute_raw	7
 src/core/persistence/effect-targets.ts	execute_raw	8
-src/core/persistence/effects.ts	execute_raw	18	#10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members; +1 #12022: mark deleted_target_done on upgraded v2 purge git effect
+src/core/persistence/effects.ts	execute_raw	19	+1 spend.hook: who wrote the page an effect works on; #10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members; +1 #12022: mark deleted_target_done on upgraded v2 purge git effect
 src/core/persistence/embedding-settlement.ts	execute_raw	7
 src/core/persistence/engine-graduation.ts	execute_raw	18
 src/core/persistence/facts-maintenance.ts	execute_raw	4
@@ -875,7 +875,8 @@ src/core/persistence/intent-redaction.ts	execute_raw	10
 src/core/persistence/journal.ts	execute_raw	55	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
 src/core/persistence/kept-claims.ts	execute_raw	13	takes purged claims out of the owner's copies of deleted pages, in the purge's own transaction, next to the purge SQL it follows (facts/purge.ts, page-purge.ts)
 src/core/persistence/kept-orders.ts	execute_raw	8	what the nightly cleanup notes in a kept copy, and the copies an ordered purge that came too late drops, next to the kept_page_rows SQL it follows (kept-pages.ts)
-src/core/persistence/kept-pages.ts	execute_raw	38	the owner's copies of deleted pages (kept_pages, kept_page_rows): written, redacted, dropped and put back inside the purge's or restore's own transaction, next to the purge SQL it follows (page-purge.ts, purge-deleted.ts)
+src/core/persistence/kept-pages.ts	execute_raw	41	the owner's copies of deleted pages (kept_pages, kept_page_rows): written, redacted, dropped and put back inside the purge's or restore's own transaction, next to the purge SQL it follows (page-purge.ts, purge-deleted.ts); +3: a page\'s facts put back from the copy (reads and moves rows of the restore\'s own transaction)
+src/core/persistence/kept-restore.ts	execute_raw	1	leftInCopy: one read counts which rows of a kept copy are not on the page that came back
 src/core/persistence/landing-gaps.ts	execute_raw	3
 src/core/persistence/legacy-locks.ts	execute_raw	1
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
@@ -1211,6 +1212,7 @@ src/core/source-health.ts	execute_raw	6
 src/core/sources-load.ts	execute_raw	4
 src/core/sources-not-readable.ts	execute_raw	1
 src/core/sources-ops.ts	execute_raw	16	#9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet
+src/core/spend-hook/move-caps.ts	execute_raw	1	the brain's id and its guests' daily budgets, read when a command starts; oauth_clients reads are still raw SQL
 src/core/spend-log.ts	sql_template	2
 src/core/sql-query.ts	execute_raw	2
 src/core/storage-manifest/adopt.ts	execute_raw	4

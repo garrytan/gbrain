@@ -26,6 +26,7 @@ import { GroupBudgetRefusal, logGroupSpend, RESERVATION_TTL_MS, readGroupSpend, 
 import { actualCents, maximumInvocationCents, unboundedInvocationCause } from './delegated-spend.ts';
 import { UnrecoverableError } from './errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
+import { pausedBySpendHook } from './spend-hook-pause.ts';
 import { throughConnectionLoss } from '../settled-transaction.ts';
 import type { MinionJob, MinionJobContext } from './types.ts';
 import { spendBasis, type JobSpendContext, type SpendAuthorization } from './spend-record.ts';
@@ -320,6 +321,7 @@ export async function runWithJobSpend<T>(
   if (job.spend_authorization_invalid) {
     throw new UnrecoverableError(`spend_authorization_invalid: job ${job.id} carries a malformed spend authorization, so it will not run. Cancel it (gbrain jobs cancel ${job.id}) and run the producing command again.`);
   }
+  handler = pausedBySpendHook(engine, job, handler);
   const record = job.spend_authorization ?? null;
   await logSpendBasis(engine, job, record).catch(() => {});
   if (!record) return handler(ctx);

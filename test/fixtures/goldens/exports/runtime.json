@@ -2626,7 +2626,8 @@
         "withAIAttribution",
         "withAIInvocationGuard",
         "withAIInvocationMeter",
-        "withAIInvocationPreflight"
+        "withAIInvocationPreflight",
+        "withSpendHook"
       ],
       "./backoff": [
         "_resetForTest",

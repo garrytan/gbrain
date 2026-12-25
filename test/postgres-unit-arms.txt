@@ -1248,6 +1248,9 @@ test/repair4-scoped-status-trust.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
+test/restore-keeps-everything.test.ts
+test/restore-keeps-page-trust.test.ts
+test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
@@ -1324,6 +1327,8 @@ test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts
 test/speaker-owner-transcripts.test.ts
 test/speaker-owner-trust.test.ts
+test/spend-hook-work.test.ts
+test/spend-limits.test.ts
 test/st-write-move-parity.test.ts
 test/stale-plan-heal.test.ts
 test/stats-archived-sources-14127.test.ts

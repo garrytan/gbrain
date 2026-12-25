@@ -26,6 +26,7 @@
  */
 
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
 import { isMissingSchemaObject } from '../utils.ts';
@@ -491,6 +492,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     try {
       result.active_bias_tags = await biasTagsGenerator(result.pattern_statements);
     } catch (err) {
+      if (isSpendHookStop(err)) throw err;
       result.warnings.push(`bias_tags_generator failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 

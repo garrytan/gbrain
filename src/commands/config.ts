@@ -78,6 +78,7 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   // Engine graduation opt-out: the pre-connect migrate router reads it engine-free.
   'migrate.graduation', 'doctor.default_budget_ms', // #6803: the CLI doctor reads it pre-connect (commands/doctor/default-budget.ts)
   'minions.terminal_hook', // #7242: a command the worker runs; local file plane only, never the shared DB plane (minions/terminal-hook.ts)
+  'spend.hook', // a program every paid model call asks first; local file plane only (core/spend-hook/setting.ts)
   'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: serve / setup read them engine-free
   // GST-3849: the Google token socket reads them engine-free; the broker's own uid owns this file (core/google-socket/config.ts)
   'google.mint_socket', 'google.broker_act', 'google.broker_allow_root_gateway', 'google.socket_peers', 'google.broker_joint_probe',
@@ -612,6 +613,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     console.log(`Set ${key} = ${on} (file plane: ~/.gbrain/config.json)`);
   } else if (key === 'persistence.write_wait_ms') { await setFileWriteWait(cfg, value, saveConfig);
   } else if (key === 'minions.terminal_hook') { (await import('../core/minions/terminal-hook.ts')).setTerminalHookConfig(cfg, value, saveConfig);
+  } else if (key === 'spend.hook') { await (await import('./config/spend-hook.ts')).setSpendHookConfig(cfg, value, saveConfig);
   } else if (key.startsWith('google.')) {
     try { console.log((await import('../core/google-socket/config.ts')).setGoogleSocketConfigKey(cfg, key, value, saveConfig)); }
     catch (e) { console.error(`[config] ${(e as Error).message}. Nothing was written.`); process.exit(1); }
@@ -831,7 +833,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       const preNoiseCount = keys.filter(k => k === 'facts.agent_noise_scrubber' || k === 'facts.extract_cron_jobs').length;
       fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
       if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
-      const reportPaidSwitches = await (await import('./config/paid-switch-zero.ts')).beforeBulkUnset(engine, keys);
+      const reportPaidSwitches = await (await import('./config/paid-switch-zero.ts')).beforeBulkUnset(engine, keys, await hostBrainSelected());
       const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
       if (dualPlaneMatches.includes(BRAIN_AUDIENCE_KEY)) await engine.unsetConfig((await import('../core/facts/writeback-audience.ts')).BRAIN_AUDIENCE_ORIGIN_KEY);
       if (deleted > 0) { const cap = await import('../cli/capacity-shared-cache.ts'); if (keys.some(k => cap.isCapacityConfigKey(k))) cap.invalidateSharedCapacityCache(engine); } console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
@@ -946,7 +948,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       return;
     }
-    const reportPaidSwitch = await (await import('./config/paid-switch-zero.ts')).beforePaidSwitchChange(engine, key, null);
+    const reportPaidSwitch = await (await import('./config/paid-switch-zero.ts')).beforePaidSwitchChange(engine, key, null, await hostBrainSelected());
     const n = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, [key], { single: true });
     if (n > 0) {
       await reportPaidSwitch();
@@ -1516,7 +1518,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
     }
 
-    const reportPaidSwitch = await (await import('./config/paid-switch-zero.ts')).beforePaidSwitchChange(engine, key, value);
+    const reportPaidSwitch = await (await import('./config/paid-switch-zero.ts')).beforePaidSwitchChange(engine, key, value, await hostBrainSelected());
     await setConfigWithDecideHooks(engine, key, value, forceFlag);
     // #892: keep credentials out of confirmation output and scrollback. #6795: a model pin says whether it took effect.
     if (isLegacyModelKey(key)) await reportLegacyModelWrite(engine, key, value, tail.includes('--json'));

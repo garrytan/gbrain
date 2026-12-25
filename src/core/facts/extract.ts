@@ -24,6 +24,8 @@
  */
 
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
+import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { chat, embed, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
 import { classifyGlobalLlmError, readProviderFailureSignals, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
 import { isEmbeddingZeroNormError } from '../ai/embedding-guard.ts';
@@ -745,10 +747,8 @@ export async function extractFactsFromTurnWithOutcome(
       // provider's prompt cache instead of paying full input for it each time.
       cacheSystem: true,
     });
-    // #2113: never checked pre-fix — a truncated response (stopReason
-    // 'length', e.g. reasoning tokens eating the cap on mandatory-reasoning
-    // models) produced unparseable JSON and silently extracted zero facts.
-    // Retry ONCE at double the cap, then surface the truncation loudly.
+    // #2113: a truncated response (stopReason 'length', e.g. reasoning tokens eating the cap on
+    // mandatory-reasoning models) is unparseable JSON. Retry ONCE at double the cap, then surface it loudly.
     if (result.stopReason === 'length') {
       rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       process.stderr.write(
@@ -775,9 +775,9 @@ export async function extractFactsFromTurnWithOutcome(
       }
     }
   } catch (err) {
-    // Re-throw aborts. Strict callers receive a failure outcome; the historical
-    // wrapper below converts that outcome to [] for best-effort call sites.
+    // Re-throw aborts. Strict callers receive a failure outcome; the wrapper below turns it into [] for best-effort call sites.
     rethrowIfAborted(input.abortSignal, 'facts extract aborted');
+    if (effectiveMaxTokens > maxTokens && isSpendHookStop(err)) return { ok: false, reason: 'truncated_output', model };
     if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
     return { ok: false, reason: 'provider_error', model, error: err };
   }
@@ -812,6 +812,8 @@ export async function extractFactsFromTurnWithOutcome(
       });
     } catch (err) {
       rethrowIfAborted(input.abortSignal, 'facts extract aborted');
+      // Asking again was stopped after a paid answer: that answer was the bad one, so it counts, and isn't paid for every hour.
+      if (isSpendHookStop(err)) return { ok: false, reason: 'malformed_output', model };
       if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       return { ok: false, reason: 'provider_error', model, error: err };
     }
@@ -968,7 +970,8 @@ async function embedFactTexts(texts: string[], input: ExtractInput): Promise<(Fl
       embeddingModel: input.embedding?.model ?? getEmbeddingModel(), dimensions: input.embedding?.dimensions });
   } catch (err) {
     rethrowIfAborted(input.abortSignal, 'facts extract aborted');
-    if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
+    // The facts themselves are paid for: a spending limit or hook that stops their embedding must not lose them.
+    if (isAbort(err) || (isAIInvocationPolicyError(err) && !(err instanceof BudgetExhausted))) throw err;
     const paid = isEmbeddingZeroNormError(err) ? err.vectors : readPartialEmbedProgress(err)?.vectors;
     if (paid) return paid;
     const { status } = readProviderFailureSignals(err);

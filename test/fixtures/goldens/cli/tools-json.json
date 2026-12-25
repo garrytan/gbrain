@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 370653,
-    "stdoutSha256": "acb808397192ca096aa608baef3005df8e0344f2852545b28777202584d23e53",
+    "stdoutBytes": 371204,
+    "stdoutSha256": "aecd8b15aba1e2ed7d0bfa47f41900135822b627052a3c8038242f31517453a4",
     "toolNames": [
       "remember",
       "entity",
@@ -8318,7 +8318,7 @@
               "type": "number"
             },
             "max_usd": {
-              "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached).",
+              "description": "Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached). From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "recent": {
@@ -10223,11 +10223,16 @@
         "schema": {
           "properties": {
             "max_usd": {
-              "description": "USD cap for the auto modes. Auto modes need this or yes=true.",
+              "description": "USD cap for the auto modes, which need it or yes=true. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "mode": {
               "description": "'check' (default), 'auto', or 'auto-with-prompt'",
+              "enum": [
+                "check",
+                "auto",
+                "auto-with-prompt"
+              ],
               "type": "string"
             },
             "target_score": {
@@ -10306,7 +10311,7 @@
               "type": "number"
             },
             "max_cost_usd": {
-              "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only.",
+              "description": "Default 5.00 (an unpriced model then warns and runs). When set, an unpriced model is refused with no_pricing. Remote callers must pass a positive value; 0 (uncapped) is host-only. From a release on or after 2027-01-12 on, GBrain passes it to the owner's spend.hook program instead of keeping it, and refuses it when there is none.",
               "type": "number"
             },
             "no_mutate": {

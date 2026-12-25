@@ -24,6 +24,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { resolveSynthMaxOutputTokens } from './synthesize-concepts.ts';
 import { resolveCycleDate, shiftCalendarDate } from './cycle-date.ts';
@@ -370,6 +371,7 @@ export async function runPhaseDrift(
       const verdict = await judge({ candidate, evidence, modelHint: modelId, maxOutputTokens });
       judged.push({ candidate, verdict, evidenceIds });
     } catch (e) {
+      if (isSpendHookStop(e)) { budgetExhausted = true; break; }
       failed += 1;
       process.stderr.write(`[drift] judge failed on take ${candidate.takeId}: ${(e as Error).message}\n`);
     }
