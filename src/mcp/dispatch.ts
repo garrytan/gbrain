@@ -49,7 +49,7 @@ import { accessPolicyNotices, closedSourceNotices } from '../core/access/policy-
 import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { takePostUpgradeMcpNotice } from '../core/post-upgrade-notice.ts';
-import { takeHttpBehaviorNotice, takeLocalBehaviorNotice } from '../core/behavior-change-notice.ts';
+import { takeMcpSessionBehaviorAndRetiredNotices } from '../cli/retired-feature-warnings-delivery.ts';
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { mcpOnboardingNotices } from '../core/onboard/mcp-onboarding.ts';
 import { takeFactsDrainNotice } from '../core/facts/drain.ts';
@@ -135,6 +135,8 @@ let backupNoticeCheckedMs = 0;
 export function __resetBackupNoticeForTests(): void {
   backupNoticeShown = false;
   backupNoticeCheckedMs = 0;
+  cachedClassifyBrainId = undefined;
+  cachedClassifyUrl = undefined;
   __resetProcessNoticeLedgerForTests();
 }
 
@@ -854,14 +856,8 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
   const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
-    if (opts.transport === 'stdio' && opts.remote !== false) {
-      const behavior = await takeLocalBehaviorNotice(engine, 'stdio', { cfg: config ?? null });
-      if (behavior) out.push(behavior);
-      out.push(...takeChatFallbackHopNotices());
-    } else if (opts.transport === 'http') {
-      const behavior = await takeHttpBehaviorNotice(engine, opts.auth?.clientId, { cfg: config ?? null });
-      if (behavior) out.push(behavior);
-    }
+    out.push(...(await takeMcpSessionBehaviorAndRetiredNotices(engine, opts.transport, opts.remote, opts.auth?.clientId, config ?? null)));
+    if (opts.transport === 'stdio' && opts.remote !== false) out.push(...takeChatFallbackHopNotices());
   } catch { /* a notice never breaks a tool call */ }
   return out;
 }
@@ -1523,6 +1519,6 @@ async function dispatchResolvedCall(
     notices.push(...await grantBlockedNotices(engine, opts, refusedByGrant(e)), ...paidOffNotices());
     attachRetryCall(op, name, safeParams, e);
     if (op.mutating) asSegmentedWriteRefusal(e);
-    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true, notices: admitNotices(notices, opts) });
+    return deferredWriteResult(e, notices, opts) ?? errorResult(e, opts, { op: name, mutating: op.mutating === true, idempotent: op.idempotent === true && !(safeParams.request_id === undefined && e instanceof OperationError && admittedPendingReceipt(e.toJSON())), notices: admitNotices(notices, opts) });
   }
 }

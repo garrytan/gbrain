@@ -34,6 +34,9 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
+import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -245,6 +248,8 @@ export interface ConnectorPublishCtx {
   gated?: boolean;
   /** Opt-in staged unmanaged-Git mode: screens fences/privacy/writeGate before touching disk, batches into 1 Git commit. */
   stagedGit?: StagedConnectorGitBatch;
+  /** Records each page the run saves as owed its facts, so a run that stops early does not lose them (connectorOwedFacts). */
+  owed?: OwedFacts | null;
 }
 
 export interface ConnectorPage {
@@ -342,6 +347,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
+  let retire: OwedRetirement | undefined;
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -482,6 +488,11 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      beforeCommit: async (tx, stored, unchanged) => {
+        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
+        // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
+        if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
+      },
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
@@ -492,7 +503,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
+  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, upTo: retire?.upTo });
   summary.factsRetired += retired.retired;
   return 'modified';
 }
@@ -661,24 +672,37 @@ export async function restoreConnectorPage(engine: BrainEngine, sourceId: string
 }
 
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */
-export const CONNECTOR_FACTS_PAGE_LIMIT = 50;
+export const CONNECTOR_FACTS_PAGE_LIMIT = FACTS_PAGES_PER_RUN;
+
+/** The `owed` of a run's publish context. A managed brain needs none: each import's publication queues its own extraction. */
+export const connectorOwedFacts = async (engine: BrainEngine, sourceId: string, managed: unknown, opts: SyncOpts): Promise<OwedFacts | null> =>
+  managed ? null : openOwedFacts(engine, { sourceId, noExtract: opts.noExtract, remote: opts.remote });
+
+/**
+ * The facts step of a run that ends early (the provider's limit, a refused credential, `--timeout`), so its pages do not
+ * wait for a sync that may never come. Embeddings wait for the stale sweep. The caller reports what stopped the run.
+ */
+export async function afterStoppedConnectorRun(ctx: Parameters<typeof afterConnectorPublish>[0], opts: SyncOpts): Promise<void> {
+  await afterConnectorPublish(ctx, { ...opts, noEmbed: true }).catch(() => undefined);
+}
 
 /** Facts and embeddings for the pages a run published (the connector path has no sync finalize). */
-export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag'>, opts: SyncOpts): Promise<void> {
+export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engine' | 'sourceId' | 'summary' | 'managed' | 'tag' | 'owed'>, opts: SyncOpts): Promise<void> {
   const { engine, sourceId, summary, managed } = ctx;
-  if (!summary.pagesAffected.length) return;
   const overLimit = summary.pagesAffected.length > CONNECTOR_FACTS_PAGE_LIMIT;
   // #9552: on a managed brain each import's publication queued its own fact extraction (connector-sync.ts).
   if (!opts.noExtract && !overLimit && !managed) {
     const { runFactsBackstop } = await import('../facts/backstop.ts');
     let failed = 0;
     let firstError = '';
+    const offered: string[] = [];
     for (const slug of summary.pagesAffected) {
       try {
         const page = await engine.getPage(slug, { sourceId });
-        if (!page || isSegmentedPage(page)) continue;
-        await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
+        if (!page || isSegmentedPage(page)) { offered.push(slug); continue; }
+        const result = await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
           { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', durable: true, ...(opts.remote === true ? { remote: true } : {}), notabilityFilter: 'high-only', sourceSlug: slug });
+        if (offerTaken(result)) offered.push(slug);
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);
@@ -687,10 +711,16 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
+    await ctx.owed?.settled(offered).catch(rethrowCapabilityRefusal);
   } else if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
-  if (managed || opts.noEmbed || summary.pagesAffected.length > 100) return;
+  if (!managed) {
+    await (overLimit ? ctx.owed?.withdraw() : settleOwedFacts(engine, { sourceId, noExtract: opts.noExtract, offered: summary.pagesAffected, session: slug => ({ sessionId: connectorFactsSession(sourceId, slug), sourceSlug: slug }) }))?.catch(error => {
+      process.stderr.write(`[${ctx.tag}] ${sourceId}: pages an earlier, stopped sync saved were not queued for fact extraction: ${error instanceof Error ? error.message : String(error)}\n`);
+    });
+  }
+  if (managed || opts.noEmbed || !summary.pagesAffected.length || summary.pagesAffected.length > 100) return;
   try {
     const { runEmbedCore } = await import('../../commands/embed.ts');
     await runEmbedCore(engine, { slugs: summary.pagesAffected, sourceId });

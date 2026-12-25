@@ -144,10 +144,10 @@ describe('serve --flag=value', () => {
     const notes = mkdtempSync(join(home, 'notes-'));
     const page = join(notes, 'alpha.md');
     writeFileSync(page, '# Alpha\n\nBody text.\n');
-    for (const tail of [['--dry-run=true', '--help'], ['--', '--dry-run=true']]) {
+    for (const [tail, shown] of [[['--dry-run=true', '--help'], '--dry-run=true'], [['--', '--dry-run=true'], '--dry-run=…']] as const) {
       const r = cli(['frontmatter', 'generate', page, '--fix', '--include-catch-all', ...tail]);
       expect(r.status).toBe(2);
-      expect(r.stderr).toContain('--dry-run=…');
+      expect(r.stderr).toContain(shown);
       expect(readFileSync(page, 'utf8')).toBe('# Alpha\n\nBody text.\n');
     }
   });

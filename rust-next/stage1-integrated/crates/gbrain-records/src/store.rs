@@ -2,26 +2,29 @@
 
 use crate::access::{Access, Caller, Rights};
 use crate::disk::{Backend, Io, Shared, open_private};
+use crate::files::Pages;
+use crate::follow::{Commit, File as InGit, Followed};
 use crate::log;
 use crate::rows::{
-    Body, Change, Chunk, Link, Loading, Member, Page, Row, Settings, Source, TimelineEntry,
+    Body, Change, Chunk, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
+    TimelineEntry,
 };
 use crate::saved::{self, Saved, State};
 use redb::{
     Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable, Table,
-    TableDefinition, TableHandle, WriteTransaction,
+    TableDefinition,
 };
 use roaring::RoaringBitmap;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) const ROWS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
 pub(crate) const LOOKUP: TableDefinition<&[u8], u64> = TableDefinition::new("lookup");
@@ -29,10 +32,6 @@ pub(crate) const LOOKUP: TableDefinition<&[u8], u64> = TableDefinition::new("loo
 pub(crate) const ACCESS: TableDefinition<u64, &[u8]> = TableDefinition::new("access");
 pub(crate) const COUNTERS: TableDefinition<&str, u64> = TableDefinition::new("counters");
 pub(crate) const IDENTITY: TableDefinition<&str, &[u8]> = TableDefinition::new("identity");
-/// What was purged, in its order, and when.
-pub(crate) const PURGES: TableDefinition<u64, (&str, u64)> = TableDefinition::new("purges");
-/// Followed by a number.
-const FILLER: &str = "filler";
 
 /// A name and what has it: a value of `Called`.
 pub(crate) const NAME: u8 = 1;
@@ -40,7 +39,7 @@ pub(crate) const LINK_IN: u8 = 2;
 pub(crate) const FACT_OF_PAGE: u8 = 3;
 pub(crate) const FACT_TEXT: u8 = 4;
 pub(crate) const WITHDRAWN: u8 = 5;
-/// A purged text, for an import.
+/// A purged text, for an import or a file.
 pub(crate) const PURGED: u8 = 6;
 const REQUEST: u8 = 7;
 /// A page, and a row the brain made from its words.
@@ -52,9 +51,20 @@ pub(crate) const FACT_ON_NAME: u8 = 10;
 /// The same, for a fact about it.
 pub(crate) const FACT_ABOUT_NAME: u8 = 11;
 
+/// A name no page had yet, and a link to it.
+pub(crate) const LINK_TO_NAME: u8 = 12;
+/// A save that Git doesn't have yet. 1 if it can't go there by itself.
+pub(crate) const WAITS: u8 = 13;
+/// What a file withdraws, and its row.
+pub(crate) const WITHDRAWN_IN_FILE: u8 = 14;
+/// A name of a private page, or what a fact says that stays private.
+pub(crate) const KEPT_PRIVATE: u8 = 15;
+/// A page that has other names.
+pub(crate) const HAS_NAMES: u8 = 16;
+
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
-const FORMAT: u64 = 7;
+const FORMAT: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -75,6 +85,11 @@ impl std::error::Error for Error {}
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
+    }
+}
+impl From<gbrain_git::Error> for Error {
+    fn from(e: gbrain_git::Error) -> Self {
+        Self::Storage(e.to_string())
     }
 }
 macro_rules! storage {
@@ -369,6 +384,38 @@ impl<T: Tables> Reader<T> {
         })?;
         Ok(out)
     }
+    /// What was answered to this request. `Null` if it was made too long ago to know.
+    pub fn answer_to(&self, request: &str) -> Result<Option<serde_json::Value>> {
+        let Some((_, at)) = self.request_at(request)? else {
+            return Ok(None);
+        };
+        let row = self.t.rows().get(&at[..])?;
+        let row = row.map(|v| unpack::<crate::rows::Request>(v.value()));
+        Ok(Some(row.transpose()?.unwrap_or_default().result))
+    }
+    /// The change it was made with, and where its answer is, if it's still there.
+    fn request_at(&self, request: &str) -> Result<Option<(u64, Vec<u8>)>> {
+        let known = request_key(&self.names, request);
+        let lsn = self.found(&known)?;
+        Ok(lsn.map(|n| (n, key(REQUESTS, &[&n.to_be_bytes(), &known[1..]]))))
+    }
+    pub(crate) fn was_answered(&self, request: &str) -> Result<bool> {
+        Ok(self.found(&request_key(&self.names, request))?.is_some())
+    }
+    /// Keyed hashes from after this change: of words that were purged or withdrawn, and of what stays private. In a new store that `Writer::refuse_again`
+    /// gave them, no file brings back or opens those either.
+    pub fn refused(&self, after: u64) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        for kind in [PURGED, WITHDRAWN, KEPT_PRIVATE] {
+            for item in self.t.lookup().range(&[kind][..]..&[kind + 1][..])? {
+                let (k, lsn) = item?;
+                if lsn.value() > after {
+                    out.push(k.value().to_vec());
+                }
+            }
+        }
+        Ok(out)
+    }
     /// Everything that a name stands for: live and deleted pages, and those that had it before or were given it.
     pub fn called(&self, source: &str, slug: &str) -> Result<Vec<(u64, Called)>> {
         self.called_by(&self.names.name(source, slug))
@@ -383,12 +430,7 @@ impl<T: Tables> Reader<T> {
     }
     /// The live page that was meant by this name: the one that has it, or else one that had it or was given it. A deleted page that is newer had it after that one, so then
     /// it was that. With `also_deleted`, a deleted one is given too.
-    pub(crate) fn page_meant(
-        &self,
-        source: &str,
-        slug: &str,
-        also_deleted: bool,
-    ) -> Result<Option<u64>> {
+    pub fn page_meant(&self, source: &str, slug: &str, also_deleted: bool) -> Result<Option<u64>> {
         let all = self.called(source, slug)?;
         if let Some(now) = all.iter().find(|c| c.1 == Called::Now) {
             return Ok(Some(now.0));
@@ -404,16 +446,50 @@ impl<T: Tables> Reader<T> {
         let live = live.filter(|_| live > deleted);
         Ok(live.or(deleted.filter(|_| also_deleted)))
     }
-    /// No page has this name now, and one that had it is private. Whoever still uses the name may not know that.
-    pub(crate) fn was_private(&self, source: &str, slug: &str) -> Result<bool> {
-        let mut private = false;
-        for (p, how) in self.called(source, slug)? {
-            if how == Called::Now {
-                return Ok(false);
-            }
-            private |= self.saved(p)?.is_some_and(|s| s.private);
+    /// No page has this name now, and one that had it was private. Whoever still uses the name may not know that.
+    pub fn was_private(&self, source: &str, slug: &str) -> Result<bool> {
+        let known = self.found(&self.private_name(source, slug))?.is_some();
+        Ok(known && self.page_at(source, slug)?.is_none())
+    }
+    /// Whether the page with this name is private, or the last one that had it was.
+    pub fn is_private_name(&self, source: &str, slug: &str) -> Result<bool> {
+        let page = self.page_at(source, slug)?;
+        match page.map_or(Ok(None), |p| self.get::<Page>(p, 0))? {
+            Some(p) => Ok(p.is_private()),
+            None => self.was_private(source, slug),
         }
-        Ok(private)
+    }
+    /// Whether Git will never have the newest save of this page, because it's private.
+    pub(crate) fn stays_out(&self, p: &Page) -> Result<bool> {
+        if p.waits == 0 || !p.is_private() {
+            return Ok(false);
+        }
+        let source = self.get::<Source>(STORE, self.id_of(&["source", &p.source]))?;
+        Ok(source.is_none_or(|s| s.private_to.is_empty()))
+    }
+    pub(crate) fn private_name(&self, source: &str, slug: &str) -> Vec<u8> {
+        key(
+            KEPT_PRIVATE,
+            &[&self.names.hash(&["private page", source, slug])],
+        )
+    }
+    pub(crate) fn names_at(&self, source: &str, slug: &str) -> u64 {
+        self.id_of(&["other names", source, slug])
+    }
+    /// The other names of all pages that have some, deleted ones too. No file says them, so a new store gets them with `Writer::names_again`.
+    pub fn other_names(&self) -> Result<Vec<OtherNames>> {
+        let all = self.children(STORE)?.into_iter();
+        let mut all: Vec<OtherNames> = all.map(|n| n.1).collect();
+        for page in self.under(&[HAS_NAMES])? {
+            if let Some(p) = self.get::<Page>(page, 0)? {
+                all.push(OtherNames {
+                    source: p.source,
+                    slug: p.slug,
+                    names: p.other_names,
+                });
+            }
+        }
+        Ok(all)
     }
     /// The live page of that name.
     pub fn page_at(&self, source: &str, slug: &str) -> Result<Option<u64>> {
@@ -429,6 +505,18 @@ impl<T: Tables> Reader<T> {
             out.push((number(&k.value()[9..17]), number(&k.value()[17..])));
         }
         Ok(out)
+    }
+    /// Links that found no page of this name, as page and number.
+    pub(crate) fn links_to_name(&self, source: &str, slug: &str) -> Result<Vec<(u64, u64)>> {
+        let name = self.names.name(source, slug);
+        let all = self.keys_under(&key(LINK_TO_NAME, &[&name]))?;
+        let at = |k: &[u8]| {
+            (
+                number(&k[k.len() - 16..k.len() - 8]),
+                number(&k[k.len() - 8..]),
+            )
+        };
+        Ok(all.iter().map(|k| at(k)).collect())
     }
     /// Every link as (to, from, id), without its text.
     pub fn each_link(&self, mut visit: impl FnMut(u64, u64, u64)) -> Result<()> {
@@ -487,7 +575,8 @@ impl<T: Tables> Reader<T> {
         }
         Ok(())
     }
-    fn read_access(&self) -> Result<Access> {
+    /// Members, sources and settings as they are in this step.
+    pub fn read_access(&self) -> Result<Access> {
         fn all<R>(rows: Vec<(u64, R)>) -> impl Iterator<Item = R> {
             rows.into_iter().map(|r| r.1)
         }
@@ -549,6 +638,11 @@ impl Newest {
                 })
         })
     }
+    /// How many pages of a private source others can read once it's opened: those that aren't marked private themselves.
+    pub fn unmarked_in(&self, source: &str) -> u64 {
+        let pages = self.by_source.get(source);
+        pages.map_or(0, |pages| (pages - &self.private).len())
+    }
     fn put(&mut self, page: u64, s: &Saved, is_there: bool) {
         if s.state != State::Live {
             return;
@@ -574,23 +668,26 @@ fn small(page: u64) -> u32 {
 pub struct Store {
     db: Database,
     file: Arc<Backend>,
-    path: PathBuf,
     pub(crate) names: Names,
     instance: u128,
+    made: u128,
     pub io: Arc<Io>,
     pub(crate) answers_kept: u64,
+    /// In a brain that follows Git.
+    pub(crate) pages: Option<Arc<dyn Pages>>,
     newest: RwLock<Newest>,
     /// The same access as in `newest`, and its version. A read that holds `newest` can ask for it without waiting for a save.
     access: Mutex<(u64, Arc<Access>)>,
-    /// Every open read holds the current one. A purge makes a new one, and waits until nobody has the old.
-    reads: Mutex<Arc<()>>,
-    /// Reads from before a purge that was given up waiting for.
-    waiting: Mutex<Vec<Arc<()>>>,
     pub(crate) writer: Mutex<()>,
-    /// The keys of rows dropped since the last checkpoint.
-    dropped: Mutex<BTreeSet<Vec<u8>>>,
     /// Last, so it is let go of when everything else is closed.
     _only: File,
+}
+
+/// A brain whose store is to be made: its number and salt (`Store::id` and `Store::salt`), and its newest change. The next one gets the number after.
+pub struct New {
+    pub brain: u128,
+    pub salt: [u8; 32],
+    pub applied: u64,
 }
 
 /// Held until the file is dropped. `busy` says that somebody else has it.
@@ -602,10 +699,21 @@ pub(crate) fn lock(at: &Path, busy: &str) -> Result<File> {
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }
+/// The same for a file that only one process has open. A program that this one has just started, such as Git, can hold it for a moment longer.
+fn lock_soon(at: &Path) -> Result<File> {
+    let mut tries = 20;
+    loop {
+        tries -= 1;
+        match lock(at, "another process has this brain open") {
+            Err(Error::Refused(_)) if tries > 0 => std::thread::sleep(Duration::from_millis(10)),
+            r => return r,
+        }
+    }
+}
 /// One process at a time works in a brain's folder, also while its files are first made or replaced, so the lock is on a file that never is.
 pub(crate) fn only_one(dir: &Path) -> Result<File> {
     std::fs::create_dir_all(dir)?;
-    lock(&dir.join("lock"), "another process has this brain open")
+    lock_soon(&dir.join("lock"))
 }
 pub(crate) fn rows_in(dir: &Path) -> PathBuf {
     dir.join("records.redb")
@@ -614,9 +722,6 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0; N];
     io::Read::read_exact(&mut File::open("/dev/urandom")?, &mut b)?;
     Ok(b)
-}
-pub(crate) fn brain_name(instance: u128) -> String {
-    format!("{instance:032x}")
 }
 
 /// Makes an empty file with all tables, and a salt and number of its own.
@@ -631,11 +736,11 @@ pub(crate) fn make(at: &Path, io: &Arc<Io>, salt: &[u8; 32], instance: u128) -> 
         tx.open_table(ROWS)?;
         tx.open_table(LOOKUP)?;
         tx.open_table(ACCESS)?;
-        tx.open_table(PURGES)?;
         tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
         let mut identity = tx.open_table(IDENTITY)?;
         identity.insert("salt", &salt[..])?;
         identity.insert("instance", &instance.to_be_bytes()[..])?;
+        identity.insert("made", &random::<16>()?[..])?;
     }
     tx.commit()?;
     Ok(db)
@@ -646,13 +751,14 @@ pub struct Snapshot<'a> {
     pub(crate) store: &'a Store,
     pub(crate) reader: Reader<ReadTables>,
     pub applied: u64,
+    /// The newest change that `Writer::only_here` was called for.
+    pub(crate) only_here: u64,
     access_version: u64,
     tx: ReadTransaction,
-    _read: Arc<()>,
 }
 
 impl Snapshot<'_> {
-    /// Everything, whoever asks: for importing, building indexes and tests. Nothing read this way may be given to a caller.
+    /// Everything, whoever asks: for building indexes and tests. Nothing read this way may be given to a caller.
     pub fn unchecked(&self) -> &Reader<ReadTables> {
         &self.reader
     }
@@ -670,14 +776,16 @@ impl Snapshot<'_> {
 pub struct Writer<'t> {
     pub(crate) r: Reader<WriteTables<'t>>,
     pub(crate) counters: Table<'t, &'static str, u64>,
-    pub(crate) purges: Table<'t, u64, (&'static str, u64)>,
     pub(crate) access: Arc<Access>,
     pub(crate) access_changed: bool,
-    pub(crate) instance: u128,
     pub(crate) moved: Vec<Moved>,
-    dropped: Vec<Vec<u8>>,
     /// Something has been written since this was last set to false.
     pub(crate) wrote: bool,
+    /// It applies a save, which Git doesn't have yet.
+    pub(crate) saving: bool,
+    /// The change was confirmed before, so it can't be refused.
+    pub(crate) again: bool,
+    pub(crate) pages: Option<Arc<dyn Pages>>,
 }
 
 impl Writer<'_> {
@@ -712,7 +820,6 @@ impl Writer<'_> {
         let at = row_key(R::KIND, owner, id);
         self.wrote = true;
         let was_there = self.r.t.rows.remove(&at[..])?.is_some();
-        self.dropped.push(at.into());
         Ok(was_there)
     }
     /// Every row a page or fact owns.
@@ -721,7 +828,6 @@ impl Writer<'_> {
             let from = key(group, &[&owner.to_be_bytes()]);
             let rows = &mut self.r.t.rows;
             rows.retain_in(&from[..]..&after(&from)[..], |_, _| false)?;
-            self.dropped.push(from);
         }
         self.wrote = true;
         Ok(())
@@ -730,6 +836,18 @@ impl Writer<'_> {
         self.wrote = true;
         self.r.t.lookup.insert(at, value)?;
         Ok(())
+    }
+    /// The same, unless it's noted already.
+    pub(crate) fn note_once(&mut self, at: &[u8], value: u64) -> Result<()> {
+        if self.r.found(at)?.is_some() {
+            return Ok(());
+        }
+        self.note(at, value)
+    }
+    /// Something is only in this store that neither Git nor the log can give another one, so it has to be written beside it soon.
+    pub(crate) fn only_here(&mut self) -> Result<()> {
+        let now = self.applied()? + 1;
+        self.count("only_here", now)
     }
     pub(crate) fn unnote(&mut self, at: &[u8]) -> Result<()> {
         self.wrote = true;
@@ -748,11 +866,9 @@ impl Writer<'_> {
         request: &str,
         payload: &str,
     ) -> Result<Option<serde_json::Value>> {
-        let known = request_key(&self.r.names, request);
-        let Some(lsn) = self.r.found(&known)? else {
+        let Some((lsn, at)) = self.r.request_at(request)? else {
             return Ok(None);
         };
-        let at = key(REQUESTS, &[&lsn.to_be_bytes(), &known[1..]]);
         // Applied once already, so it is never applied again, even when its answer is gone.
         let Some(row) = self.r.t.rows.get(&at[..])? else {
             return refuse(format!("already_applied: change {lsn}"));
@@ -761,8 +877,23 @@ impl Writer<'_> {
         if row.payload == payload {
             Ok(Some(row.result))
         } else {
-            refuse("idempotency_conflict")
+            refuse(IDEMPOTENCY_CONFLICT)
         }
+    }
+    pub(crate) fn add_to_answer(
+        &mut self,
+        request: &str,
+        name: &str,
+        value: serde_json::Value,
+    ) -> Result<()> {
+        let at = self.r.request_at(request)?.map(|r| r.1).unwrap_or_default();
+        let row = self.r.t.rows.get(&at[..])?;
+        let row = row.map(|v| unpack::<crate::rows::Request>(v.value()));
+        if let Some(mut row) = row.transpose()? {
+            row.result[name] = value;
+            self.r.t.rows.insert(&at[..], &pack(&row)?[..])?;
+        }
+        Ok(())
     }
     pub(crate) fn answer(
         &mut self,
@@ -782,41 +913,63 @@ impl Writer<'_> {
     }
 }
 
+pub(crate) const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
+
 impl Store {
     pub fn open(dir: &Path, cache_bytes: usize) -> Result<Self> {
         Self::open_with(dir, cache_bytes, Arc::default())
     }
-    /// For an import: makes a brain that opens in no other way until `Writer::loading(None)`, or opens one again and gives what was noted with
-    /// `Writer::loading`. That's empty at first, and `None` for a brain that isn't being loaded.
-    pub fn open_loading(dir: &Path, cache_bytes: usize) -> Result<(Self, Option<String>)> {
-        let store = Self::open_any(dir, cache_bytes, Arc::default(), true)?;
-        let loading = store.snapshot()?.reader.get::<Loading>(STORE, 0)?;
-        Ok((store, loading.map(|l| l.text)))
-    }
-    pub(crate) fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
-        let store = Self::open_any(dir, cache_bytes, io, false)?;
-        if store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_some() {
-            return refuse("half_loaded: an import into this brain hasn't finished");
+    /// For a brain whose store is gone, though its log may be there: makes an empty one, or opens again what this began. It opens in no other way until
+    /// `Writer::whole`.
+    pub fn rebuild(dir: &Path, cache_bytes: usize, io: Arc<Io>, new: &New) -> Result<Self> {
+        let store = Self::open_any(dir, cache_bytes, io, Some(new))?;
+        let begun = store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_some();
+        if !begun || store.id() != new.brain {
+            return refuse("a_brain_is_there: only one that was begun is rebuilt");
         }
         Ok(store)
     }
-    fn open_any(dir: &Path, cache_bytes: usize, io: Arc<Io>, loading: bool) -> Result<Self> {
+    /// Whether making the store was begun and not finished.
+    pub(crate) fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
+        let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
+        let v = store.snapshot()?;
+        Ok(v.reader.get::<Loading>(STORE, 0)?.is_some())
+    }
+    pub(crate) fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
+        let store = Self::open_any(dir, cache_bytes, io, None)?;
+        if store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_some() {
+            return refuse("half_loaded: this brain hasn't been built to the end");
+        }
+        Ok(store)
+    }
+    fn open_any(
+        dir: &Path,
+        cache_bytes: usize,
+        io: Arc<Io>,
+        loading: Option<&New>,
+    ) -> Result<Self> {
         let only = only_one(dir)?;
         let at = rows_in(dir);
         if !at.exists() {
             // The store's file is made before its log. So this is what is left of a brain, and its last saves are in there.
-            if log::FILES.iter().any(|f| dir.join(f).exists()) {
+            if loading.is_none_or(|n| n.applied == 0)
+                && log::FILES.iter().any(|f| dir.join(f).exists())
+            {
                 return refuse(format!(
-                    "records_missing: {} holds a brain's log but not its records.redb. Put that back, or restore a backup into an empty folder",
+                    "records_missing: {} holds a brain's log but not its records.redb. Put that back, or build the store anew",
                     dir.display()
                 ));
             }
             // Made beside its place, so a crash can't leave a half-made one there.
             let new = dir.join("records.new");
-            let instance = u128::from_be_bytes(random()?);
-            let db = make(&new, &io, &random()?, instance)?;
-            if loading {
+            let (brain, salt) = match loading {
+                Some(n) => (n.brain, n.salt),
+                None => (u128::from_be_bytes(random()?), random()?),
+            };
+            let db = make(&new, &io, &salt, brain)?;
+            if let Some(n) = loading {
                 let tx = db.begin_write()?;
+                tx.open_table(COUNTERS)?.insert("applied", n.applied)?;
                 let at = row_key(Loading::KIND, STORE, 0);
                 (tx.open_table(ROWS)?).insert(&at[..], &pack(&Loading::default())?[..])?;
                 tx.commit()?;
@@ -833,7 +986,7 @@ impl Store {
         io: Arc<Io>,
         only: File,
     ) -> Result<Self> {
-        let file = lock(at, "another process has this brain open")?;
+        let file = lock_soon(at)?;
         let file = Shared(Arc::new(Backend::new(file, io.clone())));
         let walked = AtomicBool::new(false);
         let seen = io.clone();
@@ -862,6 +1015,7 @@ impl Store {
         let size = |_| Error::Storage("the brain's file has a damaged identity".into());
         let names = Names(bytes("salt")?.try_into().map_err(size)?);
         let instance = u128::from_be_bytes(bytes("instance")?.try_into().map_err(size)?);
+        let made = u128::from_be_bytes(bytes("made")?.try_into().map_err(size)?);
         let reader = Reader {
             names: names.clone(),
             t: read_tables(&tx)?,
@@ -872,24 +1026,38 @@ impl Store {
         Ok(Self {
             db,
             file: file.0,
-            path: at.into(),
             names,
             instance,
+            made,
             io,
             answers_kept: 250_000,
+            pages: None,
             access: Mutex::new((version, newest.access.clone())),
             newest: RwLock::new(newest),
-            reads: Mutex::default(),
-            waiting: Mutex::default(),
             writer: Mutex::default(),
-            dropped: Mutex::default(),
             _only: only,
         })
     }
 
-    /// This brain and no other. One restored from a backup gets a new one.
+    /// This brain and no other.
     pub fn id(&self) -> u128 {
         self.instance
+    }
+
+    /// This store and no other: the one that a rebuild makes has a new number. Page numbers mean nothing beyond it, so an index has to go by this.
+    pub fn made(&self) -> u128 {
+        self.made
+    }
+
+    /// What its keyed hashes are made with. Whoever has it can test a guess of a text that was purged here.
+    pub fn salt(&self) -> &[u8; 32] {
+        self.names.salt()
+    }
+
+    /// How long each file of its log is at least. 0 if it hasn't had one.
+    pub(crate) fn log_bytes(&self) -> Result<u64> {
+        let counters = self.snapshot()?.tx.open_table(COUNTERS)?;
+        Ok(counters.get("log")?.map_or(0, |v| v.value()))
     }
 
     pub fn newest(&self) -> RwLockReadGuard<'_, Newest> {
@@ -897,7 +1065,6 @@ impl Store {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot<'_>> {
-        let read = self.reads.lock().unwrap().clone();
         let tx = self.db.begin_read()?;
         let counters = tx.open_table(COUNTERS)?;
         let counter = |name| Ok::<_, Error>(counters.get(name)?.map_or(0, |v| v.value()));
@@ -909,9 +1076,9 @@ impl Store {
                 t: read_tables(&tx)?,
             },
             applied,
+            only_here: counter("only_here")?,
             access_version,
             tx,
-            _read: read,
         })
     }
 
@@ -922,14 +1089,13 @@ impl Store {
         change: impl FnOnce(&mut Writer) -> Result<T>,
     ) -> Result<T> {
         let one = self.writer.lock().unwrap();
-        self.write_in(&one, durability, change, |_| Ok(()))
+        self.write_in(&one, durability, change)
     }
     fn write_in<T>(
         &self,
         _one: &MutexGuard<()>,
         durability: Durability,
         change: impl FnOnce(&mut Writer) -> Result<T>,
-        also: impl FnOnce(&WriteTransaction) -> Result<()>,
     ) -> Result<T> {
         let mut tx = self.db.begin_write()?;
         tx.set_durability(durability)?;
@@ -945,21 +1111,14 @@ impl Store {
                 },
             },
             counters: tx.open_table(COUNTERS)?,
-            purges: tx.open_table(PURGES)?,
             access: self.access.lock().unwrap().1.clone(),
             access_changed: false,
-            instance: self.instance,
             moved: Vec::new(),
-            dropped: Vec::new(),
             wrote: false,
+            saving: false,
+            again: false,
+            pages: self.pages.clone(),
         };
-        // What a commit to the disk leaves in the file has to be right by itself, because the process can die right after it.
-        let dropped = if matches!(durability, Durability::Immediate) {
-            self.dropped.lock().unwrap().clone()
-        } else {
-            BTreeSet::new()
-        };
-        write_neighbours_again(&mut w.r.t.rows, &dropped)?;
         let out = change(&mut w)?;
         let access = if w.access_changed {
             Some((w.next("access")?, w.access.clone()))
@@ -967,14 +1126,8 @@ impl Store {
             None
         };
         let moved = std::mem::take(&mut w.moved);
-        let new = std::mem::take(&mut w.dropped);
         drop(w);
-        also(&tx)?;
         tx.commit()?;
-        let mut all = self.dropped.lock().unwrap();
-        all.retain(|k| !dropped.contains(k));
-        all.extend(new);
-        drop(all);
         // The next writer waits for this, and this change isn't confirmed until it is done, so no confirmed change is missing from a search.
         if access.is_some() || !moved.is_empty() {
             self.update_newest(access, &moved);
@@ -999,20 +1152,7 @@ impl Store {
     /// Makes everything applied so far durable. Costs the disk pages changed since the last one. `first` runs with no save under way. Saves wait while
     /// the pages are written, but not while the disk takes them in. One at a time.
     pub fn checkpoint(&self, first: impl FnOnce() -> Result<()>) -> Result<u64> {
-        let one = self.writer.lock().unwrap();
-        let applied = self.checkpoint_in(&one, first, |_| Ok(()));
-        drop(one);
-        self.file.finish()?;
-        applied
-    }
-    /// All of it but what `finish` does.
-    fn checkpoint_in(
-        &self,
-        one: &MutexGuard<()>,
-        first: impl FnOnce() -> Result<()>,
-        also: impl FnOnce(&WriteTransaction) -> Result<()>,
-    ) -> Result<u64> {
-        let change = |w: &mut Writer| {
+        self.write_beside(|w| {
             first()?;
             let applied = w.applied()?;
             let old = key(
@@ -1022,181 +1162,44 @@ impl Store {
             w.r.t
                 .rows
                 .retain_in(&[REQUESTS][..]..&old[..], |_, _| false)?;
-            self.file.hold();
             Ok(applied)
-        };
-        self.write_in(one, Durability::Immediate, change, also)
-            .inspect_err(|_| self.file.let_go())
+        })
+    }
+    /// On disk once it returns. Saves go on while the disk takes it in.
+    fn write_beside<T>(&self, change: impl FnOnce(&mut Writer) -> Result<T>) -> Result<T> {
+        let one = self.writer.lock().unwrap();
+        let change = |w: &mut Writer| change(w).inspect(|_| self.file.hold());
+        let done = self
+            .write_in(&one, Durability::Immediate, change)
+            .inspect_err(|_| self.file.let_go());
+        drop(one);
+        self.file.finish()?;
+        done
     }
 
-    /// Waits until every read that began before now is closed. `false` if one still isn't after `wait`.
-    fn reads_closed(&self, wait: Duration) -> bool {
-        let old = std::mem::take(&mut *self.reads.lock().unwrap());
-        self.waiting.lock().unwrap().push(old);
-        let until = Instant::now() + wait;
-        loop {
-            let mut waiting = self.waiting.lock().unwrap();
-            waiting.retain(|a| Arc::strong_count(a) > 1);
-            if waiting.is_empty() {
-                return true;
-            }
-            drop(waiting);
-            if Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    /// Follows one commit in Git: `None` if the store is at it already. Once this returns, the commit and every save before it are on disk, so a new page
+    /// never has another number after a crash. One at a time, and not beside a checkpoint.
+    pub fn follow(&self, commit: &Commit) -> Result<Option<Vec<Followed>>> {
+        self.with_git(|w, lsn| w.follow(commit, lsn))
     }
-
-    /// Writes zeros over all free space in the file: fills it with rows of zeros until one no longer fits and the file grows, then drops them.
-    /// `false`: a read that began before is still open after `wait`, and what it can see can't be overwritten. Each step is a checkpoint, so the
-    /// log doesn't fill up meanwhile and a restart is quick. `turn` comes at the start of each, and `taken` once it's on disk.
-    pub fn scrub(
+    /// The files of a commit that is followed from nothing, some at a time, before `follow` notes it.
+    pub fn put_files(&self, source: &str, files: &[InGit], at: &str) -> Result<Vec<Followed>> {
+        let done = self.with_git(|w, lsn| w.put_files(source, files, at, true, lsn).map(Some))?;
+        Ok(done.unwrap_or_default())
+    }
+    pub(crate) fn with_git(
         &self,
-        wait: Duration,
-        turn: impl Fn() -> Result<()>,
-        taken: impl Fn(u64),
-    ) -> Result<bool> {
-        /// Rows for each step, and for each table. Saves wait while one step is written or one table dropped.
-        const STEP: u64 = 400;
-        const TABLE: u64 = 4000;
-        if !self.reads_closed(wait) {
-            return Ok(false);
-        }
-        type Also<'a> = &'a dyn Fn(&WriteTransaction) -> Result<()>;
-        let lock = || self.writer.lock().unwrap();
-        let table = |n: u64| format!("{FILLER}{n}");
-        let nothing: Also = &|_| Ok(());
-        let step = |one: &MutexGuard<()>, also: Also| {
-            let applied = self.checkpoint_in(one, &turn, also);
-            self.file.finish()?;
-            applied.map(&taken)
-        };
-        // As long a pause as it held up the saves, or it would take its next turn before they get theirs.
-        let rest = |held: Duration, applied: Result<u64>| {
-            self.file.finish()?;
-            std::thread::sleep(held);
-            applied.map(&taken)
-        };
-        let step_and_rest = |also: Also| {
-            let one = lock();
-            let began = Instant::now();
-            let applied = self.checkpoint_in(&one, &turn, also);
-            drop(one);
-            rest(began.elapsed(), applied)
-        };
-        let len = || std::fs::metadata(&self.path).map(|m| m.len());
-        let drop_filler = || {
-            let read = self.db.begin_read()?;
-            let all: Vec<_> = read.list_tables()?.collect();
-            drop(read);
-            for t in all.iter().filter(|t| t.name().starts_with(FILLER)) {
-                step_and_rest(&|tx| Ok(tx.delete_table(t.clone()).map(|_| ())?))?;
+        files: impl FnOnce(&mut Writer, u64) -> Result<Option<Vec<Followed>>>,
+    ) -> Result<Option<Vec<Followed>>> {
+        self.write_beside(|w| {
+            let lsn = w.applied()? + 1;
+            let done = files(w, lsn)?;
+            if done.is_some() {
+                w.count("applied", lsn)?;
             }
-            // What was freed can be used again only after two more commits. With each, the file gives back half of what is free at its end.
-            let mut before = 0;
-            for n in 0..40 {
-                step_and_rest(nothing)?;
-                let now = len()?;
-                if n > 1 && now >= before {
-                    break;
-                }
-                before = now;
-            }
-            Ok::<_, Error>(())
-        };
-        // Up to here a round got before something else made the file grow, and how many rows its last step has.
-        let (mut fits, mut last) = (u64::MAX, TABLE);
-        'round: loop {
-            drop_filler()?;
-            let (mut rows, mut long) = (0, len()?);
-            loop {
-                let one = lock();
-                let began = Instant::now();
-                let before = len()?;
-                let full = Cell::new(false);
-                let mut grew = before > long;
-                if !grew {
-                    let most = if rows + last < fits { STEP } else { last };
-                    let applied = self.checkpoint_in(&one, &turn, |tx| {
-                        let name = table(rows / TABLE);
-                        let filler = TableDefinition::<u64, &[u8]>::new(&name);
-                        let mut filler = tx.open_table(filler)?;
-                        for i in 0..most {
-                            filler.insert(rows + i, &[0; 3500][..])?;
-                            if i % 16 == 15 && len()? > before {
-                                full.set(true);
-                                break;
-                            }
-                        }
-                        Ok(())
-                    });
-                    rows += most;
-                    long = len()?;
-                    grew = long > before;
-                    if !grew {
-                        drop(one);
-                        rest(began.elapsed(), applied)?;
-                        continue;
-                    }
-                    self.file.finish()?;
-                    taken(applied?);
-                }
-                // The file has grown. Room is made further down before a save comes, or what it writes would keep the file as long as it is now.
-                step(&one, &|tx| {
-                    let first = table(0);
-                    let first = TableDefinition::<u64, &[u8]>::new(&first);
-                    Ok(tx.delete_table(first).map(|_| ())?)
-                })?;
-                (0..3).try_for_each(|_| step(&one, nothing))?;
-                if full.get() {
-                    break 'round;
-                }
-                // It wasn't for a row: a save or a commit needed more in one piece than was left. The next round fills the last of it at once, so
-                // that none can come first.
-                if rows > 0 {
-                    last *= if fits == u64::MAX { 1 } else { 2 };
-                    fits = rows;
-                }
-                continue 'round;
-            }
-        }
-        drop_filler()?;
-        Ok(true)
+            Ok(done)
+        })
     }
-}
-
-impl Snapshot<'_> {
-    pub(crate) fn tx(&self) -> &ReadTransaction {
-        &self.tx
-    }
-}
-
-/// A disk page that is changed twice in one transaction keeps, behind its last row, bytes of rows that were dropped from it. To take a row out and
-/// put it back in a new transaction writes its disk page from nothing. The rows on both sides of a dropped one are on every page it was on.
-fn write_neighbours_again(
-    rows: &mut Table<&'static [u8], &'static [u8]>,
-    dropped: &BTreeSet<Vec<u8>>,
-) -> Result<()> {
-    let mut done = HashSet::new();
-    for at in dropped {
-        let sides = [
-            rows.range(..&at[..])?.next_back(),
-            rows.range(&at[..]..)?.next(),
-        ];
-        let mut again = Vec::new();
-        for side in sides.into_iter().flatten() {
-            let (k, v) = side?;
-            if done.insert(k.value().to_vec()) {
-                again.push((k.value().to_vec(), v.value().to_vec()));
-            }
-        }
-        for (k, v) in again {
-            rows.remove(&k[..])?;
-            rows.insert(&k[..], &v[..])?;
-        }
-    }
-    Ok(())
 }
 
 fn read_tables(tx: &ReadTransaction) -> Result<ReadTables> {
@@ -1232,7 +1235,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let s = Store::open(&d, 16 << 20).unwrap();
-        let failed = s.checkpoint_in(&s.writer.lock().unwrap(), || Ok(()), |_| refuse("no"));
+        let failed = s.write_beside::<()>(|_| {
+            s.file.hold();
+            refuse("no")
+        });
         assert!(failed.is_err());
         let before = s.io.syncs.load(Relaxed);
         s.write(Durability::Immediate, |w| w.count("log", 1))

@@ -4,7 +4,7 @@
 # Generated from the tree at its own commit (`bun scripts/check-engine-raw-sql-ratchet.ts --print`).
 # Counts fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows. docs/ci-guards.md#engine-raw-sql-ratchet
 src/cli/enforced-commit-push.ts	execute_raw	1
-src/cli/enforced-member.ts	execute_raw	6
+src/cli/enforced-member.ts	execute_raw	3
 src/commands/access-read-by-nobody.ts	execute_raw	2
 src/commands/access-read-log.ts	execute_raw	4	GST-2476 gap 1: the access read log readers (access log, who-read) over the new access_read_log table (v331); the access area is still raw SQL (access.ts, access-rules.ts) and converts with it
 src/commands/access-rules.ts	execute_raw	4
@@ -292,6 +292,7 @@ src/commands/wakeshift.ts	execute_raw	6
 src/core/access/actor.ts	execute_raw	6
 src/core/access/attest-sources.ts	sql_template	8
 src/core/access/caller.ts	execute_raw	1
+src/core/access/enforced-view.ts	execute_raw	3	#13094: moved unchanged from src/cli/enforced-member.ts (6 to 3), so publication can run the member check the CLI runs
 src/core/access/federation-exposure.ts	execute_raw	1
 src/core/access/handover.ts	execute_raw	14	GBRA-582 item 9 (handover PR 2): the new access_handovers record (v322) and the planner reads of pages, sources, access_group_members and credentials; writes go through the label and rule doors
 src/core/access/implicit-placement.ts	execute_raw	1	came from master #9625 (shared company brains: owner setup, member keys), which landed after this ratchet was cut
@@ -626,7 +627,7 @@ src/core/link-relationships.ts	execute_raw	10
 src/core/link-single-value.ts	execute_raw	3	which relationships of a subject page to refresh before a closure is judged or accepted; link_relationships reads have no typed engine method yet
 src/core/link-source-check-repair.ts	execute_raw	3
 src/core/link-temporal-apply.ts	execute_raw	8
-src/core/links-fence-projection.ts	execute_raw	8
+src/core/links-fence-projection.ts	execute_raw	7
 src/core/loops/loops-store.ts	execute_raw	12	setLoopOwnerOnly: one guarded UPDATE of a loop row beside the other raw statements of this store; it converts with the store
 src/core/maintenance/run.ts	execute_raw	1
 src/core/maintenance/status.ts	execute_raw	1
@@ -877,14 +878,14 @@ src/core/persistence/legacy-locks.ts	execute_raw	1
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
 src/core/persistence/limits.ts	execute_raw	3
 src/core/persistence/links-extraction-holds.ts	execute_raw	2
-src/core/persistence/links-preparation.ts	execute_raw	4
+src/core/persistence/links-preparation.ts	execute_raw	3
 src/core/persistence/local-edit-adoption.ts	execute_raw	7	GST-5715 (Gap A2): mid-settle commit requeue marks intent and releases unpublished claim inside transaction
 src/core/persistence/loop-fact-retirement.ts	execute_raw	7
 src/core/persistence/maintenance.ts	execute_raw	3
 src/core/persistence/managed-mode.ts	execute_raw	3
 src/core/persistence/managed-sources.ts	execute_raw	1
 src/core/persistence/managed-sync-orphans.ts	execute_raw	14
-src/core/persistence/manual-links.ts	execute_raw	8
+src/core/persistence/manual-links.ts	execute_raw	7
 src/core/persistence/memory-mutations.ts	execute_raw	5	GST-2897 B (#9670, opened before this ratchet): one read of a fact's entity_slug so the member it is about can withdraw it; no typed engine method exists yet
 src/core/persistence/memory-prepare.ts	execute_raw	4
 src/core/persistence/memory-proposals.ts	execute_raw	16
