@@ -459,7 +459,10 @@ const delete_page: Operation = {
       }
       return p.purge === true && typeof p.slug === 'string' ? (await import('../belief/purge-gate.ts')).previewPagePurge(ctx.engine, sourceId, p.slug) : { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug, source_id: sourceId };
     }
-    if (p.purge === true) delete p.force; // a purge names the revision that was shown (belief/purge-gate.ts)
+    if (p.purge === true) { // a purge names the revision that was shown (belief/purge-gate.ts)
+      delete p.force;
+      if (p.expected_revision !== undefined) p.expected_revision = await (await import('../belief/purge-gate.ts')).shownPurgeRevision(ctx.engine, sourceId, p);
+    }
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
     return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
