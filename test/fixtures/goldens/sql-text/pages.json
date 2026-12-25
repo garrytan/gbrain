@@ -1850,8 +1850,8 @@
               "string",
               "string"
             ],
-            "sql": "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) SELECT source_id, alias_slug, canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2 ON CONFLICT DO NOTHING",
-            "textSha256": "1b6d164b2a4ccc0c6791b6a84cd01e5e37f81b7930ebdbe5ffce656efa7d4ebf"
+            "sql": "INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) SELECT source_id, alias_slug, canonical_slug, created_at FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2 ON CONFLICT DO NOTHING",
+            "textSha256": "42a6d2eae296d80a9fd26dd11b28f030b9dbd1d5928948f1873d96e20c742ddf"
           },
           {
             "lane": "tx>sp",
