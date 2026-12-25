@@ -1,7 +1,7 @@
 ---
 important: data-loss
 ---
-**Keep standalone derived pages out of automatic retention purges, hold explicitly purge-hidden derived pages out of 72-hour auto-expiry with plain receipts, and add preview-first recovery via `gbrain repair hidden-derived-pages`.**
+**The nightly cleanup no longer erases live pages made from a page you deleted, such as people, companies and notes, and `gbrain repair hidden-derived-pages` brings back pages an earlier cleanup hid.**
 
 ### Fixed
 - Stopped automatic retention purges from cascading through or hiding standalone derived pages (dream patterns, people, companies, projects, notes, and saved answers) while continuing to hide atoms, chronicle events, synthesized concepts, and direct derived facts. The same goes for `gbrain pages purge-deleted --yes`: only `gbrain delete <slug> --purge` also hides the pages made from the one it purges, even when the nightly cleanup erased that page a moment earlier. A cleanup now leaves a deleted page alone while such a purge is waiting for it, so facts made from those pages are removed too.
