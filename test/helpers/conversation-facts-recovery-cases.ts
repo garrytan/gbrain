@@ -246,7 +246,7 @@ export function defineConversationFactsPageChangeCases(opts: { getBrain: () => A
     await brain.seed(slug, chatPage('Gone', chatDays(3600, 100, purge ? 25 : 26)));
     let calls = 0;
     const result = await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, extractor: async input => {
-      if (++calls === 2) expect((await dispatchToolCall(brain.engine, 'delete_page', { slug, force: true, ...(purge ? { purge: true } : {}) }, { remote: false })).isError).toBeFalsy();
+      if (++calls === 2) expect((await dispatchToolCall(brain.engine, 'delete_page', { slug, ...(purge ? { purge: true, expected_revision: (await brain.engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision } : { force: true }) }, { remote: false })).isError).toBeFalsy();
       return [{ fact: `Alice Example noted window ${sha(input.turnText).slice(0, 12)}`, kind: 'fact', entity_slug: null, source: SOURCE }];
     } });
     expect(await brain.engine.executeRaw('SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1', [slug])).toEqual([{ n: 0 }]);

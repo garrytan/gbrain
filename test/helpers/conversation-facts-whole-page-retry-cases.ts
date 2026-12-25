@@ -1466,16 +1466,18 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     const engine = opts.getEngine();
     const slug = `${TEST_SLUG_PREFIX}gone-${outcome}-${purge}`;
     await seedConversationPage(engine, slug, 'Example', 3);
+    const deletes: Awaited<ReturnType<typeof dispatchToolCall>>[] = [];
     try {
       await engine.setConfig('facts.default_visibility', 'world');
       installFakeExtractorTransport((_, n) => n === 3 && outcome === 'fails' ? 'malformed' : 'ok');
       duringModelCall = async n => {
         if (n !== 2) return;
         duringModelCall = null;
-        const deleted = await dispatchToolCall(engine, 'delete_page', { slug, force: true, ...(purge ? { purge: true } : {}) }, { remote: false });
-        expect(deleted.isError).toBeFalsy();
+        const shown = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+        deletes.push(await dispatchToolCall(engine, 'delete_page', { slug, ...(purge ? { purge: true, expected_revision: shown!.revision } : { force: true }) }, { remote: false }));
       };
       const run = await runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true });
+      expect(deletes.map(d => d.isError ? d.content : 'deleted')).toEqual(['deleted']);
       expect(await engine.getPage(slug, { sourceId: 'default' })).toBeNull();
       expect(await engine.executeRaw(`SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1`, [slug])).toEqual([{ n: 0 }]);
       expect({ failed: run.pages_failed, disappeared: run.pages_skipped_disappeared }).toEqual(outcome === 'fails' ? { failed: 1, disappeared: 0 } : { failed: 0, disappeared: 1 });
