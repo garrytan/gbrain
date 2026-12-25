@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 369101,
-    "stdoutSha256": "45dde737ae3fcf032cad95c403e2580e8559d982401dc058eb32c76ed9ff429a",
+    "stdoutBytes": 369254,
+    "stdoutSha256": "c6bcd1d594ab01c9dbe8e93f8efe2f61dca4c3d9cc126e778f255d9555848653",
     "toolNames": [
       "remember",
       "entity",
@@ -8680,7 +8680,7 @@
         "scope": "write"
       },
       {
-        "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
+        "description": "Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. Remote: world facts only. Card: entity; reasoning: synthesize.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8708,7 +8708,8 @@
           "since": "string?",
           "source_id": "string?",
           "source_ids": "array?",
-          "supersessions": "boolean?"
+          "supersessions": "boolean?",
+          "until": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -8792,7 +8793,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts and search pages (prose).",
+              "description": "As query, in prose.",
               "type": "string"
             },
             "return_unit": {
@@ -8815,7 +8816,7 @@
               "type": "string"
             },
             "since": {
-              "description": "ISO 8601 or \"8 hours ago\".",
+              "description": "ISO 8601 or 8 hours ago.",
               "type": "string"
             },
             "source_id": {
@@ -8832,6 +8833,10 @@
             "supersessions": {
               "description": "Supersession log only.",
               "type": "boolean"
+            },
+            "until": {
+              "description": "Period end; its pages come first.",
+              "type": "string"
             }
           },
           "required": [],
