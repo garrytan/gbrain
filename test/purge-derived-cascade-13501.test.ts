@@ -1678,6 +1678,58 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
       }, { databaseUrl });
     }, 300_000);
 
+    test(`[${backend}] p3/outside-voice#5: explicit purge hides a page made only from a timeline entry of the purged page`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/tl-source', 'Nothing about it in the text.\n\n<!-- timeline -->\n- **2026-03-04** | walk — The apricot compass was found under the bridge.');
+        await put(ctx, 'notes/tl-other', 'Another live note about carpentry.');
+        await put(ctx, 'answers/tl-copy', 'See [[notes/tl-other]]. The apricot compass was found under the bridge.', { type: 'answer' });
+        const copyId = await pageIdOf(engine, 'answers/tl-copy');
+        const [entry] = await engine.executeRaw<{ id: number | string }>('SELECT id FROM timeline_entries WHERE page_id=$1', [await pageIdOf(engine, 'notes/tl-source')]);
+        expect(entry).toBeDefined();
+        await recordDerivationInputs(engine, { table: 'pages', id: copyId, sourceId: 'default' }, [
+          { table: 'timeline_entries', id: Number(entry!.id) },
+          { table: 'pages', id: await pageIdOf(engine, 'notes/tl-other') },
+        ]);
+        await settleManagedGitEffects(engine);
+        expect(await isVisibleViaGetPage(ctx, 'answers/tl-copy')).toBe(true);
+
+        const snap = await engine.readPageSnapshot('notes/tl-source', { sourceId: 'default' });
+        const result = await operationsByName.delete_page.handler(ctx, {
+          slug: 'notes/tl-source', expected_revision: snap!.revision, purge: true, request_id: randomUUID(),
+        }) as { purge: { hidden_derived_pages?: { pages: Array<{ slug: string }> } } };
+        await settleManagedGitEffects(engine);
+
+        expect(await isVisibleViaGetPage(ctx, 'answers/tl-copy')).toBe(false);
+        expect(result.purge.hidden_derived_pages?.pages.map(p => p.slug)).toEqual(['answers/tl-copy']);
+        expect(await readRederiveHeldPages(engine)).toContain(copyId);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p1/outside-voice#4: explicit purge hides two pages made from the purged one, whichever of them was made from the other`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/order-live', 'A live note that stays.');
+        const liveId = await pageIdOf(engine, 'notes/order-live');
+        for (const childFirst of [false, true]) {
+          const name = (part: string) => `notes/order-${childFirst ? 'child' : 'parent'}-first-${part}`;
+          for (const part of ['root', 'one', 'two']) await put(ctx, name(part), `Page ${part}.`);
+          const [root, one, two] = [await pageIdOf(engine, name('root')), await pageIdOf(engine, name('one')), await pageIdOf(engine, name('two'))];
+          expect(one).toBeLessThan(two);
+          const [parent, child] = childFirst ? [two, one] : [one, two];
+          await recordDerivationInputs(engine, { table: 'pages', id: parent, sourceId: 'default' }, [{ table: 'pages', id: root }]);
+          await recordDerivationInputs(engine, { table: 'pages', id: child, sourceId: 'default' }, [
+            { table: 'pages', id: root }, { table: 'pages', id: parent }, { table: 'pages', id: liveId },
+          ]);
+          await settleManagedGitEffects(engine);
+          const snap = await engine.readPageSnapshot(name('root'), { sourceId: 'default' });
+          await operationsByName.delete_page.handler(ctx, { slug: name('root'), expected_revision: snap!.revision, purge: true, request_id: randomUUID() });
+          await settleManagedGitEffects(engine);
+          expect(await isVisibleViaGetPage(ctx, name('one'))).toBe(false);
+          expect(await isVisibleViaGetPage(ctx, name('two'))).toBe(false);
+        }
+        expect(await isVisibleViaGetPage(ctx, 'notes/order-live')).toBe(true);
+      }, { databaseUrl });
+    }, 300_000);
+
     test(`[${backend}] Pass 11 regression: explicit purge with 360 derived standalone pages stays under 128 KiB reservation and returns full Condition 1 receipt`, async () => {
       await managedBrain(async ({ engine, ctx }) => {
         await put(ctx, 'notes/fanout-root', 'Private source with many derived notes.');
