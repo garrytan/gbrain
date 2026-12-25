@@ -171,6 +171,8 @@ const MAX_SECRET_CHARS = 4_096;
 /** More blocks of one message than this are not joined to find a secret in them. */
 const MAX_BLOCKS = 12;
 
+/** Where OpenClaw's chat.history cut a text (openclaw-gateway.ts). */
+export const CUT_MARK = '\n...(truncated)...';
 const OMITTED_KEY = LIBRARY_REPLY_WITHHELD.replace(/\s+/g, '');
 const minuteOf = (timestamp: string) => Math.floor(Date.parse(timestamp) / 60_000);
 function lineOf(label: string, timestamp: string, text: string, free = false): Line {
@@ -445,7 +447,7 @@ interface Merge {
 }
 
 function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], filtered: ReadonlyArray<{ message: TranscriptMessage; onPage: boolean }>, dated: boolean, hidden: ReadonlyArray<readonly string[]>): Merge {
-  const gone = filtered.map(({ message: m, onPage }) => ({ ...lineOf(speakerLabel(m), m.timestamp, m.text), onPage }));
+  const gone = filtered.map(({ message: m, onPage }) => ({ ...lineOf(speakerLabel(m), m.timestamp, m.text), onPage, text: pageText(m.text) }));
   // One without a time names a saved turn for certain only when the ledger has it.
   const names = (g: typeof gone[number], line: Line) => g.label === line.label && g.key === line.key && (g.minute === line.minute || (Number.isNaN(g.minute) && g.onPage));
   const old = saved.map(turn => lineOf(turn.label, turn.timestamp, turn.text));
@@ -459,8 +461,9 @@ function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage
   const now = messages.map((m, i): Line => ({ ...lineOf(speakerLabel(m), times[i]!, words[i]!, !m.timestamp), omitted: hidden[i]!.length > 0 }));
   const pairs = align(old, now, { saved: i => pageText(saved[i]!.text), now: j => pageText(words[j]!) }, dated);
   const out: Merge = { entries: [], kept: 0, restored: 0, removed: 0, added: messages.length - pairs.length, grown: 0 };
-  const takenBack = (line: Line) => {
-    const at = gone.findIndex(g => names(g, line));
+  // Two long messages of a minute can begin the same but for their spaces, so a shortened copy stands for its exact words only.
+  const takenBack = (i: number) => {
+    const at = gone.findIndex(g => names(g, old[i]!) && (!g.text.includes(CUT_MARK) || g.text === saved[i]!.text.trimEnd()));
     if (at < 0) return false;
     gone.splice(at, 1);
     out.removed++;
@@ -478,7 +481,7 @@ function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage
   for (const [pi, pj] of [...pairs, [saved.length, messages.length] as [number, number]]) {
     const follows = i;
     const missing: number[] = [];
-    for (; i < pi; i++) if (!takenBack(old[i]!)) missing.push(i);
+    for (; i < pi; i++) if (!takenBack(i)) missing.push(i);
     // A message still being written was saved with its text so far.
     const at = missing[missing.length - 1];
     const next = j < pj ? now[j]! : undefined;
