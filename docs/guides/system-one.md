@@ -304,6 +304,24 @@ gbrain decide proposals accept <id> | reject <id>           # or --all-from <swe
 gbrain decide proposals undo <id>                           # reverse an accepted proposal
 ```
 
+Accept and undo change nothing when either fact changed while the action was
+prepared, for example because it moved to another person or source or became
+more visible: run the command again after checking the proposal. Undo also
+refuses when a fact's text, end date, person, source or visibility changed after
+the accept, or when the old fact is on another page now. It then prints both
+facts as they are now; if the old one still holds, save it again with
+`gbrain remember --visibility private`, or with `--visibility world` only if
+everyone who can read that source may see it.
+Renaming a person's page moves both facts together and does not block undo of a
+fact that is only in the database; undo of a fact in the page's `## Facts` table
+still refuses after a rename (`fence_changed`).
+
+Accepting a less trusted fact over a more trusted one asks you to confirm in the
+terminal. If you confirm the old fact after that, or the levels you saw change
+in another way that still needs your word, the accept changes nothing. It says
+`confirmation_required`, or that the facts changed during preparation: run it
+again to see and confirm the current levels.
+
 ### Ambiguous-band review (rides `conflict`)
 
 Some pairs sit in the similarity band where a threshold cannot tell a

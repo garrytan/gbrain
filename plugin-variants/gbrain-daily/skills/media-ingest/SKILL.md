@@ -79,6 +79,8 @@ Every mention of a person or company with a brain page MUST create a back-link.
 | Screenshot/image | OCR via vision model, extract text and entities |
 | GitHub repo | Clone, read README + key files, summarize architecture |
 
+Whether to trust a repository is for you and the user to decide. If it comes from someone the user doesn't know, check with them before you open it or run anything in it.
+
 ### Phase 2: Upload raw source
 
 Save the original file for provenance: `gbrain files upload-raw <file> --page <slug>`

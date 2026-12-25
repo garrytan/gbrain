@@ -31,7 +31,7 @@ import { ON_MASTER, failsOnMaster, loadMasterRuns, type MasterRuns } from './rea
 import { defaultWeightsPath } from '../sharding.ts';
 import {
   DEFAULT_ITERATIONS, ITERATION_OVERHEAD_MS, RACE_HUNT_DOCS, READY_DOCS, STRESS_DOCS, allTestFiles, changedFiles, expandHelper, iterationEstimateMs,
-  loadWeights, stressNeedsAddon, mineStressIterations, notStressedReason, STRESS_ITERATION_WEIGHTS, parseFileList, planShards, profileFor, redact, reproduceLine, validRef,
+  loadWeights, replacementsFor, stressNeedsAddon, mineStressIterations, notStressedReason, STRESS_ITERATION_WEIGHTS, parseFileList, planShards, profileFor, redact, reproduceLine, validRef,
   type HelperExpansion, type NotStressed, type ProfileName, type Shard, type Weights,
 } from './plan.ts';
 
@@ -103,6 +103,7 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
   let base = input.baseSha ?? '';
   let head = input.headSha ?? '';
   let diagnostic = false;
+  let changedTests: string[] = [];
   const iterations = input.event === 'pull_request' ? PUSH_ITERATIONS : DEFAULT_ITERATIONS;
   if (input.event === 'workflow_dispatch' && (input.stressFiles || input.stressBase)) {
     diagnostic = true;
@@ -119,6 +120,7 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
       if (changed.error) return { error: changed.error };
       const tests = changed.helpers.length ? allTestFiles(root) : [];
       helpers = changed.helpers.map(h => expandHelper(root, h, tests, resolveSha(root, head)));
+      changedTests = changed.tests;
       files = [...new Set([...changed.tests, ...helpers.flatMap(h => h.stressed)])].sort();
     }
   } else if (input.event === 'pull_request' || input.event === 'merge_group') {
@@ -127,6 +129,7 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
     if (changed.error) return { error: changed.error };
     const tests = changed.helpers.length ? allTestFiles(root) : [];
     helpers = changed.helpers.map(h => expandHelper(root, h, tests, input.headSha!));
+    changedTests = changed.tests;
     files = [...new Set([...changed.tests, ...helpers.flatMap(h => h.stressed)])].sort();
   } else {
     return emptyPlan('gate', 'not a PR event');
@@ -136,6 +139,10 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
   const packed = packShards(stress, iterations);
   if ('error' in packed) return packed;
   const { shards, budgetMs } = packed;
+  const live = liveKeyOnly(root);
+  const spares = replacementsFor(root, changedTests, helpers, f => !notStressedReason(f, live)
+    && iterationEstimateMs(f, profileFor(f, { armed: armMode(root, f).armed, postgres: true }).name, weights, GATE_UNMEASURED_QUANTILE) * DEFAULT_ITERATIONS <= GATE_SHARD_BUDGET_MS);
+  for (const item of shards.flatMap(s => s.items)) if (spares.has(item.file)) item.spares = spares.get(item.file);
   return {
     ...emptyPlan('gate', stress.length ? `${stress.length} file(s) × ${iterations} iteration${iterations === 1 ? '' : 's'}` : 'no changed test files to stress'),
     run: stress.length > 0, diagnostic, base, head, helpers, notStressed, shards, budgetMs, iterations,
@@ -365,7 +372,7 @@ export function matchExemption(f: StressFailure, exemptions: Exemption[], today:
 
 // ── Report ────────────────────────────────────────────────────────────────────
 
-interface Manifest { sha: string; bun: string; run_id: string; artifact: string; files: Array<{ file: string; status: string; firstIteration: number; iterations: Array<{ index: number }>; reason?: string }>; failures: StressFailure[]; setup_ms: number; run_ms: number }
+interface Manifest { sha: string; bun: string; run_id: string; artifact: string; files: Array<{ file: string; status: string; firstIteration: number; iterations: Array<{ index: number }>; reason?: string; replaced?: boolean }>; failures: StressFailure[]; setup_ms: number; run_ms: number }
 
 export function loadManifests(dir: string): Manifest[] {
   const out: Manifest[] = [];
@@ -379,7 +386,7 @@ export function loadManifests(dir: string): Manifest[] {
 export function missingWork(plan: Plan, manifests: Manifest[]): string[] {
   const done = new Set<string>();
   for (const m of manifests) for (const f of m.files) {
-    if (f.status === 'not-stressed') { for (const s of plan.shards) for (const i of s.items) if (i.file === f.file) for (let k = i.first; k < i.first + i.count; k++) done.add(`${f.file}#${k}`); continue; }
+    if (f.status === 'not-stressed') { for (const s of plan.shards) for (const i of s.items) if (i.file === f.file && (!f.replaced || i.first === f.firstIteration)) for (let k = i.first; k < i.first + i.count; k++) done.add(`${f.file}#${k}`); continue; }
     for (const it of f.iterations) done.add(`${f.file}#${it.index}`);
   }
   const missing: string[] = [];
@@ -505,9 +512,12 @@ export function buildReport(r: ReportInput): { summary: string; errors: string[]
 
 function arg(argv: string[], name: string): string | undefined { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; }
 
+/** One row per shard job; `work` is what the shard passes to `test:stress --work`. */
+export const shardMatrix = (plan: Plan) => plan.shards.map(s => ({ shard: s.index, addon: s.items.some(i => stressNeedsAddon(i.file)), work: JSON.stringify(s.items.map(({ file, first, count, spares }) => ({ file, first, count, spares }))) }));
+
 function writeOutputs(plan: Plan) {
   const out = process.env.GITHUB_OUTPUT;
-  const matrix = { include: plan.shards.map(s => ({ shard: s.index, addon: s.items.some(i => stressNeedsAddon(i.file)), work: JSON.stringify(s.items.map(({ file, first, count }) => ({ file, first, count }))) })) };
+  const matrix = { include: shardMatrix(plan) };
   const lines = [`run=${plan.run}`, `count=${plan.shards.length}`, `matrix=${JSON.stringify(matrix)}`, `reason=${plan.reason.replace(/\n/g, ' ')}`];
   if (out) appendFileSync(out, `${lines.join('\n')}\n`);
 }

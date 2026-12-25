@@ -14,7 +14,43 @@
  * conflicts.
  */
 import type { BrainEngine } from './engine.ts';
+import { ownerOnlySourceSql } from './access/owner-only.ts';
+import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
+import { primeRelationSemantics } from './link-semantics-pack.ts';
+import { maintenanceTransaction } from './persistence/attribution.ts';
+import { privatePagesFilterFragment } from './search/private-visibility.ts';
+import { asOtherReader, hiddenPageSql } from './trust/hidden-inputs.ts';
 import { closeContradiction, dateKey, parseMultirange, RELATION_SEMANTICS, type Stint } from './link-validity.ts';
+
+/** Only the owner reads page `f` (inside `asOtherReader`). A page closed in another way, by a reader list or a folder rule, still has readers. */
+export const onlyOwnerReadsSql = (f: string): string =>
+  `(${ownerOnlySourceSql(`${f}.source_id`)} OR (${f}.frontmatter->>'visibility' = 'private' AND ${f}.page_readers IS NULL AND ${f}.folder_rule_ids IS NULL AND NOT ${f}.frontmatter ? 'readable_by'))`;
+
+/**
+ * Which row of `lr` (link_relationships) may close a relationship of subject page `f` with target page `t`, inside
+ * `asOtherReader`: a closure is written on the subject's page, so on a page others read it rests only on pages every
+ * reader gets, and names only such pages.
+ */
+export const closureEvidenceSql = (lr: string, f: string, t: string): string =>
+  `CASE WHEN ${onlyOwnerReadsSql(f)} THEN ${lr}.scope = 'all' ELSE ${lr}.scope = 'world' AND NOT ${hiddenPageSql(t)} END`;
+
+/** The `world` row of `lr`, once refreshed, counts no page that is closed only to what is made from it (a folder rule that still waits, say). */
+export const openOriginsSql = (lr: string): string =>
+  `(${lr}.scope = 'all' OR NOT EXISTS (
+     SELECT 1 FROM (SELECT COALESCE(l.origin_page_id, l.from_page_id) AS id FROM links l
+         WHERE l.from_page_id = ${lr}.from_page_id AND l.to_page_id = ${lr}.to_page_id AND l.link_type = ${lr}.link_type
+       UNION SELECT e.origin_page_id FROM link_transitions e
+         WHERE e.from_page_id = ${lr}.from_page_id AND e.to_page_id = ${lr}.to_page_id AND e.link_type = ${lr}.link_type) origin
+       JOIN pages o ON o.id = origin.id WHERE ${privatePagesFilterFragment('o')} AND ${hiddenPageSql('o')}))`;
+
+/** Brings the state rows of these subject pages up to the readers their pages have now: a new label or folder rule doesn't refresh them by itself. */
+export async function refreshForClosure(engine: BrainEngine, subjects: readonly number[]): Promise<void> {
+  const keys = await engine.executeRaw<RelationshipKey>(
+    'SELECT DISTINCT from_page_id, to_page_id, link_type FROM link_relationships WHERE from_page_id = ANY($1::int[])', [subjects]);
+  if (!keys.length) return;
+  await primeRelationSemantics(engine);
+  await asOtherReader(engine, () => maintenanceTransaction(engine, tx => refreshRelationships(tx, keys)));
+}
 
 export interface SingleValueMember {
   to_page_id: number;
@@ -86,10 +122,11 @@ export async function previewSingleValue(engine: BrainEngine, sourceId?: string)
     const types = [...await declaredSingleValueTypes(engine, source)].sort();
     if (!types.length) continue;
     declared[source] = types;
-    const rows = await engine.executeRaw<{ subject: string; link_type: string; to_page_id: number; target: string; last_start: unknown; valid_ranges: string; recorded_at: unknown }>(
+    const rows = await asOtherReader(engine, () => engine.executeRaw<{ subject: string; link_type: string; to_page_id: number; target: string; last_start: unknown; valid_ranges: string; recorded_at: unknown }>(
       `WITH live AS (
          SELECT lr.* FROM link_relationships lr
-          WHERE lr.scope = 'all' AND lr.source_id = $1 AND lr.link_type = ANY($2::text[]) AND lr.valid_ranges @> (now() AT TIME ZONE 'UTC')::date
+           JOIN pages f ON f.id = lr.from_page_id JOIN pages t ON t.id = lr.to_page_id
+          WHERE ${closureEvidenceSql('lr', 'f', 't')} AND lr.source_id = $1 AND lr.link_type = ANY($2::text[]) AND lr.valid_ranges @> (now() AT TIME ZONE 'UTC')::date
        ), multi AS (
          SELECT from_page_id, link_type FROM live GROUP BY 1, 2 HAVING count(DISTINCT to_page_id) >= 2
        )
@@ -98,7 +135,7 @@ export async function previewSingleValue(engine: BrainEngine, sourceId?: string)
          JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL
          JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL
         ORDER BY f.slug, l.link_type, t.slug`,
-      [source, types]);
+      [source, types]));
     const bySubject = new Map<string, typeof rows>();
     for (const r of rows) {
       const key = `${r.subject}\0${r.link_type}`;

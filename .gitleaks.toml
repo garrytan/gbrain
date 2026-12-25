@@ -270,3 +270,12 @@ paths = [
 regexTarget = "secret"
 # Character classes keep these exact fixture exceptions from resembling credentials.
 regexes = ['''^(q7Rk2ZpX9vL[m]4TnB8sWc|Zt4Wm9QxK2v[R]7pLc8NbY3sHd)$''']
+
+[[allowlists]]
+description = "Made-up password in the saved-turns test, there to show that a secret in a chat is redacted (not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/transcripts-saved-turns-13414\.test\.ts$''']
+regexTarget = "secret"
+# The character class keeps this exact pin from resembling a credential itself.
+regexes = ['''^hunter2horse9stapl[e]$''']

@@ -31,8 +31,10 @@ import {
   type DoctorHome,
   type GbrainRun,
 } from './helpers/doctor-json-golden.ts';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withEnv } from './helpers/with-env.ts';
 
 const REPO = join(import.meta.dir, '..');
 
@@ -132,6 +134,22 @@ describe('gbrain doctor --json goldens (PGLite + early stops)', () => {
     const failure = '[doctor.db_checks] sync_freshness failed: connection closed';
     expect(lines([fast[0], failure, fast[1]])).toEqual([fast[0], failure, fast[1]]);
   });
+
+  test("the host shell's harness config homes never reach the captured doctor", async () => {
+    const host = mkdtempSync(join(tmpdir(), 'gbrain-doctor-golden-host-'));
+    try {
+      const wiring = async () => {
+        const h = home('doctor-golden-host-env');
+        const run = await runGbrain(h, ['doctor', '--json', '--fast', '--skills-dir', h.skillsDir]);
+        return (DOCTOR_JSON.apply(run) as { report: { checks: Array<{ name: string }> } }).report.checks.find((c) => c.name === 'harness_wiring');
+      };
+      const clean = await withEnv({ CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined }, wiring);
+      expect(clean).toBeDefined();
+      expect(await withEnv({ CLAUDE_CONFIG_DIR: host, CODEX_HOME: host, XDG_CONFIG_HOME: host }, wiring)).toEqual(clean);
+    } finally {
+      rmSync(host, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test('no config, unreachable Postgres, unreachable Postgres --fast', async () => {
     const c = await expectNormalizerStable(captureEarlyStops, ALL);
