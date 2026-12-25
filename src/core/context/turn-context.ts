@@ -548,12 +548,21 @@ export async function assembleTurnContext(
   let rawFacts: TurnContextFact[] = [];
   const lastTurn = window.at(-1);
   let correctionLines: string[] = [];
-  const correctionsArm = opts.ownerSession && lastTurn?.role === 'user' && lastTurn.text?.trim() && (turnDeadlineAt === undefined || turnDeadlineAt - Date.now() > 25)
-    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn.text).catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
+  let armsTimedOut = false;
+  const correctionsDue = Boolean(opts.ownerSession && lastTurn?.role === 'user' && lastTurn.text?.trim());
+  const correctionsCut = correctionsDue && turnDeadlineAt !== undefined && turnDeadlineAt - Date.now() <= 25;
+  let correctionsTimedOut = false;
+  const correctionsArm = correctionsDue && !correctionsCut
+    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn!.text)
+      .then((r) => { correctionsTimedOut = r.timedOut; return r.lines; })
+      .catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
     : Promise.resolve([] as string[]);
   if (turnDeadlineAt !== undefined) {
     const timed = await raceDeadline(Promise.all([pointersVolunteerArm.then((r) => { reflex = r; }), factsArm.then((f) => { rawFacts = f; }), correctionsArm.then((c) => { correctionLines = c; })]).then(() => {}), Math.max(1, turnDeadlineAt - Date.now()));
-    if (timed === 'deadline') armFailures.push({ code: 'deadline_exceeded', stage: 'turn_context_arms', reason: 'timeout', observable: true, affects_completeness: true });
+    if (timed === 'deadline') {
+      armsTimedOut = true;
+      armFailures.push({ code: 'deadline_exceeded', stage: 'turn_context_arms', reason: 'timeout', observable: true, affects_completeness: true });
+    }
   } else {
     [reflex, rawFacts, correctionLines] = await Promise.all([pointersVolunteerArm, factsArm, correctionsArm]);
   }
@@ -575,7 +584,7 @@ export async function assembleTurnContext(
     );
   }
   const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
-  const degradedReason = budget.degradedReason ?? (mergedCorrections.truncated ? 'budget_trimmed' : undefined);
+  const degradedReason = budget.degradedReason ?? (armsTimedOut || correctionsCut || correctionsTimedOut ? 'server_budget' : mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {
     text: mergedCorrections.text,
