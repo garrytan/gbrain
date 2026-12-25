@@ -134,6 +134,8 @@ let backupNoticeCheckedMs = 0;
 export function __resetBackupNoticeForTests(): void {
   backupNoticeShown = false;
   backupNoticeCheckedMs = 0;
+  cachedClassifyBrainId = undefined;
+  cachedClassifyUrl = undefined;
   __resetProcessNoticeLedgerForTests();
 }
 
