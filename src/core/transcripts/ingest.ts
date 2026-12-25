@@ -327,6 +327,8 @@ export async function runTranscriptsIngest(
           break;
         }
         const session = step.value;
+        // #12714: a page belongs to one file of a session, so from here on a resumed file goes by its own id.
+        if (session.meta.segmentId) session.meta = { ...session.meta, sessionId: session.meta.segmentId };
         result.sessionsSeen++;
         opts.onSession?.(session.unchecked?.safeId ?? session.meta.sessionId);
         if ((session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) result.unclearRemovals = (result.unclearRemovals ?? 0) + 1;
@@ -389,7 +391,7 @@ export async function runTranscriptsIngest(
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
             session, redact, { write: true });
           let redacted = secrets?.redacted ?? redact(session);
-          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages) : null;
+          const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1), redacted.session.messages, session.messages, { undated: !fileHasTimes(session) }) : null;
           outcome.redactions = redacted.redactionCount;
           const kept = saved && secrets && keepSavedTurns(saved, session, redacted, redact, { explains: secrets.explains });
           if (kept) {
@@ -398,7 +400,7 @@ export async function runTranscriptsIngest(
           }
           outcome.imperatives = redacted.imperativesFlagged;
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
-          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
+          const rendered = renderSessionParts(redacted, { sourcePath: session.meta.sourcePath ?? path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
             ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
           if (stored.existingSlug) adoptExistingBaseSlug(rendered, stored.existingSlug);
           outcome.baseSlug = rendered.baseSlug;
@@ -485,7 +487,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
       await preserveForeignFrontmatter(engine, opts.sourceId ?? 'default', part);
-      const provenance = { source_kind: sourceKind, source_uri: path, ingested_via: 'cli:transcripts-ingest' };
+      const provenance = { source_kind: sourceKind, source_uri: session.meta.sourcePath ?? path, ingested_via: 'cli:transcripts-ingest' };
       r = coordinator
         ? await submitTranscriptPart(coordinator, engine, opts.sourceId, part, provenance)
         : await importFromContent(engine, part.slug, part.content, {
