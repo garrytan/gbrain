@@ -2820,7 +2820,7 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   }
   // Before this process's first paid call: limits the user set in GBrain are copied to the program `spend.hook` runs, once per brain and machine.
   try {
-    const moved = await (await import('../core/spend-hook/move-caps.ts')).moveUserCaps(engine, MERGED_CONFIG_BY_ENGINE.get(engine) ?? config);
+    const moved = await (await import('../core/spend-hook/move-caps.ts')).moveUserCaps(engine, MERGED_CONFIG_BY_ENGINE.get(engine) ?? config, opts.oneShotRead);
     if (moved) writeCliNotice({ code: 'spend_limits_moved', kind: 'safety', why: 'The spending limits set in GBrain, and the program that takes them over.', user_message: moved });
     const ends = (await import('../core/spend-hook/removal.ts')).flagEndsNotice(process.argv.slice(2));
     if (ends) writeCliNotice({ code: 'spend_limits_end', kind: 'safety', why: 'A dollar limit typed for this command, and when GBrain stops keeping it.', user_message: ends });
