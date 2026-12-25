@@ -42,7 +42,7 @@ A report should say who is harmed and how to reproduce it.
 - **What the owner stores, passwords included.** It's the owner's memory, and a database doesn't refuse its owner's data.
 - **What the owner spends.** The owner chose the paid features and pays the bill; paying twice is a bug, a big bill isn't.
 - **Text going to a model the owner set up.** The owner picked that provider for this work, so it isn't a stranger.
-- **Missing labels or classifications.** A page without a mark is open to everyone who was given its source; that's the design.
+- **Missing labels or classifications.** An ordinary page with no mark and no list of readers is open to everyone who was given its source; that's the design.
 - **GBrain not guessing that something is private.** People and their agents know what is private, and a wrong guess hides notes or gives false comfort. GBrain doesn't judge the text. It goes by the mark and by where a page came from, such as a private page or a private Slack channel.
 - **Which folders an agent trusts.** The program that runs the agent opens the folder, so it has to ask.
 - **Git conflicts.** Only the people or agents who wrote both versions know which is right. `gbrain git commit-push` stops, changes nothing and names the file.
