@@ -922,12 +922,23 @@ export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, 
   return { shas: [...shas, ...carrying], page_body_manifest: manifest, page_body_stagings: stagings, page_segment_texts: texts + carrying.length };
 }
 
+/** #13501: a cleanup leaves live pages made from the page alone, a purge of that one page doesn't. While such a purge waits for its turn, the cleanup leaves the page to it. */
+async function assertNoOrderedPurgeWaits(tx: BrainEngine, row: WriteRequest): Promise<void> {
+  const waiting = await tx.executeRaw(`SELECT 1 FROM persistence_requests WHERE state IN ('queued','running','recovering') AND id <> $1::uuid
+    AND source_id = $2 AND page_id = $3 AND operation = 'delete_page' AND intent->>'purge' = 'true' AND intent->>'retention' IS DISTINCT FROM 'true' LIMIT 1`, [row.id, row.source_id, row.page_id]);
+  if (!waiting.length) return;
+  throw opError('revision_conflict', 'A purge of this page is already waiting, so the retention cleanup left the page to it.',
+    `Page ${row.slug} in source ${row.source_id} has a waiting \`gbrain delete --purge\`, which erases it.`,
+    { fix: readFix(`Inspect ${row.slug} in source ${row.source_id} (read-only).`, { argv: ['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json'] }) });
+}
+
 /** #12022: hooks merged into `prepareDeletePageMutation` so derived entity pages B get effects, page locks, and post-commit projection rebuilds. */
 export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, preparedPurge: PreparedPagePurge | null | undefined) {
   if (!preparedPurge) return {};
   return {
-    ...((preparedPurge.derivedSlugs.length && row.worktree_id) || preparedPurge.automaticPhantomPageId !== undefined ? {
+    ...((preparedPurge.derivedSlugs.length && row.worktree_id) || preparedPurge.automaticPhantomPageId !== undefined || !preparedPurge.ordered ? {
       validate: async (tx: BrainEngine) => {
+        if (!preparedPurge.ordered) await assertNoOrderedPurgeWaits(tx, row);
         if (preparedPurge.derivedSlugs.length && row.worktree_id) await assertDerivedPurgeGitConsumers(tx, row.worktree_id);
         if (preparedPurge.automaticPhantomPageId !== undefined && await lockedPhantomTombstoneHasResidue(tx, preparedPurge.automaticPhantomPageId, row.source_id)) {
           throw Object.assign(
