@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { commandOnThisBrain } from '../agent-output.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
 import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
@@ -122,7 +123,7 @@ type GoneStatement = { id: number; about: string | null; date: string | null; te
 export function purgeHostOnly(id: unknown): OperationError {
   const ref = typeof id === 'string' || typeof id === 'number' ? String(id) : '<fact-id>';
   return opError('trusted_local_only', 'purge_fact runs only from the trusted local CLI on the brain host, not over MCP.',
-    `Ask the user to run \`gbrain forget ${ref} --purge\` on the brain host. It prints a dry-run receipt first and asks before removing anything.`,
+    `Ask the user to run \`gbrain forget ${ref} --purge\` on the brain host. It prints a dry-run receipt first and asks before removing anything. If that host has more than one brain, add --brain with this brain's id.`,
     { legacy_error: 'permission_denied', fix: { argv: ['gbrain', 'forget', ref, '--purge'], consent: ['destructive'], actor: 'user', requires_exclusive: false,
       why: 'Purge removes text from the brain and cannot be undone, so only the owner on the brain host may run it.' } });
 }
@@ -715,7 +716,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   if (!dryRun) await finishQueued(p.sourceId, null);
   const plan = await planFactPurge(ctx.engine, target, p.allSubjects);
   if (!dryRun && params.confirm !== token) throw opError('confirmation_required', 'Purge needs a confirmation bound to this fact.',
-    `Run the dry run first (${dryRunArgs(p).join(' ')}), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
+    `Run the dry run first (${commandOnThisBrain(...dryRunArgs(p).slice(1))}), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
     { fix: dryRunFix(p, 'Prints what the purge would remove and the confirmation token, without changing anything.') });
   if (!dryRun) assertPreviewNamed(params, p.rawId, dryRunScope(p));
   if (!dryRun) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, p.id);
