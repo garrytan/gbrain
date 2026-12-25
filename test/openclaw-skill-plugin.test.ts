@@ -3837,7 +3837,7 @@ process.exit(0);
         'export function openCatalog() {',
         '  return {',
         '    async resolve(input) {',
-        "      if (input.message === 'ok' && input.shadow) {",
+        "      if (input.shadow) {",
         "        if (HANG_WARM) { mark('warm_hang'); await new Promise(() => {}); }",
         '        if (WAIT_GATE) { const end = Date.now() + 4000; while (Date.now() < end && !existsSync(WAIT_GATE)) await sleep(10); }',
         "        mark('warm');",
