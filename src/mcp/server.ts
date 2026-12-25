@@ -20,7 +20,7 @@ import { gcSessionContextState } from '../core/context/session-state.ts';
 import { createSessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
 import { instructionReadiness, stdioCapabilityReadiness } from './initialize-context.ts';
-import { STATUS_TOOL_DEF, STATUS_TOOL_NAME, attemptStatusRecovery, statusHeadline, statusInstructionLine, statusModeErrorResult, statusModeOf, statusPayload, statusToolResult } from './status-mode.ts';
+import { STATUS_TOOL_DEF, STATUS_TOOL_NAME, attemptStatusRecovery, statusHeadline, statusInstructionLine, statusModeErrorResult, statusModeOf, statusPayload, statusToolResult, watchForRelease } from './status-mode.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from './capabilities.ts';
 import { createSkillResources, type SkillResources } from './skill-resources.ts';
 import { readLocalWriter, verifyLocalWriter } from '../core/persistence/identity.ts';
@@ -441,8 +441,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // never a wrong posture — and the engine is already connected by the time
   // serve reaches this call.
   bootPhase('writeback_config');
-  // F4 status-only mode: never touch the lazy engine at boot (its gated
-  // reconnect belongs to tool calls).
+  // F4 status-only mode: boot never touches the lazy engine; tool calls and watchForRelease reconnect it.
   const statusMode = statusModeOf(engine);
   const writeback = statusMode ? null : (await resolveAgentWriteback(engine, config)).bundle;
   const writebackOpts = writeback ? await stdioAmbientOpts(engine, writeback, session.allowedOps, opts.stdioMember) : null;
@@ -612,6 +611,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // attempts on background work instead of tool calls.
   let ipcBinding: { close: () => void } | null = null;
   let startupSweep: { cancel: () => void } | null = null;
+  let releaseWatch: { stop(): void } | null = null;
   let shuttingDown = false;
   const isShuttingDown = (): boolean => shuttingDown || opts.lifecycle?.isShuttingDown() === true;
   let mcpCleanedUp = false;
@@ -619,6 +619,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     if (mcpCleanedUp) return;
     mcpCleanedUp = true;
     try { startupSweep?.cancel(); } catch { /* silent-read-ok: best-effort shutdown cancel */ }
+    releaseWatch?.stop();
     ipcBinding?.close();
     ipcBinding = null;
     // Cathedral 5: abort the in-flight checkpoint harvest + shadow observations BEFORE engine.disconnect.
@@ -682,18 +683,18 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   if (isEngineDegraded(engine)) {
     // Structured enter/exit lines for harness-log forensics.
     process.stderr.write(statusMode
-      ? `[gbrain-serve] STATUS-ONLY: ${statusHeadline(statusMode)} Serving gbrain_status; the full tool list returns once a tool call finds the brain openable. Supervisors: --fail-fast exits instead.\n`
+      ? `[gbrain-serve] STATUS-ONLY: ${statusHeadline(statusMode)} Serving gbrain_status; the full tool list returns once the brain opens. Supervisors: --fail-fast exits instead.\n`
       : '[gbrain-serve] DEGRADED: database unreachable at startup — tool calls return classified errors (GBRAIN_DB_ACCESS) and the server reconnects automatically. Fix: gbrain db-repair. Kill switch: GBRAIN_SERVE_DEGRADED=0.\n');
     onEngineRecovered(engine, () => {
-      // A reconnect can complete while shutdown is already draining (stdin
-      // EOF during the attempt) — booting IPC/sweep on an exiting process
-      // would leak a socket binding past the shutdown close.
+      // A reconnect can complete while shutdown is already draining (stdin EOF during the attempt):
+      // booting IPC/sweep on an exiting process would leak a socket binding past the shutdown close.
       if (isShuttingDown()) return;
       process.stderr.write('[gbrain-serve] RECOVERED: database reachable — full service restored.\n');
       // Refresh clients holding the degraded (gate-hidden) tool catalog.
       Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ });
       bootEngineDependents().catch(() => { /* deferred boot is best-effort */ });
     });
+    if (statusMode) releaseWatch = watchForRelease(engine, statusMode, { isShuttingDown, opening: trackStdioRpc });
   } else {
     await gate.run(bootPhase, bootEngineDependents);
   }

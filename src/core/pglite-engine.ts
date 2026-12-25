@@ -1102,7 +1102,7 @@ export class PGLiteEngine implements BrainEngine {
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
-      if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
+      if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir, pglite_wal_repair: undefined };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
@@ -1117,7 +1117,7 @@ export class PGLiteEngine implements BrainEngine {
       // attempt (red-team: episodes otherwise stayed open forever — doctor
       // kept reporting corruption-likely and a weeks-stale episode backup
       // could be reused over much newer data). Cheap no-op without a sidecar.
-      if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir);
+      if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir, config.pglite_wal_repair !== false);
     } catch (err) {
       // v0.13.1: any PGLite.create() failure becomes actionable. v0.41.8.0
       // (#1340): the previous error hint hardcoded the macOS 26.3 link, but
@@ -1151,7 +1151,7 @@ export class PGLiteEngine implements BrainEngine {
       if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
-        } else {
+        } else if (config.pglite_wal_repair !== false) {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
             () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
