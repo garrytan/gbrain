@@ -172,6 +172,8 @@ export function renderTimelineEntry(
     const entries = extractTimelineFromContent(block, slug);
     if (entries.length !== 1) return null;
     if (entries[0].date !== entry.date) return null;
+    // A " — " or " - " inside the source would read back as a shorter source and a longer summary.
+    if ((entries[0].source ?? '') !== source || entries[0].summary !== summary) return null;
     return { date: entries[0].date, source: entries[0].source ?? '', summary: entries[0].summary };
   };
 
