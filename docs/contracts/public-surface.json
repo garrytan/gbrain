@@ -2067,6 +2067,7 @@
     "recall.source_id",
     "recall.source_ids",
     "recall.supersessions",
+    "recall.until",
     "reload_schema_pack.pack",
     "remember.claim_metric",
     "remember.claim_period",
