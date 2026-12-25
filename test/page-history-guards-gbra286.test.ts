@@ -55,6 +55,12 @@ for (const backend of testBackends()) {
       const cur = await call('get_page', { slug, body: 'none' }).catch(() => null);
       return outcomeOf(await call('put_page', { slug, content: page(body, fm), ...(cur ? { expected_revision: cur.revision } : {}), ...(reason ? { reason } : {}), wait_ms: 30_000 }));
     }
+    /** The next edition of a page that names readers, opened to everyone: only an edit takes the `readable_by` line out. */
+    async function putOpened(slug: string, edits: Array<[string, string]>, reason?: string): Promise<void> {
+      const { revision } = await call('get_page', { slug, body: 'none' });
+      await call('edit_page', { slug, expected_revision: revision, edits: [['readable_by:\n  - alice-example\n', ''], ...edits].map(([old_text, new_text]) => ({ old_text, new_text })),
+        ...(reason ? { reason } : {}), wait_ms: 30_000 });
+    }
     /** Sets the page's (and with `versions`, its snapshots') stored tier as an owner-confirmed promotion does. */
     async function setTier(slug: string, tier: string, versions = false): Promise<void> {
       await engine.transaction(async tx => {
@@ -69,7 +75,7 @@ for (const backend of testBackends()) {
       const slug = fresh('rb');
       await put(slug, 'Open edition one.');
       await put(slug, 'Restricted draft.', ['readable_by: [alice-example]'], 'restricted-time reason canaryrbreason');
-      await put(slug, 'Open edition two.', [], 'opened again');
+      await putOpened(slug, [['Restricted draft.', 'Open edition two.']], 'opened again');
       expect((await versions(slug, false)).map(v => v.replaced_because)).toEqual(['opened again', 'restricted-time reason canaryrbreason']);
 
       const unlisted = await versions(slug, true);
@@ -87,7 +93,7 @@ for (const backend of testBackends()) {
     test('as_of: an edition that names readers reads as not found for an unlisted remote reader, and as text for a listed member', async () => {
       const slug = fresh('asof');
       await put(slug, 'Restricted edition canaryasofbody.', ["valid_from: '2026-01-01'", 'readable_by: [alice-example]']);
-      await put(slug, 'Open edition.', ["valid_from: '2026-06-01'"], 'opened to everyone canaryasofreason');
+      await putOpened(slug, [['2026-01-01', '2026-06-01'], ['Restricted edition canaryasofbody.', 'Open edition.']], 'opened to everyone canaryasofreason');
 
       const e = await refused(call('get_page', { slug, as_of: '2026-03-01' }, true));
       expect(e?.code).toBe('page_not_found');
@@ -107,7 +113,7 @@ for (const backend of testBackends()) {
       const slug = fresh('asofreason');
       await put(slug, 'Open edition.', ["valid_from: '2026-01-01'"]);
       await put(slug, 'Restricted edition.', ["valid_from: '2026-06-01'", 'readable_by: [alice-example]'], 'restricted canaryasofsuccessor');
-      await put(slug, 'Open again.', ["valid_from: '2026-09-01'"]);
+      await putOpened(slug, [['2026-06-01', '2026-09-01'], ['Restricted edition.', 'Open again.']]);
 
       const old = await call('get_page', { slug, as_of: '2026-03-01' }, true);
       expect(old.valid_time.status).toBe('in_force');

@@ -27,6 +27,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { gitBlobOid } from './digest.ts';
 import { PENDING_IMPORT_MESSAGE, PENDING_IMPORT_OWNER } from './verb-errors.ts';
 
 export const PENDING_IMPORT = 'pending_import';
@@ -127,12 +128,12 @@ export async function headBlob(root: string, path: string, signal?: AbortSignal)
 const HEAD_ABSENT_TIMEOUT_MS = 3_000;
 
 /**
- * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD`.
+ * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD` (or from `commit`).
  * Compares against `git ls-tree -r -z --name-only HEAD` using both exact and NFC case-folded
  * matching so case-insensitive / NFD-normalizing filesystems (APFS) never treat a HEAD-tracked
  * alias as absent. Bounded by a short timeout and fails closed on any git error.
  */
-export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
+export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal, commit = 'HEAD'): Promise<boolean> {
   const rawRel = relative(root, path);
   if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return false;
   const rel = rawRel.split(sep).join('/');
@@ -140,7 +141,7 @@ export async function isHeadPathAbsent(root: string, path: string, signal?: Abor
   const timer = AbortSignal.timeout(HEAD_ABSENT_TIMEOUT_MS);
   const effective = signal ? AbortSignal.any([signal, timer]) : timer;
   try {
-    const out = await gitRead(root, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], effective);
+    const out = await gitRead(root, ['ls-tree', '-r', '-z', '--name-only', commit], effective);
     if (!out) return true;
     for (const entry of out.split('\0')) {
       if (!entry) continue;
@@ -166,6 +167,18 @@ export async function committedBlob(root: string, path: string, signal?: AbortSi
   const head = await headBlob(root, path, signal);
   if (!head) return null;
   return await quiet(gitRead(root, ['hash-object', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal) === head ? head : null;
+}
+
+/**
+ * #13834: the text HEAD holds for `path`, when the file there (`text`) is that commit checked out with Windows line endings
+ * (`eol=crlf`, `core.autocrlf`); null for any other file. Git itself answers whether the file is the committed one, so a
+ * file somebody converted, without Git converting it back, stays an edit.
+ */
+export async function committedBeforeCrlf(root: string, path: string, text: string, signal?: AbortSignal): Promise<string | null> {
+  const lf = text.replace(/\r\n/g, '\n');
+  if (lf === text) return null;
+  const head = await committedBlob(root, path, signal);
+  return head !== null && gitBlobOid(Buffer.from(lf), head.length === 64 ? 'sha256' : 'sha1') === head ? lf : null;
 }
 
 /**

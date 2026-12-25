@@ -30,8 +30,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -68,6 +69,8 @@ function safeIdComponent(id: string): string {
 export interface SegmentLedgerEntry {
   hash: string;
   ts: string;
+  /** #10883: one key per turn of the segment, naming the OpenClaw event it came from (null when the event had no id). */
+  turns?: Array<string | null>;
 }
 
 export function segmentHash(text: string): string {
@@ -118,6 +121,11 @@ function stampPart(stamp: string | null | undefined): string {
 /** `<sessionId>.seg-<hash>[.src-<stamp>].txt`; spool writers always pass the stamp. */
 export function segmentFileName(sessionId: string, hash: string, stamp?: string | null): string {
   return `${safeIdComponent(sessionId)}.seg-${hash.replace(/[^0-9a-f]/g, '')}${stampPart(stamp)}.txt`;
+}
+
+/** The stamp `text`'s segment is stored under: one written before its source was known keeps that name, so a repeated compact reads and pays for it once (#13619). */
+export function segmentStamp(dir: string, sessionId: string, text: string, stamp: string): string {
+  return existsSync(join(dir, segmentFileName(sessionId, segmentHash(text), CORPUS_UNRESOLVED_STAMP))) ? CORPUS_UNRESOLVED_STAMP : stamp;
 }
 
 /** The session-end corpus file: `<sessionId>[.src-<stamp>].txt`. */
@@ -269,7 +277,7 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
         !!e && typeof e === 'object' &&
         typeof (e as SegmentLedgerEntry).hash === 'string' &&
         typeof (e as SegmentLedgerEntry).ts === 'string',
-    );
+    ).map(({ turns, ...e }) => (Array.isArray(turns) && turns.every((t) => t === null || typeof t === 'string') ? { ...e, turns } : e));
   } catch {
     return [];
   }
@@ -281,15 +289,14 @@ export function readSegmentLedger(dir: string, sessionId: string): SegmentLedger
  * re-appended. Returns the entry's 1-based ordinal (the manifest's `n`).
  * Throws only on write failure — callers treat that as a degraded segment.
  */
-export function appendSegmentLedger(dir: string, sessionId: string, hash: string): number {
+export function appendSegmentLedger(dir: string, sessionId: string, hash: string, turns?: Array<string | null>): number {
+  const p = join(dir, ledgerFileName(sessionId));
+  if (!isOwnMark(p)) throw new Error('the user has a file with this name'); // #13401
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
-  entries.push({ hash, ts: new Date().toISOString() });
-  const p = join(dir, ledgerFileName(sessionId));
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(entries) + '\n', { mode: 0o600 });
-  renameSync(tmp, p);
+  entries.push({ hash, ts: new Date().toISOString(), ...(turns ? { turns } : {}) });
+  replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
 
@@ -307,9 +314,7 @@ export function writeSegment(
   const hash = segmentHash(text);
   const file = join(dir, segmentFileName(sessionId, hash, stamp));
   if (existsSync(file)) return { file, hash, existed: true };
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(file, text);
   return { file, hash, existed: false };
 }
 
@@ -390,7 +395,7 @@ export function readOpenclawBoundaryTail(
   return mapOpenclawEntries(entries, library);
 }
 
-export type OpenclawBoundaryTail = { turns: WindowTurn[]; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
+export type OpenclawBoundaryTail = { turns: WindowTurn[]; turnKeys: Array<string | null>; boundaryTurnIndexes: number[]; toolCalls: ToolCallRecord[]; toolCallTurnIndexes: number[]; libraryMarked?: true };
 
 /**
  * #6316: OpenClaw 2026.9.x keeps transcripts in its SQLite store and passes
@@ -419,8 +424,15 @@ export function readOpenclawEventsTail(events: unknown[], opts: { maxBytes?: num
   return mapOpenclawEntries(events.slice(start), library);
 }
 
+/** #10883: the identity of a transcript event across compactions. OpenClaw requires an id on every event; no id, no key. */
+function openclawEventKey(entry: unknown): string | null {
+  const { id, timestamp } = entry as { id?: unknown; timestamp?: unknown };
+  return typeof id === 'string' && id ? createHash('sha256').update(JSON.stringify([id, timestamp ?? null])).digest('hex').slice(0, 16) : null;
+}
+
 function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): OpenclawBoundaryTail | null {
   const turns: WindowTurn[] = [];
+  const turnKeys: Array<string | null> = [];
   const boundaryTurnIndexes: number[] = [];
   // Memorable integration: tool calls stamped with the turn slot they sit at
   // (turns.length BEFORE the line's own turn is pushed — same semantics as the
@@ -447,9 +459,10 @@ function mapOpenclawEntries(entries: unknown[], library: LibraryMarkTracker): Op
     } else if (mapped.kind === 'message') {
       mappedAnything = true;
       turns.push(library.keep({ role: mapped.message.role, text: mapped.message.text }));
+      turnKeys.push(openclawEventKey(entry));
     }
   }
-  return mappedAnything ? { turns, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
+  return mappedAnything ? { turns, turnKeys, boundaryTurnIndexes, toolCalls, toolCallTurnIndexes, ...(library.marked ? { libraryMarked: true as const } : {}) } : null;
 }
 
 /**
@@ -564,9 +577,7 @@ export async function bankWritebackTurn(
       return { status: 'wb_scan_unavailable' };
     }
     if (!redacted.trim()) return { status: 'wb_empty' };
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync(tmp, redacted + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
+    replaceFile(file, redacted + '\n');
     return { status: 'wb_banked', flushCorpusFile: name };
   } catch (e) {
     const name = e instanceof Error ? e.name || 'Error' : 'Error';
@@ -820,19 +831,29 @@ export function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...
   return JSON.stringify({ ...record, count: CORPUS_WINDOW_FAILURE_CAP, held: true, rearmed: true, upgrade_retried: true, attempts: { count, rearmed, upgrade_retried } }) + '\n';
 }
 
-/** The failure record, or null when absent or unparseable. One an older build wrote has no `attempts`. Never throws. */
+/** The failure record, or null when absent or unparseable. Never throws. */
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
-    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord & { attempts?: Partial<CorpusFailureRecord>; held?: boolean };
-    const r: CorpusFailureRecord = { ...stored, ...attempts };
-    if (r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
+    return parseCorpusFailure(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The record in `text`, or null when gbrain didn't write it. One an older build wrote has no `attempts`. */
+export function parseCorpusFailure(text: string): CorpusFailureRecord | null {
+  try {
+    const { attempts, held, ...r } = JSON.parse(text) as CorpusFailureRecord & { attempts?: Pick<CorpusFailureRecord, 'count' | 'rearmed' | 'upgrade_retried'>; held?: boolean };
+    if (!(held === undefined || typeof held === 'boolean')
+      || !(attempts === undefined || (Number.isSafeInteger(attempts?.count) && attempts.count >= 0 && typeof attempts.rearmed === 'boolean' && typeof attempts.upgrade_retried === 'boolean'))
+      || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
       || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
       || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
       || !(r.build === undefined || typeof r.build === 'string')
       || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
       || !(r.pages === undefined || (Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === 'string' && typeof p.where === 'string')))) return null;
-    return r;
+    return { ...r, ...attempts };
   } catch {
     return null;
   }
@@ -870,7 +891,7 @@ export function corpusRefusedPages(records: readonly CorpusFailureRecord[]): str
   return pages.slice(0, 5).join('; ') + (pages.length > 5 ? `; and ${pages.length - 5} more` : '');
 }
 
-/** Every corpus `.txt` in `dir` with a failure record. Missing dir = empty; never throws. */
+/** Every corpus `.txt` in `dir` with a failure record of gbrain's own (#13401). Missing dir = empty; never throws. */
 export function listCorpusFailures(dir: string): Array<{ name: string; full: string; record: CorpusFailureRecord }> {
   let names: string[];
   try {
@@ -881,7 +902,7 @@ export function listCorpusFailures(dir: string): Array<{ name: string; full: str
   const present = new Set(names);
   const out: Array<{ name: string; full: string; record: CorpusFailureRecord }> = [];
   for (const name of names.filter((n) => n.endsWith('.txt') && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = readCorpusFailure(join(dir, name));
+    const record = isOwnMark(join(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join(dir, name)) : null;
     if (record) out.push({ name, full: join(dir, name), record });
   }
   return out;

@@ -3,15 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import ts from 'typescript';
 import pkg from '../../package.json';
 
-const tsc = resolve(import.meta.dir, '../../node_modules/typescript/bin/tsc');
-const [command, heapFlag, tscPath, ...args] = pkg.scripts.typecheck.split(/\s+/);
-// tsc peaks near 3.5 GB of heap on this repo (--extendedDiagnostics "Memory
-// used"); Node's default limit is about 2 GB on an 8 GB host, so the
-// 2-vCPU/8 GB runner aborted typecheck on heap exhaustion. The script owns
-// its ceiling instead of each workflow's NODE_OPTIONS.
-const HEAP_MB_FLOOR = 4096;
+const tsc = resolve(import.meta.dir, '../../node_modules/typescript-7/bin/tsc');
+const [command, tscPath, ...args] = pkg.scripts.typecheck.split(/\s+/);
 const roots: string[] = [];
 
 afterEach(() => {
@@ -36,16 +32,17 @@ function fixture(source = 'export const answer: number = 42;\n', strict = true) 
   return root;
 }
 
-test('typecheck runs tsc under node with an explicit heap ceiling above its measured peak', () => {
+test('typecheck runs the native TypeScript 7 compiler, and `typescript` stays on the 5.x programming interface', () => {
   expect(command).toBe('node');
-  expect(tscPath).toBe('node_modules/typescript/bin/tsc');
-  const heapMb = Number(/^--max-old-space-size=(\d+)$/.exec(heapFlag ?? '')?.[1]);
-  expect(heapMb).toBeGreaterThanOrEqual(HEAP_MB_FLOOR);
+  expect(tscPath).toBe('node_modules/typescript-7/bin/tsc');
+  expect(pkg.devDependencies['typescript-7']).toMatch(/^npm:typescript@7\.\d+\.\d+$/);
+  expect(ts.version).toMatch(/^5\./);
+  expect(typeof ts.createSourceFile).toBe('function');
 });
 
 function check(root: string) {
   expect(command).toBe('node');
-  const result = spawnSync(Bun.which('node') ?? process.execPath, [heapFlag!, tsc, ...args], { cwd: root, encoding: 'utf8', timeout: 30_000 });
+  const result = spawnSync(Bun.which('node') ?? process.execPath, [tsc, ...args], { cwd: root, encoding: 'utf8', timeout: 30_000 });
   expect(result.error).toBeUndefined();
   expect(result.signal).toBeNull();
   expect(existsSync(join(root, 'node_modules/.cache/gbrain-typecheck.tsbuildinfo'))).toBe(true);

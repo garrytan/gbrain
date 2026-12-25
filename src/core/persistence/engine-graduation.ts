@@ -19,11 +19,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { BUN_START_FLAGS } from '../bun-start-flags.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineConfig } from '../types.ts';
 import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
 import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
+import { getFtsLanguage } from '../fts-language.ts';
+import { pinBrainFtsLanguage } from '../fts-language-stamp.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { acquireKernelLockOnly, inspectLockHolder, PgliteBusyError, peekLock, releaseLock, type LockHandle } from '../pglite-lock.ts';
 import { localHostId } from './identity.ts';
@@ -133,12 +136,10 @@ export function defaultGraduationDeps(): GraduationDeps {
     async openSource(dataDir, opts) {
       const engine = await this.newSourceEngine();
       await engine.connect({ engine: 'pglite', database_path: dataDir });
-      if (opts.migrate) {
-        try {
-          const { hasPendingMigrations } = await import('../migrate.ts');
-          if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
-        } catch (error) { await engine.disconnect(); throw error; }
-      }
+      try {
+        await pinBrainFtsLanguage(engine); // the copy carries the source's keyword vectors, so the target's triggers and indexes use their language
+        if (opts.migrate && await (await import('../migrate.ts')).hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
+      } catch (error) { await engine.disconnect(); throw error; }
       return engine;
     },
     async newSourceEngine() {
@@ -156,6 +157,7 @@ export function defaultGraduationDeps(): GraduationDeps {
       const model = layout.config.embedding_model;
       const sized = target as BrainEngine & { initSchema(opts?: { embedding?: { dimensions: number; model: string } }): Promise<void> };
       await sized.initSchema(dimensions && model ? { embedding: { dimensions, model } } : {});
+      await target.ensureFactsKeywordIndex(getFtsLanguage()); // an initialized target keeps the facts index of its own language
     },
     claimAutopilotPause: () => withStdoutOnStderr(() => quiesceAutopilot()),
     async runTargetDoctor(runId, mainUrl, sourcePersistenceEnabled) { return spawnTargetDoctor(runId, mainUrl, sourcePersistenceEnabled); },
@@ -189,7 +191,7 @@ async function withStdoutOnStderr<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function spawnTargetDoctor(runId: string, mainUrl: string, sourcePersistenceEnabled: boolean): { failing: readonly string[]; exempted: readonly string[] } {
-  const script = process.argv[1] && /\.(ts|js|mjs)$/.test(process.argv[1]) ? [process.argv[1]] : [];
+  const script = process.argv[1] && /\.(ts|js|mjs)$/.test(process.argv[1]) ? [...BUN_START_FLAGS, process.argv[1]] : [];
   const child = spawnSync(process.execPath, [...script, 'doctor', '--no-migrate', '--json', '--scope=brain'], {
     env: { ...process.env, GBRAIN_DATABASE_URL: mainUrl, GBRAIN_GRADUATION_RUN: runId,
       GBRAIN_GRADUATION_SOURCE_PERSISTENCE: sourcePersistenceEnabled ? 'enabled' : 'disabled' },

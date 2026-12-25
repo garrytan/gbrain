@@ -156,7 +156,7 @@ gbrain mcp expose --remove [--yes] [--json]
 | --- | --- |
 | `--port N` | Local port for `gbrain serve --http` (default `3131`). Tailscale proxies `:443` on your MagicDNS name to it. With `--status` or `--remove` and no receipt, the port whose leftover `:443` handler is looked for and cleaned up. |
 | `--funnel` | Public HTTPS via Tailscale Funnel instead of tailnet-only Serve. Required for cloud agents. |
-| `--surface verbs\|starter\|full` | Tool surface, listed in full. Default: `full` with `--advertise verbs` (lists the memory verbs, `correct` and `request_tools`; all stays callable). Older exposures keep their `--advertise` setting; the tools that setting lists can change with a gbrain upgrade. |
+| `--surface verbs\|starter\|full` | Tool surface, listed in full. Default: `full` with `--advertise verbs` (lists the memory verbs, `get_page`, `correct` and `request_tools`; all stays callable). Older exposures keep their `--advertise` setting; the tools that setting lists can change with a gbrain upgrade. |
 | `--enable-dcr` | Turn on self-service client registration on the served server (off by default; every self-registered connection still stops for your approval in the admin dashboard). |
 | `--no-tailscale` | Skip Tailscale entirely: install the service on loopback only, publish nothing. Exclusive with `--funnel`. |
 | `--no-service` | Do not create a user service; only publish a server you run yourself. Also the way to publish from a host with no brain config (`no_brain_config`). |
@@ -412,10 +412,15 @@ put_pages with one request_id per batch and wait_ms 25000."*
   `request_id` reads the batch's progress without resending the pages. A
   replay with different pages refuses with `idempotency_conflict` and names
   the pages that changed.
-- **`wait_ms`** (put_page and put_pages, 0-30000 ms) holds the reply until
-  the commit. It is not part of the write, so changing it on a replay is
-  safe. When a reply is still pending, follow `next` no sooner than
-  `retry_after_ms`.
+- **`wait_ms`** (0-30000 ms) holds the reply until the commit. `put_page`,
+  `put_pages`, `edit_page`, `append_page`, `capture`, `add_timeline_entry`,
+  `remember` and `forget` take it; a `remember` batch shares one wait. It is
+  not part of the write, so changing it on a replay is safe. When a reply is
+  still pending, follow `next` no sooner than `retry_after_ms`.
+- **A lost or pending reply.** Send a `request_id` with every write. Repeating
+  the same call with the same `request_id` returns the first write; without
+  one it can save twice, so a pending reply to a call that sent none says
+  `retryable: false` and names the id to check with `get_write_request`.
 - **Links.** For remote writes, `[[wikilinks]]` in a page body that point at
   pages already in the same source become plain `mentions` links after the
   commit, and a batch links pages to each other once its last page commits.

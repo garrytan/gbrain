@@ -28,7 +28,7 @@ export type RegistrationHarness = 'claude-code' | 'codex' | 'hermes' | 'opencode
 export interface RegistrationProfile { surface: McpSurface; advertise: McpSurface | null }
 
 /**
- * starter, listing only the seven memory verbs, correct and request_tools
+ * starter, listing only the seven memory verbs, get_page, correct and request_tools
  * (`serve --surface starter --advertise verbs`): every new registration's
  * profile from 2026-10-24 (gbrain-evals#191; harness-evals#70 approved the
  * verbs listing on 2026-10-25), and still the default everywhere but Codex.
@@ -111,12 +111,20 @@ export function profileFlags(p: RegistrationProfile): string[] {
 }
 
 /**
- * The surface the Codex and Claude Code plugin manifests pin: `full`. A plugin
- * update rewrites the registration of every existing plugin install, so
- * narrowing it would change existing installs without asking; plugins keep
- * full (as does a bare `serve`, whose default is unchanged).
+ * The surface the Codex and Claude Code plugin manifests pin: `full`, so every
+ * tool stays callable on an existing plugin install.
  */
 export const PLUGIN_SURFACE: McpSurface = 'full';
+
+/**
+ * The profile each plugin manifest pins. Claude Code lists what `gbrain setup
+ * claude-code` lists and loads the rest with request_tools; Codex does not
+ * reload its tool list after request_tools, so its plugin lists every tool.
+ */
+export const PLUGIN_PROFILE: Readonly<Record<'claude-code' | 'codex', RegistrationProfile>> = Object.freeze({
+  'claude-code': { surface: PLUGIN_SURFACE, advertise: 'verbs' },
+  codex: { surface: PLUGIN_SURFACE, advertise: null },
+});
 
 /** A registration command's surface value (`verbs`, `core`, `starter` or `full`). */
 export function isRegistrationSurface(v: unknown): v is McpSurface {

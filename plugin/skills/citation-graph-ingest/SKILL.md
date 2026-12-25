@@ -26,6 +26,8 @@ writes_pages: false
 when_to_use: "Use when the user asks: \"citation graph\", \"citation graph ingest\", \"typed citation graph\", \"build a reference graph\", \"graph over a corpus\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Citation Graph Ingest — Typed Reference Graph Over a Corpus
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)
