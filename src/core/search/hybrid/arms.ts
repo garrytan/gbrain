@@ -22,7 +22,7 @@ import { isTimeoutError, pushDegraded } from './degraded.ts';
 import { markKeywordHits } from '../evidence.ts';
 import { resolveEffectiveRecency, resolveEffectiveSalience } from './effective-modes.ts';
 import { searchSalvageEnabled } from '../token-budget.ts';
-import { isDatetimeInputError, warnOncePerProcess } from '../../utils.ts';
+import { isDatetimeInputError, warnOncePerMinute, warnOncePerProcess } from '../../utils.ts';
 import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { hasCJK } from '../../cjk.ts';
 import { compileVariantWebsearchQuery, filterExcludedRows } from '../query-operators.ts';
@@ -99,13 +99,13 @@ export async function runLexicalArms(
             if (isKeywordSkippedAfterTimeout(err)) {
               pushDegraded(degraded, 'keyword_arm_failed', 'skipped_after_timeout');
               // Warnings in this file print the failure class only: an error's message or code can carry a connection string or password.
-              warnOncePerProcess('search-keyword-arm-skipped', '[gbrain] searchKeyword arm skipped (fail-open): skipped_after_timeout');
+              warnOncePerMinute('search-keyword-arm-skipped', '[gbrain] searchKeyword arm skipped (fail-open): skipped_after_timeout');
               return [] as SearchResult[];
             }
             if (isDbAccessFailure(err)) keywordAccessError = err;
             const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
             pushDegraded(degraded, 'keyword_arm_failed', reason);
-            warnOncePerProcess('search-keyword-arm-failed', `[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): ${reason}`);
+            warnOncePerMinute('search-keyword-arm-failed', `[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): ${reason}`);
             return [] as SearchResult[];
           }),
           req.timer.overlap('title_arm', trackSearchArm('title', () => engine.searchTitles(lexicalQuery, searchOpts))).catch((err: unknown) => {
@@ -114,7 +114,7 @@ export async function runLexicalArms(
             if (isDbAccessFailure(err)) titleAccessError = err;
             const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
             pushDegraded(degraded, 'title_arm_failed', reason);
-            warnOncePerProcess('search-titles-arm-failed', `[gbrain] searchTitles arm failed (fail-open, title candidates skipped): ${reason}`);
+            warnOncePerMinute('search-titles-arm-failed', `[gbrain] searchTitles arm failed (fail-open, title candidates skipped): ${reason}`);
             return [] as SearchResult[];
           }),
         ]);
@@ -604,7 +604,7 @@ export async function runVectorArms(
         const textTimedOut = textOutcomes.filter(o => o.timedOutEmpty).length;
         if (textTimedOut > 0) {
           pushDegraded(degraded, 'vector_arm_failed', 'timeout');
-          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${textTimedOut}/${textOutcomes.length} searchVector arms timed out empty (keyword fallback): timeout`);
+          warnOncePerMinute('search-vector-arm-failed', `[gbrain] ${textTimedOut}/${textOutcomes.length} searchVector arms timed out empty (keyword fallback): timeout`);
         } else {
           for (const { list } of textOutcomes) {
             for (const r of list) {
@@ -692,7 +692,7 @@ export async function runVectorArms(
             ? (isTimeoutError(vFirstErr) ? 'timeout' : 'provider_error')
             : 'timeout';
           pushDegraded(degraded, 'vector_arm_failed', reason);
-          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${vFailed + vTimedOutEmpty}/${vSettled.length} searchVector arms failed (salvaging survivors): ${reason}`);
+          warnOncePerMinute('search-vector-arm-failed', `[gbrain] ${vFailed + vTimedOutEmpty}/${vSettled.length} searchVector arms failed (salvaging survivors): ${reason}`);
         }
         for (const list of okLists) {
           for (const r of list) {

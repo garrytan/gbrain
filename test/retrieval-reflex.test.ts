@@ -73,7 +73,7 @@ describe('resolveEntitiesToPointers', () => {
     const weakTurn = extractCandidates('remind me what saoirse said about the round');
     const surnameTurn = extractCandidates('Did Galewright ever follow up on that intro?');
     expect(await resolveEntitiesToPointers(engine, 'default', weakTurn, { lexicalArms: false })).toBeNull();
-    expect(await resolveEntitiesToPointers(engine, 'default', surnameTurn, { lexicalArms: false })).toBeNull();
+    expect(await resolveEntitiesToPointers(engine, 'default', surnameTurn, { lexicalArms: false, surnameMatches: true })).toBeNull();
   });
 
   test('surname arm: unique person page resolves from a surname-only reference (kta-pos variant 4)', async () => {
@@ -82,12 +82,12 @@ describe('resolveEntitiesToPointers', () => {
       engine,
       'default',
       extractCandidates('Did Galewright ever follow up on that intro?'),
-      {},
+      { surnameMatches: true },
     );
     expect(block).not.toBeNull();
     expect(block!.pointers[0].slug).toBe('people/ronan-galewright');
     expect(block!.pointers[0].arm).toBe('title-surname');
-    expect(block!.pointers[0].confidence).toBeGreaterThanOrEqual(0.7); // survives the volunteer gate
+    expect(block!.pointers[0].confidence).toBeLessThan(0.7); // below the default volunteer gate (GST-7076)
     expect(block!.pointers[0].matchedNorm).toBe(normalizeAlias('Galewright'));
   });
 
@@ -98,7 +98,7 @@ describe('resolveEntitiesToPointers', () => {
       engine,
       'default',
       extractCandidates('Did Galewright ever follow up?'),
-      {},
+      { surnameMatches: true },
     );
     expect(block).toBeNull();
   });
@@ -113,7 +113,7 @@ describe('resolveEntitiesToPointers', () => {
       engine,
       'default',
       extractCandidates('Did Labs ever ship it?'),
-      {},
+      { surnameMatches: true },
     );
     expect(block).toBeNull();
   });
@@ -124,7 +124,7 @@ describe('resolveEntitiesToPointers', () => {
       engine,
       'default',
       extractCandidates('Did Marrowfielder ever reply?'),
-      {},
+      { surnameMatches: true },
     );
     expect(block).toBeNull();
   });
@@ -694,7 +694,7 @@ describe('v0.46.15 ship-review hardening (adversarial F1/F2 + stale-alias veto)'
       engine,
       'default',
       extractCandidates('Jane Galewright mentioned it. Did Galewright follow up?'),
-      {},
+      { surnameMatches: true },
     );
     expect(block).not.toBeNull();
     const slugs = block!.pointers.map((p) => p.slug);

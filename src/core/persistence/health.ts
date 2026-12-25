@@ -81,11 +81,14 @@ export function writeHealth(row: { state: WriteRequestState; created_at: Date | 
       next_action: inspect ? 'inspect_owner' : 'poll', ...(facts.observed_at ? { observed_at: facts.observed_at } : {}), ...(owner ? { owner } : {}) } };
 }
 
+/** The page writes that take `wait_ms`, whose pending hint names it. */
+const WAITING_PAGE_WRITES: ReadonlySet<string> = new Set(['put_page', 'edit_page', 'append_page', 'capture', 'add_timeline_entry']);
+
 export function pendingWriteHint(receipt: WriteReceipt, operation?: string): string {
   const identity = `Use the same operation with the same arguments and request_id ${receipt.request_id}. Do not submit a new request_id for this write.`;
   const owner = receipt.diagnostic?.owner
     ? ` The worktree's owner host runs no consumer and was last active ${receipt.diagnostic.owner.last_active ?? 'at no recorded time'}; it may be asleep or gone, and this write publishes only when that host runs gbrain again or its ownership moves through an explicit operator step; gbrain doctor --only owner_host_stale names it.` : '';
   if (receipt.diagnostic?.next_action === 'inspect_owner') return `${identity}${owner} Ask the operator to inspect gbrain sources writer status --probe --json on the selected brain's existing owner. Do not claim, transfer, activate, or remove locks. Poll no faster than ${receipt.retry_after_ms ?? 30_000} ms; if receipt helpers are unavailable, replay the same verb only after inspection.`;
   const target = receipt.target?.slug ? ` Its fact goes to page ${receipt.target.slug}${receipt.target.entity_slug && receipt.target.entity_slug !== receipt.target.slug ? ` (entity ${receipt.target.entity_slug})` : ''}; get_write_request reports when it is saved there.` : '';
-  return `${identity}${target} Poll get_write_request after ${receipt.retry_after_ms ?? 1000} ms (with applied: true, or gbrain write-request ${receipt.request_id} --applied --json, it also says whether search can find the write yet), or retry the same verb with identical arguments if receipt helpers are unavailable.${operation === 'put_page' ? ' Next time pass wait_ms (up to 30000) so the reply waits for the commit, and write more than 3 pages with put_pages.' : ''}`;
+  return `${identity}${target} Poll get_write_request after ${receipt.retry_after_ms ?? 1000} ms (with applied: true, or gbrain write-request ${receipt.request_id} --applied --json, it also says whether search can find the write yet), or repeat the same call with that request_id if receipt helpers are unavailable.${operation && WAITING_PAGE_WRITES.has(operation) ? ` Next time pass wait_ms (up to 30000) so the reply waits for the commit${operation === 'put_page' ? ', and write more than 3 pages with put_pages' : ''}.` : ''}`;
 }

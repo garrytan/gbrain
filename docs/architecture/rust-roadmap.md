@@ -52,6 +52,51 @@ We evaluated adding a rebuildable Rust search accelerator alongside PostgreSQL (
 
 Keeping `rust-next/` isolated from `src/` and legacy `rust/` ensures that current v1 PostgreSQL, PGLite, and CLI users are completely unaffected while the v2 engine is built and verified.
 
+### Search features that stay out of the rewrite
+
+These 17 opt-in features are off by default. A review in December 2026 found that each caused harm in tests, showed no clear benefit, or was never properly measured ([review and trial rule](../research/2026-12-23-opt-in-feature-review-and-trial-rule.md)). **Don't port them to `rust-next/`, and don't add them to new work in `rust/`,** under these names or as an unnamed step that does the same. An answer that differs from TypeScript only because one of them is missing isn't a bug.
+
+| Setting | What it does |
+|---|---|
+| `search.query_budget_unit` (`auto`) | Fills a token budget with packed passages instead of whole pages |
+| `search.entity_anchoring` | Puts the page of a named person or company, and the newest pages about it, first when a question asks about now |
+| `search.evidence_tail_trim` | Leaves out lower-ranked conversation excerpts that share few words with the question |
+| `search.evidence_titles` | Puts the page title in front of each packed excerpt |
+| `search.temporal_fact_reserve` | Reserves part of the budget for dated facts when a question asks about time |
+| `search.fact_source_pages` | Adds the page a matching fact came from |
+| `search.supersession_promote` | Moves the note that replaced an older one up |
+| `search.alias_token_hop` | Puts a page first when one word of a longer question is its alias |
+| `search.keyword_phrase` | Doubles the keyword score of text that has the whole question as a phrase |
+| `search.qualified_aliases` | Puts a page first when part of a longer question is its alias |
+| `search.title_qualified` | Raises a person or company whose title is part of a longer question |
+| `recall.confidence_weighting` | Orders recalled facts by how certain they are |
+| `recall.group_by_entity` | Groups recalled facts by person or company |
+| `skills.resolver.enabled` (`--skill-loading`) | Picks the skills to load for a prompt |
+| `context.proactive_brief` | Adds a short brief before the agent asks |
+| `serve.vector_prewarm` | Loads the vector indexes into PostgreSQL's memory when `gbrain serve` starts |
+| `put_page.similar_pages` | Tells the agent after a save which similar pages exist |
+
+These basics are still wanted: finding a page when its alias or its exact title is the whole question, using aliases to tell who a question about links means, and storing how certain a fact is.
+
+A feature leaves this list only with new evidence and Garry's yes.
+
+Six of them wait for one fair test: `search.entity_anchoring`, `search.supersession_promote`, `search.alias_token_hop`, `search.qualified_aliases`, `search.title_qualified` and `search.keyword_phrase`. Until one passes and Garry agrees, it stays on the list.
+
+### Spending caps stay out of the rewrite
+
+GBrain will no longer manage spending caps. **Don't port them, and don't extend what `rust/crates/gbrain-store` already has of them:**
+
+- **Counting and reserving money:** `budget-tracker.ts` and `daily-ledger.ts` in `src/core/budget/`; `src/core/cycle/budget-meter.ts`; `budget-meter.ts`, `spend-authorization.ts` and `delegated-spend.ts` in `src/core/minions/`; `src/core/page-spend.ts`; and the dollar part of `src/core/page-embedding-budget.ts`.
+- **What only those use:** the tables `budget_ledger`, `budget_reservations`, `mcp_spend_reservations` and `page_derivation_spend`, and the spend columns on jobs, and `PageDerivationSpend` in `rust-next/stage1-integrated/crates/gbrain-contract/src/lib.rs`.
+- **What people see of them:** `--max-usd`, the `*.budget_usd` settings, refusals because a model has no price, and doctor checks about caps.
+
+**The Rust engine gets two things instead,** once their design is approved: each paid feature's on/off switch, and a call before and after every model call, where a hook can answer "stop".
+
+- **The two calls:** TypeScript is to get `askSpendHook()` before a model call and the function it returns after. A model call from Rust needs both.
+- **Clients without paid calls:** an owner is to be able to list clients in `mcp.paid_calls_off`. Pages they save are then held in `page_embedding_budget` with the reason `paid_calls_off`. Before the Rust engine makes embeddings, it has to leave those pages out, like pages marked `embed_skip`.
+
+**These aren't spending caps and are still wanted:** limits on tokens, time, pages and counts; usage records (`chat_usage_log`); price tables for estimates; steps that ask first; and pages held until a person approves them. Those pages share the table `page_embedding_budget` with the holds because of money (rows with `held`).
+
 ## Milestone status (verified 2026-12-17)
 
 | Milestone | Pull request | Live status | What it delivers |
@@ -109,7 +154,7 @@ The `rust-next/` workspace enforces strict compile-time and runtime checks acros
 
 - **Zero unsafe Rust:** Workspace-wide `unsafe_code = "forbid"` in [`rust-next/Cargo.toml`](../../rust-next/Cargo.toml) (enforced via `#![forbid(unsafe_code)]`), alongside `clippy::all` and `clippy::pedantic` with `-D warnings`.
 - **Deterministic crash simulation:** `gbrain-next-sim` runs seeded fault-injection scenarios (dropped unsynced writes, torn writes, subset persistence, page-cache `EIO` failures, mandatory negative controls) plus Linux `SIGKILL` recovery tests across five write boundaries.
-- **Fail-closed privacy and isolation:** Compile-time `compile_fail` doctests reject swapped IDs, forged access tokens, or mixing local and remote scopes; panics are isolated via `catch_unwind` with handle poisoning rather than aborting host processes; and secret redaction runs in guaranteed linear time.
+- **Fail-closed privacy and isolation:** Compile-time `compile_fail` doctests reject swapped IDs, forged access tokens, or mixing local and remote scopes, and panics are isolated via `catch_unwind` with handle poisoning rather than aborting host processes.
 
 ## Reproducible benchmarks vs. production caveats
 

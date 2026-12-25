@@ -8,16 +8,47 @@
 Connect with [Option 2](#option-2-openclaw-mcp-add) (stdio) when the brain runs on
 the gateway's machine, or with
 [OpenClaw's own MCP client](#remote-brain-openclaws-mcp-client-over-https) when it
-runs elsewhere. Option 1's ClawHub bundle is not available yet.
+runs elsewhere. A plugin that does this with one click in OpenClaw's **Plugins**
+page is built but not published yet: see [Option 1](#option-1-the-gbrain-plugin-not-on-clawhub-yet).
 A bot that several people DM connects over HTTP as well: see
 [One bot for several people, in DMs](#one-bot-for-several-people-in-dms).
 
-## Option 1: ClawHub bundle plugin (not available yet)
+## Option 1: the GBrain plugin (not on ClawHub yet)
 
-This project publishes no ClawHub package yet. The package named `gbrain` on
-ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
-`id`, so `openclaw plugins install clawhub:gbrain` stops with
-`plugin manifest requires id`. Don't install it; use Option 2.
+[`packages/openclaw-plugin`](../../packages/openclaw-plugin/README.md) gives an
+OpenClaw agent GBrain without Bun, an API key, a server or a login. It uses the
+GBrain on the machine or installs the stable release, creates a local brain when
+there is none, and registers the core tools as `gbrain_query`, `gbrain_search`
+and so on. It needs OpenClaw 2026.12.18 or newer, and a Mac with Apple silicon or
+x86-64 Linux with glibc unless GBrain is already installed.
+
+GBrain has not released it on ClawHub yet, so OpenClaw's Plugins page does not
+offer it. Until then, build it from a checkout:
+
+```bash
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin     # prints the .tgz path
+openclaw plugins install npm-pack:<that path> --accept-capabilities   # asks first; a script adds --force
+```
+
+Don't install what ClawHub has today: `gbrain` there is an unofficial upload of
+an old 0.10.1 build that stops with `plugin manifest requires id`, and
+`@gbrain/gbrain` has only a test version of an older design.
+
+Beside an existing setup:
+
+| Already there | What the plugin does |
+|---|---|
+| An `mcp.servers.gbrain` entry ([Option 2](#option-2-openclaw-mcp-add)) | Leaves GBrain to that entry and registers no tools. `openclaw mcp unset gbrain` and a restart switch to the plugin. |
+| `gbrain setup openclaw` | Works with it. |
+| Claude Code, Codex or `gbrain serve --http` has the PGLite brain open | Asks that program, only in a chat between the owner and the agent. Elsewhere the agent says the brain is in use. Eight of the tools can't run that way and say so. |
+| Private pages are open to local programs (`search.remote_private_pages`, `mcp.stdio_member`) | Answers only in the owner's own chat. |
+
+In a group chat, or when someone else is talking, it never returns a page marked
+`visibility: private`. In the owner's own chat such a page is hidden too, unless
+the owner sets `search.remote_private_pages` or another program has the brain
+open.
+
+## The context-engine plugin
 
 GBrain ships a slim standalone context-engine plugin at
 [`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
@@ -104,7 +135,10 @@ sessions strictly). The plugin registers the `unfold` tool so the agent can
 reopen any retained output on demand (`unfold({ id: "f1" })`, capped at
 12,000 characters by default). If folding cannot fit the available token room,
 or when manual `/compact` includes custom instructions, compaction falls back
-automatically to OpenClaw's built-in summary compactor.
+automatically to OpenClaw's built-in summary compactor. It also does when the
+stored chat passed `agents.defaults.compaction.maxActiveTranscriptBytes`
+(OpenClaw 2026.6.1 to 2026.12.8): folding shortens the prompt, not the stored
+chat, so only a summary gets it back under that limit.
 
 **Say to your agent:** *"Reopen folded tool output f1 with unfold and inspect the exact stack trace."*
 
@@ -115,9 +149,46 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
-### Prompt-cache frozen prefix and ephemeral dynamic tail (default)
+### Claude keeps its earlier thinking (default)
 
-By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
+Claude's thinking is tied to everything that came before it in the request. If
+the system prompt or an earlier message changes, Anthropic drops the thinking
+after it. So for Claude on OpenClaw's own runner (`openclaw-embedded`), GBrain
+adds text to a chat and doesn't move or change what it already added:
+
+- What GBrain has for a question (Live Context, page pointers, checkpoint and
+  notices) goes in once, as its own `<gbrain_turn_context>` message in front of
+  that question. Every later request carries it again, unchanged and in the same
+  place. Live Context and the checkpoint are sent again only when they changed,
+  and a page is pointed to again only when its pointer is no longer in the chat.
+- The system prompt holds only Core Memory and the memory SDK's text. A later
+  addition to Core Memory goes into the chat as an update. The fourth addition,
+  and any change that removes something (an edit, a page made private), puts the
+  new Core Memory in the system prompt instead, and the earlier thinking is lost
+  once.
+- These messages live in the gateway's memory and are never written to
+  OpenClaw's transcript.
+- At each new question, GBrain asks the brain whether every page it pointed to
+  may still be shown. A page that is gone, was made private or has another trust
+  tier is taken out of the chat with the thinking that followed it. The gateway
+  log then says `[gbrain] took N earlier context block(s) out of a running chat`.
+  When the brain can't be asked within 2.5 seconds, that text is left out for
+  that question only.
+
+This needs no setting and no hook permission. It covers Claude in the default
+mode and with `promptCacheMode: "tail_ephemeral"`. `promptCacheMode: "legacy"`
+keeps the old layout, where every changed context costs the earlier thinking.
+
+Claude also loses earlier thinking once when Core Memory couldn't be read in
+time, when a page is taken out, when a chat is folded or compacted, and when a
+chat continues after a gateway restart. After
+those, new thinking stays valid. To see how many blocks were lost, look for
+`replayed thinking dropped:` in the gateway log.
+
+### Prompt-cache frozen prefix and ephemeral dynamic tail (default for other models)
+
+For models other than Claude, and for Claude outside OpenClaw's own runner, the
+default (`tail_ephemeral` mode) works like this: `gbrain-context-engine` keeps
 `systemPromptAddition` byte-frozen across turns to maximize provider
 prompt-cache hits whenever `before_model_request` is granted, and falls back
 directly to `legacy` when `allowModelRequest` is unavailable or if
@@ -224,7 +295,8 @@ keyword), or explicit `ownerSessionPatterns`. Configure under
   `workspaceDir` triggers the same gateway-wide opt-out, returning a zero-IPC,
   zero-disk-write pass-through `ContextEngine` (`ownsCompaction: false`) and
   skipping `unfold` tool registration so excluded agents never load
-  `openclaw-core.ts` or touch the shared fold store
+  `openclaw-core.ts` or touch the shared fold store. Its `compact()` calls
+  OpenClaw's own compactor, so excluded agents still get summaries
 - `ownerAgentIds`: array of agent ids permitted to access the owner brain
   (default `["main"]`)
 - `ownerSessionPatterns`: explicit allowlist of glob patterns for owner
@@ -262,7 +334,9 @@ so it does not certify paid-model recall or provenance.
 
 OpenClaw keeps MCP servers under `mcp.servers` in `~/.openclaw/openclaw.json`
 (`openclaw config schema` shows the key path). Register gbrain with the CLI,
-then run `gbrain setup openclaw` so a new session knows to use it:
+then run `gbrain setup openclaw` so a new session knows to use it. While the
+gateway is running, add `--no-probe` to the first line; without it OpenClaw
+refuses to save the server:
 
 ```bash
 openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
@@ -626,9 +700,8 @@ applies and the larger skills do not load.
 
 `gbrain integrations install` expects `--target` to be the host checkout root
 that contains `.git`. If your OpenClaw workspace and its `AGENTS.md` live in a
-subdirectory (for example, AlphaClaw keeps the checkout at `~/.openclaw` and
-the workspace at `~/.openclaw/workspace`), passing the workspace directory
-fails with `target has no .git`.
+subdirectory (for example, a checkout at `~/.openclaw` with the workspace at
+`~/.openclaw/workspace`), passing the workspace directory fails with `target has no .git`.
 
 Find the checkout root and preview the install first:
 

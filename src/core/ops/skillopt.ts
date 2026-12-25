@@ -11,6 +11,7 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam, paramUse } from './op-fix.ts';
+import { paidCallerId, refusePaidWorkHere } from '../paid-calls-off.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
 
 // v0.41.18.0 (A7 + T16, codex finding #5): MCP op for federated / thin-client
@@ -38,14 +39,13 @@ import { hookSessionCwd } from '../session-cwd.ts';
 // unless the caller has run_protected_onboard. Filtered items appear in
 // the response with status='skipped_missing_scope' so the caller knows
 // what they would have gotten with the right grants.
-const ONBOARD_MODES = ['check', 'auto', 'auto-with-prompt'] as const;
 const run_onboard: Operation = {
   name: 'run_onboard',
   idempotent: false,
   outputRedaction: 'no_stored_text',
   description: 'Probe brain health + optionally submit onboard remediations. Admin scope required. Protected handlers (LLM-bearing) require run_protected_onboard scope ADDITIONALLY.',
   params: {
-    mode: { type: 'string', enum: [...ONBOARD_MODES], description: "'check' (default), 'auto', or 'auto-with-prompt'" },
+    mode: { type: 'string', description: "'check' (default), 'auto', or 'auto-with-prompt'" },
     target_score: { type: 'number', description: 'Target brain_score (default 90)' },
     max_usd: { type: 'number', description: 'USD cap for the auto modes. Auto modes need this or yes=true.' },
     yes: { type: 'boolean', description: "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted." },
@@ -53,8 +53,11 @@ const run_onboard: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const mode = p.mode ?? 'check';
-    if (!ONBOARD_MODES.some(known => known === mode)) throw invalidParam(ctx, 'run_onboard', 'mode', `run_onboard: mode must be one of ${ONBOARD_MODES.join(', ')}.`, { example: 'check' });
+    const mode = typeof p.mode === 'string' ? p.mode : 'check';
+    if (mode !== 'check' && mode !== 'auto' && mode !== 'auto-with-prompt') {
+      throw invalidParam(ctx, 'run_onboard', 'mode', 'Unknown onboarding mode. Choose check, auto or auto-with-prompt.',
+        { choices: ['check', 'auto', 'auto-with-prompt'], example: 'check' });
+    }
     const targetScore = typeof p.target_score === 'number' ? p.target_score : 90;
     let maxUsd = typeof p.max_usd === 'number' ? p.max_usd : undefined;
 
@@ -88,6 +91,8 @@ const run_onboard: Operation = {
         `Show the user the free plan from mode 'check' and get the user's OK. Then pass ${paramUse(ctx, 'yes', true)}, or ${paramUse(ctx, 'max_usd', 1)} (a spend cap in USD), with mode '${mode}'.`);
     }
 
+    refusePaidWorkHere('run_onboard');
+
     // Critical T16 + codex #5 security gate: filter out PROTECTED_JOB_NAMES
     // unless the caller has the run_protected_onboard scope IN ADDITION
     // to admin. Admin alone is insufficient.
@@ -119,7 +124,7 @@ const run_onboard: Operation = {
     // typo, the underlying queue.add would reject. Defense-in-depth.
     const result = await runRemediation(
       ctx.engine,
-      { targetScore, maxUsd, extraRemediations: allowedExtras },
+      { targetScore, maxUsd, extraRemediations: allowedExtras, ...(ctx.remote !== false ? { paidCallsClient: paidCallerId(ctx.auth) } : {}) },
       {},
     );
 
@@ -192,6 +197,7 @@ const run_skillopt: Operation = {
           { fix: hostFix(ctx, ['gbrain', 'skillopt', skillName], 'Runs the optimizer on the brain host, where no remote allowlist applies.', { consent: ['paid'] }) });
       }
     }
+    refusePaidWorkHere('run_skillopt');
     const maxCostUsd = p.max_cost_usd;
     if (ctx.remote !== false && maxCostUsd !== undefined && !(typeof maxCostUsd === 'number' && Number.isFinite(maxCostUsd) && maxCostUsd > 0)) {
       throw invalidParam(ctx, 'run_skillopt', 'max_cost_usd',

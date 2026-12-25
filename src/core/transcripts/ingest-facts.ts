@@ -34,6 +34,8 @@ export interface IngestFactsResult {
   budgetReason?: BudgetReason;
   pagesSkippedTooLarge?: number;
   pagesLockSkipped?: number;
+  pagesSkippedRetryPaused?: number;
+  pagesRetryPaused?: number;
 }
 
 export async function runIngestFacts(
@@ -64,6 +66,7 @@ export async function runIngestFacts(
     }),
   );
   return { pages: opts.slugs.length, pagesFailed: result.pages_failed, spentUsd: tracker.totalSpent,
+    pagesSkippedRetryPaused: result.pages_skipped_retry_paused, pagesRetryPaused: result.pages_retry_paused,
     budgetExhausted: result.budget_exhausted === true, ...(result.budget_reason ? { budgetReason: result.budget_reason } : {}),
     pagesSkippedTooLarge: result.pages_skipped_too_large, pagesLockSkipped: result.pages_lock_skipped };
 }

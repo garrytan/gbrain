@@ -117,6 +117,17 @@ describe.skipIf(!NODE)('gbrain setup pi --skill-loading', () => {
     expect(blocks()).toEqual(['<skills>deadline-145</skills>', '<skills>deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5) + '</skills>']);
   });
 
+  test('the worker opens the catalog and ranks whole requests while it warms, so a session\'s first run after that finds it ready', async () => {
+    const b = box();
+    expect((await setup(b, ['--skill-loading', 'resolve'])).exitCode).toBe(0);
+    const lib = 'export const GBRAIN_VERSION = "test";\nconst seen = [];\nexport function openCatalog(catalogs) { return { async resolve(input) { seen.push(catalogs[0] + ": " + input.message); return { output: { block: "<skills>" + seen.join(" | ") + "</skills>", suggestions: [{ name: "x", path: null, match_strength: "name" }], deduped: [], meta: {} } }; }, close() {} }; }\nexport async function resolveSkills() { throw new Error("unused"); }\nexport async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const sha = createHash('sha256').update(lib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), lib, { mode: 0o644 });
+    writeFileSync(statePath(b), JSON.stringify({ ...readState(b), library_sha256: sha }));
+    const out = drive(b, [['run', { prompt: 'triage the email inbox' }]]);
+    expect(out.at(-1)?.result?.message?.content).toBe('<skills>pi-user: deploy the web service to production | pi-user: write a short report about the meeting notes | pi-user: triage the email inbox</skills>');
+  });
+
   test('resolve: catalog, library, state and extension, a self-test under Node and pi --help proving Pi loads it; a brainless home stays brainless', async () => {
     const b = box();
     const r = await setup(b, ['--skill-loading', 'resolve']);

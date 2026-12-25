@@ -1,5 +1,7 @@
 /** Exact master SQL leaves for the Track 2 purge and repair caller conversions. */
 import type { SqlExecutor } from './executor.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { notPurgedMirrorSql } from './timeline.ts';
 import type { ImpactLogInsert, PagePurgeReplay } from '../engine-members/track2-repair.ts';
 
 // These two exact master statements cannot be fragments: their positional bindings are an
@@ -145,5 +147,7 @@ export async function deriveAccessReaders(sql: SqlExecutor, pageId: number) {
 }
 
 export async function rewriteTimelineRow(sql: SqlExecutor, row: { id: number; source: string; summary: string; detail: string }): Promise<void> {
-  await sql.executeRaw('UPDATE timeline_entries SET source=$2, summary=$3, detail=$4 WHERE id=$1', [row.id, row.source, row.summary, row.detail]);
+  const { text, params } = renderFragment(sqlFragment`UPDATE timeline_entries t SET source=${row.source}, summary=${row.summary}, detail=r.next FROM (SELECT ${row.detail}::text AS next) r, pages p
+    WHERE t.id=${row.id} AND p.id=t.page_id AND ${trustedSql(notPurgedMirrorSql('r.next', 'p.source_id'))}`);
+  await sql.executeRaw(text, params);
 }
