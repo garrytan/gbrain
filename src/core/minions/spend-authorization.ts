@@ -185,7 +185,7 @@ function resumeArgv(record: SpendAuthorization, capUsd: number | null): string[]
   for (let i = 0; i < record.argv.length; i++) {
     const a = record.argv[i]!;
     if (a === '--max-usd' || a === '--max-cost' || a === '--max-cost-usd') { i++; continue; }
-    if (/^--max-(usd|cost|cost-usd)=/.test(a) || a === '--yes' || a === '-y' || a === '--no-confirm') continue;
+    if (/^--max-(usd|cost|cost-usd)=/.test(a) || a === '--yes' || a === '-y' || a === '--no-confirm' || a === '--start-over') continue;
     argv.push(a);
   }
   return capUsd === null ? [...argv, '--yes'] : [...argv, '--max-usd', resumeMaxUsd(capUsd).toFixed(2), '--yes'];
