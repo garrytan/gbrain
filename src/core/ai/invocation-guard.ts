@@ -40,7 +40,9 @@ function settleOrDefer(permit: AIInvocationPermit, usage: AIInvocationUsage | nu
   return permit.defer ? permit.defer(usage) : permit.settle(usage);
 }
 export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPermit>;
-const guards = new AsyncLocalStorage<AIInvocationGuard>();
+/** `preflightOnly`: it checks each call and holds nothing (a `keepRetries` preflight with no guard around it). */
+type InstalledGuard = AIInvocationGuard & { preflightOnly?: boolean };
+const guards = new AsyncLocalStorage<InstalledGuard>();
 const refused = new WeakSet<object>();
 
 /** Preserve admission refusals through provider fallback/error normalization. */
@@ -63,14 +65,34 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
       defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
   }, run);
 }
-export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>): Promise<T> {
+/** `keepRetries`: with no guard around it the preflight only checks, so `hasAIInvocationGuard` stays false and the SDK keeps its own retries. */
+export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts: { keepRetries?: boolean } = {}): Promise<T> {
   const parent = guards.getStore();
-  return guards.run(async call => {
+  const guard: InstalledGuard = async call => {
     await preflight(call);
     return parent ? parent(call) : { settle: async () => {} };
-  }, run);
+  };
+  guard.preflightOnly = opts.keepRetries === true && !hasAIInvocationGuard();
+  return guards.run(guard, run);
 }
-export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
+export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined && !hasAIInvocationPreflightOnly(); }
+/** True inside a `keepRetries` preflight with no guard around it: each call must still go through `invokeAI`. */
+export function hasAIInvocationPreflightOnly(): boolean { return guards.getStore()?.preflightOnly === true; }
+/** `model` for one `invokeAI` call: under a `keepRetries` preflight, the SDK's second and later attempts run the preflight again. */
+export function preflightRetries<M>(model: M, call: AIInvocation): M {
+  const guard = guards.getStore();
+  if (!guard?.preflightOnly || typeof model !== 'object' || model === null) return model;
+  let attempts = 0;
+  return new Proxy(model, { get(target, key) {
+    const value = Reflect.get(target, key, target);
+    if (typeof value !== 'function') return value;
+    if (key !== 'doEmbed' && key !== 'doGenerate') return value.bind(target);
+    return async (...args: unknown[]) => {
+      if (attempts++) await admit(guard, call);
+      return value.apply(target, args);
+    };
+  } });
+}
 
 /**
  * Who a model call is for: the write request, effect, job or cycle phase that
@@ -159,16 +181,19 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
   }
 }
 
-async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
-  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
-  const guard = guards.getStore();
-  if (!guard) return run();
-  let permit: AIInvocationPermit;
-  try { permit = await guard(call); }
+async function admit(guard: AIInvocationGuard, call: AIInvocation): Promise<AIInvocationPermit> {
+  try { return await guard(call); }
   catch (error) {
     if (typeof error === 'object' && error !== null) refused.add(error);
     throw error;
   }
+}
+
+async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
+  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  const guard = guards.getStore();
+  if (!guard) return run();
+  const permit = await admit(guard, call);
   call.onAdmitted?.(permit.reservationIds ?? []);
   let result: T;
   try { result = await run(); }

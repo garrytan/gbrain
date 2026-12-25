@@ -615,6 +615,10 @@ jobs:
         run: bun test --timeout 60000 test/backup-stale-socket-5312.test.ts
       - name: Hidden console windows from detached processes (#4992)
         run: bun test --timeout 300000 test/windows-hidden-console.test.ts test/spawn-windows-hide.test.ts test/scripts/windows-hide-guard.test.ts
+      # TypeScript 7 is a separate native program per platform; the typecheck jobs run it on Linux and macOS.
+      - name: The type checker starts on Windows
+        if: runner.os == 'Windows'
+        run: bun run typecheck --version
       # A PGLite data dir too deep for afunix's 108-byte sun_path binds its sockets in the per-user run dir instead,
       # under a non-ASCII profile path, with a 20-cycle bind/close stability probe (Bun Windows IPC crash class, #6462).
       - name: Long Windows PGLite IPC paths use the per-user run dir (#6573)
@@ -787,6 +791,20 @@ jobs:
         run: |
           bun run check:bash32
           bash scripts/run-with-receipt.sh verify-tests bash32 -- bun test --timeout 60000 test/scripts/check-bash32.test.ts
+      # A pinned, checksummed release of the reference age program opens the files gbrain writes, and gbrain
+      # opens its files. The guide's script and gbrain must agree on every good, damaged and forged backup. The unit
+      # shards have no age and skip these files; here a missing one fails. test/custody-stock-age.test.ts has its own
+      # lane, which fails when any of its tests is skipped, so the stress gate knows that it runs here.
+      - name: Encrypted credential files open with stock age
+        env:
+          GBRAIN_TEST_REQUIRE_AGE: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: |
+          GBRAIN_TEST_AGE_BIN="$(bash scripts/ci-install-age.sh "$RUNNER_TEMP/age")"
+          export GBRAIN_TEST_AGE_BIN
+          bash scripts/run-with-receipt.sh verify-tests custody-guide -- bun test --timeout 120000 test/custody-guide-script.test.ts
+          bash scripts/run-with-receipt.sh stock-age stock-age -- bun test --timeout 120000 test/custody-stock-age.test.ts
+          bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" stock-age
       # recipes/agent-voice's vitest unit suite (109 tests) ran in no workflow;
       # pinned vitest + ws into a temp prefix, ~10s.
       - name: agent-voice recipe unit tests (vitest)
@@ -810,13 +828,11 @@ jobs:
     # 121 s in verify's pool and timed out at the cap. A timed-out tsc also
     # writes no tsbuildinfo, so every rerun restored the same stale state.
     # Step timeout from measurement: 3 x the worst cold CI time (121 s) is
-    # about 6 minutes per attempt. tsc is single-threaded, so 4 vCPUs (16 GB)
-    # do the work of verify's 8. A cold tsc of the tree peaks at about 6.5 GB
-    # RSS (6.51 GB on gbrain#9184's head, 2026-11-11), close to the heap cap
-    # in package.json's typecheck script; an incremental run seeded from a
-    # distant head's tsbuildinfo goes past it and aborts (exit 134).
-    # scripts/ci-typecheck.sh then runs it once more from cold, so the step
-    # and job allow two attempts.
+    # about 6 minutes per attempt. Those times are TypeScript 5.9.3. Since
+    # 2026-12-23 the script runs TypeScript 7, which checks in parallel: cold,
+    # 24-38 s and 6.2 GB on 4 cores. An attempt that aborts or times out from a
+    # restored state runs once more from cold (scripts/ci-typecheck.sh), so the
+    # step and job allow two attempts.
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 21
     steps:
@@ -1579,7 +1595,9 @@ jobs:
 
   # PR stress gate (docs/TESTING.md#stress-gate): every added or modified test
   # file, plus direct importers of changed test/helpers/ files by the fan-in
-  # rule, runs 10 times with a fresh database per iteration. Named exception
+  # rule, runs once per pull-request push with a fresh database per iteration
+  # (10 times on merge_group and a stress dispatch; ready-check.yml runs a pull
+  # request's 10 before it lands). Named exception
   # (docs/TESTING.md#event-parity): outside pull_request and merge_group it
   # succeeds with "not a PR event", since push and nightly runs execute every
   # file. Its conclusion is success or failure, never skipped, so test-status

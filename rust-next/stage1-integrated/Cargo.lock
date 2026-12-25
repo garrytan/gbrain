@@ -82,6 +82,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-query"
+version = "0.1.0"
+dependencies = [
+ "gbrain-records",
+ "gbrain-search",
+ "gbrain-steps",
+ "redb",
+ "roaring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gbrain-records"
+version = "0.1.0"
+dependencies = [
+ "redb",
+ "roaring",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "gbrain-search"
 version = "0.1.0"
 dependencies = [
@@ -89,6 +113,14 @@ dependencies = [
  "gbrain-wal",
  "roaring",
  "rustix",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "gbrain-steps"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "unicode-normalization",
 ]
 
@@ -153,6 +185,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

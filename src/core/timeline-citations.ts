@@ -1,7 +1,25 @@
 import { inlineCodeSpans } from './fence-scan.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
+import { finder, matchesAt, NONE, replaceMatches, restOfLine } from './text-scan.ts';
 
 const CITATION_TIMELINE_RE = /\[Source:\s*([^\]]+?,\s*\d{4}-\d{2}-\d{2})\s*\]/g;
+const CITATION_OPENER = '[Source:';
+
+function datedCitationMatches(text: string): Generator<RegExpExecArray> {
+  const nextOpen = finder(text, CITATION_OPENER);
+  const nextClose = finder(text, ']');
+  return matchesAt(text, CITATION_TIMELINE_RE, from => {
+    for (let open = nextOpen(from); open !== NONE; open = nextOpen(nextClose(open))) {
+      const close = nextClose(open);
+      if (close === NONE) return -1;
+      // The source, a comma and the date right before the bracket.
+      const body = text.slice(open + CITATION_OPENER.length, close).trimEnd();
+      const source = body.slice(0, -10).trimEnd();
+      if (source.length > 1 && source.endsWith(',') && /^\d{4}-\d{2}-\d{2}$/.test(body.slice(-10))) return open;
+    }
+    return -1;
+  });
+}
 /**
  * #6226: one `source, YYYY-MM-DD` of a citation body. A `;` separates two
  * sources only right after a date, so `[Source: call; follow-up email,
@@ -15,8 +33,41 @@ const LEGACY_CITATION_RE = /^(.+?),\s*(\d{4}-\d{2}-\d{2})$/s;
  * Dated timeline bullets (`- **YYYY-MM-DD** | …`, and the `YYYY年M月D日` form)
  * the database-side bullet parser reads; its inline-citation pass skips them.
  */
-export const TIMELINE_LINE_RE = /^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/;
-export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/;
+export const TIMELINE_LINE_RE = restOfLine(/^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/);
+export const TIMELINE_LINE_RE_CN = restOfLine(/^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/);
+/**
+ * #13877: the longest `source`, in UTF-8 bytes, that always fits `idx_timeline_dedup`: a btree entry on an 8 kB page holds
+ * 2704 bytes, and the other columns and headers take 56. A line with more text before its first dash is one summary.
+ */
+export const TIMELINE_SOURCE_MAX_BYTES = 2648;
+
+/**
+ * Index of the first dash (—, –, -) that has whitespace on both sides and sits
+ * outside every markdown-link span. Hyphens inside link targets
+ * (`../people/alice-example.md`) and dashes inside link labels
+ * (`[Deals — Q1 Review](...)`) are content, not delimiters — splitting on
+ * them shatters one entry into two fragments whose halves re-insert on
+ * every sync (the (page_id, date, summary, source) uniqueness sees each
+ * fragment shape as a new row). Returns -1 without one.
+ */
+export function firstSpacedDash(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '[' || c === '(') depth++;
+    else if (c === ']' || c === ')') { if (depth > 0) depth--; }
+    else if (
+      depth === 0 &&
+      (c === '—' || c === '–' || c === '-') &&
+      i > 0 && /\s/.test(text[i - 1]!) &&
+      i + 1 < text.length && /\s/.test(text[i + 1]!)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
 
 /**
@@ -142,6 +193,15 @@ function stripQuotePrefix(line: string): string {
 const CALLOUT_MARKER_RE = /^\[![A-Za-z0-9_-]+\][+-]?(?:\s+|$)/;
 const CITATION_ANY_RE = /\[Source:[^\]]*\](?:\((?:[^()]|\([^()]*\))*\))?/g;
 
+function withoutCitations(text: string): string {
+  const nextOpen = finder(text, CITATION_OPENER);
+  const nextClose = finder(text, ']');
+  return replaceMatches(text, matchesAt(text, CITATION_ANY_RE, from => {
+    const open = nextOpen(from);
+    return open === NONE || nextClose(open) === NONE ? -1 : open;
+  }), () => '');
+}
+
 function isCalloutHeaderLine(line: string): boolean {
   return CALLOUT_MARKER_RE.test(stripQuotePrefix(line));
 }
@@ -150,7 +210,7 @@ function isCitationOnlyQuoteLine(rawLine: string, maskedLine: string, prefixLen:
   const maskedInner = maskedLine.slice(prefixLen).trim();
   if (!maskedInner.includes('[Source:')) return false;
   const rawInner = rawLine.slice(prefixLen).trim();
-  return rawInner.replace(CITATION_ANY_RE, '').trim() === '';
+  return withoutCitations(rawInner).trim() === '';
 }
 
 function updateOpenCitation(currentlyOpen: boolean, line: string): boolean {
@@ -308,13 +368,13 @@ function readCitations(content: string, opts: CitationOpts, reading: CitationRea
   const result: InlineCitationTimelineCandidate[] = [];
   if (!content.includes('[Source:')) return result;
   const summaryOf = (text: string, quoted: boolean, codes?: string[]) => {
-    const stripped = stripHtmlComments(text).replace(/\[Source:[^\]]*\](?:\((?:[^()]|\([^()]*\))*\))?/g, '');
+    const stripped = withoutCitations(stripHtmlComments(text));
     const unwrapped = (legacy ? stripped : unwrapEmphasis(stripped)).replace(/^[-*>#\s]+/, '');
     const lead = splitQuotes && quoted ? unwrapped.replace(CALLOUT_MARKER_RE, '') : unwrapped;
     return (codes ? lead.replace(CODE_PLACEHOLDER_RE, (_, i: string) => codes[Number(i)]!) : lead).replace(/\s+/g, ' ').trim().slice(0, 300);
   };
   for (const paragraph of citationParagraphs(content, opts, keepCode, splitQuotes)) {
-    const matches = [...paragraph.text.matchAll(CITATION_TIMELINE_RE)];
+    const matches = [...datedCitationMatches(paragraph.text)];
     if (matches.length === 0) continue;
     const withCode = keepCode ? summaryOf(paragraph.withCode, paragraph.quoted, paragraph.codes) : '';
     // Restored code that completes citation or comment markup running outside its span reads as the masked text did.

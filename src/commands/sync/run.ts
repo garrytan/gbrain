@@ -658,7 +658,8 @@ async function runSyncAll(
     ) {
       try {
         const outcome = await resolveSyncEmbedBackfill(engine, src.id, {
-          reason: 'sync_all', autoSubmitDisabled: noAutoEmbed,
+          // An explicit --no-embed never submits a backfill; the outcome names the command that embeds later.
+          reason: 'sync_all', autoSubmitDisabled: noAutoEmbed || noEmbed,
         });
         embedBackfillBySource.set(src.id, outcome);
         writeHuman(`  → ${formatSyncEmbedBackfillOutcome(outcome, src.name)}`);

@@ -14,6 +14,10 @@ export async function getConfigValues(exec: LegacyUnscopedRead, keys: readonly s
   return exec.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"', [[...keys]]);
 }
 
+/** Every key with `prefix`, with its value. */
+export const readConfigWithPrefix = (raw: BrainEngine['executeRaw'], prefix: string): Promise<Array<{ key: string; value: string }>> =>
+  raw<{ key: string; value: string }>('SELECT key, value FROM config WHERE starts_with(key, $1) ORDER BY key', [prefix]);
+
 /**
  * One key's stored value, null without a row, on the engine's own `executeRaw` (inside `transaction()` the transaction's
  * connection). The text is the statement persistence/sync-admission.ts readSyncAdmission ran, byte for byte, which

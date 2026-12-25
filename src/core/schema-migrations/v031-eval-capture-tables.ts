@@ -31,9 +31,11 @@ export const v031: Migration = {
         DO $$
         DECLARE
           has_bypass BOOLEAN;
+          has_data_api BOOLEAN;
         BEGIN
           SELECT EXISTS (SELECT 1 FROM pg_roles pr WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)) INTO has_bypass; -- #1385: superuser + inherited-role BYPASSRLS, not just the role's own rolbypassrls
-          IF NOT has_bypass THEN
+          SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'authenticator', 'service_role')) INTO has_data_api;
+          IF NOT has_bypass AND has_data_api THEN
             RAISE EXCEPTION 'v31 eval_capture_tables: role % does not have BYPASSRLS privilege — cannot enable RLS safely. Grant it (as postgres or a managed-Postgres master user): ALTER ROLE % BYPASSRLS; then re-run. The migration will retry automatically on the next initSchema call.', current_user, current_user;
           END IF;
 
@@ -56,7 +58,6 @@ export const v031: Migration = {
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           );
           CREATE INDEX IF NOT EXISTS idx_eval_candidates_created_at ON eval_candidates (created_at DESC);
-          ALTER TABLE eval_candidates ENABLE ROW LEVEL SECURITY;
 
           CREATE TABLE IF NOT EXISTS eval_capture_failures (
             id SERIAL PRIMARY KEY,
@@ -64,9 +65,14 @@ export const v031: Migration = {
             reason TEXT NOT NULL CHECK (reason IN ('db_down', 'rls_reject', 'check_violation', 'scrubber_exception', 'other'))
           );
           CREATE INDEX IF NOT EXISTS idx_eval_capture_failures_ts ON eval_capture_failures (ts DESC);
-          ALTER TABLE eval_capture_failures ENABLE ROW LEVEL SECURITY;
 
-          RAISE NOTICE 'v31: eval_capture tables ready (role % has BYPASSRLS)', current_user;
+          IF has_bypass THEN
+            ALTER TABLE eval_candidates ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE eval_capture_failures ENABLE ROW LEVEL SECURITY;
+            RAISE NOTICE 'v31: eval_capture tables ready (role % has BYPASSRLS)', current_user;
+          ELSE
+            RAISE WARNING 'v31: this server has no Data API role, so row-level security stays off for role %', current_user;
+          END IF;
         END $$;
       `,
     pglite: `

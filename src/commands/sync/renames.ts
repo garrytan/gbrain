@@ -374,10 +374,10 @@ async function applyRename(
  * #5431: the stale old row's identity follows the page to the row now live at
  * `newSlug`, in one transaction: `old -> new` is recorded as a slug alias so
  * `[[old]]` keeps resolving, slug-keyed rows (facts, withdrawals, declared
- * aliases) move, and page-id-keyed rows (edges, timeline, versions) move with
- * duplicates on their unique keys dropped from the stale side.
+ * aliases) move, and every other record of the page moves (engine-sql/page-move.ts).
+ * Returns both rows' ids once the records have moved.
  */
-export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<void> {
+export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<{ from: number; to: number } | undefined> {
   const rows = await engine.executeRaw<{ slug: string; id: number | string }>(
     'SELECT slug, id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [staleSlug, newSlug]]);
   const from = rows.find(r => r.slug === staleSlug), to = rows.find(r => r.slug === newSlug);
@@ -391,6 +391,7 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
     });
   });
   if (publication) await markBeliefCommits(engine, [publication]).catch(() => undefined);
+  return { from: Number(from.id), to: Number(to.id) };
 }
 
 /** The reconcile's own "cannot prove the old row stale" verdict: the one throw that keeps the `<rename:…>` sentinel by design. */
@@ -567,13 +568,13 @@ async function reconcileRenameFallback(
             // edges, timeline and versions move to the row that materialized
             // at the destination (deduplicated on the links key) before the
             // row itself is soft-deleted.
-            await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
+            const movedOn = await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
             // #4587: soft-delete the stale claimant (72h recovery) —
             // candidates come from activeSlugsBySourcePath, so every s
             // is an ACTIVE row and the flip always applies. Same scope
             // fallback updateSlug/renameOpts use ('default' when the
             // caller threads no sourceId).
-            await softDeleteSyncPages(engine, [s], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID });
+            await softDeleteSyncPages(engine, [s], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, movedOn });
             deletedSlugs.add(s); // never hand a deleted slug to auto-embed
             serr(`  [sync] rename reconciled: soft-deleted stale row ${s} (recoverable 72h; ${from} -> ${to} fell back to add).`);
           }

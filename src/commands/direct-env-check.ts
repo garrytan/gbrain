@@ -112,14 +112,18 @@ export function classifyStaticDirectUrlMismatch(mainUrl: string, directUrl: stri
   const main = parsePgRoute(mainUrl);
   const direct = parsePgRoute(directUrl);
   if (!main || !direct) return null;
-  if (main.database !== direct.database) return 'db_name';
+  // A pooler can publish a database under its own name (PgBouncer `brain = dbname=brain_prod`), so two names prove two
+  // databases only on one server, or behind Supabase's pooler, which keeps the names (#13330).
+  const loopback = (h: string) => h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  const sameServer = main.port === direct.port && (main.host === direct.host || (loopback(main.host) && loopback(direct.host)));
+  const supabasePooler = [main, direct].some((route) => route.host.endsWith('.pooler.supabase.com'));
+  if (main.database !== direct.database && (sameServer || supabasePooler)) return 'db_name';
   if (main.supabaseRef && direct.supabaseRef && main.supabaseRef !== direct.supabaseRef) return 'supabase_ref';
   if (main.host === direct.host) {
     if (main.port === direct.port || isSupabasePoolerPair(main, direct)) return null;
     return 'port';
   }
-  const isLoopback = (h: string) => h === 'localhost' || h === '127.0.0.1' || h === '::1';
-  if (isLoopback(main.host) && isLoopback(direct.host)) {
+  if (loopback(main.host) && loopback(direct.host)) {
     return main.port === direct.port ? null : 'port';
   }
   if (isDerivedSupabasePartner(mainUrl, directUrl) || isDerivedSupabasePartner(directUrl, mainUrl)) return null;

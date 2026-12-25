@@ -17,6 +17,8 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
+import { throughConnectionLoss } from './settled-transaction.ts';
+import { paidSaveLost, settledPaidSave } from './import-paid-save.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
@@ -26,7 +28,7 @@ import { applyImportFences } from './fence-repair/import-step.ts';
 import type { FenceIssueWire } from './fence-repair/tier1.ts';
 import type { FenceFix } from './fence-repair/types.ts';
 import { classifyStoredType } from './schema-pack/type-usage.ts';
-import { prepareFenceAwareMarkdownChunks } from './markdown-chunks.ts';
+import { prepareRefreshableFenceChunks } from './markdown-chunks.ts';
 import { prepareCodeChunks, installCodeChunkEdges, mapCodeEdges } from './code-chunks.ts';
 import { detectCodeLanguage, CHUNKER_VERSION, GRAMMAR_REVISIONS, type SupportedCodeLanguage } from './chunkers/code.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
@@ -34,7 +36,7 @@ import { decodeGuardedIsobmffImage, parseMaxImagePixelsConfig, readOptionalEngin
 import { continueDeferredProjection, DEFERRED_CHUNK_REPLACEMENT, installPageEmbeddings, installPageProjection, preparePageProjection, projectionBelowSafeFence, queuePageProjection,
   readProjectionSnapshot, resealSafeChunks, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
 import { sanitizeText } from './batch-rows.ts';
-import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted, safeChunksFilter } from './search/safe-chunks.ts';
+import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted, rebuildDue, safeChunksFilter } from './search/safe-chunks.ts';
 import { planEmbeddingReuse } from './embed-reuse.ts';
 import { reuseStoredChunkVectors, type KeptChunkRow } from './import-chunk-reuse.ts';
 import { applyMoveWaves, planImportChunkWrites } from './page-state/chunk-moves.ts';
@@ -72,13 +74,14 @@ import { runGuardrails } from './guardrails.ts';
 import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
 import { isImportDbOnlySlug } from './persistence/source-storage.ts';
-import { mergeHiddenFactRows } from './import-hidden-rows.ts';
-import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
+import { keepWithheldRows, mergeHiddenFactRows } from './import-hidden-rows.ts';
+import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealAppliedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
 import type { SegmentedStagingOwner } from './page-body/ingest.ts';
 import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
+import { keepLeftOutLabels } from './persistence/label-edit.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
 
 /**
@@ -234,6 +237,8 @@ export async function importFromContent(
     existingSnapshot?: import('./page-state/types.ts').PageSnapshot | null;
     /** Internal canonical metadata, after protected-body overlays and before hashing. */
     prepareFrontmatter?: (page: ParsedPage) => void;
+    /** The content is a page write, not a file: what it leaves out about who reads the page stays (keepLeftOutLabels). */
+    replacesPage?: boolean;
     noEmbed?: boolean;
     sourceId?: string;
     /**
@@ -454,8 +459,7 @@ export async function importFromContent(
     // The same hazard covers the `timeline` column (#4546): a Facts fence
     // below the `<!-- timeline -->` sentinel is a normal placement, and #4547
     // strips its non-'world' rows for remote readers too — so a round-trip
-    // write-back arrives missing those rows as well. Each column merges
-    // against its own stored counterpart (splitBody keeps fences in place).
+    // write-back arrives missing those rows as well. Each column merges against its own stored counterpart (splitBody keeps fences in place).
     // #6188 (E7): Tier 1 in place before the hidden-row merge and withdrawal preservation; the hash covers the normalized body.
     const sent = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
     const fences = await applyImportFences({ engine, sourceId: sourceId ?? 'default', slug, mode: opts.fences ?? 'lenient', screened: opts.fenceScreen, screen, parsed, activePack: opts.activePack, remote: opts.remote === true, existing });
@@ -468,6 +472,7 @@ export async function importFromContent(
     const kept = opts.remote === true && existing && (!opts.preserveStoredFactsVerbatim || bodyUnread(existing)) && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
+    if (opts.sourcePath !== undefined || opts.remote === true) await keepWithheldRows(engine, slug, parsed, existing);
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug)).trim();
 
@@ -505,6 +510,7 @@ export async function importFromContent(
     // (parsedPage.tags was sorted by the old inline `.sort()` mutation).
     const suppliedTrustMarker = parsed.frontmatter.trust_tier; // CEO-21: the no-op check also reads the caller's own marker
     if (parsed.type === 'household' || existing?.type === 'household' || existing?.frontmatter?.household_role !== undefined || parsed.frontmatter.household_role !== undefined) await (await import('./household/placement.ts')).householdWriteAdmission(engine, sourceId ?? 'default', slug, parsed, existing, opts.remote !== false, opts.householdOwner); if (parsed.type === 'rule' || existing?.type === 'rule') (await import('./rules/admission.ts')).ruleWriteAdmission(slug, parsed, existing);
+    if (opts.replacesPage && existing && !existing.deleted_at) keepLeftOutLabels(parsed, existing.frontmatter);
     if (opts.prepare) opts.prepareFrontmatter?.(parsed);
     parsed.tags.sort();
     const hash = contentHash({
@@ -542,7 +548,9 @@ export async function importFromContent(
     };
 
     // Rebuild stale projections without granting --force-rechunk's external-ID dedup override.
-    const needsProjectionRebuild = !opts.prepare && existing && existing.text_projection_revision !== existing.knowledge_revision;
+    // #13556: a page whose queued rebuild is due is served from the index it has, so an unchanged import only rebuilds that index.
+    const projectionDue = !!existing && rebuildDue(existing);
+    const needsProjectionRebuild = !opts.prepare && existing && !projectionDue && existing.text_projection_revision !== existing.knowledge_revision;
     const embedSkipChanged = !!existing && isEmbedSkipped(existing.frontmatter) !== isEmbedSkipped(parsed.frontmatter);
     // #3694 one-time reconcile: a row written by the PRE-fix putPage formula
     // carries the legacy hash. When the parsed file matches that legacy hash,
@@ -574,13 +582,13 @@ export async function importFromContent(
           apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
       }
       await persistUnchanged();
-      const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
+      const resealed = reseal || projectionDue ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
       return { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
     }
 
     if (existing && legacyHashMatch && bodyStorageOf(existing) === 'segmented') throw pageBodySegmentedError(existing, 'legacy hash reconciliation');
     if (existing && legacyHashMatch && fileBodyMatchesStored(content, slug, existing) && await persistUnchanged(true)) {
-      const resealed = await projectionBelowSafeFence(engine, existing.id) ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
+      const resealed = projectionDue || await projectionBelowSafeFence(engine, existing.id) ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
       return { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
     }
 
@@ -629,7 +637,7 @@ export async function importFromContent(
     // dispositions) in the provider-free path used by background rebuilds too.
     const bodyBytes = Buffer.byteLength(parsed.compiled_truth, 'utf-8') + Buffer.byteLength(parsed.timeline ?? '', 'utf-8');
     const storage = await stringWriteStorage(engine, bodyBytes, bodyStorageOf(existing));
-    const chunks = storage.storage === 'segmented' ? [] : await prepareFenceAwareMarkdownChunks(engine, sourceId ?? 'default', slug, parsed);
+    const { chunks, refresh: refreshFenceChunks } = storage.storage === 'segmented' ? { chunks: [], refresh: async () => false } : await prepareRefreshableFenceChunks(engine, sourceId ?? 'default', slug, parsed);
 
     // Embedding failures propagate unless onPostCommitEmbedding lets the caller
     // report enrichment separately from the already-persisted content.
@@ -713,10 +721,15 @@ export async function importFromContent(
     // for single-source callers.
     const txOpts = { sourceId: sourceId ?? 'default' };
     let persistedProjection: ProjectionSnapshot | null = null;
-    const [timeZone, mentionPolicy] = await Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
+    // Embeddings this import just paid for exist only here until the commit, so a lost connection repeats the save, never the file.
+    const paidVectors = !opts.prepare && chunks.some((chunk, i) => chunk.embedding && !reused.has(i));
+    const readSettings = () => Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
+    const [timeZone, mentionPolicy] = await (paidVectors ? throughConnectionLoss(engine, readSettings).catch(error => { throw paidSaveLost(slug, error); }) : readSettings());
     let chunkReplacementDeferred = false;
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
       if (!opts.coordinated) await assertImportBase(tx, slug, txOpts.sourceId, existing, reused.size > 0);
+      // #13556: a fence row whose state changed since the preparation is chunked as it stands now; this write settles the rebuild that change queued.
+      if (await refreshFenceChunks(tx) && !noEmbed && chunks.some(c => !c.embedding)) embeddingDeferred = true;
       // #5984: the canonical writes go out in two pipelined waves of mutually independent statements; the
       // second depends on the first (the page row and its id, the old chunks gone). A failure rolls back the caller's transaction.
       // v0.29.1 — compute effective_date from frontmatter precedence chain.
@@ -838,7 +851,7 @@ export async function importFromContent(
         },
       ]);
       if (!opts.coordinated && !segmented && !deferChunks) await sealPageTextProjection(tx, slug, txOpts.sourceId);
-      if (!opts.coordinated && segmented?.applied?.complete) await sealSegmentedPage(tx, segmented.applied.pageId);
+      if (!opts.coordinated && segmented?.applied) await sealAppliedPage(tx, segmented.applied.pageId, segmented.applied);
 
       // v0.19.0 E1 — doc↔impl linking: if this markdown page cites code paths
       // (e.g. 'src/core/sync.ts:42'), create bidirectional edges to the code
@@ -864,7 +877,7 @@ export async function importFromContent(
         // guard. Deferred provider results cannot replace newer text or chunks.
         persistedProjection = await readProjectionSnapshot(tx, slug, txOpts.sourceId);
       }
-      if (segmented?.applied) return { pageId, sealed: !opts.coordinated && segmented.applied.complete, segmented: { complete: segmented.applied.complete } };
+      if (segmented?.applied) return { pageId, sealed: !opts.coordinated && segmented.applied.complete, segmented: segmented.applied };
       // The reason routes a resident or drain rebuild of this revision to the bounded continuation.
       if (deferChunks) await queuePageProjection(tx, txOpts.sourceId, slug, DEFERRED_CHUNK_REPLACEMENT);
       if (deferChunks) return { pageId, sealed: false, projectionPending: true as const };
@@ -878,7 +891,8 @@ export async function importFromContent(
       apply: applyPrepared, ...(segmented ? { afterCommit: async (target: BrainEngine) => { await segmented.afterCommit(target); }, segmented }
         : opts.boundedChunkWrites ? { afterCommit: async (target: BrainEngine) => { if (chunkReplacementDeferred) await continueDeferredProjection(target, txOpts.sourceId, slug); } } : {}),
     });
-    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate)).catch(async (err: unknown) => {
+    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate),
+      paidVectors ? settledPaidSave(engine, slug) : undefined).catch(async (err: unknown) => {
       await abortSegmentedStaging(engine, segmented?.prepared);
       // #4287: name the dimension-mismatch rollback instead of letting the bare
       // pgvector message ("expected N dimensions, not M") surface with no code,
@@ -1020,7 +1034,7 @@ export async function importFromFile(
     /** Wave B: the segmented-storage policy, read once per command; with the switch on, a Markdown file over the single-string ceiling imports streamed. Absent: it refuses as before. */
     bodyPolicy?: PageBodyPolicy;
     /** GST-4056: the channel of this write, stored as the page's content author (importFromContent `content_author`). */
-    content_author?: string | null;
+    content_author?: string | null; /** The file's text, when the caller has already acted on it: the file is not read again. */ text?: string;
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
@@ -1039,7 +1053,7 @@ export async function importFromFile(
       refusal: { code: 'file_too_large', message: `File too large (${stat.size} bytes, max ${maxBytes}).` }, skip_reason: 'file_too_large' };
   }
 
-  let content = readSourceFileSync(filePath, 'utf-8').replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
+  let content = (opts.text ?? readSourceFileSync(filePath, 'utf-8')).replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
 
   // Defense-in-depth for callers that bypass the sync/import classifiers
   // (direct importFromFile, reindex, capture paths): a malformed filename is
@@ -1418,7 +1432,7 @@ export async function importCodeFile(
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
-  await maintenanceTransaction(engine, apply);
+  await maintenanceTransaction(engine, apply, undefined, !opts.noEmbed && needsEmbedIndexes.some(i => chunks[i]!.embedding) ? settledPaidSave(engine, slug) : undefined);
 
   // v0.20.0 Cathedral II Layer 5 (A1): extracted call-site edges persist
   // in code_edges_symbol (unresolved — we don't attempt within-file target
@@ -1537,8 +1551,10 @@ export interface ImportTransactionSpec {
 export async function withImportTransaction(
   engine: BrainEngine,
   spec: ImportTransactionSpec,
+  /** The chunks carry provider output this import just paid for. */
+  paid = false,
 ): Promise<void> {
-  await maintenanceTransaction(engine, tx => applyImportTransaction(tx, spec));
+  await maintenanceTransaction(engine, tx => applyImportTransaction(tx, spec), undefined, paid ? settledPaidSave(engine, spec.slug) : undefined);
 }
 
 async function applyImportTransaction(tx: BrainEngine, spec: ImportTransactionSpec): Promise<void> {
@@ -1914,12 +1930,14 @@ export async function importImageFile(
   // EXIF metadata (cherry-2). Pure JS, sub-ms; no concurrency knob needed.
   const exif = await readExifSafe(buf);
 
+  // Read before anything is paid for, so a lost connection here costs nothing.
+  const distrusted = existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id);
   // OCR opt-in (cherry-1). Runs through the per-process limiter so 100
   // images first-import doesn't serialize into 200s of OCR latency.
   const ocr = opts.noEmbed
     ? { text: '', successful: false }
     : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime));
-  if ((hadProtectedOcr || (existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id))) && !ocr.successful) {
+  if ((hadProtectedOcr || distrusted) && !ocr.successful) {
     return { slug: imageSlug, status: 'skipped', chunks: 0,
       error: OCR_REQUIRED_ERROR };
   }
@@ -2020,7 +2038,7 @@ export async function importImageFile(
 
   if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing?.knowledge_revision ?? null, noop: false,
     result: { slug: imageSlug, status: 'imported', chunks: 1 }, validate: async () => {}, apply: tx => applyImportTransaction(tx, spec) });
-  await withImportTransaction(engine, spec);
+  await withImportTransaction(engine, spec, embedding !== null || ocr.successful);
 
   return { slug: imageSlug, status: 'imported', chunks: 1 };
 }

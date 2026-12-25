@@ -120,8 +120,8 @@ export async function dedupePatternClaimSources(engine: BrainEngine, maintenance
       const { serializePageToMarkdown } = await import('../markdown.ts');
       const content = serializePageToMarkdown({ ...snapshot.page, frontmatter }, snapshot.tags);
       if (maintenance) { batch.push({ slug, content, expectedRevision: snapshot.revision }); continue; }
-      const [{ importFromContent }, { isAvailable }] = await Promise.all([import('../import-file.ts'), import('../ai/gateway.ts')]);
-      await importFromContent(engine, slug, content, { noEmbed: !isAvailable('embedding'), sourceId, preserveGateMarkers: true });
+      const [{ rewriteStoredPage }, { isAvailable }] = await Promise.all([import('../page-rewrite.ts'), import('../ai/gateway.ts')]);
+      await rewriteStoredPage(engine, snapshot.page, content, { noEmbed: !isAvailable('embedding') });
       rewritten.push(slug);
     } catch (error) {
       skipped(slug, error);

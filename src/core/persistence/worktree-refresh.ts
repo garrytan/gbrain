@@ -743,7 +743,10 @@ async function syncMembers(engine: BrainEngine, git: Git, row: WorktreeRefreshRo
       if (status === 'partial') await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_MS));
     }
     await recordUpstreamObservation(engine, sourceId);
-    synced.push({ source_id: sourceId, status, last_commit: await lastCommit(engine, sourceId) });
+    const last_commit = await lastCommit(engine, sourceId);
+    // #14006: another sync holds the member's drain lease, or its own stopped early: that sync or the next one imports the target.
+    if (status === 'partial' && !await reachedTarget(git, root, row, last_commit)) status = 'deferred';
+    synced.push({ source_id: sourceId, status, last_commit });
   }
   let atTarget = true;
   for (const member of synced) if (!await reachedTarget(git, root, row, member.last_commit)) { atTarget = false; break; }
@@ -760,7 +763,7 @@ type MemberSync = { status: string; blocked?: RefreshSyncBlocked };
  * #8072: the member syncs of one refresh run through the governed drain (sync-drain.ts) under each source's drain lease, as
  * `gbrain sync` and a conversion's strict pass do, within one budget: each member gets an equal share of what is left, so no
  * pass outlives its share by more than the drain's grace and a member that never settles cannot starve the ones after it.
- * A member the deadline stopped after it moved is `deferred`; one that committed nothing in its share is blocked
+ * A member the deadline stopped after it moved, or whose drain lease another sync kept, is `deferred`; one that committed nothing in its share is blocked
  * `refresh_sync_timeout`, naming the write it waited on, as is a drain its own rules blocked (`drain_stalled` and the
  * rest). Either way the refresh completes and releases its lock, and the member's next sync resumes from its last_commit.
  */
@@ -995,7 +998,8 @@ async function refreshOnce(engine: BrainEngine, sourceId: string, opts: RefreshO
         try {
           const result = await sync.member(engine, member, plan.members.length - index);
           if (result.blocked) blocked.push(result.blocked);
-          synced.push({ source_id: member, status: result.status, last_commit: await lastCommit(engine, member) });
+          const after = await lastCommit(engine, member);
+          synced.push({ source_id: member, status: result.status === 'partial' && after !== plan.oldHead ? 'deferred' : result.status, last_commit: after });
         } catch (error) {
           blocked.push({ source_id: member, code: error instanceof OperationError ? error.code : 'storage_error', message: redact(error instanceof Error ? error.message : String(error)),
             resume: `gbrain sync --source ${member} --no-pull` });
@@ -1415,7 +1419,7 @@ async function resumeHeld(engine: BrainEngine, git: Git, sourceId: string, refre
   }
   const recovered = { refresh_id: row.id, state: row.state, previous_holder: (row.outcome.previous_holder as RefreshHolder | null | undefined) ?? null };
   if (row.state !== 'syncing') return { ...empty, status: 'abandoned', refresh_id: row.id, source_ids: row.source_ids, old_head: row.old_head,
-    target_head: row.target_head, upstream_ref: row.upstream_ref, next: `The interrupted refresh was rolled back without moving HEAD; start again with gbrain sources refresh ${sourceId}`,
+    target_head: row.target_head, upstream_ref: row.upstream_ref,
     recovered: { ...recovered, status: 'abandoned' } };
   startPersistenceConsumer(engine, consumerConfig(engine));
   const sync = await syncMembers(engine, git, row, root, syncBudgetMs, undefined, run);

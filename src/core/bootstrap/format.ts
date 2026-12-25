@@ -21,6 +21,7 @@
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { realpathOrResolve } from '../path-confine.ts';
 import { BootstrapError } from './lock.ts';
 
 export const FORMAT_VERSION = 1;
@@ -156,6 +157,33 @@ export function readReceipt(gbrainHomeDir: string): InstallReceipt | null {
   }
 }
 
+/**
+ * True when the folder a receipt records no longer holds the workspace and `dir` holds the same agent's: it was renamed
+ * or moved after setup. A second clone never matches while the recorded folder is there.
+ */
+export function workspaceMovedTo(receipt: InstallReceipt, dir: string): boolean {
+  if (existsSync(manifestPath(receipt.workspace_dir))) return false;
+  const state = readManifest(dir);
+  return state.state === 'initialized' && state.manifest.source_id === receipt.source_id && state.manifest.agent_name === receipt.agent_name;
+}
+
+/** True when `dir` is a Git checkout of its own; inside another repository, that repository's origin says nothing about it. */
+export function ownsGitCheckout(dir: string): boolean {
+  return existsSync(join(dir, '.git'));
+}
+
+/**
+ * The pushed workspace this machine's receipt records, with the folder `dir` shows it moved to (`dir` or one above it, else
+ * null) and whether the recorded folder holds no workspace any more; null when no receipt names a pushed workspace.
+ */
+export function findMovedWorkspace(gbrainHomeDir: string, dir: string): { receipt: InstallReceipt & { repo_url: string }; to: string | null; gone: boolean } | null {
+  const receipt = readReceipt(gbrainHomeDir);
+  if (!receipt?.repo_url) return null;
+  let at = realpathOrResolve(dir);
+  while (!workspaceMovedTo(receipt, at) && dirname(at) !== at) at = dirname(at);
+  return { receipt: { ...receipt, repo_url: receipt.repo_url }, to: workspaceMovedTo(receipt, at) ? at : null, gone: !existsSync(manifestPath(receipt.workspace_dir)) };
+}
+
 /** Discriminated receipt state — writers must not treat "newer" or "invalid"
  * the same as "absent" (silently clobbering created_paths/registrations
  * strands uninstall) [CX2-12]. */
@@ -281,6 +309,8 @@ export interface HarnessReceipt {
   source_pinned?: false;
   skills_policy?: 'follow' | 'memory-only';
   harness_tokens?: Partial<Record<HarnessTarget['host'], { id?: string; minted: boolean; name: string }>>;
+  /** How an app was connected when a later run for another app wrote the record (harness-apps.ts); absent = as the record says. */
+  apps?: Partial<Record<HarnessTarget['host'], Pick<HarnessReceipt, 'url' | 'source_id' | 'source_pinned' | 'source_named' | 'skills_policy'>>>;
   shared_skills?: Array<{
     host: HarnessTarget['host'];
     root: string;
@@ -353,6 +383,8 @@ export function readHarnessReceiptState(gbrainHomeDir: string): HarnessReceiptRe
           !Array.isArray(parsed.harness_tokens) && Object.entries(parsed.harness_tokens).every(([host, token]) =>
             ['claude-code', 'codex', 'opencode'].includes(host) && token && typeof token.name === 'string' &&
             typeof token.minted === 'boolean' && (token.id === undefined || typeof token.id === 'string')))) &&
+        (parsed.apps === undefined || (parsed.apps !== null && typeof parsed.apps === 'object' &&
+          Object.values(parsed.apps).every(app => app && typeof app.url === 'string' && typeof app.source_id === 'string'))) &&
         (parsed.shared_skills === undefined || (Array.isArray(parsed.shared_skills) && parsed.shared_skills.every(entry =>
           entry && ['claude-code', 'codex', 'opencode'].includes(entry.host) && typeof entry.root === 'string' &&
           typeof entry.url === 'string' && typeof entry.name === 'string' && typeof entry.status === 'string')));
