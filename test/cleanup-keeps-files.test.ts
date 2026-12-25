@@ -46,6 +46,13 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await message(upload('signed, first'))).toContain(managed ? 'done' : 'nothing was uploaded');
     expect(await message(upload('another file'))).toContain('nothing was uploaded');
     expect(stored()).toBe('signed, first');
+    // A machine with another storage folder can have put other bytes on record for the page: what the copy needs still decides.
+    if (managed) {
+      await at.raw(() => at.engine.executeRaw("UPDATE files SET content_hash = 'of-another-machine' WHERE page_slug = $1", [PAGE]));
+      expect(await message(upload('another file'))).toContain('nothing was uploaded');
+      expect(stored()).toBe('signed, first');
+      await at.raw(() => at.engine.executeRaw('UPDATE files SET content_hash = $2 WHERE page_slug = $1', [PAGE, copy.rows.files![0]!.content_hash]));
+    }
     const other = await inspectFileUploadOwnership(at.engine, { storagePath: `${PAGE}/plan.txt`, sourceId: 'default', pageSlug: PAGE, targetPageId: await at.id(PAGE), filename: 'plan.txt', hash: 'other', remote: true });
     expect(other.kind === 'conflict' ? other.error.message + other.error.suggestion : other.kind).toMatch(/nothing was uploaded(?!.*(kept|cop(y|ies)|deleted))/);
     if (managed) expect(await upload('signed, first')).toMatchObject({ status: 'already_exists' });
@@ -78,6 +85,10 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(told).not.toMatch(/kept|cop(y|ies)|deleted/);
     expect(JSON.stringify(await remove(true, { dry_run: true }))).not.toMatch(/kept|cop(y|ies)/);
     expect(await sources(at)).toBe(1);
+    // A source without copies gets the same answer, or the difference would tell.
+    await at.raw(() => at.engine.executeRaw("UPDATE kept_pages SET source_id = 'default'"));
+    expect(await message(remove(true))).toBe(told);
+    await at.raw(() => at.engine.executeRaw("UPDATE kept_pages SET source_id = 'work'"));
     expect(await remove(false, { dry_run: true })).toMatchObject({ pages_deleted: 0, kept_copies_deleted: 1 });
     await remove(false, { confirm_destructive: true });
     expect(await sources(at)).toBe(0);
@@ -117,10 +128,13 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await message(purge({ expected_revision: first.expected_revision, request_id: randomUUID() }))).toContain('nothing was purged');
     expect(await live()).toEqual(expect.arrayContaining([PAGE, 'notes/summary-example']));
 
-    const shown = await purge({ dry_run: true });
+    let shown = await purge({ dry_run: true });
     expect(shown).toMatchObject({ pages_hidden: ['notes/summary-example'] });
     expect(shown.message).toContain('notes/summary-example');
     expect(shown.command).toContain(shown.expected_revision);
+    await at.put('notes/summary-example', note('Made from the plan, with a line somebody added.'));
+    expect(await message(purge({ expected_revision: shown.expected_revision, request_id: randomUUID() }))).toContain('nothing was purged');
+    shown = await purge({ dry_run: true });
     const request = { expected_revision: shown.expected_revision, request_id: randomUUID() };
     await purge({ ...request });
     expect(await live()).toEqual([]);

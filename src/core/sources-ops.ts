@@ -1069,7 +1069,8 @@ export async function removeSource(
     throw episodeEnrolledError(opts.id, episodeEnrollments, { operation: 'remove' });
   }
 
-  if ((pageCount > 0 || keptCount > 0) && !opts.confirmDestructive && !opts.yes) {
+  // A remote caller is always asked: being asked only for some sources without pages would tell it that they hold kept copies.
+  if ((pageCount > 0 || keptCount > 0 || opts.remote === true) && !opts.confirmDestructive && !opts.yes) {
     const holds = [...(pageCount > 0 ? [`${pageCount} pages`] : []), ...(keptCopies.kept_copies_deleted ? [`${keptCount} kept copies of deleted pages`] : [])].join(' and ');
     throw new SourceOpError(
       'protected_id',

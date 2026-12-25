@@ -272,13 +272,14 @@ async function keptCopyNeeds(exec: RawExec, row: FileUploadOwnerRow, storagePath
   return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [storagePath])).length > 0;
 }
 
-/** A page that stored the same bytes as a copy shares its file with it, so other bytes would replace the copy's. A copy that was brought back no longer counts, unless that stopped halfway. */
-async function copySharesFile(exec: RawExec, row: FileUploadOwnerRow, storagePath: string): Promise<boolean> {
+/** A kept copy needs the bytes at this path and they are not the ones about to be stored. A copy that was brought back no longer counts, unless that stopped halfway. */
+async function copyNeedsOtherBytes(exec: RawExec, target: FileUploadTarget): Promise<boolean> {
   const [table] = await exec.executeRaw<{ readable: boolean }>(KEPT_ROWS_READABLE_SQL);
   if (!table?.readable) return false;
   return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.tbl = 'files' AND r.data->>'storage_path' = $1
-    AND regexp_replace(COALESCE(r.data->>'content_hash', $2), '^sha256:', '') = $2 AND (k.restored_at IS NULL
-      OR EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)) LIMIT 1`, [storagePath, normalizeFileHash(row.content_hash)])).length > 0;
+    AND regexp_replace(COALESCE(r.data->>'content_hash', ''), '^sha256:', '') <> $2 AND (k.restored_at IS NULL
+      OR EXISTS (SELECT 1 FROM pages h WHERE h.id = k.page_id AND h.source_id = k.source_id AND h.deleted_at = k.restored_at)) LIMIT 1`,
+    [target.storagePath, normalizeFileHash(target.hash ?? '')])).length > 0;
 }
 
 export async function inspectFileUploadOwnership(exec: RawExec, target: FileUploadTarget): Promise<FileUploadOwnership> {
@@ -288,7 +289,7 @@ export async function inspectFileUploadOwnership(exec: RawExec, target: FileUplo
   if (row && owner.kind === 'owned' && row.page_id === null && await keptCopyNeeds(exec, row, target.storagePath)) {
     return { kind: 'conflict', row, error: storagePathExistsError(target.storagePath) };
   }
-  if (row && owner.kind === 'owned' && row.page_id !== null && normalizeFileHash(row.content_hash) !== normalizeFileHash(target.hash ?? '') && await copySharesFile(exec, row, target.storagePath)) {
+  if (row && owner.kind === 'owned' && row.page_id !== null && await copyNeedsOtherBytes(exec, target)) {
     return { kind: 'conflict', row, error: keptCopyFileError(target) };
   }
   return owner;

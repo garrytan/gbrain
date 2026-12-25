@@ -67,21 +67,21 @@ export async function assertPurgesReplayed(engine: BrainEngine): Promise<void> {
 export const pagePurgePreview = (sourceId: string, slug: string): string[] => ['gbrain', 'delete', normalizeSlug(slug), '--purge', '--source-id', sourceId, '--dry-run'];
 
 /** The live pages an explicit purge of this page would hide because they were made from it (the walk `preparePagePurge` does). */
-async function pagesHiddenByPurge(engine: BrainEngine, sourceId: string, slug: string, pageId: number): Promise<Array<{ id: number; slug: string }>> {
+async function pagesHiddenByPurge(engine: BrainEngine, sourceId: string, slug: string, pageId: number): Promise<Array<{ id: number; slug: string; revision: string }>> {
   const refs = await readReferencedPageDerivationInputs(engine, sourceId, slug, pageId);
   const walk = await derivedRowsFrom(engine, [{ table: 'pages', id: pageId }, ...refs.inputs], { excludeOwnOf: { sourceId, slugs: [slug], pageIds: [pageId] } });
   const ids = walk.rows.filter(row => row.table === 'pages' && /^\d+$/.test(row.id)).map(row => Number(row.id));
   if (!ids.length) return [];
-  return (await engine.executeRaw<{ id: number | string; slug: string }>('SELECT id, slug FROM pages WHERE id = ANY($1::bigint[]) AND source_id = $2 AND id <> $3 AND deleted_at IS NULL ORDER BY id', [ids, sourceId, pageId]))
-    .map(row => ({ id: Number(row.id), slug: row.slug }));
+  return (await engine.executeRaw<{ id: number | string; slug: string; revision: string | null }>('SELECT id, slug, knowledge_revision::text AS revision FROM pages WHERE id = ANY($1::bigint[]) AND source_id = $2 AND id <> $3 AND deleted_at IS NULL ORDER BY id', [ids, sourceId, pageId]))
+    .map(row => ({ id: Number(row.id), slug: row.slug, revision: row.revision ?? '' }));
 }
 
-const pagesMark = (pages: ReadonlyArray<{ id: number }>): string => createHash('sha256').update(pages.map(page => page.id).join(',')).digest('hex').slice(0, 16);
+const pagesMark = (pages: ReadonlyArray<{ id: number; revision: string }>): string => createHash('sha256').update(pages.map(page => `${page.id}@${page.revision}`).join(',')).digest('hex').slice(0, 16);
 const SHOWN_PURGE = /^([0-9a-f-]{36})\.([0-9a-f]{16})$/i;
 
 /**
  * The page revision in the `expected_revision` the dry run printed, once the pages made from this one are still those it
- * showed. A bare revision passes unchanged.
+ * showed, unchanged: a purge also erases facts that were read from them. A bare revision passes unchanged.
  */
 export async function shownPurgeRevision(engine: BrainEngine, sourceId: string, params: Record<string, unknown>): Promise<unknown> {
   const shown = typeof params.expected_revision === 'string' ? SHOWN_PURGE.exec(params.expected_revision) : null;
@@ -92,7 +92,7 @@ export async function shownPurgeRevision(engine: BrainEngine, sourceId: string, 
   const id = await readPageIdBySlug(engine.executeRaw.bind(engine), sourceId, name);
   if (id !== null && pagesMark(await pagesHiddenByPurge(engine, sourceId, name, id)) !== shown[2]!.toLowerCase()) {
     const argv = pagePurgePreview(sourceId, name);
-    throw opError('revision_conflict', `The pages made from ${name} are not the ones the dry run showed, so nothing was purged. This purge would hide them too.`,
+    throw opError('revision_conflict', `The pages made from ${name} are no longer as the dry run found them, so nothing was purged. This purge would hide them too.`,
       `Run ${argv.map(shellQuote).join(' ')} again, show the user what it names, then, with their agreement, run the command it prints.`,
       { fix: { argv, consent: [], actor: 'agent', requires_exclusive: false, why: 'Names the page and the pages made from it that a purge would take out of sight, without changing anything.' } });
   }
@@ -108,7 +108,7 @@ export async function previewPagePurge(engine: BrainEngine, sourceId: string, sl
   const revision = hidden ? `${found.revision}.${pagesMark(hidden)}` : found.revision, command = ['gbrain', 'delete', name, '--purge', '--source-id', sourceId, '--expected-revision', revision].map(shellQuote).join(' ');
   return { dry_run: true, action: 'purge_page', slug: name, source_id: sourceId, type: page.type, updated_at: page.updated_at, deleted: page.deleted_at != null, expected_revision: revision, command,
     ...(hidden?.length ? { pages_hidden: hidden.map(page => page.slug) } : {}),
-    message: `This would delete page ${name} for good${page.deleted_at != null ? ' (it is in the trash now)' : ''}.${hidden?.length ? ` It would also hide ${hidden.length === 1 ? 'the page' : `the ${hidden.length} pages`} made from it: ${hidden.map(page => page.slug).join(', ')}. gbrain repair hidden-derived-pages can bring them back.` : ''} Nothing was changed.`,
+    message: `This would delete page ${name} for good${page.deleted_at != null ? ' (it is in the trash now)' : ''}.${hidden?.length ? ` It would also hide ${hidden.length === 1 ? 'the page' : `the ${hidden.length} pages`} made from it: ${hidden.map(page => page.slug).join(', ')}. gbrain repair hidden-derived-pages can bring back such a page, but not the facts read from it.` : ''} Nothing was changed.`,
     next: [`Read it: gbrain get ${shellQuote(name)} --source ${shellQuote(sourceId)}${page.deleted_at != null ? ' --include-deleted' : ''}`, `If the user agrees, purge exactly this page: ${command}`] };
 }
 
