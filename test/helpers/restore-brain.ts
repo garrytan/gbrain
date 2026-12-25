@@ -31,6 +31,8 @@ const seed = (open: boolean) => ({ root }: { root: string }) => {
 export interface RestoreBrain {
   engine: BrainEngine; root: string; source: string;
   git(...args: string[]): string;
+  /** Runs a direct change of the database, as a test fixture. */
+  raw(fn: () => Promise<unknown>): Promise<unknown>;
   call(name: string, params: Record<string, unknown>, remote?: boolean): Promise<Record<string, any>>;
   sync(): Promise<unknown>;
   /** The nightly cleanup, a hundred hours after the delete. */
@@ -48,7 +50,7 @@ export async function restoreBrain(backend: TestBackend, managed: boolean, run: 
   const use = async (engine: BrainEngine, root: string, source: string, ctx: OperationContext) => {
     const raw = <T>(fn: () => Promise<T>) => managed ? unmanagedWhile(engine, true, fn) : fn();
     const rows = (sql: string, params: unknown[]) => engine.executeRaw<Record<string, unknown>>(sql, params);
-    const at: RestoreBrain = { engine, root, source, git: (...args) => git(root, ...args),
+    const at: RestoreBrain = { engine, root, source, git: (...args) => git(root, ...args), raw,
       call: async (name, params, remote = false) => {
         const revision = typeof params.slug === 'string' ? (await engine.readPageSnapshot(params.slug, { sourceId: source, includeDeleted: true }))?.revision : undefined;
         const result = await operations.find(op => op.name === name)!.handler({ ...ctx, remote, sourceId: source }, { request_id: randomUUID(), ...(revision ? { expected_revision: revision } : {}), ...params });
@@ -70,7 +72,8 @@ export async function restoreBrain(backend: TestBackend, managed: boolean, run: 
       moveAway: () => renameSync(join(root, PERSON_FILE), `${root}-older.md`),
       all: async () => {
         const page = (await engine.readPageSnapshot(PERSON, { sourceId: source }))!;
-        return { text: page.page.compiled_truth, frontmatter: page.page.frontmatter, tags: page.tags,
+        const chunks = (await at.call('get_chunks', { slug: PERSON })) as unknown as Array<{ chunk_text: string; trust_tier: string }>;
+        return { chunks: chunks.map(chunk => [chunk.trust_tier, chunk.chunk_text]), text: page.page.compiled_truth, frontmatter: page.page.frontmatter, tags: page.tags,
           row: await rows("SELECT type, title, trust_tier, write_origin->>'channel' AS channel, source_path FROM pages WHERE source_id = $1 AND slug = $2", [source, PERSON]),
           facts: await rows('SELECT fact, kind, row_num, visibility, trust_tier, entity_slug FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL ORDER BY fact', [source, PERSON]),
           links: await rows(`SELECT a.slug AS from_slug, b.slug AS to_slug, l.link_type FROM links l JOIN pages a ON a.id = l.from_page_id JOIN pages b ON b.id = l.to_page_id

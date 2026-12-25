@@ -10,7 +10,6 @@
 import { expect, test } from 'bun:test';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
-import { unmanagedWhile } from './helpers/concept-rebuild-9653.ts';
 import { PERSON, PERSON_FILE, restoreBrain, TEA, type RestoreBrain } from './helpers/restore-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -58,7 +57,7 @@ for (const backend of testBackends()) for (const managed of backend === 'postgre
     const { engine, source } = at, before = await at.all();
     const beside = () => engine.insertFact({ fact: 'A fact beside the text', kind: 'fact', source: 'test', entity_slug: PERSON }, { source_id: source })
       .then(({ id }) => engine.executeRaw('UPDATE facts SET source_markdown_slug = $2 WHERE id = $1', [id, PERSON]));
-    await (managed ? unmanagedWhile(engine, true, beside) : beside());
+    await at.raw(beside);
     await at.call('delete_page', { slug: PERSON });
     await at.night();
     expect(await engine.readPageSnapshot(PERSON, { sourceId: source, includeDeleted: true })).toBeNull();
@@ -74,6 +73,21 @@ for (const backend of testBackends()) for (const managed of backend === 'postgre
     expect({ ...after, links: outgoing(after.links) }).toEqual({ ...before, links: outgoing(before.links) });
     expect(back.left_in_copy.links ?? 0).toBe((before.links as unknown[]).length - (after.links as unknown[]).length);
   });
+
+  for (const [name, inCopy] of [['a fact from a tool', true], ['a fact the copy has only in the text', false]] as const) it(`${name}, on an open page: the kept copy never brings it back as the owner's own text`, async at => {
+    const { engine, source } = at;
+    if (inCopy) await at.raw(() => engine.executeRaw("UPDATE facts SET trust_tier = 'external_untrusted' WHERE source_id = $1 AND source_markdown_slug = $2", [source, PERSON]));
+    const before = await at.all(), tierOf = (page: Record<string, unknown>) => (page.chunks as Array<[string, string]>).filter(([, text]) => text.includes(TEA)).map(([tier]) => tier);
+    await at.call('delete_page', { slug: PERSON });
+    await at.night();
+    if (!inCopy) await at.raw(() => engine.executeRaw("DELETE FROM kept_page_rows WHERE tbl = 'facts'"));
+    await at.kept('restore', String((await at.kept(PERSON)).kept[0].id));
+    const after = await at.all();
+    expect(after.facts).toEqual(before.facts);
+    expect((after.facts as Array<{ trust_tier: string }>)[0]!.trust_tier).toBe(inCopy ? 'external_untrusted' : 'agent_written');
+    expect(tierOf(after)).toEqual([inCopy ? 'external_untrusted' : 'agent_written']);
+    expect(after.row).toEqual(before.row);
+  }, true);
 
   if (managed) it('taking the older file instead names the lines and facts the page loses before it is approved', async at => {
     await at.call('delete_page', { slug: PERSON });

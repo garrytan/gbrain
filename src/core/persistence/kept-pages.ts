@@ -315,6 +315,10 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
     await putRows(tx, keptId, 'tags', page, { omit: ['id'] });
     await putPageRows(tx, keptId, 'takes', was);
     await putPageRows(tx, keptId, 'timeline_entries', was);
+    // The facts in the page's text keep their tier and history; restore_page finds them by row number, as it does within the 72 hours.
+    await putRows(tx, keptId, 'facts', { source_markdown_slug: slug }, { omit: ['id', 'superseded_by', 'consolidated_at', 'consolidated_into', 'embedded_at', 'embedding_model', 'embedded_text_hash'],
+      data: `k.data || $2::text::jsonb || CASE WHEN k.data->>'entity_slug' = k.data->>'source_markdown_slug' THEN jsonb_build_object('entity_slug', $2::text::jsonb->>'source_markdown_slug') ELSE '{}'::jsonb END`,
+      where: `k.data->>'row_num' IS NOT NULL AND k.data->>'expired_at' IS NULL` });
   })));
   await putRows(tx, keptId, 'raw_data', page, { omit: ['id'] });
   await putRows(tx, keptId, 'page_label_guards', page);
