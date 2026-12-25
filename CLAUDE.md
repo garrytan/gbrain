@@ -31,6 +31,7 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 |---|---|
 | Any `src/` file's current behavior & invariants | [KEY_FILES.md](docs/architecture/KEY_FILES.md) |
 | Adding a storage method, migration, check, command, route, or phase | [CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go) (pre-wave-1: [wave-1-porting.md](docs/architecture/wave-1-porting.md)) |
+| Reviews and security reports: what counts, what is never a finding | [docs/SECURITY.md](docs/SECURITY.md) |
 | Search, ranking, hybrid, search modes | [RETRIEVAL.md](docs/architecture/RETRIEVAL.md), [search-modes.md](docs/guides/search-modes.md) |
 | Engines, Postgres adoption, `GBRAIN_DB_ACCESS`, backfill pacing | [ENGINES.md](docs/ENGINES.md), [engines-internals.md](docs/reference/engines-internals.md), [backfill-pacing.md](docs/operations/backfill-pacing.md) |
 | Spend controls, backup checks, thin-client, remote MCP | [spend-controls.md](docs/operations/spend-controls.md), [backup-check.md](docs/operations/backup-check.md), [thin-client.md](docs/architecture/thin-client.md), [remote-mcp.md](docs/guides/remote-mcp.md) |
