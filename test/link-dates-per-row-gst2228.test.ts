@@ -41,7 +41,7 @@ const op = (ctx: OperationContext, name: string, params: Record<string, unknown>
   operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, unknown>>;
 const put = async (ctx: OperationContext, slug: string, content: string) => {
   const prior = await ctx.engine.readPageSnapshot(slug, { sourceId: 'default' });
-  await op(ctx, 'put_page', { slug, content, ...(prior ? { expected_revision: prior.revision } : {}) });
+  await op(ctx, 'put_page', { slug, content, wait_ms: 30_000, ...(prior ? { expected_revision: prior.revision } : {}) });
 };
 const addBeta = (ctx: OperationContext) => op(ctx, 'add_link', { from: ALICE, to: BETA.to, link_type: BETA.type, context: BETA.context });
 const revision = async (engine: BrainEngine) => (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.revision;
