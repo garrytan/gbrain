@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { JobDeferredError } from './errors.ts';
 import { isWriteReceipt } from '../persistence/types.ts';
 import { isPersistenceIpcMutation } from '../persistence/ipc.ts';
 import { replayWhilePending, WRITE_ADMISSION_HEADROOM_MS } from '../persistence/write-wait.ts';
@@ -30,8 +31,14 @@ export function assertToolWriteCommitted(output: unknown, toolName: string): voi
   error.writeRequest = output; error.writeError = code; throw error;
 }
 
-/** What a subagent tool dispatch needs from its job to bound a pending write. */
-export interface ToolWriteJob { deadlineAtMs: number | null; signal?: AbortSignal }
+/**
+ * What a subagent tool dispatch needs from its job to bound a pending write. The two hooks throw JobDeferredError while a
+ * checkout refresh holds the source, before a write and when it is why one did not commit (subagent-refresh-hold.ts).
+ */
+export interface ToolWriteJob {
+  deadlineAtMs: number | null; signal?: AbortSignal;
+  deferWhileRefreshing?: () => Promise<void>; deferForRefresh?: (failure: unknown) => Promise<void>;
+}
 
 /**
  * #5474: dispatch a subagent tool and, while its accepted write is still
@@ -47,9 +54,10 @@ export async function awaitCommittedToolWrite(job: ToolWriteJob, toolName: strin
   const windowMs = job.deadlineAtMs == null ? new MaintenanceWriteWait().ms()
     : Math.max(0, job.deadlineAtMs - Date.now() - WIRE_WRITE_WAIT_MAX_MS - WRITE_ADMISSION_HEADROOM_MS);
   let lastFailure: unknown;
+  if (isPersistenceIpcMutation(toolName.replace(/^brain_/, ''))) await job.deferWhileRefreshing?.();
   const attempt = () => dispatch()
     .then(output => { assertToolWriteCommitted(output, toolName); return output; })
-    .catch((failure: unknown) => { lastFailure = failure; throw failure; });
+    .catch(async (failure: unknown) => { lastFailure = failure; await job.deferForRefresh?.(failure); throw failure; });
   try {
     return await replayWhilePending(attempt, windowMs, ms => abortableSleep(ms, job.signal));
   } catch (error) {
@@ -57,6 +65,11 @@ export async function awaitCommittedToolWrite(job: ToolWriteJob, toolName: strin
   }
 }
 
-export function isPendingToolWrite(error: unknown): error is OperationError {
+export function isPendingReceipt(error: unknown): boolean {
   return error instanceof OperationError && error.code === 'write_pending' && error.writeRequest !== undefined;
+}
+
+/** The write has no verdict yet (accepted and pending, or put off by a refresh): its tool row stays pending and a later claim replays it. */
+export function isPendingToolWrite(error: unknown): boolean {
+  return isPendingReceipt(error) || error instanceof JobDeferredError;
 }

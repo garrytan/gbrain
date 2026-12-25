@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, Link, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
+import { checkoutRefreshWait, isCheckoutRefreshRefusal, saveAfterRefresh, type RefreshWait } from '../core/persistence/refresh-hold.ts';
 import { provesNotAdmitted } from '../core/ops/contract.ts';
 import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
 import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
@@ -456,6 +457,8 @@ interface EnrichOneCtx {
   config: ReturnType<typeof loadConfig>;
   /** Managed brains publish through the maintenance coordinator (#5280); null when unmanaged. */
   maintenance: MaintenanceAuthority | null;
+  /** #13967: the run's wait for a checkout refresh, which refuses the save; null when unmanaged. */
+  refresh: RefreshWait | null;
   /** With `force`: a call made before this moment may be asked again. */
   askAgainBefore: Date | null;
 }
@@ -634,7 +637,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     // An accepted write still publishes: the record stays until the page has changed.
     if (acceptedPendingReceipt(error)) throw error;
     // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
-    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error)) {
+    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error) && !isCheckoutRefreshRefusal(error)) {
       await end();
       throw error;
     }
@@ -670,7 +673,7 @@ async function saveEnrichedPage(ctx: EnrichOneCtx, slug: string, content: string
   beforeAdmit: (tx: BrainEngine) => Promise<void>): Promise<void> {
   const { engine, sourceId } = ctx;
   if (ctx.maintenance) {
-    await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: revision, beforeAdmit });
+    await saveAfterRefresh(ctx.refresh!, () => publishMaintenancePage(engine, ctx.maintenance!, slug, content, { expectedRevision: revision, beforeAdmit }));
     return;
   }
   const putPageOp = operations.find((o) => o.name === 'put_page');
@@ -791,6 +794,7 @@ export async function runEnrichCore(
       signal,
       config,
       maintenance,
+      refresh: maintenance && checkoutRefreshWait(engine, sourceId, 'enrichment', { signal }),
       askAgainBefore: opts.force ? opts.forcedAt ?? new Date() : null,
     };
 
@@ -831,6 +835,8 @@ export async function runEnrichCore(
           return 'continue';
         },
         onItem: async (c) => {
+          const refreshing = await oneCtx.refresh?.();
+          if (refreshing) throw refreshing;
           await enrichOne(oneCtx, c);
           // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
           if (!dryRun && !signal?.aborted && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
