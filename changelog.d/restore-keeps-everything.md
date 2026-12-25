@@ -12,3 +12,5 @@ bump: patch
 
 ### To take advantage
 - Pages restored before this version may still count as written by an agent. `gbrain trust review` lists them, with the command that takes the change back.
+
+<!-- behavior-change: restore_keeps_page_trust_13829 -->

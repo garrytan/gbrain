@@ -30,8 +30,10 @@ export async function missingFromFile(engine: BrainEngine, sourceId: string, slu
 export async function namingFileInTheWay(ctx: OperationContext, sourceId: string, slug: string, error: unknown, again: string): Promise<unknown> {
   if (ctx.remote !== false || !(error instanceof OperationError) || error.code !== 'source_changed' || error.fix) return error;
   const [{ resolvePageWriteTarget }, { managedPersistenceEnabled }] = await Promise.all([import('../write-through.ts'), import('../persistence/ownership.ts')]);
+  // silent-read-ok: this only adds a hint to a refusal that is thrown either way, so a failed lookup leaves the refusal as it was
   const target = await resolvePageWriteTarget(ctx.engine, slug, sourceId, { includeDeleted: true }).catch(() => null);
   if (!target?.ok || !existsSync(target.filePath)) return error;
+  // silent-read-ok: the same, without the count
   const missing = await missingFromFile(ctx.engine, sourceId, slug, readFileSync(target.filePath, 'utf8')).catch(() => null);
   if (!missing) return error;
   const path = relative(target.writeRoot, target.filePath), managed = await managedPersistenceEnabled(ctx.engine);

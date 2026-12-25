@@ -604,6 +604,7 @@ src/core/persistence/hidden-text.ts	readViews	call:serializePageToMarkdown	INLIN
 src/core/persistence/hidden-text.ts	readViews	field	INLINE	inline page only: a segmented page is read through segmentedMarkdownDocument and segmentedReadDocument
 src/core/persistence/hidden-text.ts	sectionsOf	field	NONE	splits a parsed read view (parseMarkdown output); no stored page body is read
 src/core/persistence/import-prepare.ts	prepareManagedImportMutation	call:serializePageToMarkdown	SEGW	
+src/core/ops/kept-copies-hint.ts	missingFromFile	call:serializePageToMarkdown	NONE	renders a deleted page to count the lines a file at its path lacks; a page whose body is not read whole (bodyUnread) returns before this
 src/core/persistence/kept-import-file.ts	fields	field	NONE	not a stored page body: the parsed markdown of the file an import read, and the page prepared from it
 src/core/persistence/kept-import-file.ts	readImported	field	NONE	not a stored page body: parses the bytes of the file an import read
 src/core/persistence/links-maintenance.ts	extractManagedStaleLinks	field	NONE	not the page body: result.timeline counter
