@@ -1,5 +1,5 @@
 /**
- * #13634: a fact saved on the page of an open pull request. The connector writes such a page again on every sync, also
+ * #13634: a fact an earlier release saved in the page of an open pull request. The connector writes such a page again on every sync, also
  * when nothing changed on GitHub, on a brain without the managed writer. The second test loses the fact the way earlier
  * releases did and gets it back from the page's history. PGLite, and PostgreSQL when DATABASE_URL is set. Synthetic data only.
  */
@@ -12,7 +12,7 @@ import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-sourc
 import { importFile } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { issueFixture, json } from './helpers/connector-fixture.ts';
+import { asOwnPages, issueFixture, json } from './helpers/connector-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -63,7 +63,7 @@ for (const backend of testBackends()) describe(`a fact on the page of an open pu
       active: (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [id])).map(row => row.fact),
     });
     await sync();
-    await operationsByName.remember!.handler(ctx, { fact: FACT, entity: slug, source_id: id, provenance: 'owner note', content_origin: 'user_said', infer_entity: false });
+    await asOwnPages(engine, id, () => operationsByName.remember!.handler(ctx, { fact: FACT, entity: slug, source_id: id, provenance: 'owner note', content_origin: 'user_said', infer_entity: false }));
     expect(await state()).toMatchObject({ page: true, active: [FACT] });
     return { dir, sync, ctx, state };
   }

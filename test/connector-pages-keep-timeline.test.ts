@@ -27,7 +27,7 @@ import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { ContactsStub, STUB_TOKEN } from './helpers/apple-contacts-stub.ts';
-import { contact, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, contact, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { HELPER_TEST_TOKEN, helperFetch, type FakeHelper } from './helpers/imessage-helper-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
@@ -207,7 +207,7 @@ for (const backend of testBackends()) describe(`a connector page keeps the notes
     for (const note of [COMMAND_NOTE, HAND_NOTE, LOOSE_NOTE]) expect(noted.timeline).toContain(note);
 
     const remembered = name === 'GitHub' ? 'Alice asked for this issue' : null;
-    if (remembered) await operationsByName.remember!.handler(ctx, { fact: remembered, entity: slug, source_id: source.id, provenance: 'owner note', content_origin: 'user_said', infer_entity: false });
+    if (remembered) await asOwnPages(engine, source.id, () => operationsByName.remember!.handler(ctx, { fact: remembered, entity: slug, source_id: source.id, provenance: 'owner note', content_origin: 'user_said', infer_entity: false }));
 
     source.change();
     const result = await source.sync() as { failedFiles?: number };
