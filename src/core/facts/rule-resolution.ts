@@ -26,6 +26,7 @@ import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { effectiveWriteTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
+import { ownerCorrectionTransaction } from './owner-correction-write.ts';
 import {
   classifyRuleAuthority,
   effectiveFromMs,
@@ -181,7 +182,7 @@ export async function saveScopedCorrection(
 
   const replacesId = input.replaces ?? null;
 
-  const result = await maintenanceTransaction(engine, async (tx) => {
+  const write = async (tx: BrainEngine): Promise<SaveScopedCorrectionResult> => {
     // Respect any enclosing transaction's write-trust ceiling (withWriteTrust nests via min)
     // before checking replacement authority or returning the saved authority.
     const enclosingTrust = await currentWriteTrust(tx);
@@ -274,7 +275,7 @@ export async function saveScopedCorrection(
       attributed_to: input.attributed_to ?? null,
     };
 
-    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId }));
+    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId })); // gbrain-allow-direct-insert: a scoped correction has no page fence; the owner's confirmed save runs inside one coordinated transaction
     const inserted = writeTrust.tier === 'user_confirmed' && input.owner_confirmed === true
       ? await withTrustPromotion(tx, 'user_confirmed', doInsert)
       : await doInsert();
@@ -301,9 +302,10 @@ export async function saveScopedCorrection(
       valid_until: validUntil ? validUntil.toISOString() : null,
       embedding_present: false as const,
     };
-  });
-
-  return result;
+  };
+  return input.owner_confirmed === true
+    ? ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_save', entity: input.entity_slug ?? null, ...(replacesId !== null ? { factIds: [replacesId] } : {}) }, write)
+    : maintenanceTransaction(engine, write);
 }
 
 
