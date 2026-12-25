@@ -278,6 +278,8 @@ export async function runWholePageSegmentLoop(opts: {
   hadPriorFacts: boolean;
   entityHints: ExtractInput['entityHints'];
   checkCurrent: (db: BrainEngine) => Promise<boolean>;
+  /** Told which segment (1-based) failed before its error is thrown. */
+  onSegmentFailure?: (seg: ConversationSegment, ordinal: number) => void;
 }): Promise<WholePageLoopOutcome> {
   const { state, snapshot, segments, progressCtx, prior, managedStart, relinkCarryAll, hadPriorFacts, entityHints, checkCurrent } = opts;
   const { page } = snapshot;
@@ -354,7 +356,7 @@ export async function runWholePageSegmentLoop(opts: {
           `[extract-conversation-facts] ${page.slug}: skipped ${txResult.published.duplicates_skipped} fact(s) an active fact of the source already states (#7043)\n`,
         );
       }
-      notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped);
+      notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped, txResult.published.withdrawn_skipped);
     }
     if (!txResult.saved) {
       periodicFlushDisabled = true;
@@ -394,7 +396,10 @@ export async function runWholePageSegmentLoop(opts: {
       if (state.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
 
       const seg = segments[ordinal]!;
-      const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints);
+      const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints).catch((error: unknown) => {
+        opts.onSegmentFailure?.(seg, ordinal + 1);
+        throw error;
+      });
       const win = progressCtx.windows[ordinal]!;
       const winKey = sourceWindowKey(win);
       const survivingCount = window.rows.length;

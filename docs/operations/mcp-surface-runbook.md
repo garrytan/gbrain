@@ -33,7 +33,7 @@ widen it:
 **Registrations.** Every stdio registration uses `registrationProfile(harness)`
 in `src/core/mcp-registration.ts`: Codex pins `core` (25 pure memory tools,
 <5K tokens); Claude Code, opencode, and others pin `starter --advertise verbs`;
-the plugins keep `full`. `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
+the Claude Code plugins run `full --advertise verbs` and the Codex plugin `full` (`PLUGIN_PROFILE`; `GBRAIN_SURFACE` replaces the surface and drops the plugin's `--advertise`). `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
 overrides one harness's default (`config unset` restores it). `bootstrap hooks`
 never narrows an existing entry; the OpenClaw bundle runs bare `serve`.
 
@@ -133,7 +133,7 @@ never argue its way into a wider surface or the starter derivation.
 
 A memory or coding grant from `gbrain mcp provision` or a `gbrain agent register`
 preset stores `full` with `surface_set_by = install`: it calls the full surface
-but lists only the memory verbs, `correct` (when it can write) and `request_tools`. An operator rescope (any
+but lists only the memory verbs, `get_page`, `correct` (when it can write) and `request_tools`. An operator rescope (any
 surface) lists that surface in full.
 
 **Expected outcomes:**

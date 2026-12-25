@@ -36,6 +36,7 @@ import { FileBytes, hashFile } from '../persistence/large-file.ts';
 import { declarePersistenceProtocol, DERIVED_PURGE_GIT_CAPABILITY } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
+import { discardAnswersOfClaim } from '../ai/batch/ledger.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
@@ -239,13 +240,16 @@ export async function listDerivedFactTargetSlugs(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-  opts: { includeUnfencedAbout?: boolean } = {},
+  opts: { includeUnfencedAbout?: boolean; retentionOnlyRestatements?: boolean } = {},
 ): Promise<string[]> {
   if (!inputs.length) return [];
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
-  const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
-    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds, includeUnfencedAbout: opts.includeUnfencedAbout === true } }
-    : {});
+  const walk = await derivedRowsFrom(engine, inputs, {
+    ...(excludeSlugs.size || pageIds.length
+      ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds, includeUnfencedAbout: opts.includeUnfencedAbout === true } }
+      : {}),
+    ...(opts.retentionOnlyRestatements ? { retentionOnlyRestatements: true } : {}),
+  });
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
 }
@@ -263,13 +267,16 @@ export async function readDerivedPurgeClaims(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-  opts: { uncapped?: boolean } = {},
+  opts: { uncapped?: boolean; retentionOnlyRestatements?: boolean } = {},
 ): Promise<{ claims: string[]; truncated: boolean; walkTruncated: boolean }> {
   if (!inputs.length) return { claims: [], truncated: false, walkTruncated: false };
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
-  const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
-    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
-    : {});
+  const walk = await derivedRowsFrom(engine, inputs, {
+    ...(excludeSlugs.size || pageIds.length
+      ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
+      : {}),
+    ...(opts.retentionOnlyRestatements ? { retentionOnlyRestatements: true } : {}),
+  });
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);
   const claims = new Set<string>();
@@ -510,6 +517,7 @@ async function redactDerivedTargetVersions(
       tx, opts.sourceId, claim, claimPageIds, { scopedOnly: !fullClaimSet.has(claim) },
     );
     versionsRedacted += versions.redacted;
+    await discardAnswersOfClaim(tx, opts.sourceId, claim, claimPageIds);
     for (const id of versions.segmentedPages) segSet.add(id);
     replaced.push(...versions.replaced);
   }

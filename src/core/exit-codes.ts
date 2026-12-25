@@ -10,6 +10,7 @@
  *   14 harness wired, shared-skills/token cleanup pending ·
  *   15 no edition in force on the as_of date · 16 host upgrade required ·
  *   17 doctor --alert: act · 18 doctor --alert: unknown ·
+ *   19 purge done as far as this version can, the rest unproven ·
  *   69 serve exited unhealthy · 75 migration
  *   lock held · 124 timeout · 130 interrupted. `test/exit-codes.test.ts` enumerates every literal
  *   exit 3 in src/ so a new one cannot reuse it.
@@ -110,3 +111,15 @@ export const VALID_TIME_NOT_IN_FORCE_EXIT_CODE = 15;
  * `as_of` read came back as the current page). Nothing was printed; upgrade the host.
  */
 export const HOST_UPGRADE_REQUIRED_EXIT_CODE = 16;
+
+/**
+ * The command did its work and something about a purge stays unproven that running it again does not change; the message
+ * says what a person can do. Distinct from 75, which asks for a retry, from 10, whose effects are still pending, and
+ * from 1. `gbrain forget <id> --purge` and its `--status` (`text_removal_not_supported`, `search_cut_short`): the fact is deleted, and this
+ * version cannot remove or rule out every other copy of its text. `gbrain delete <slug> --purge` (the first, `last_commit_not_updated`,
+ * `page_file_present`, `page_folder_not_checked`, `attached_file_present`, `purge_held`): the page is deleted, and the same holds for its text, or
+ * the page was kept. `gbrain backup restore` and `gbrain beliefs
+ * replay-purges --apply` (`purge_replay` `partial`, `unverified` or `incomplete`): the restore worked, but a purge made after the
+ * backup could not be confirmed in it, or the record of purges is incomplete.
+ */
+export const PURGE_UNPROVEN_EXIT_CODE = 19;

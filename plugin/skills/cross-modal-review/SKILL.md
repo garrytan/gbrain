@@ -22,6 +22,8 @@ mutating: false
 when_to_use: "Use when the user asks: \"second opinion\", \"cross-modal review\", \"double check this\", \"get another perspective\", \"challenge this code\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Cross-Modal Review
 
 > **Convention:** see [conventions/cross-modal.yaml](../conventions/cross-modal.yaml)

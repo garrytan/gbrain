@@ -47,10 +47,12 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from '../persistence/purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from '../persistence/purge-slug-stores.ts';
+import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import * as factsPurge from './facts-purge.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
 import { EXACT_AUTHOR_MARK } from '../persistence/content-author-schema.ts';
+import { followRename } from '../persistence/moved-on.ts';
 
 /**
  * PGLite can return zero rows from `INSERT ... ON CONFLICT DO UPDATE ...
@@ -253,6 +255,7 @@ export async function deletePages(exec: SqlExecutor, slugs: string[], opts: { so
       // The holds go first: an unbound hold finds the purged page through the rename record, which the slug stores' scrub removes.
       await scrubPurgedSlugHolds(tx, opts.sourceId, rows.map(r => ({ slug: r.slug, id: Number(r.id) })));
       await scrubPurgedSlugStores(tx, opts.sourceId, deleted, { secretOccurrences: secrets.filter(o => gone.has(Number(o.page_id))).map(o => o.id) });
+      await discardAnswersOfPages(tx, opts.sourceId, [...gone]);
       return deleted;
     });
   }
@@ -425,6 +428,7 @@ export async function purgeDeletedPages(
         await scrubPurgedNameStores(tx, sourceId, slugs);
         await scrubPurgedSlugHolds(tx, sourceId, purged); // before the slug stores: their scrub removes the rename record the hold sweep reads
         await scrubPurgedSlugStores(tx, sourceId, slugs, { secretOccurrences: goneSecrets });
+        await discardAnswersOfPages(tx, sourceId, purged.map(p => p.id));
       }
       const slugs = rows.map((r) => r.slug);
       return { slugs, count: slugs.length, pages: rows.map(r => ({ slug: r.slug, source_id: r.source_id, deleted_at: new Date(r.deleted_at) })) };
@@ -877,7 +881,7 @@ function linkExtractionHeld(versionTs?: string) {
   return sqlFragment`COALESCE(links_extract_failure->>'state' = 'held' AND links_extract_failure->>'revision' = knowledge_revision::text${generation}, false)`;
 }
 
-type StaleOpts = { sourceId?: string; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[]; guests?: boolean };
+type StaleOpts = { sourceId?: string; slugs?: readonly string[]; versionTs?: string; attendance?: 'exclude' | 'blocked'; held?: 'exclude' | 'only'; wantedProducers?: readonly string[]; guests?: boolean };
 
 /**
  * Shared stale-for-extraction predicate. `attendance` narrows it by the #5761
@@ -891,7 +895,7 @@ function stalePagesWhere(opts?: StaleOpts) {
   const version = opts?.versionTs
     ? sqlFragment`(links_extracted_at IS NULL OR links_extracted_at < ${opts.versionTs}::timestamptz OR updated_at > links_extracted_at OR ${wanted})`
     : sqlFragment`(links_extracted_at IS NULL OR updated_at > links_extracted_at OR ${wanted})`;
-  const source = opts?.sourceId ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``;
+  const source = sqlFragment`${opts?.sourceId ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}${opts?.slugs ? sqlFragment` AND slug = ANY(${[...opts.slugs]}::text[])` : sqlFragment``}`;
   const attendance = opts?.attendance === 'exclude'
     ? sqlFragment` AND links_attendance_blocked_revision IS DISTINCT FROM knowledge_revision`
     : opts?.attendance === 'blocked' ? sqlFragment` AND links_attendance_blocked_revision = knowledge_revision` : sqlFragment``;
@@ -1232,6 +1236,7 @@ export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, 
       if (moved.length > 0) {
         await recordRenameAlias(tx, sourceId, oldSlug, newSlug);
         await moveSlugBindings(tx, sourceId, oldSlug, newSlug);
+        for (const row of moved) await followRename(tx, Number(row.id));
       }
       // #3056: rows moved — a zero-row UPDATE does not throw, so the count is
       // the only way callers can see the no-op.

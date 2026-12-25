@@ -14,6 +14,7 @@ import { userInfo } from 'node:os';
 import type { Action } from '../agent-output.ts';
 import { ownerWriteAgentMarker, promptLineStderr } from '../interaction.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { visibleText } from './visible-text.ts';
 import { reservedConfigWriteRefused, withReservedConfigWrite } from '../config-snapshot.ts';
 
 export const POLICY_APPROVAL_PREFIX = 'policy.approved.';
@@ -58,7 +59,7 @@ export function assertConfigKeyWritable(key: string): void {
       : key.startsWith(ACTION_APPROVAL_PREFIX) ? 'Approve one action with gbrain policy approve <approval_id>, run by the owner in their own terminal.'
       : key.startsWith(POLICY_TOOL_MAP_KEY) ? 'Only the owner changes the tool map, from their own terminal; until then the hooks use the shipped default map.'
       : 'Only an owner-confirmed policy or rule command writes this reserved key; plain config writers cannot change it.',
-    { fix: { argv: key.startsWith(POLICY_APPROVAL_PREFIX) ? ['gbrain', 'policy', 'show'] : ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', requires_exclusive: false,
+    { fix: { argv: key.startsWith(POLICY_APPROVAL_PREFIX) ? ['gbrain', 'policy', 'show'] : key.startsWith('policy.saved_rule.') ? ['gbrain', 'policy', 'status'] : ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Shows the current state; the change itself needs the owner.' } });
 }
 
@@ -83,7 +84,7 @@ export function terminalAuthorityProblem(probe: TerminalProbe = {}): { reason: '
 }
 
 /** policy_confirm_required: the owner runs `argv` in their own terminal, or approves in the owner session. */
-export function confirmRequiredError(argv: string[], problem: { reason: 'agent_marker'; marker: string } | { reason: 'no_terminal' } | { reason: 'declined' }, extra = '', route = OWNER_SESSION_ROUTE): OperationError {
+export function confirmRequiredError(argv: string[], problem: { reason: 'agent_marker'; marker: string } | { reason: 'no_terminal' } | { reason: 'declined' }, extra = '', route: string | null = OWNER_SESSION_ROUTE): OperationError {
   const command = argv.join(' ');
   const cause = problem.reason === 'agent_marker'
     ? `this process carries the agent marker ${problem.marker}, so it may be the agent itself`
@@ -91,11 +92,11 @@ export function confirmRequiredError(argv: string[], problem: { reason: 'agent_m
   const fix: Action = {
     argv, consent: [], actor: 'user', requires_exclusive: false,
     why: `An agent policy change needs the owner's own confirmation (${cause}).${extra ? ` ${extra}` : ''}`,
-    user_message: `Run this in your own terminal, outside the agent session: ${command} — it shows the change and asks you to type a short code. `
-      + `Or approve the same change in the owner session (${route} on your running gbrain serve --http).`,
+    user_message: `Run this in your own terminal, outside the agent session: ${command} — it shows the change and asks you to type a short code.`
+      + (route ? ` Or approve the same change in the owner session (${route} on your running gbrain serve --http).` : ''),
   };
-  const e = opError('policy_confirm_required', `The agent policy was not changed: ${cause}.`,
-    `Ask the owner to run ${command} in their own terminal, outside the agent session, or to approve it in the owner session. Do not retry it here.`,
+  const e = opError('policy_confirm_required', `The agent policy was not changed: ${cause}.${extra ? ` ${extra}` : ''}`,
+    `Ask the owner to run ${command} in their own terminal, outside the agent session${route ? ', or to approve it in the owner session' : ''}. Do not retry it here.`,
     { fix, reason: problem.reason, ...(problem.reason === 'agent_marker' ? { detail: `marker: ${problem.marker}` } : {}) });
   return e;
 }
@@ -103,13 +104,13 @@ export function confirmRequiredError(argv: string[], problem: { reason: 'agent_m
 /**
  * Ask the owner to type the first CONFIRM_CODE_LENGTH characters of `digest`. Throws
  * policy_confirm_required (naming the marker or the missing terminal) when this process cannot
- * be the owner, or when the code is not typed.
+ * be the owner, or when the code is not typed. Each summary line prints on one line (visible-text.ts).
  */
-export async function confirmOnTerminal(opts: { argv: string[]; summary: string[]; digest: string; probe?: TerminalProbe; subject?: string; route?: string }): Promise<OwnerProof> {
+export async function confirmOnTerminal(opts: { argv: string[]; summary: string[]; digest: string; probe?: TerminalProbe; subject?: string; route?: string | null }): Promise<OwnerProof> {
   const problem = terminalAuthorityProblem(opts.probe);
   if (problem) throw confirmRequiredError(opts.argv, problem, '', opts.route);
   const code = opts.digest.slice(0, CONFIRM_CODE_LENGTH);
-  process.stderr.write(`${opts.summary.map(l => `  ${l}`).join('\n')}\n`);
+  process.stderr.write(`${opts.summary.map(l => `  ${visibleText(l)}`).join('\n')}\n`);
   const prompt = `Type ${code} to approve this ${opts.subject ?? 'agent policy change'} (anything else cancels): `;
   const answer = opts.probe?.readAnswer ? await opts.probe.readAnswer(prompt) : await promptLineStderr(prompt, { timeoutMs: 300_000 });
   if (answer?.trim().toLowerCase() !== code) throw confirmRequiredError(opts.argv, { reason: 'declined' }, '', opts.route);

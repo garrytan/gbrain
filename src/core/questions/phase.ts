@@ -14,7 +14,8 @@
  * pages for pins made over MCP or imported from dream.auto_think, archives
  * unpinned ones) and stamps `cycle.standing_questions.last_run_at`, which is
  * how receipts know a scheduler exists. Kill switch:
- * `cycle.standing_questions.enabled=false`.
+ * `cycle.standing_questions.enabled=false`; `cycle.standing_questions.refresh=false`
+ * stops only the model refreshes and keeps the free page sync.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
@@ -23,6 +24,7 @@ import { evaluateAnswer, newEvidenceSinceWatermark } from './freshness.ts';
 import { syncQuestionPage } from './pages.ts';
 import { LAST_PHASE_RUN_KEY } from './receipt.ts';
 import { EST_INPUT_TOKENS, answerTooLongCap, isFullRefresh, refreshPin, resolveMaxOutputTokens, resolveQuestionModel, type QuestionChatFn, type RefreshHooks } from './refresh.ts';
+import { STANDING_QUESTIONS_REFRESH_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { listPins, pinId, type PinRow } from './store.ts';
 import { DEFAULT_BUDGET_USD } from './service.ts';
 
@@ -59,6 +61,12 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     if (opts.dryRun) break;
     try { if ((await syncQuestionPage(ctx, pin)) !== 'unchanged') pagesSynced++; }
     catch (e) { process.stderr.write(`[questions] page sync for ${pinId(pin)} failed: ${(e as Error).message}\n`); }
+  }
+  if (await paidStepOff(engine, STANDING_QUESTIONS_REFRESH_SWITCH)) {
+    if (!opts.dryRun) await engine.setConfig(LAST_PHASE_RUN_KEY, new Date().toISOString());
+    return { phase: 'standing_questions', status: pagesSynced > 0 ? 'ok' : 'skipped', duration_ms: 0,
+      summary: `${pagesSynced} question page(s) synced; no model refresh, ${STANDING_QUESTIONS_REFRESH_SWITCH} is off`,
+      details: { reason: 'refresh_off', enable_hint: `gbrain config set ${STANDING_QUESTIONS_REFRESH_SWITCH} true`, refreshed: 0, pages_synced: pagesSynced, spend_usd: 0 } };
   }
   const now = Date.now();
   const maxTokens = await resolveMaxOutputTokens(engine);

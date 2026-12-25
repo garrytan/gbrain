@@ -3,6 +3,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { loadOperatorLiterals } from '../content-sanity-literals.ts';
+import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
@@ -26,7 +27,7 @@ import { SYNC_ORIGIN_DELETED_OP } from './sync-pass-row.ts';
 import { reconcileCanonical, strictReconcileKeys, validateReconcileJson, type ReconcileConflict, type ReconcileDecision } from './reconcile-merge.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { AutoDecision } from './reconcile-additive.ts';
-import { publishesDatabaseOnly, readCanonicalAsImported } from './page-prepare.ts';
+import { publishesDatabaseOnly } from './page-prepare.ts';
 import { isMirrorOnlyPage, staleMirrorPage } from './mirror-read-only.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 
@@ -134,7 +135,7 @@ export interface DeletedDriftTarget {
 }
 /** Why a held path no longer has a deleted side to resolve; a fresh sync re-classifies it. */
 export type DeletedDriftChange = 'file_gone' | 'live_page' | 'no_deletion';
-export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: string, input: { path: string; sourcePath: string; pageId?: number | null }):
+export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: string, input: { path: string; sourcePath: string; pageId?: number | null; slug?: string | null }):
   Promise<DeletedDriftTarget | { changed: DeletedDriftChange }> {
   const binding = await getWorktreeBinding(engine, sourceId);
   if (!binding?.local_path || binding.owner_host_id !== hostIdFor(engine) || binding.state !== 'active') {
@@ -154,10 +155,11 @@ export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: stri
   }
   const raw = readFileSync(path);
   const pin = { root, path, relative_path: input.path, source_path: input.sourcePath, raw, raw_file_hash: sha256(raw) };
-  const claims = await engine.executeRaw<{ id: number; slug: string; deleted: boolean }>(
-    `SELECT id, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id=$1 AND source_path=$2 ORDER BY deleted_at DESC NULLS FIRST, id DESC`, [sourceId, input.sourcePath]);
+  const claims = await engine.executeRaw<{ id: number; slug: string; deleted: boolean; by_path: boolean }>(
+    `SELECT id, slug, deleted_at IS NOT NULL AS deleted, COALESCE(source_path=$2, false) AS by_path FROM pages WHERE source_id=$1 AND (source_path=$2 OR ($3::int IS NOT NULL AND $4::text IS NOT NULL AND id=$3 AND slug=$4)) ORDER BY COALESCE(source_path=$2, false) DESC, deleted_at DESC NULLS FIRST, id DESC`,
+    [sourceId, input.sourcePath, input.pageId ?? null, input.slug ?? null]);
   if (claims.some(row => !row.deleted)) return { changed: 'live_page' };
-  const tombstone = claims.find(row => Number(row.id) === input.pageId) ?? claims[0];
+  const tombstone = claims.find(row => row.by_path && Number(row.id) === input.pageId) ?? claims.find(row => row.by_path) ?? claims[0];
   if (tombstone) {
     const snapshot = await engine.readPageSnapshot(tombstone.slug, { sourceId, includeDeleted: true });
     if (!snapshot || Number(snapshot.page.id) !== Number(tombstone.id) || !snapshot.page.deleted_at) staleReconcile('the deleted page changed during the preview');

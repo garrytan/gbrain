@@ -73,7 +73,7 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
     expect(profile!.workflow).toBe('rust-engine.yml');
     expect(profile!.events).toEqual(['workflow_dispatch', 'push']);
     expect(profile!.artifact).toBe('rust-engine-tree');
-    // Multi-OS workflow (Linux + macOS); leaving os unset matches native-locks.yml/native and avoids single-OS auto-carry mismatches.
+    // The run also covers macOS on a release; leaving os unset matches native-locks.yml/native and avoids single-OS auto-carry mismatches.
     expect(profile!.os).toBeUndefined();
     // Never accept skipped/partial runs for rust-engine.yml/addon.
     expect(profile!.skippable).toBeUndefined();
@@ -84,7 +84,6 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
       wf.jobs.checks!.name!,
       wf.jobs['linux-addon']!.name!,
       'Addon and Bun smoke / linux-x64-glibc',
-      'Addon and Bun smoke / darwin-arm64',
       wf.jobs['shadow-follow']!.name!,
       wf.jobs['shadow-follow-pg']!.name!,
       wf.jobs['keyword-goldens']!.name!,
@@ -99,7 +98,8 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
     const job = wf.jobs['rust-engine-tree'];
     expect(job).toBeDefined();
     expect(job!.name).toBe('rust-engine-tree');
-    expect(job!['runs-on']).toBe('ubuntu-latest');
+    // test/scripts/ci-runner-routing.test.ts evaluates the runner expression for each event.
+    expect(job!['runs-on']).toBe(wf.jobs.scope!['runs-on']);
     expect(job!['timeout-minutes']).toBe(8);
     expect(wf.jobs.scope!['timeout-minutes']).toBe(8);
     for (const [jName, jSpec] of [['scope', wf.jobs.scope!], ['rust-engine-tree', job!]] as const) {
@@ -160,7 +160,9 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
       }
     }
 
-    for (const flag of ['run', 'rust', 'macos', 'checks'] as const) {
+    // The macOS cell runs nightly, so the receipt doesn't wait for it.
+    expect(evalGhaExpr(job!.if!, { github: { event_name: 'push' }, needs: allSuccessNeeds({ scope: { result: 'success', outputs: { run: 'true', rust: 'true', macos: 'false', checks: 'true' } } }) })).toBe(true);
+    for (const flag of ['run', 'rust', 'checks'] as const) {
       const outputs = { run: 'true', rust: 'true', macos: 'true', checks: 'true', [flag]: 'false' };
       expect(
         evalGhaExpr(job!.if!, { github: { event_name: 'push' }, needs: allSuccessNeeds({ scope: { result: 'success', outputs } }) }),
@@ -233,7 +235,7 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
       // Every negative Record rust-engine-tree case runs in a fresh temp dir and writes NO tree.json.
       const badCases: Array<[string, Record<string, string>]> = [
         ['mismatched HEAD_SHA', { HEAD_SHA: '0'.repeat(40) }],
-        ['targets omitting darwin-arm64', { TARGETS: '[{"target":"linux-x64-glibc"}]' }],
+        ['targets omitting linux-x64-glibc', { TARGETS: '[{"target":"darwin-arm64"}]' }],
         ['RUN_ID=0', { RUN_ID: '0' }],
         ['RUN_ID=01 (leading zero)', { RUN_ID: '01' }],
         ['RUN_ID=abc', { RUN_ID: 'abc' }],
@@ -315,6 +317,9 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       headSha?: string;
       failingNode?: boolean;
       workflowOverride?: string | 'missing';
+      refName?: string;
+      macosInput?: boolean;
+      labels?: string[];
     };
 
     const runScope = (opts: MockOpts) => {
@@ -403,6 +408,12 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
             BASE_SHA: bSha,
             BASE_REF: 'master',
             CHANGED_FILES: opts.changedFiles ?? String((opts.prFiles ?? []).length),
+            MACOS: String(evalGhaExpr(scopeStep.env!.MACOS!.replace('labels.*.name', "labels['*'].name"), {
+              contains: (list: string[], item: string) => list.includes(item),
+              startsWith: (text: string, prefix: string) => text.startsWith(prefix),
+              github: { event_name: opts.event, ref_name: opts.refName ?? 'gbrain-train/u1-12345-1a2b3c4d', event: { pull_request: { labels: { '*': { name: opts.labels ?? [] } } } } },
+              inputs: { macos: opts.macosInput ?? false },
+            })),
             GITHUB_OUTPUT: output,
           },
         });
@@ -452,13 +463,13 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       prFiles: [{ filename: 'rust-next/Cargo.toml' }, { filename: 'src/mcp/server.ts' }],
     })).toMatchObject({ run: 'true', rust: 'false', macos: 'false', checks: 'false' });
 
-    // PR with rust/Cargo.toml matches rust + macos + checks.
+    // PR with rust/Cargo.toml matches rust + checks; the macOS cell runs nightly.
     const realCargo = runScope({
       event: 'pull_request',
       prFiles: [{ filename: 'rust/Cargo.toml' }],
     });
-    expect(realCargo).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
-    expect(JSON.parse(realCargo.targets!)).toEqual([{ target: 'linux-x64-glibc' }, { target: 'darwin-arm64' }]);
+    expect(realCargo).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
+    expect(JSON.parse(realCargo.targets!)).toEqual([{ target: 'linux-x64-glibc' }]);
 
     // Fail-closed PR cases: API failure on package.json, rename away from package.json, PR moved mid-read, >=3000 files.
     expect(runScope({
@@ -482,14 +493,14 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       event: 'pull_request',
       prFiles: [{ filename: 'package.json' }],
       changedFiles: '3000',
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
 
     // Fail-closed trigger_path_verdict & PR guard cases: failing node, missing/malformed/commented workflows, unsupported globs, CHANGED_FILES=0.
     expect(runScope({
       event: 'pull_request',
       prFiles: [{ filename: 'package.json' }, { filename: 'rust/crates/gbrain-store/src/lib.rs' }],
       failingNode: true,
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
 
     expect(runScope({
       event: 'pull_request',
@@ -554,23 +565,23 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
       headPkgJson: scriptChangedPkg,
     });
-    expect(pushScriptEdit).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
-    expect(JSON.parse(pushScriptEdit.targets!)).toEqual([{ target: 'linux-x64-glibc' }, { target: 'darwin-arm64' }]);
+    expect(pushScriptEdit).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
+    expect(JSON.parse(pushScriptEdit.targets!)).toEqual([{ target: 'linux-x64-glibc' }]);
 
     // Push with version-only package.json + Rust-tracked path (src/mcp/server.ts) runs in full (full push parity).
     expect(runScope({
       event: 'push',
       compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }, { filename: 'src/mcp/server.ts' }] },
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
 
     // Fail-closed push cases: compare failure, all-zero BASE_SHA, >=300 files, package.json fetch failure,
     // diverged/behind/identical/ahead_by=0/behind_by>0/empty files, push rename away from package.json, failing node.
-    expect(runScope({ event: 'push', compare: 'fail' })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    expect(runScope({ event: 'push', compare: 'fail' })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
     expect(runScope({
       event: 'push',
       baseSha: '0'.repeat(40),
       compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
     expect(runScope({
       event: 'push',
       compare: {
@@ -579,12 +590,12 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
         behind_by: 0,
         files: [{ filename: 'package.json' }, ...Array.from({ length: 299 }, (_, i) => ({ filename: `docs/f-${i}.md` }))],
       },
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
     expect(runScope({
       event: 'push',
       compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
       headPkgJson: 'fail',
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
     for (const badCompare of [
       { status: 'diverged', ahead_by: 1, behind_by: 1, files: [{ filename: 'package.json' }] },
       { status: 'behind', ahead_by: 0, behind_by: 1, files: [{ filename: 'package.json' }] },
@@ -597,7 +608,7 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       expect(runScope({ event: 'push', compare: badCompare }), JSON.stringify(badCompare)).toMatchObject({
         run: 'true',
         rust: 'true',
-        macos: 'true',
+        macos: 'false',
         checks: 'true',
       });
     }
@@ -605,14 +616,22 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       event: 'push',
       compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }, { filename: 'docs/a.md' }] },
       failingNode: true,
-    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
 
     // workflow_dispatch and schedule NEVER skip.
-    for (const event of ['workflow_dispatch', 'schedule']) {
-      const res = runScope({ event, compare: 'fail' });
-      expect(res, event).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
-      expect(JSON.parse(res.targets!), event).toEqual([{ target: 'linux-x64-glibc' }, { target: 'darwin-arm64' }]);
-    }
+    const dispatched = runScope({ event: 'workflow_dispatch', compare: 'fail' });
+    expect(dispatched).toMatchObject({ run: 'true', rust: 'true', macos: 'false', checks: 'true' });
+    expect(JSON.parse(dispatched.targets!)).toEqual([{ target: 'linux-x64-glibc' }]);
+    // The macOS cell: alone on the schedule, and with the Linux one for a release, the input or the label.
+    const nightly = runScope({ event: 'schedule' });
+    expect(nightly).toMatchObject({ run: 'true', macos: 'true', checks: 'true' });
+    expect(JSON.parse(nightly.targets!)).toEqual([{ target: 'darwin-arm64' }]);
+    expect(evalGhaExpr(loadRustWorkflow().jobs.addon!.if!, { github: { event_name: 'schedule' }, needs: { scope: { result: 'success', outputs: nightly }, 'reuse-join': { outputs: {} } } })).toBe(true);
+    for (const asked of [
+      runScope({ event: 'workflow_dispatch', refName: 'release/0.60.900.0' }),
+      runScope({ event: 'workflow_dispatch', macosInput: true }),
+      runScope({ event: 'pull_request', prFiles: [{ filename: 'rust/Cargo.toml' }], labels: ['macos-validation'] }),
+    ]) expect(JSON.parse(asked.targets!)).toEqual([{ target: 'linux-x64-glibc' }, { target: 'darwin-arm64' }]);
   });
 
   test('downstream jobs skip when scope.outputs.run is false and fail closed when scope output is empty', () => {

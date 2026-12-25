@@ -49,6 +49,13 @@ export const STRICT_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
       '--source-id': 'The purge is brain-wide: it removes soft-deleted pages from every source, and per-source purge is not supported.',
     },
   },
+  'pages kept': {
+    flags: ['--json', '--yes'],
+    values: { '--source': null, '--to': null },
+    separateValues: true,
+    maxPositionals: Infinity,
+    fix: { argv: ['pages', 'kept', '--json'], why: 'Lists the kept copies of deleted pages; changes nothing.' },
+  },
   'cache clear': { flags: ['--yes', '-y'], values: { '--source': null }, separateValues: true, maxPositionals: 0, fix: CACHE_FIX },
   'cache prune': { maxPositionals: 0, fix: CACHE_FIX },
   'schema use': { maxPositionals: 1, fix: SCHEMA_FIX },

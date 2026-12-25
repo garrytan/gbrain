@@ -15,6 +15,7 @@ import { hostOnlyError, invalidParam, readFix, rejectDryRun } from '../ops/op-fi
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, localFederatedScope, readHolders, sourceScopeOpts } from '../ops/context.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { readConsentPreapprovals } from '../consent-preapproval.ts';
+import { paidCallsOffHere } from '../paid-calls-off.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
 import { MAX_QUESTION_CHARS, normalizeQuestion, parseQuestionId, questionSlug, type QuestionScope } from './identity.ts';
@@ -171,7 +172,8 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
       typeof p.id === 'string' ? ['gbrain', 'questions', 'pin', '--id', p.id, '--publish'] : ['gbrain', 'questions', 'list'], 'Publishing a draft-only pin changes what context_pack serves, so only the owner decides it.');
   }
   const preapproved = readConsentPreapprovals().paid !== undefined;
-  const desired = local || preapproved ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
+  // A client whose paid model calls are off can't activate a pin: the next refresh would pay for its question.
+  const desired = local || (preapproved && !paidCallsOffHere()) ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
   let pin: PinRow;
   let created = false;
   if (p.id !== undefined) {

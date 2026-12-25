@@ -22,7 +22,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { Action } from '../core/agent-output.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
-import { connectMigrationEngine } from './migrations/run-engine.ts';
+import { connectMigrationEngine, setRunEngineSharing } from './migrations/run-engine.ts';
 import { DB_ACCESS_MARKER_PREFIX, shouldEmitDbAccessMarker } from '../core/pg-access-classify.ts';
 import { readMigrationTimeout, type MigrationTimeoutRecord } from '../core/migration-timeout.ts';
 import { migrationTimeoutAdvice } from '../core/migration-timeout-advice.ts';
@@ -152,6 +152,19 @@ export async function checkSchemaAfterOrchestrators(opts: {
     }
     return { reason: 'schema_unreadable', current: null, ...(await pendingAbove(lastRead)), read_error: await redactDbError(err) };
   }
+}
+
+/**
+ * #13933: a re-check of a finished migration reads today's columns, and PGLite has no schema pre-flight (#1100), so its
+ * schema reaches head before the steps. An unauthorized run with nothing else pending stops here, as on Postgres.
+ */
+export async function schemaBeforeRecheck(opts: {
+  cfg: GBrainConfig | null; authorized: boolean; recheck: boolean; onlyRecheck: boolean;
+  apply: (engine: BrainEngine, from: number) => Promise<unknown>;
+}): Promise<SchemaPending | null> {
+  if (!opts.cfg || !opts.recheck || !(opts.authorized || opts.onlyRecheck)) return null;
+  await setRunEngineSharing(true);
+  return checkSchemaAfterOrchestrators({ cfg: opts.cfg, authorized: opts.authorized, preflightVersion: null, apply: opts.apply });
 }
 
 /** Tell the user, then show doctor's view: the same run again would fail the same way. */

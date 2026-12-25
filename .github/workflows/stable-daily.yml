@@ -12,9 +12,9 @@ name: Stable daily
 # never promotes without that soak and matrix run,
 # never moves stable backward, pauses while stable is a rollback, and does
 # nothing while the STABLE_AUTO_PROMOTE repository variable is "off".
-# When the published stable.json is missing or names another commit than
-# stable, a run first writes the record for the current stable from its tag
-# message (no tag moves) and stops (GBRA-346).
+# When the published stable.json is missing, a run first writes the record for
+# the current stable from its tag message (no tag moves) and stops (GBRA-346).
+# When it names another promotion than the stable tag, the run is refused.
 #
 # A schedule event runs only this file as merged on the default branch, so a
 # scheduled run promotes by rule without a maintainer
@@ -61,6 +61,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - name: Daily stable check
         env:
           GH_TOKEN: ${{ github.token }}

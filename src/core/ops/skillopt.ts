@@ -11,6 +11,7 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam, paramUse } from './op-fix.ts';
+import { paidCallerId, refusePaidWorkHere } from '../paid-calls-off.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
 
 // v0.41.18.0 (A7 + T16, codex finding #5): MCP op for federated / thin-client
@@ -51,7 +52,11 @@ const run_onboard: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const mode = (typeof p.mode === 'string' ? p.mode : 'check') as 'check' | 'auto' | 'auto-with-prompt';
+    const mode = typeof p.mode === 'string' ? p.mode : 'check';
+    if (mode !== 'check' && mode !== 'auto' && mode !== 'auto-with-prompt') {
+      throw invalidParam(ctx, 'run_onboard', 'mode', 'Unknown onboarding mode. Choose check, auto or auto-with-prompt.',
+        { choices: ['check', 'auto', 'auto-with-prompt'], example: 'check' });
+    }
     const targetScore = typeof p.target_score === 'number' ? p.target_score : 90;
     const maxUsd = typeof p.max_usd === 'number' ? p.max_usd : undefined;
 
@@ -85,6 +90,8 @@ const run_onboard: Operation = {
         `Pass ${paramUse(ctx, 'max_usd', 1)} (a spend cap in USD) with mode '${mode}', or use mode 'check' for a free plan. Spending needs the user's OK: ask before choosing a cap.`);
     }
 
+    refusePaidWorkHere('run_onboard');
+
     // Critical T16 + codex #5 security gate: filter out PROTECTED_JOB_NAMES
     // unless the caller has the run_protected_onboard scope IN ADDITION
     // to admin. Admin alone is insufficient.
@@ -111,7 +118,7 @@ const run_onboard: Operation = {
     // typo, the underlying queue.add would reject. Defense-in-depth.
     const result = await runRemediation(
       ctx.engine,
-      { targetScore, maxUsd, extraRemediations: allowedExtras },
+      { targetScore, maxUsd, extraRemediations: allowedExtras, ...(ctx.remote !== false ? { paidCallsClient: paidCallerId(ctx.auth) } : {}) },
       {},
     );
 
@@ -183,6 +190,7 @@ const run_skillopt: Operation = {
           { fix: hostFix(ctx, ['gbrain', 'skillopt', skillName], 'Runs the optimizer on the brain host, where no remote allowlist applies.', { consent: ['paid'] }) });
       }
     }
+    refusePaidWorkHere('run_skillopt');
     const maxCostUsd = p.max_cost_usd;
     if (ctx.remote !== false && maxCostUsd !== undefined && !(typeof maxCostUsd === 'number' && Number.isFinite(maxCostUsd) && maxCostUsd > 0)) {
       throw invalidParam(ctx, 'run_skillopt', 'max_cost_usd',

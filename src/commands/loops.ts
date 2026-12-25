@@ -14,6 +14,7 @@
  *   gbrain loops drop sender <email> [--source <id>] [--note <text>] [--dry-run]
  *   gbrain loops mute <sender|thread> <value> [--source <id>] [--dry-run]
  *   gbrain loops unmute <sender|thread> <value> [--source <id>] [--dry-run]
+ *   gbrain loops hide <id> | share <id> [--json]
  *
  * All paths dispatch through the trusted-local op layer (handleToolCall,
  * remote:false) so CLI and MCP share one behavior. Reads default to the
@@ -24,6 +25,7 @@
 
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
+import { unreadMailLines, type UnreadMail } from '../core/google/unread-mail.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ALL_SOURCES } from '../core/source-id.ts';
 import { exitCliError, usageError, writeCliError } from '../cli/cli-error.ts';
@@ -46,6 +48,8 @@ export function printUsage(): void {
       '        stop new loops and close its open reply-owed loops',
       '  unmute sender <email> | thread <thread-id>  [--source <id>] [--dry-run]',
       '        undo a mute; loops it closed are re-checked on the next sync',
+      '  hide  <id>   keep a loop from other readers of this brain; you still see it here',
+      '  share <id>   undo hide',
       '',
       'The ranked digest lives at: gbrain waiting',
     ].join('\n') + '\n',
@@ -168,9 +172,11 @@ export interface WaitingResult {
   stale: boolean;
   sources: Array<{ id: string; last_sync_at: string | null; stale: boolean }>;
   stale_sources?: string[];
-  /** Fix wave 4: `partial` when a held Gmail thread falls inside the window (listed in `held`). */
+  /** `partial` when a held Gmail thread falls inside the window (listed in `held`) or imported mail was not read for promises (`unread_mail`). */
   completeness?: 'complete' | 'partial';
   held?: WaitingHeldItem[];
+  /** #13281: mail threads of the last 30 days that were not read for promises, per source; absent when none. */
+  unread_mail?: UnreadMail[];
   no_google_sources?: boolean | null;
   redacted?: boolean;
   as_of?: string;
@@ -222,6 +228,8 @@ export function renderWaitingSummary(result: WaitingResult, opts: { thinClient?:
   const groups = Array.isArray(result.groups) ? result.groups : [];
   const none = result.no_counterparty ?? null;
   const held = Array.isArray(result.held) ? result.held : [];
+  const unread = Array.isArray(result.unread_mail) ? result.unread_mail : [];
+  const missing = [...renderClientPartialLines(held, thinClient), ...unreadMailLines(unread)];
   const partialStaleSources = Array.isArray(result.stale_sources) ? result.stale_sources : [];
   const noGoogleSources = result.no_google_sources;
 
@@ -238,14 +246,15 @@ export function renderWaitingSummary(result: WaitingResult, opts: { thinClient?:
     ? 'the sources could not be read, so held mail is unknown.'
     : held.length > 0
       ? `${held.length} held item(s) could not be imported:`
+      : unread.length > 0 ? 'some mail was not read for promises:'
       : 'the held-item state could not be read.';
 
   if (partial && groups.length === 0 && !none && !(result.count > 0)) {
-    lines.push(`No open loops found, but coverage is partial: ${what}`, ...renderClientPartialLines(held, thinClient));
+    lines.push(`No open loops found, but coverage is partial: ${what}`, ...missing);
     return lines.join('\n');
   }
   if (partial) {
-    lines.push(`⚠ Coverage is partial: ${what}`, ...renderClientPartialLines(held, thinClient), '');
+    lines.push(`⚠ Coverage is partial: ${what}`, ...missing, '');
   }
 
   if (groups.length === 0 && none) {
@@ -603,6 +612,34 @@ export async function runLoops(
       process.stdout.write(`#${String(l.id).padEnd(5)} [${String(l.loop_type)}]${due}  ${String(l.summary)}\n`);
     }
     if (result.truncated) process.stdout.write(`Showing the ${result.loops.length} most recently active of ${result.count}${result.count >= 500 ? '+' : ''} matching loops.\n`);
+    return;
+  }
+
+  if (sub === 'hide' || sub === 'share') {
+    const { positionals } = parseStrictLoopFlags(sub, rest, new Set(), new Set(['--json']), json);
+    const id = positionals.length === 1 && /^\d+$/.test(positionals[0]!) ? Number(positionals[0]) : NaN;
+    if (!Number.isSafeInteger(id) || id < 1) {
+      exitCliError(usageError(`gbrain loops ${sub} needs a loop id of 1 or more.`,
+        `Usage: gbrain loops ${sub} <id> [--json]. Example: gbrain loops ${sub} 42 (\`gbrain loops list\` prints ids).`), 'loops', { json });
+    }
+    if (thinClient) {
+      refuseThinClientLoops(sub, ['gbrain', 'loops', sub, String(id)],
+        `\`gbrain loops ${sub}\` requires a local engine (thin-client of ${opts?.remoteMcpUrl ?? 'remote'}); run it on the brain host.`,
+        `Ask the brain host operator to run \`gbrain loops ${sub} ${id}\` on the brain host.`,
+        'Who may read a loop is decided on the brain host; it has no remote MCP op.', json);
+    }
+    const { setLoopOwnerOnly } = await import('../core/loops/loops-store.ts');
+    const changed = await setLoopOwnerOnly(engine!, id, sub === 'hide');
+    if (changed === null) {
+      setCliExitVerdict(writeCliError(opError('not_found', `No loop ${id}.`, 'Run `gbrain loops list` to see loop ids.', {
+        why: 'No loop has this id.',
+        fix: { argv: ['gbrain', 'loops', 'list'], consent: [], actor: 'agent', why: 'Prints the loops this command can read, with their ids.', requires_exclusive: false },
+      }), 'loops', { json }));
+      return;
+    }
+    const undo = `gbrain loops ${sub === 'hide' ? 'share' : 'hide'} ${id}`;
+    if (json) process.stdout.write(JSON.stringify({ ok: true, status: sub === 'hide' ? 'hidden' : 'shared', id, changed, undo_command: undo }, null, 2) + '\n');
+    else process.stdout.write(`Loop ${id} is ${sub === 'hide' ? 'hidden from other readers of this brain' : 'shown to every reader of its source'}${changed ? '' : ' already'}. Undo: ${undo}\n`);
     return;
   }
 

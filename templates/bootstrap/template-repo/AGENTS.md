@@ -59,8 +59,8 @@ A success message from a tool is not proof.
 
 ⛔ **PRIVATE REPO PERSISTENCE.** This workspace is the durable self: identity,
 memory, brain, skills, schedules. After meaningful changes, ensure it reaches the
-private remote (`gbrain sources push` does this with a secret scan; it refuses
-public remotes). On a managed canonical worktree, `gbrain sources push` refuses
+private remote (`gbrain sources push` does this with a secret scan; it warns
+once if the remote is public). On a managed canonical worktree, `gbrain sources push` refuses
 with `writer_coordinator_required` — do not retry it: write pages through
 `put_page` / capture, inspect writer sync with `gbrain sources writer status --probe --json`,
 and commit non-page repo files with `gbrain git commit-push`. Never let valuable
@@ -115,6 +115,7 @@ instead of the CLI (one connection, no per-call startup).
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
+| List or cite an attached external reference library | `gbrain library list`, `gbrain library cite <cit:v1>` | `library_list`, `library_cite` |
 | Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never

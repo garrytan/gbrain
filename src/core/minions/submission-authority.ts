@@ -15,10 +15,13 @@ import { isValidSourceId } from '../source-id.ts';
 import { parseStoredActor } from '../access/actor-model.ts';
 import { discoverGitRoot } from '../sync-git.ts';
 import { isMcpSurface } from '../mcp-surface-names.ts';
+import { PAID_CALLS_CLIENT_FIELD, paidCallsOffError, paidCallsOffFor } from '../paid-calls-off.ts';
 import type { MinionJob } from './types.ts';
 
 export const REMOTE_JOB_NAMES = ['sync', 'import', 'lint', 'lint-fix'] as const;
 export type RemoteJobName = typeof REMOTE_JOB_NAMES[number];
+/** The jobs a remote client can submit that call a paid model: an agent job, and a sync or import that embeds. */
+const PAID_REMOTE_JOB_NAMES: ReadonlySet<string> = new Set(['subagent', 'sync', 'import']);
 export type SubmissionAuthority = { version: 1; kind: 'application' } | RemoteJobAuthority | RemoteAgentAuthority;
 export interface RemoteAgentAuthority {
   version: 1;
@@ -184,11 +187,16 @@ export async function assertCurrentRemoteJobPrincipal(engine: BrainEngine, autho
   }
 }
 
+/** The one refusal that needs only the job's name, so it runs before any database access. */
+export function assertRemoteJobName(name: string): void {
+  if (!REMOTE_JOB_NAMES.includes(name as RemoteJobName)) deny('unsupported remote job; only sync, import, lint and lint-fix are available through remote submit_job',
+    `Remote submit_job queues sync, import, lint and lint-fix only. Use the dedicated operation for ${name} work, or ask the user to run it with the gbrain CLI on the brain host.`);
+}
+
 export async function prepareRemoteJob(
   ctx: OperationContext, name: string, input: unknown,
 ): Promise<{ data: Record<string, unknown>; authority: RemoteJobAuthority }> {
-  if (!REMOTE_JOB_NAMES.includes(name as RemoteJobName)) deny('unsupported remote job; only sync, import, lint and lint-fix are available through remote submit_job',
-    `Remote submit_job queues sync, import, lint and lint-fix only. Use the dedicated operation for ${name} work, or ask the user to run it with the gbrain CLI on the brain host.`);
+  assertRemoteJobName(name);
   const principal = ctx.auth?.principal;
   const sourceId = ctx.auth?.sourceId;
   if (!principal || !sourceId || !isValidSourceId(sourceId) || ctx.sourceId !== sourceId || !hasScope(ctx.auth?.scopes ?? [], 'admin')) {
@@ -299,7 +307,12 @@ export async function authorizeJobExecution(engine: BrainEngine, job: Pick<Minio
   const a = parseSubmissionAuthority(job.submission_authority);
   if (!a) deny('missing or unsupported submission authority; review locally with jobs authorize-legacy',
     'This queued job has no readable submission authority, so it does not run until reviewed. On the brain host, gbrain jobs authorize-legacy lists it for the user to approve or cancel.');
-  if (a.kind === 'application') return a;
+  if (a.kind === 'application') {
+    const client = record(job.data)?.[PAID_CALLS_CLIENT_FIELD];
+    if (typeof client === 'string' && await paidCallsOffFor(engine, client)) throw paidCallsOffError(`This ${job.name} job, queued by run_onboard,`);
+    return a;
+  }
+  if (PAID_REMOTE_JOB_NAMES.has(job.name) && await paidCallsOffFor(engine, a.principal.id)) throw paidCallsOffError(`A ${job.name === 'subagent' ? 'agent' : job.name} job`);
   if (a.kind === 'remote_agent') {
     if (job.name !== 'subagent' || authorityDigest(job.data) !== a.payloadHash) deny('agent payload differs from its accepted grant',
       'This agent job\'s data changed after it was accepted, so it does not run. Submit a new agent job.');
@@ -361,6 +374,16 @@ export function legacyJobAuthorityError(row: Record<string, unknown>, activeIds:
 const RELEASABLE = new Set(['dead', 'cancelled']);
 
 /**
+ * #13500: a capture that an unmanaged brain refused before the handler reported refusals. Its job says `completed`, but
+ * nothing was stored, so it must not answer for the same note sent again.
+ */
+function refusedCaptureMarkedCompleted(row: Record<string, unknown>): boolean {
+  if (row.name !== 'ingest_capture' || row.status !== 'completed') return false;
+  const result = typeof row.result === 'string' ? JSON.parse(row.result) as unknown : row.result;
+  return (result as { status?: unknown } | null | undefined)?.status === 'error';
+}
+
+/**
  * The one coalesce rule for `MinionQueue.add` (idempotency fast path, param
  * coalescing, the pending and waiting caps, and the insert race). `row` is a
  * raw `minion_jobs` row selected with `LEGACY_AUTHORITY_COLUMN`.
@@ -370,17 +393,18 @@ const RELEASABLE = new Set(['dead', 'cancelled']);
  * coalesces for application callers only, and a live row is refused for every
  * caller because the claim gate keeps workers from ever running it. JSONB
  * null, malformed and future-version authority keep the cross-authority
- * denial, as does any authority that differs from the caller's.
+ * denial, as does any authority that differs from the caller's. Where a
+ * completed row would coalesce, a capture that stored nothing is released.
  */
 export function coalesceDecision(row: Record<string, unknown>, authority: SubmissionAuthority): 'coalesce' | 'release' {
   const status = String(row.status);
   if (row.legacy_authority_is_null === true) {
     if (RELEASABLE.has(status)) return 'release';
-    if ((status === 'completed' || status === 'failed') && authority.kind === 'application') return 'coalesce';
+    if ((status === 'completed' || status === 'failed') && authority.kind === 'application') return refusedCaptureMarkedCompleted(row) ? 'release' : 'coalesce';
     throw legacyJobAuthorityError(row);
   }
   assertSameAuthority(row.submission_authority, authority);
-  return RELEASABLE.has(status) ? 'release' : 'coalesce';
+  return RELEASABLE.has(status) || refusedCaptureMarkedCompleted(row) ? 'release' : 'coalesce';
 }
 
 /** Startup and claim gate: do not let sweeps silently destroy unresolved legacy dependency graphs. */

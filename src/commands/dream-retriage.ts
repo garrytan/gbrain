@@ -333,6 +333,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
     meetingTranscriptsDir: config.meetingTranscriptsDir ?? undefined,
     minChars: config.minChars,
     excludePatterns: config.excludePatterns,
+    skipRepeatedTurns: true,
   }));
   if (parsed.limit !== null) transcripts = transcripts.slice(0, parsed.limit);
 

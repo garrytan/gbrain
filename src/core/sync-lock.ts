@@ -315,8 +315,9 @@ export function buildPartialResult(opts: {
   modified: number;
   deleted: number;
   renamed: number;
-  reason: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths';
+  reason: 'timeout' | 'pull_timeout' | 'pull_failed' | 'behind_other_host' | 'stall_timeout' | 'checkpoint_unavailable' | 'unreadable_paths' | 'rename_unclear';
   bankedFiles?: number;
+  pullFailed?: boolean;
 }): SyncResult {
   return {
     status: 'partial',
@@ -332,5 +333,6 @@ export function buildPartialResult(opts: {
     filesImported: opts.filesImported,
     reason: opts.reason,
     bankedFiles: opts.bankedFiles,
+    ...(opts.pullFailed ? { pullFailed: true } : {}),
   };
 }

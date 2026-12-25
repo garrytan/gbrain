@@ -78,12 +78,12 @@ The fix flow (walkthrough with real output: `docs/guides/repair.md#held-files`):
 
 ```bash
 gbrain sources status <id>                                  # what is held and why
-gbrain repair frontmatter --source <id>                     # pass 1: safe quoting only; writes nothing
-gbrain repair frontmatter --source <id> --include-ambiguous --diff   # pass 2: every interpretation
+gbrain repair frontmatter --source <id>                     # shows every line a repair would change; writes nothing
+gbrain repair frontmatter --source <id> --include-ambiguous   # selects those changes for approval
 gbrain repair frontmatter --source <id> --include-ambiguous --only <path> --apply --expect <hash> --yes
 ```
 
-**Ask the user before** every `--apply` (it rewrites their files) and before any `--include-ambiguous` apply: each interpretation (folding lines into a title, keeping the later duplicate) is a guess only the user can confirm. Show the diff, then apply exactly the previewed hash. Safe-class changes only quote a value exactly as gbrain already reads it, but they still rewrite files, so they need the same agreement.
+**Ask the user before** every `--apply` (it rewrites their files) and before any `--include-ambiguous` apply: each interpretation (folding lines into a title, keeping the later duplicate, quoting a value) changes a line somebody wrote, so only the user can agree to it. Show the diff, then apply exactly the previewed hash. The default preview leaves such files alone.
 
 A source that a broken file blocked before the upgrade recovers on its next sync; to do it now run `gbrain sync --source <id> --no-pull`.
 
@@ -133,12 +133,11 @@ Exit code 0 = clean; 1 = errors found. Use this in CI pipelines or pre-commit ho
 When issues are found:
 
 ```bash
-gbrain frontmatter validate <path> --fix
+gbrain frontmatter validate <path> --fix        # shows every changed line; writes nothing
+gbrain frontmatter validate <path> --fix --yes  # after the user agrees to the changes shown
 ```
 
-`--fix` backs up every modified file under `~/.gbrain/backups/frontmatter/` before mutating, quotes YAML gbrain reads by quoting (only those lines change), re-validates, and exits 1 when errors remain. Restage fixed files in git (`git add`). `--include-ambiguous` adds interpretations; preview them with `--dry-run` first.
-
-`--dry-run` previews without writing. Use this before applying fixes in batch.
+`--fix --yes` backs up every modified file under `~/.gbrain/backups/frontmatter/` before mutating, quotes YAML gbrain reads by quoting (only those lines change), re-validates, and exits 1 when errors remain. Restage fixed files in git (`git add`). `--include-ambiguous` adds interpretations. Never pass `--yes` before the user has seen the changed lines.
 
 On a managed brain `--fix` in place is refused: use `gbrain repair frontmatter --source <id>` (above), which publishes each repaired file through the coordinated writer.
 
@@ -192,7 +191,7 @@ Frontmatter audit — 17 issue(s) across 1 source(s)
     companies/acme.md — NESTED_QUOTES
     (+ 12 more)
 
-Fix with: gbrain frontmatter validate /Users/me/brain --fix
+Preview fixes with: gbrain frontmatter validate /Users/me/brain --fix
 ```
 
 JSON envelope (when `--json` is passed):
@@ -244,7 +243,7 @@ tags: [{"name": "sports"}, "posterous"]
 
 **Why this used to break:** before v0.37.5.0, the validator counted unescaped `"` characters and flagged any line with 3+. A flow sequence like `tags: ["yc", "w2025"]` has 4 unescaped `"` by design — it's valid YAML, but the dumb counter flagged it anyway. One brain saw 6,981 of these on a single doctor run. v0.37.5.0 parses suspicious values with `js-yaml.safeLoad` before flagging, so JSON-style arrays no longer trigger NESTED_QUOTES.
 
-**Why you should still write the canonical form:** the auto-fix engine (`gbrain frontmatter validate --fix`) and the inferred-frontmatter serializer both emit single-quoted YAML for `tags:` / `aliases:`. Writing the canonical form in new content keeps the source files stylistically consistent and makes diffs against `--fix` runs empty.
+**Why you should still write the canonical form:** the auto-fix engine (`gbrain frontmatter validate --fix --yes`) and the inferred-frontmatter serializer both emit single-quoted YAML for `tags:` / `aliases:`. Writing the canonical form in new content keeps the source files stylistically consistent and makes diffs against `--fix` runs empty.
 
 **The classic LLM trap:** code like `tags: [${items.map(t => JSON.stringify(t)).join(', ')}]` produces `tags: ["yc", "w2025"]`. Use single quotes with an apostrophe fallback: `tags: [${items.map(t => t.includes("'") ? JSON.stringify(t) : "'" + t + "'").join(', ')}]`. Or use a YAML library that knows how to emit canonical YAML.
 

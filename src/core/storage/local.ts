@@ -8,9 +8,16 @@ import {
   StorageAlreadyExistsError,
   StorageNotPrivateError,
   StorageObjectTooLargeError,
+  StoragePreconditionFailedError,
+  validateByteRange,
   validateMaxBytes,
   type StorageBackend,
+  type StorageObjectHead,
   type StorageObjectMeta,
+  type StorageRangeOptions,
+  type StorageRangeResult,
+  type StorageStreamOptions,
+  type StorageStreamResult,
   type UploadFileOptions,
 } from '../storage.ts';
 
@@ -21,6 +28,8 @@ export interface LocalStorageOptions {
    * writes in both upload() and uploadFile().
    */
   privateMode?: boolean;
+  /** Only look: a missing folder is an error instead of being created, and permissions stay as they are. */
+  readOnly?: boolean;
 }
 
 const SHARED_WORLD_WRITABLE_ROOTS = new Set(['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp']);
@@ -122,7 +131,7 @@ function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: 
   }
 }
 
-function initPrivateBasePath(basePath: string): string {
+function initPrivateBasePath(basePath: string, readOnly: boolean): string {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basePath is the configured LocalStorage root; initPrivateBasePath validates ownership, permissions, and ancestors before returning canonicalBase
   const resolved = resolve(basePath);
   const uid = process.platform !== 'win32' && typeof process.getuid === 'function' ? process.getuid() : undefined;
@@ -162,10 +171,11 @@ function initPrivateBasePath(basePath: string): string {
         throw new StorageNotPrivateError(basePath, 'base path is not owned by the current user');
       }
       assertPrivateAncestors(basePath, canonical, st);
-      chmodSync(canonical, 0o700);
+      if (!readOnly) chmodSync(canonical, 0o700);
     }
     return canonical;
   }
+  if (readOnly) throw new StorageNotPrivateError(basePath, 'base path does not exist');
 
   const missing: string[] = [];
   let cur = resolved;
@@ -217,9 +227,9 @@ export class LocalStorage implements StorageBackend {
   constructor(private basePath: string, options?: LocalStorageOptions) {
     this.privateMode = options?.privateMode === true;
     if (this.privateMode) {
-      this.canonicalBase = initPrivateBasePath(basePath);
+      this.canonicalBase = initPrivateBasePath(basePath, options?.readOnly === true);
     } else {
-      mkdirSync(basePath, { recursive: true });
+      if (!options?.readOnly) mkdirSync(basePath, { recursive: true });
       this.canonicalBase = realpathSync(basePath);
     }
   }
@@ -450,7 +460,7 @@ export class LocalStorage implements StorageBackend {
     return results;
   }
 
-  async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
+  async listWithMeta(prefix: string, opts?: { fileIdentity?: boolean }): Promise<StorageObjectMeta[]> {
     const dir = this.contained(prefix);
     this.assertNoSymlinkSegments(dir, prefix);
     const dirStat = tryLstat(dir);
@@ -468,10 +478,12 @@ export class LocalStorage implements StorageBackend {
           if (PARTIAL_FILE_RE.test(entry.name)) continue;
           const st = tryStat(fullEntry);
           if (!st) continue;
+          const id = opts?.fileIdentity ? statSync(fullEntry, { bigint: true, throwIfNoEntry: false }) : undefined;
           results.push({
             key: cleanPrefix ? `${cleanPrefix}/${entryRel}` : entryRel,
             size: st.size,
             lastModifiedMs: st.mtimeMs,
+            ...(id ? { mtimeNs: id.mtimeNs.toString(), ino: id.ino.toString() } : {}),
           });
         }
       }
@@ -479,6 +491,165 @@ export class LocalStorage implements StorageBackend {
     walk(dir, '');
     results.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     return results;
+  }
+
+  async headMeta(path: string): Promise<StorageObjectHead | null> {
+    const full = this.containedKey(path);
+    this.assertNoSymlinkSegments(full, path);
+    const openFlags = process.platform !== 'win32'
+      ? (fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+      : fsConstants.O_RDONLY;
+    let fd: number;
+    try {
+      fd = openSync(full, openFlags);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      if (code === 'ELOOP') throw new Error('Path traversal blocked: symlink refused at ' + path);
+      throw err;
+    }
+    try {
+      const bigSt = fstatSync(fd, { bigint: true });
+      if (!bigSt.isFile()) return null;
+      return {
+        key: path,
+        size: Number(bigSt.size),
+        lastModifiedMs: Number(bigSt.mtimeMs),
+        mtimeNs: bigSt.mtimeNs.toString(),
+        ino: bigSt.ino.toString(),
+      };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  async downloadRange(
+    path: string,
+    start: number,
+    endInclusive: number,
+    maxBytes: number,
+    _opts?: StorageRangeOptions,
+  ): Promise<StorageRangeResult> {
+    const length = validateByteRange(path, start, endInclusive, maxBytes);
+    const full = this.containedKey(path);
+    this.assertNoSymlinkSegments(full, path);
+    const openFlags = process.platform !== 'win32'
+      ? (fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+      : fsConstants.O_RDONLY;
+    let fd: number;
+    try {
+      fd = openSync(full, openFlags);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') throw new StoragePreconditionFailedError(path, 'file missing');
+      if (code === 'ELOOP') throw new Error('Path traversal blocked: symlink refused at ' + path);
+      throw err;
+    }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) throw new Error(`Storage path is not a regular file: ${path}`);
+      if (endInclusive >= st.size) {
+        throw new StoragePreconditionFailedError(path, `range ${start}-${endInclusive} exceeds file size ${st.size}`);
+      }
+      const buf = Buffer.allocUnsafe(length);
+      let filled = 0;
+      while (filled < length) {
+        const bytesRead = readSync(fd, buf, filled, length - filled, start + filled);
+        if (bytesRead === 0) {
+          throw new StoragePreconditionFailedError(path, `file shrank during range read at offset ${start + filled}`);
+        }
+        filled += bytesRead;
+      }
+      return {
+        data: buf,
+        totalSize: st.size,
+        contentRangeStart: start,
+        contentRangeEnd: endInclusive,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  async downloadStream(path: string, opts?: StorageStreamOptions): Promise<StorageStreamResult> {
+    if (opts?.maxBytes !== undefined) validateMaxBytes(opts.maxBytes);
+    const startByte = opts?.startByte ?? 0;
+    if (!Number.isInteger(startByte) || startByte < 0) {
+      throw new RangeError(`Invalid startByte ${startByte} for ${path}`);
+    }
+    const full = this.containedKey(path);
+    this.assertNoSymlinkSegments(full, path);
+    const openFlags = process.platform !== 'win32'
+      ? (fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+      : fsConstants.O_RDONLY;
+    let fd: number;
+    try {
+      fd = openSync(full, openFlags);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') throw new StoragePreconditionFailedError(path, 'file missing');
+      if (code === 'ELOOP') throw new Error('Path traversal blocked: symlink refused at ' + path);
+      throw err;
+    }
+    let st: ReturnType<typeof fstatSync>;
+    try {
+      st = fstatSync(fd);
+      if (!st.isFile()) throw new Error(`Storage path is not a regular file: ${path}`);
+      if (startByte > st.size) {
+        throw new StoragePreconditionFailedError(path, `startByte ${startByte} exceeds file size ${st.size}`);
+      }
+    } catch (err) {
+      closeSync(fd);
+      throw err;
+    }
+    const maxBytes = opts?.maxBytes;
+    const signal = opts?.signal;
+    const CHUNK = 64 * 1024;
+    let pos = startByte;
+    let seen = 0;
+    let closed = false;
+    const closeOnce = () => {
+      if (!closed) {
+        closed = true;
+        try { closeSync(fd); } catch {}
+      }
+    };
+    const webStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (signal?.aborted) {
+          closeOnce();
+          controller.error(new Error('Aborted'));
+          return;
+        }
+        try {
+          const buf = Buffer.allocUnsafe(CHUNK);
+          const n = readSync(fd, buf, 0, CHUNK, pos);
+          if (n <= 0) {
+            closeOnce();
+            controller.close();
+            return;
+          }
+          pos += n;
+          seen += n;
+          if (maxBytes !== undefined && seen > maxBytes) {
+            closeOnce();
+            controller.error(new StorageObjectTooLargeError(path, maxBytes, seen));
+            return;
+          }
+          controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, n));
+        } catch (err) {
+          closeOnce();
+          controller.error(err);
+        }
+      },
+      cancel() {
+        closeOnce();
+      },
+    });
+    return {
+      stream: webStream,
+      size: Math.max(0, st.size - startByte),
+    };
   }
 
   async hashObject(path: string): Promise<{ size: number; sha256: string }> {

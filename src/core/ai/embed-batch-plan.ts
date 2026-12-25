@@ -7,7 +7,9 @@
 import type { Recipe } from './types.ts';
 import { resolveRecipe } from './model-resolver.ts';
 import { truncateUtf8 } from '../text-safe.ts';
-import { degenerateEmbeddingReason, EmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
+import { degenerateEmbeddingReason, EmbeddingZeroNormError, isEmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
+import { AIServiceError } from './errors.ts';
+import { isAIInvocationPolicyError } from './invocation-guard.ts';
 import { BudgetExhausted, type BudgetAdmission, type BudgetEstimate, type BudgetReservation, type BudgetTracker } from '../budget/budget-tracker.ts';
 
 /** Per-input character cap applied before any embedding request. */
@@ -133,7 +135,7 @@ export function embedRequestCeilings(texts: ReadonlyArray<string>, modelStr: str
     .map(batch => embedRequestMaxInputTokens(batch, recipe, parsed.modelId));
 }
 
-/** Completed prefix vectors (and any degenerate-vector refusal seen before the cap) carried across a mid-batch BudgetExhausted stop. */
+/** The vectors a call already paid for (and any degenerate-vector refusal among them), carried on the error that stopped it. */
 export interface PartialEmbedProgress {
   vectors: (Float32Array | null)[];
   completed: number;
@@ -143,42 +145,111 @@ export interface PartialEmbedProgress {
 const PARTIAL_SLICE_SYM = Symbol.for('gbrain.partialEmbedSlice');
 const PARTIAL_PROGRESS_SYM = Symbol.for('gbrain.partialEmbedProgress');
 
+/** Errors made for one call. A guard's refusal and an abort reason may be thrown to several calls at once, so they never carry vectors. */
+function ownedByCall(error: unknown): error is Error {
+  return (error instanceof BudgetExhausted || error instanceof AIServiceError) && !isAIInvocationPolicyError(error);
+}
+
+/** Set what `error` carries under `key`, or drop what an earlier call left there. */
+function carry(error: unknown, key: symbol, value: unknown): void {
+  if (!ownedByCall(error)) return;
+  if (value === undefined) delete (error as unknown as Record<symbol, unknown>)[key];
+  else Object.defineProperty(error, key, { value, configurable: true, writable: true });
+}
+
 function readPartialSlice<T>(error: unknown): T[] | undefined {
   return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[PARTIAL_SLICE_SYM] as T[] | undefined) : undefined;
 }
 
-function attachPartialSlice<T>(error: unknown, vectors: T[]): void {
-  if (error && typeof error === 'object' && vectors.length > 0) {
-    Object.defineProperty(error, PARTIAL_SLICE_SYM, { value: vectors, configurable: true, writable: true });
-  }
-}
-
-export function attachPartialEmbedProgress(error: unknown, progress: PartialEmbedProgress): void {
-  if (error && typeof error === 'object' && (progress.completed > 0 || progress.refused)) {
-    Object.defineProperty(error, PARTIAL_PROGRESS_SYM, { value: progress, configurable: true, writable: true });
-  }
+export function attachPartialEmbedProgress(error: unknown, progress: PartialEmbedProgress | undefined): void {
+  carry(error, PARTIAL_PROGRESS_SYM, progress && (progress.completed > 0 || progress.refused) ? progress : undefined);
 }
 
 export function readPartialEmbedProgress(error: unknown): PartialEmbedProgress | undefined {
   return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[PARTIAL_PROGRESS_SYM] as PartialEmbedProgress | undefined) : undefined;
 }
 
-/** Split a sub-batch across input boundaries, preserving already-paid prefix vectors if the second half hits BudgetExhausted. */
+/**
+ * The usable vectors a failed call over `inputs` texts already paid for, null where one is missing; undefined when it
+ * paid for none. Reads both the progress of a stopped call and the vectors beside a degenerate one (#4616).
+ */
+export function keptEmbedVectors(error: unknown, inputs: number): (Float32Array | null)[] | undefined {
+  const vectors = isEmbeddingZeroNormError(error) ? error.vectors : readPartialEmbedProgress(error)?.vectors;
+  return vectors?.length === inputs && vectors.some(Boolean) ? vectors : undefined;
+}
+
+/** Which of a failed call's inputs were billed: those with a vector, and those the provider answered with a degenerate one. */
+export function paidEmbedInputs(error: unknown): boolean[] | undefined {
+  const refused = isEmbeddingZeroNormError(error) ? error : readPartialEmbedProgress(error)?.refused;
+  const vectors = refused?.vectors ?? readPartialEmbedProgress(error)?.vectors;
+  if (!vectors) return undefined;
+  const degenerate = new Set(refused?.failures.filter(f => f.reason !== 'empty_input').map(f => f.index));
+  const paid = vectors.map((vector, i) => vector !== null || degenerate.has(i));
+  return paid.some(Boolean) ? paid : undefined;
+}
+
+/** Collects what the attempts of one call answered, so a retry sends only the inputs that have no answer yet. */
+export class AnsweredInputs {
+  private readonly vectors: (Float32Array | null)[];
+  private readonly failures: EmbeddingZeroNormError['failures'] = [];
+  private model = '';
+  /** Input positions still to send. */
+  pending: number[];
+
+  constructor(inputs: number) {
+    this.vectors = new Array(inputs).fill(null);
+    this.pending = Array.from({ length: inputs }, (_, i) => i);
+  }
+
+  /** Take over what a failed attempt on `pending` answered; `error` then carries the answers of all attempts. */
+  keep(error: unknown): void {
+    const progress = readPartialEmbedProgress(error);
+    if (progress && progress.vectors.length === this.pending.length) this.place(progress.vectors, progress.refused);
+    const completed = this.vectors.filter(Boolean).length;
+    const refused = this.refusal();
+    attachPartialEmbedProgress(error, { vectors: this.vectors, completed, ...(refused ? { refused } : {}) });
+  }
+
+  /** The full result once an attempt settled every input left, or the refusal of the degenerate ones. */
+  finish(answer: Float32Array[] | EmbeddingZeroNormError): Float32Array[] {
+    if (this.pending.length === this.vectors.length) {
+      if (answer instanceof EmbeddingZeroNormError) throw answer;
+      return answer;
+    }
+    if (answer instanceof EmbeddingZeroNormError) this.place(answer.vectors, answer);
+    else this.place(answer);
+    const refused = this.refusal();
+    if (refused) throw refused;
+    return this.vectors as Float32Array[];
+  }
+
+  private place(vectors: readonly (Float32Array | null)[], refused?: EmbeddingZeroNormError): void {
+    const sent = this.pending;
+    vectors.forEach((vector, j) => { if (vector) this.vectors[sent[j]!] = vector; });
+    for (const failure of refused?.failures ?? []) this.failures.push({ index: sent[failure.index]!, reason: failure.reason });
+    if (refused) this.model = refused.model;
+    const settled = new Set(this.failures.map(failure => failure.index));
+    this.pending = sent.filter(i => !this.vectors[i] && !settled.has(i));
+  }
+
+  private refusal(): EmbeddingZeroNormError | undefined {
+    return this.failures.length ? new EmbeddingZeroNormError([...this.failures], [...this.vectors], this.model) : undefined;
+  }
+}
+
+/** Split a sub-batch across input boundaries, preserving already-paid prefix vectors if the second half fails. */
 export async function splitEmbedHalf<T>(texts: string[], runHalf: (slice: string[]) => Promise<T[]>): Promise<T[]> {
   const mid = Math.ceil(texts.length / 2);
   const first = await runHalf(texts.slice(0, mid));
   try {
     return [...first, ...await runHalf(texts.slice(mid))];
   } catch (error) {
-    if (error instanceof BudgetExhausted) {
-      const nested = readPartialSlice<T>(error);
-      attachPartialSlice(error, nested ? [...first, ...nested] : first);
-    }
+    carry(error, PARTIAL_SLICE_SYM, [...first, ...readPartialSlice<T>(error) ?? []]);
     throw error;
   }
 }
 
-/** Run planned embedding batches in order, attaching screened partial vectors (and any earlier degenerate refusals) if a cap stops mid-call. */
+/** Run planned embedding batches in order, attaching screened partial vectors (and any earlier degenerate refusals) to the error that stops them. */
 export async function runAdmittedEmbedBatches(
   batches: string[][],
   totalInputs: number,
@@ -191,34 +262,33 @@ export async function runAdmittedEmbedBatches(
     try {
       allEmbeddings.push(...await runSubBatch(batch));
     } catch (error) {
-      if (error instanceof BudgetExhausted) {
-        const partial = readPartialSlice<Float32Array>(error);
-        if (partial?.length) allEmbeddings.push(...partial);
-        if (allEmbeddings.length > 0) {
-          const vectors: (Float32Array | null)[] = new Array(totalInputs).fill(null);
-          const failures: EmbeddingZeroNormError['failures'] = [];
-          const sentSet = new Set(sent);
-          let completed = 0;
-          const lastAttempted = sent[Math.min(allEmbeddings.length, sent.length) - 1] ?? -1;
-          for (let idx = 0; idx <= lastAttempted; idx++) {
-            if (!sentSet.has(idx)) failures.push({ index: idx, reason: 'empty_input' });
-          }
-          for (let j = 0; j < allEmbeddings.length && j < sent.length; j++) {
-            const vec = allEmbeddings[j];
-            const reason = vec ? degenerateEmbeddingReason(vec) : 'zero_norm';
-            if (reason === null) { vectors[sent[j]!] = vec!; completed++; }
-            else failures.push({ index: sent[j]!, reason });
-          }
-          if (completed > 0 || failures.length > 0) {
-            const refused = failures.length > 0 ? new EmbeddingZeroNormError(failures, vectors, model) : undefined;
-            attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
-          }
-        }
-      }
+      allEmbeddings.push(...readPartialSlice<Float32Array>(error) ?? []);
+      carry(error, PARTIAL_SLICE_SYM, undefined);
+      attachPartialEmbedProgress(error, screenedPrefix(allEmbeddings, totalInputs, sent, model));
       throw error;
     }
   }
   return allEmbeddings;
+}
+
+/** What the answered prefix of a stopped call holds, at its input positions: usable vectors, and a refusal of the rest. */
+function screenedPrefix(answered: Float32Array[], totalInputs: number, sent: number[], model: string): PartialEmbedProgress | undefined {
+  if (answered.length === 0) return undefined;
+  const vectors: (Float32Array | null)[] = new Array(totalInputs).fill(null);
+  const failures: EmbeddingZeroNormError['failures'] = [];
+  const sentSet = new Set(sent);
+  let completed = 0;
+  const lastAttempted = sent[Math.min(answered.length, sent.length) - 1] ?? -1;
+  for (let idx = 0; idx <= lastAttempted; idx++) {
+    if (!sentSet.has(idx)) failures.push({ index: idx, reason: 'empty_input' });
+  }
+  for (let j = 0; j < answered.length && j < sent.length; j++) {
+    const vec = answered[j];
+    const reason = vec ? degenerateEmbeddingReason(vec) : 'zero_norm';
+    if (reason === null) { vectors[sent[j]!] = vec!; completed++; }
+    else failures.push({ index: sent[j]!, reason });
+  }
+  return { vectors, completed, ...(failures.length > 0 ? { refused: new EmbeddingZeroNormError(failures, vectors, model) } : {}) };
 }
 
 /** Admit a single (non-splittable) embedding reservation on `tracker`, waiting for in-flight settlements under a cap. */

@@ -20,6 +20,7 @@ import { mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { AGENT_LABEL_HEADER } from '../core/persistence/attribution.ts';
 import { GBRAIN_CLIENT_HEADER } from '../mcp/result-rows.ts';
 import { VERSION } from '../version.ts';
+import { startAdminSession } from './serve-http-admin-sessions.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 /**
@@ -228,7 +229,7 @@ export function mountOAuth(app: Express, ctx: ServeHttpContext): void {
 
 /** Owner login links: bootstrap-credential mint (POST /admin/api/issue-magic-link) and single-use redemption. */
 export function mountOwnerLoginLinks(app: Express, ctx: ServeHttpContext): void {
-  const { adminLimits, bootstrapHash, oauthProvider, issuerUrl, mcpResourceUrl, adminSessions, adminCookie, magicLinkNonces, consumedNonces } = ctx;
+  const { adminLimits, bootstrapHash, oauthProvider, issuerUrl, mcpResourceUrl, magicLinkNonces, consumedNonces } = ctx;
   // ---------------------------------------------------------------------------
   // Magic-link nonce store (single-use) — D11 + D12
   //
@@ -343,11 +344,7 @@ If a connector is waiting, restart it from its Add step first and add its new --
     consumedNonces.add(nonce);
 
     res.locals.ownerAuthenticated = true;
-    const sessionId = randomBytes(32).toString('hex');
-    const sessionExpiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days for magic link
-    adminSessions.set(sessionId, sessionExpiresAt);
-
-    res.cookie('gbrain_admin', sessionId, adminCookie(req, 7 * 24 * 60 * 60 * 1000));
+    startAdminSession(ctx, req, res, false);
     const pendingId = req.query.oauth_request;
     if (pendingId !== undefined && !oauthProvider.grants.hasPending(pendingId)) {
       res.status(410).send('This OAuth request expired, completed, or the server restarted. Restart authorization in the native client and ask the server administrator for a new login link with the new pending-request ID.');

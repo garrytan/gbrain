@@ -435,7 +435,14 @@ for (const backend of testBackends()) {
           [SLUG_MANAGED_PLAIN_PROSE, buildPlainProsePage('Alice Example Managed Plain Prose', 'managed-plain', MARKER_MANAGED_PLAIN_PROSE)],
         ];
         for (const [slug, markdown] of managedSeeds) {
-          await submitPageMutation(seedCtx, { operation: 'put_page', params: { slug, content: markdown, request_id: randomUUID() } });
+          const request_id = randomUUID();
+          for (let replay = 0; ; replay++) {
+            try { await submitPageMutation(seedCtx, { operation: 'put_page', params: { slug, content: markdown, request_id } }); break; }
+            catch (error) {
+              if ((error as { code?: string }).code !== 'write_pending' || replay >= 20) throw error;
+              await Bun.sleep(250);
+            }
+          }
         }
         await disposePersistenceConsumer(managedEngine);
         await managedEngine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');

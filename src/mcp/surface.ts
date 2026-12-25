@@ -129,6 +129,7 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   'correct',
   // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
   'find_conflicts', 'entity_timeline',
+  'library_list', 'library_cite',
 ]);
 
 /**
@@ -145,6 +146,7 @@ export const ALWAYS_INCLUDED_STARTER_OPS: ReadonlySet<string> = new Set([
   'request_tools',
   'submit_agent',
   'get_agent_job',
+  'library_list', 'library_cite',
   // [EV8] capture is contract-bearing on the starter lanes (the retired FAQ
   // points agents at it) — usage-driven re-derivation must never propose
   // evicting it as a zero-usage newcomer.
@@ -183,7 +185,7 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
     throw opError('invalid_params', `gbrain serve --advertise takes verbs, core, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, get_page, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -378,6 +380,7 @@ const LIST_FILTER = 'The starter list_pages description names it; it only filter
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
 const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or --source onto it; a source outside the grant is refused.';
 const REFUSE_LOWERING = 'Opt-in safety guard refusing writes that would lower a page\'s trust tier; narrows writes without widening access or starter schema bytes.';
+const WRITE_WAIT = 'Only sets how long the reply waits for the commit, as put_page\'s listed wait_ms does; it is not part of the write.';
 
 /**
  * #9669: parameters a starter caller may still pass although its tool schema leaves them out (to stay inside the starter
@@ -390,7 +393,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     view: WINDOW, outline_from: WINDOW, grep: WINDOW, context: WINDOW,
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
-  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', refuse_lowering: REFUSE_LOWERING },
+  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', refuse_lowering: REFUSE_LOWERING, wait_ms: WRITE_WAIT },
+  capture: { wait_ms: WRITE_WAIT },
+  add_timeline_entry: { wait_ms: WRITE_WAIT },
   correct: { resume: 'A stopped correction\'s receipt names correct {receipt_id, resume: true} as its next call; it finishes only the uncommitted steps of a receipt this caller made.' },
   put_page: { drop_timeline: 'Confirms a timeline removal the starter schema already allows by omitting the section; put_page\'s own refusal names it.', refuse_lowering: REFUSE_LOWERING },
   remember: {
@@ -399,13 +404,18 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     valid_from: 'Already accepted per item in items; it only dates the fact being written, to the same source under the same grant, and reads nothing.',
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
-    content_origin: 'gbrain profile import labels each imported fact inferred; a starter caller may pass only inferred or tool_output (STARTER_PARAM_VALUES), which only lower a write\'s trust tier, and an inferred write never supersedes a user_said fact.',
+    promote_from_library: 'Explicit opt-in boolean confirming the user asked to save a reference-library excerpt into personal memory with provenance.',
+    wait_ms: WRITE_WAIT,
   },
+  forget: { wait_ms: WRITE_WAIT },
   recall: {
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
     source_ids: NARROW,
     max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
+    libraries: 'Narrows recall reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on recall without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
   list_pages: {
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
@@ -415,8 +425,19 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     fields: FULL_ROWS,
     since: 'Only narrows search results to pages dated on or after the bound, matching query\'s starter since filter.',
     until: 'Only narrows search results and ranking metadata to pages dated on or before the cutoff, matching query\'s starter until filter.',
+    libraries: 'Narrows search reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on search without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
   },
-  query: { fields: FULL_ROWS },
+  query: {
+    fields: FULL_ROWS,
+    libraries: 'Narrows query reference-library evidence to specific authorized attached library slugs.',
+    include_libraries: 'Opt out (false) or explicitly include attached reference libraries on query without widening personal scope.',
+    library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',
+  },
+  library_cite: {
+    session_id: 'Optional session identifier for reference-library taint tracking on stdio/local sessions.',
+  },
   submit_agent: {
     max_turns: 'May only lower the job\'s turns below the default a call without it gets (STARTER_PARAM_CEILINGS); gbrain\'s connection check passes max_turns: 1.',
     queue: 'Only routes the job to the worker that claims that queue (a delegating client runs its own); the grant\'s concurrency and budget still apply.',
@@ -532,33 +553,6 @@ export function itemParamKeys(op: OperationMeta, params: Record<string, unknown>
 export const STARTER_PARAM_CEILINGS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
   submit_agent: { max_turns: SUBMIT_AGENT_DEFAULT_MAX_TURNS },
 };
-
-/** The only values a narrower surface accepts for a reviewed hidden parameter: starter callers may label a remember lower, never user_said. */
-export const STARTER_PARAM_VALUES: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  remember: { content_origin: ['inferred', 'tool_output'] },
-};
-
-/**
- * The first parameter value in `params` (top level, then remember's items) outside the values `surface` accepts for a
- * parameter it hides (STARTER_PARAM_VALUES), or undefined. Only a value the parameter's own enum accepts counts: anything
- * else is left to parameter validation, which never echoes it, and a refusal here can quote the value it names.
- */
-export function paramValueOffSurface(op: OperationMeta, params: Record<string, unknown>, surface: McpSurface): { param: string; value: unknown; allowed: readonly string[]; inItem: boolean } | undefined {
-  const values = STARTER_PARAM_VALUES[op.name];
-  if (surface === 'full' || !values) return undefined;
-  const listed = filterOpsForSurface([op], surface)[0];
-  const field = ITEM_PARAMS[op.name];
-  const items = field && Array.isArray(params[field]) ? (params[field] as unknown[]).filter((i): i is Record<string, unknown> => !!i && typeof i === 'object') : [];
-  for (const [param, allowed] of Object.entries(values)) {
-    if (listed?.params[param] !== undefined) continue;
-    const declared = (op.params[param] as { enum?: unknown[] } | undefined)?.enum ?? [];
-    for (const [where, inItem] of [[params, false], ...items.map(i => [i, true] as const)] as const) {
-      const value = where[param];
-      if (typeof value === 'string' && declared.includes(value) && !allowed.includes(value)) return { param, value, allowed, inItem };
-    }
-  }
-  return undefined;
-}
 
 /** The ceiling a surface puts on a parameter it hides, or undefined when it puts none. */
 export function paramCeiling(op: OperationMeta, param: string, surface: McpSurface): number | undefined {
@@ -717,12 +711,13 @@ export async function clientAdvertisedSurface(
 
 /**
  * Tools a narrowed list always keeps when they are callable. request_tools is
- * how an agent reaches the unlisted tools; correct (GST-4058) is the only tool
+ * how an agent reaches the unlisted tools; get_page is the call a cut recall
+ * result names for the full text; correct (GST-4058) is the only tool
  * for a user's standing rule, and agents that never saw it fell back to
- * remember plus forget. The verbs surface itself lists neither: it stays the
+ * remember plus forget. The verbs surface itself lists none of them: it stays the
  * seven frozen verbs.
  */
-const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
+const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct', 'get_page']);
 
 /** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
 const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };
@@ -733,6 +728,9 @@ export function advertisedOps<T extends OperationMeta>(callable: T[], callableSu
   const listed = new Set(filterOpsForSurface(callable, advertised).map(op => op.name));
   return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }
+
+/** For a session that already serves the surface it asked for but lists less of it: only {tools} adds to the list a client such as Claude Code calls from. */
+export const LOAD_BY_NAME_NOTE = 'This call added nothing to your tool list. To add the tools you need, name them: request_tools {"tools":["<name>"]}.';
 
 /**
  * A stdio session's tool listing: the advertised surface, plus every tool
@@ -746,17 +744,20 @@ export function stdioToolListing(advertised: () => Promise<McpSurface | null>, s
   const revealed = new Set<string>(), served = new Set<string>();
   const startSurface = session.surface;
   const notify = () => { Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ }); };
+  // `advertised` can read the database: concurrent questions about many tools share one read.
+  let reading: Promise<McpSurface | null> | null = null;
+  const advertisedNow = () => reading ??= advertised().finally(() => { reading = null; });
   return {
     async listed<T extends OperationMeta>(visible: T[]): Promise<T[]> {
       // A session the agent widened with request_tools {surface} lists everything it asked for.
       if (session.surface !== startSurface) return visible;
-      const listed = advertisedOps(visible, session.surface, await advertised());
+      const listed = advertisedOps(visible, session.surface, await advertisedNow());
       return listed.length === visible.length ? visible : visible.filter(op => revealed.has(op.name) || listed.includes(op));
     },
     /** D2: whether tools/list shows this (callable) tool now. */
     async isListed(op: OperationMeta): Promise<boolean> {
       if (session.surface !== startSurface || revealed.has(op.name)) return true;
-      return advertisedOps([op], session.surface, await advertised()).length > 0;
+      return advertisedOps([op], session.surface, await advertisedNow()).length > 0;
     },
     /** Records the names the latest tools/list answer served (the list the client last read). */
     noteServed(names: string[]): void {
