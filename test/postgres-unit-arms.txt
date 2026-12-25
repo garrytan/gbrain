@@ -115,7 +115,6 @@ test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
 test/connected-agent-own-line-14179.test.ts
 test/connector-files-keep-notes.test.ts
-test/connector-pages-keep-timeline-managed.test.ts
 test/connector-pages-keep-timeline.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
