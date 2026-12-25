@@ -398,10 +398,10 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // the terminal state instead of polling waitForCompletion until
     // subagentWaitTimeoutMs expires. Runs on BOTH engines — on Postgres the
     // parent job otherwise deadlocks a fully-occupied worker (#2050).
-    const { stopped } = await runSubagentsInline(
+    const stopped = (await runSubagentsInline(
       engine, queue, childQueueName, renewPrivateQueueLease,
       undefined, undefined, 1, null, opts.signal ?? null,
-    );
+    ))?.stopped;
 
     let outcome: MinionJobStatus | 'timeout';
     let errorText: string | null = null;

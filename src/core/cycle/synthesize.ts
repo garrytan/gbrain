@@ -551,7 +551,7 @@ async function runPhaseSynthesizeInner(
     const drainChildren = async (concurrency: number) => {
       const drained = await runSubagentsInline(engine, queue, childQueueName, renewPrivateQueueLease,
         undefined, undefined, concurrency, opts.deadlineAtMs ?? null, opts.signal ?? null);
-      stopped ??= drained.stopped;
+      stopped ??= drained?.stopped;
       return drained;
     };
     const held = maintenance && !discoveryOnly ? heldSynthesis(engine, maintenance, drainChildren,
