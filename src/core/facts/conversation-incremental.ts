@@ -6,8 +6,9 @@
  * facts.source_window (owner occurrence, ordinal, rendered-text sha). Per occurrence, a page_segment_derivations row
  * (kind conversation_facts) records the segment sha, a context hash (every page-level input the windows depend on:
  * title, gap setting, date context, extraction model, effective fact visibility), the windows whose facts it holds
- * (ordinal, sha, facts), its predecessor, whether its first message opens a gap group, the page's grammar, and the
- * failed attempts of windows not extracted yet.
+ * (ordinal, sha, facts), its predecessor, whether its first message opens a gap group, the page's grammar, the model,
+ * and the failed attempts of windows not extracted yet. A row an earlier facts model wrote counts as this one's
+ * (model-change.ts), except for its failed windows, which the new model tries; a --force run reads all of it again.
  *
  * Deletion invariant. A run deletes a conversation fact in exactly two ways:
  *   (a) replacement: the fact's exact window key was extracted again in this run (or, for a move, the same rendered
@@ -73,6 +74,7 @@ import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../transcripts/agent-noise-s
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractConversationWindow, nonExtractableAuditFact, regularPageVersionToken, terminalAuditFact, type ConversationWindowRun } from './conversation-window-extract.ts';
 import { getFactsExtractionMaxTokens, resolveFactsExtractionModel, type ExtractInput } from './extract.ts';
+import { contextsOfEarlierModels } from './model-change.ts';
 import { SLOT_TAG_INPUT_CHARS, SLOT_TAG_MAX_TOKENS } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
 
@@ -147,6 +149,7 @@ function buildOccurrenceDerivation(
   occurrenceId: number,
   segmentSha256: Uint8Array,
   contextHash: Uint8Array,
+  model: string,
   mine: StreamWindow[],
   failures: Map<string, WindowFailure>,
   opts: { startsGroup: boolean; prev: number | null; pattern: string | null; chosen: boolean; sinceIso?: string; unpricedModel: string | null; stop: Stop },
@@ -158,7 +161,7 @@ function buildOccurrenceDerivation(
   const finished = records.length === mine.length;
   return { pageId, kind: KIND, occurrenceId, version: CONVERSATION_FACTS_DERIVATION_VERSION, segmentSha256, contextHash,
     state: finished && !opts.sinceIso ? 'done' : 'partial',
-    output: { windows: records, starts_group: opts.startsGroup, prev: opts.prev, pattern: opts.pattern, ...(opts.chosen ? { chosen: true } : {}), ...(retries.length ? { retries } : {}) },
+    output: { windows: records, starts_group: opts.startsGroup, prev: opts.prev, pattern: opts.pattern, model, ...(opts.chosen ? { chosen: true } : {}), ...(retries.length ? { retries } : {}) },
     receipt: !finished ? unpricedModelReceipt(KIND, opts.unpricedModel, opts.stop ?? 'in_progress', { windows_read: records.length, windows_total: mine.length })
       : failed.length ? { kind: 'failed_windows', pipeline: KIND, windows: failed } : unpricedModelReceipt(KIND, opts.unpricedModel, null, null) };
 }
@@ -208,6 +211,21 @@ async function countDryRunWindows(
   return todo;
 }
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
+
+/** A row an earlier facts model wrote, as the current model's: the windows it read stand, a window it failed on is due again. */
+function adoptEarlierRow(row: SegmentDerivationRow, contextHash: Uint8Array): SegmentDerivationRow {
+  const { windows, retries } = rowOutput(row);
+  if (!retries?.length && !windows.some(w => w.failed)) return { ...row, contextHash };
+  return { ...row, contextHash, state: 'partial', output: { ...(row.output as object), windows: windows.filter(w => !w.failed), retries: [] } };
+}
+
+/** The page's stored rows, those an earlier facts model wrote as the current one's. `force` leaves them as they are: the operator asks for the new model's reading. */
+async function readPriorRows(engine: BrainEngine, pageId: number, model: string, contextOf: (model: string) => Uint8Array, force: boolean): Promise<SegmentDerivationRow[]> {
+  const rows = await engine.readSegmentDerivations(pageId, { kind: KIND });
+  if (force) return rows;
+  const earlier = contextsOfEarlierModels(model, rows, await loadPricingOverrides(engine), m => [contextOf(m)]);
+  return rows.map(row => earlier.has(hex(row.contextHash)) ? adoptEarlierRow(row, contextOf(model)) : row);
+}
 
 /** True when a prior noise record must reopen because scrubber mode or rules version changed. */
 function isStaleNoiseRecord(w: WindowRecord, scrubberMode: 'on' | 'off' | 'shadow'): boolean {
@@ -316,11 +334,12 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(engine)).mode;
   const factVisibility = await tightenToStoredPage(engine, sourceId, run.factVisibility, page);
   const { model, inputs } = await conversationContext(engine, page, opts.gapMinutes, factVisibility);
-  const contextHash = segmentDerivationContextHash(KIND, { entryState: null, page: inputs });
+  const contextOf = (extractionModel: string) => segmentDerivationContextHash(KIND, { entryState: null, page: { ...inputs, model: extractionModel } });
+  const contextHash = contextOf(model);
   const { body, occurrences } = await readConversationOccurrences(engine, page.id);
   const live = occurrences.map(o => ({ occurrenceId: o.row.occurrenceId, sha256: o.row.sha256, contextHash }));
   const liveIds = live.map(segment => segment.occurrenceId);
-  const prior = await engine.readSegmentDerivations(page.id, { kind: KIND });
+  const prior = await readPriorRows(engine, page.id, model, contextOf, opts.retryFailed === true);
   const plan = planSegmentDerivations(KIND, CONVERSATION_FACTS_DERIVATION_VERSION, live, prior);
   const priorRow = new Map(prior.map(row => [row.occurrenceId, row]));
   const current = new Set(plan.current.map(row => row.occurrenceId));
@@ -469,7 +488,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     for (const w of windows) owned.set(w.owner, [...(owned.get(w.owner) ?? []), w]);
     // Rows of the occurrences this run streamed; an occurrence it never reached keeps its row.
     const derived: SegmentDerivationInput[] = liveIds.slice(streamedFrom).map((occurrenceId, k) =>
-      buildOccurrenceDerivation(page.id, occurrenceId, live[streamedFrom + k]!.sha256, contextHash, owned.get(occurrenceId) ?? [], failures,
+      buildOccurrenceDerivation(page.id, occurrenceId, live[streamedFrom + k]!.sha256, contextHash, model, owned.get(occurrenceId) ?? [], failures,
         { startsGroup: startsGroup.get(occurrenceId) ?? false, prev: prevOf(streamedFrom + k), pattern, chosen: choice !== undefined, sinceIso: opts.sinceIso, unpricedModel, stop }));
     // A row whose window moved to another occurrence stops claiming it in the transaction that re-anchors its facts.
     const rewritten = new Set(derived.map(row => row.occurrenceId));

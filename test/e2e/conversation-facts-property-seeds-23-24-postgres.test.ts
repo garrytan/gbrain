@@ -1,7 +1,7 @@
 /**
  * Seeded property test of the conversation facts deletion invariant, Postgres arm, seeds 23 to 24 (PR 4 lane 4b round
- * 5). Cases and seed ranges: test/helpers/conversation-facts-property-cases.ts. PGLite arm:
- * test/large-pages/conversation-facts-property-seeds-23-24.test.ts.
+ * 5). Cases and seed ranges: test/helpers/conversation-facts-property-cases.ts. PGLite runs seeds 1
+ * and 2 only.
  */
 import { afterAll, beforeAll, describe } from 'bun:test';
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';

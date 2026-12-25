@@ -21,6 +21,7 @@ import { loadRecommendationContext } from './context.ts';
 import { computeRemediationPlan } from './plan.ts';
 import { planRepairStepsReport, previewFailureField, runRepairSteps, type RepairPlanStep, type RepairPreviewFailure, type RepairStepResult } from './repairs.ts';
 import { OperationError } from '../ops/contract.ts';
+import { PAID_CALLS_CLIENT_FIELD } from '../paid-calls-off.ts';
 import { isManualOnlyStep, manualOnlyFix } from './manual-only.ts';
 import type { RemediationCheckpoint } from '../remediation-checkpoint.ts';
 import type {
@@ -123,7 +124,7 @@ async function runJobInline(
   const { MinionWorker } = await import('../minions/worker.ts');
   const { registerBuiltinHandlers } = await import('../../commands/jobs.ts');
   const { waitForCompletion } = await import('../minions/wait-for-completion.ts');
-  const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 100, healthCheckInterval: 0 });
+  const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 100, healthCheckInterval: 0, onlyJobTree: jobId });
   await registerBuiltinHandlers(worker, engine);
   const running = worker.start();
   try {
@@ -423,7 +424,7 @@ export async function runRemediation(
         const submitWith = (key: string) =>
           queue.add(
             step.job,
-            { ...step.params, doctor_run_id: doctorRunId },
+            { ...step.params, doctor_run_id: doctorRunId, ...(opts.paidCallsClient !== undefined ? { [PAID_CALLS_CLIENT_FIELD]: opts.paidCallsClient } : {}) },
             {
               queue: 'default',
               idempotency_key: key,

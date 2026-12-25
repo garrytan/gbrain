@@ -39,23 +39,21 @@ async function captureLog(fn: () => Promise<void>): Promise<string> {
 }
 
 describe('config set — file-plane bootstrap hook-lane keys [D18]', () => {
-  test('push.allow_unverified_remote: set true → file plane + loud warning; read half sees it; set false unsets', async () => {
+  test('push.allow_unverified_remote: set true → file plane, and says what stops; read half sees it; set false unsets', async () => {
     const parent = mkdtempSync(join(tmpdir(), 'gb-cfg-plane-'));
     await withEnv({ GBRAIN_HOME: parent }, async () => {
       const out = await captureLog(() => runConfig(noEngine, ['set', 'push.allow_unverified_remote', 'true']));
       expect(out).toContain('file plane');
-      // Every enable warns loudly — the override trusts the remote on the user's word.
-      expect(out).toContain('WARNING');
-      expect(out).toContain('SKIP repo-visibility verification');
+      expect(out).toContain('no longer check whether the remote is public');
       const cfgPath = join(parent, '.gbrain', 'config.json');
       const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as { push?: { allow_unverified_remote?: boolean } };
       expect(cfg.push?.allow_unverified_remote).toBe(true);
       // The engine-free read half (detached push children) sees the same file.
       expect(configAllowsUnverifiedRemote()).toBe(true);
 
-      // set false → off, and no warning banner.
+      // set false → off, and nothing more to say.
       const out2 = await captureLog(() => runConfig(noEngine, ['set', 'push.allow_unverified_remote', 'false']));
-      expect(out2).not.toContain('WARNING');
+      expect(out2).not.toContain('no longer check');
       expect(configAllowsUnverifiedRemote()).toBe(false);
     });
   });

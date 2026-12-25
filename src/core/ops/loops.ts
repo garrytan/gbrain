@@ -27,6 +27,7 @@ import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visib
 import { remotePageAccess } from '../persistence/page-visibility.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
+import { countUnreadMail, unreadMailLines, type UnreadMail } from '../google/unread-mail.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
 import { readsButWritesOnly } from '../persistence/write-grant.ts';
 import {
@@ -115,15 +116,17 @@ async function googleSourceFreshness(
  */
 const HELD_WINDOW_MS = 14 * 86_400_000;
 
+interface LoopCoverage { completeness: 'complete' | 'partial'; held: HeldItemView[]; unread: UnreadMail[] }
 interface HeldItemView { source_id: string; key: string; sender: string | null; subject?: string | null; retry_command: string }
 
 /**
  * Held items do not block freshness, so completeness is reported separately:
  * `partial` whenever a held Gmail thread in scope falls inside the window.
  * Remote callers get the sender and the retry command, never the subject.
+ * It is `partial` too while imported mail was not read for promises (`unread`, #13281).
  */
-async function heldCoverage(ctx: OperationContext, sources: GoogleSourceFreshness[], trusted: boolean): Promise<{ completeness: 'complete' | 'partial'; held: HeldItemView[] }> {
-  if (!sources.length) return { completeness: 'complete', held: [] };
+async function heldCoverage(ctx: OperationContext, sources: GoogleSourceFreshness[], trusted: boolean): Promise<LoopCoverage> {
+  if (!sources.length) return { completeness: 'complete', held: [], unread: [] };
   try {
     const { readAllSourceHolds } = await import('../connectors/item-holds-store.ts');
     const now = Date.now();
@@ -137,10 +140,12 @@ async function heldCoverage(ctx: OperationContext, sources: GoogleSourceFreshnes
           retry_command: `gbrain sources retry-held ${entry.sourceId}` });
       }
     }
-    return { completeness: held.length ? 'partial' : 'complete', held };
+    // silent-read-ok: null answers partial below, and keeps the held items
+    const unread = await countUnreadMail(ctx.engine, sources.map((s) => s.id)).catch(() => null);
+    return { completeness: held.length || !unread || unread.length ? 'partial' : 'complete', held, unread: unread ?? [] };
   } catch {
     // Fail toward partial: an unreadable hold state must not read as complete coverage.
-    return { completeness: 'partial', held: [] };
+    return { completeness: 'partial', held: [], unread: [] };
   }
 }
 
@@ -190,6 +195,8 @@ async function withheldNoise(ctx: OperationContext, sources: GoogleSourceFreshne
     return null;
   }
 }
+
+const unreadMailFields = ({ unread }: LoopCoverage) => unread.length === 0 ? {} : { unread_mail: unread };
 
 function partialLines(held: HeldItemView[]): string[] {
   const lines = held.slice(0, 10).map((h) => `  - ${h.key}${h.sender ? ` from ${h.sender}` : ''}${h.subject ? `: ${h.subject}` : ''}`);
@@ -369,10 +376,11 @@ function renderNoCounterparty(lines: string[], none: NoCounterpartyLoops | null,
 }
 
 function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | null, stale: boolean, noGoogleSources: boolean | null,
-  coverage: { completeness: 'complete' | 'partial'; held: HeldItemView[] }, nowMs: number,
+  coverage: LoopCoverage, nowMs: number,
   partialStaleSources: string[]): string {
   const lines: string[] = [];
-  const { held } = coverage;
+  const { held, unread } = coverage;
+  const missing = [...partialLines(held), ...unreadMailLines(unread)];
   if (noGoogleSources === null) lines.push('⚠ the sources could not be read — whether a google source exists and when it last synced are unknown.');
   else if (stale) lines.push('⚠ google sources have not synced recently — this may be out of date.');
   else if (partialStaleSources.length > 0) {
@@ -382,12 +390,12 @@ function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | nul
   }
   const partial = coverage.completeness === 'partial';
   const what = noGoogleSources === null ? 'the sources could not be read, so held mail is unknown.'
-    : held.length ? `${held.length} held item(s) could not be imported:` : 'the held-item state could not be read.';
+    : held.length ? `${held.length} held item(s) could not be imported:` : unread.length ? 'some mail was not read for promises:' : 'the held-item state could not be read.';
   if (partial && groups.length === 0 && !none) {
-    lines.push(`No open loops found, but coverage is partial: ${what}`, ...partialLines(held));
+    lines.push(`No open loops found, but coverage is partial: ${what}`, ...missing);
     return lines.join('\n');
   }
-  if (partial) lines.push(`⚠ Coverage is partial: ${what}`, ...partialLines(held), '');
+  if (partial) lines.push(`⚠ Coverage is partial: ${what}`, ...missing, '');
   if (groups.length === 0 && none) {
     lines.push('No person is waiting on you; these open loops name no counterparty:');
     renderNoCounterparty(lines, none, nowMs);
@@ -469,8 +477,9 @@ const open_loops: Operation = {
     'redacted evidence (no verbatim quotes); trusted local callers also get quotes, Gmail deep links, ' +
     'entity-card context, and a pre-rendered text digest. Carries google-source freshness (stale flag) and ' +
     'completeness: when it is "partial", some mail in the window is held after repeated import failures (or, with ' +
-    'no_google_sources: null, the sources could not be read); present the ' +
-    'answer as partial and name the held items and their retry command. The grouped view also returns withheld_noise ' +
+    'no_google_sources: null, the sources could not be read), or saved mail was not read for promises (unread_mail: ' +
+    'threads per source); present the ' +
+    'answer as partial, name the held items and their retry command, and read the unread mail yourself. The grouped view also returns withheld_noise ' +
     '(null when none): open reply-owed loops from senders whose mail the detector now treats as automated, with a ' +
     'per-sender preview_command for closing them.',
   params: {
@@ -558,7 +567,7 @@ const open_loops: Operation = {
     if (freshness.failed) ctx.emitNotice?.(SOURCES_UNREADABLE_NOTICE);
     else if (!trusted && noGoogleSources && loops.length === 0) ctx.emitNotice?.(noGoogleInScopeNotice(scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : [])));
     const partialStaleSources = freshness.stale ? [] : freshness.staleSources;
-    const coverage = freshness.failed ? { completeness: 'partial' as const, held: [] } : await heldCoverage(ctx, freshness.sources, trusted);
+    const coverage = freshness.failed ? { completeness: 'partial' as const, held: [], unread: [] } : await heldCoverage(ctx, freshness.sources, trusted);
     const deepLinks = trusted ? await deepLinksFor(ctx, loops) : new Map<string, string>();
 
     if (groupBy === 'none') {
@@ -572,6 +581,7 @@ const open_loops: Operation = {
         ...(partialStaleSources.length > 0 ? { stale_sources: partialStaleSources } : {}),
         completeness: coverage.completeness,
         held: coverage.held,
+        ...unreadMailFields(coverage),
         no_google_sources: noGoogleSources,
         redacted: !trusted,
       };
@@ -674,6 +684,7 @@ const open_loops: Operation = {
       ...(partialStaleSources.length > 0 ? { stale_sources: partialStaleSources } : {}),
       completeness: coverage.completeness,
       held: coverage.held,
+      ...unreadMailFields(coverage),
       no_google_sources: noGoogleSources,
       redacted: !trusted,
       as_of: new Date(nowMs).toISOString(),

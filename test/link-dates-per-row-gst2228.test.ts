@@ -189,7 +189,8 @@ for (const backend of testBackends()) {
             const error = await op(remote, 'add_link', { request_id: requestId, from: ALICE, to: BETA.to, link_type: BETA.type, context: BETA.context })
               .then(() => null, (thrown: unknown) => thrown as Record<string, unknown>);
             expect(error).not.toBeNull();
-            seen = Object.fromEntries(Object.getOwnPropertyNames(error).filter(key => key !== 'stack').sort().map(key => [key, error![key]]));
+            // Bun leaves originalLine and originalColumn out when a garbage collection comes before the first read; like the stack, no caller gets them.
+            seen = Object.fromEntries(Object.getOwnPropertyNames(error).filter(key => !['stack', 'originalLine', 'originalColumn'].includes(key)).sort().map(key => [key, error![key]]));
             expect({ revision: await revision(engine), statements: await statements(engine), edges: await edges(engine) }).toEqual(before);
           }, opts);
           return JSON.stringify(seen).replace(/"(created_at|updated_at)":"[^"]*"/g, '"$1":"<time>"');

@@ -1,0 +1,1019 @@
+//! Ways to lose a save, or to let a private or purged text out, that somebody has found by looking for them.
+
+use common::*;
+use gbrain_git::{Base, Bytes, File, Save};
+use gbrain_records::access::{Access, Caller};
+use gbrain_records::beside::Held;
+use gbrain_records::rows::{Change, Fact, Source, Withdrawal};
+use gbrain_records::store::Error;
+use gbrain_sources::{Move, Place, Push, State};
+use serde_json::Value;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+mod common;
+
+/// With the real reader.
+fn start(name: &str) -> Test {
+    let mut t = Test::new(name);
+    t.b = None;
+    t.options.engine.pages = Some(Arc::new(gbrain_pages::Files));
+    t.made_again();
+    t
+}
+/// And a second source in a repository of its own, for one person alone if `private_to` says so.
+fn with_other(name: &str, private_to: &str) -> Test {
+    let mut t = start(name);
+    let other = t.dir.at("other");
+    repository(&other);
+    t.places.push(place("o", &other));
+    t.open();
+    t.source("o", private_to);
+    t
+}
+fn new(path: &str, text: &str) -> File {
+    File {
+        path: path.into(),
+        bytes: Some(Bytes(text.into())),
+        base: Base::Nothing,
+        from: None,
+    }
+}
+fn unread(t: &Test) -> Vec<(String, String)> {
+    let v = t.engine().store.snapshot().unwrap();
+    let all = v.unchecked().unread("s").unwrap().into_iter();
+    all.map(|u| (u.path, u.why)).collect()
+}
+fn facts(t: &Test, source: &str, slug: &str) -> Vec<String> {
+    let v = t.engine().store.snapshot().unwrap();
+    let r = v.unchecked();
+    let page = r.page_at(source, slug).unwrap().unwrap();
+    let all = r.facts_of(page).unwrap().into_iter();
+    all.map(|f| r.get::<Fact>(f, 0).unwrap().unwrap().text)
+        .collect()
+}
+fn table(rows: &[(&str, &str)]) -> String {
+    let mut out = String::from(
+        "<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for (n, (claim, who)) in rows.iter().enumerate() {
+        out += &format!(
+            "| {} | {claim} | fact | 0.8 | {who} | high |  |  | chat |  |\n",
+            n + 1
+        );
+    }
+    out + "<!--- gbrain:facts:end -->\n"
+}
+const SECRET: &str = "---\nvisibility: private\ntitle: Pay\n---\nsecret words\n";
+
+#[test]
+fn a_commit_of_another_machine_with_the_same_id_lands_nothing_here() {
+    let foreign = "x\n\nGbrain-Save: daily 0123456789abcdef bob <bob@example.com>";
+    for lost in [false, true] {
+        let mut t = Test::new(&format!("harms-id-{lost}"));
+        t.put("daily", "today.md", Some("only here\n"));
+        git(&t.repo(), &["commit", "-q", "--allow-empty", "-m", foreign]);
+        if lost {
+            t.made_again();
+        }
+        t.commits();
+        assert_eq!(t.in_git("today.md").unwrap(), "only here\n");
+        assert!(matches!(t.state("daily"), State::InGit { .. }));
+        // Nor does it change what is known of one that has landed.
+        let was = t.state("daily");
+        git(&t.repo(), &["commit", "-q", "--allow-empty", "-m", foreign]);
+        t.commits();
+        assert_eq!(t.state("daily"), was);
+        assert_eq!(t.text("today").unwrap(), "only here\n");
+    }
+    // A purge too.
+    let t = Test::new("harms-id-purge");
+    let purge = t.newer("daily", "a.md", None);
+    t.purge("s", purge, Value::Null, &|_| Ok(())).unwrap();
+    git(&t.repo(), &["commit", "-q", "--allow-empty", "-m", foreign]);
+    t.commits();
+    assert_eq!(t.in_git("a.md"), None);
+}
+
+#[test]
+fn a_file_that_says_its_private_stays_out_of_git_whatever_its_name_is() {
+    let mut t = start("harms-names");
+    let paths = [
+        "Pay [draft].md",
+        "README.md",
+        "Pay.MD",
+        "build/pay.md",
+        "pay.txt",
+        ".notes/pay.md",
+    ];
+    for path in paths {
+        t.put(&format!("s-{}", path.len()), path, Some(SECRET));
+        t.commits();
+        assert_eq!(t.state(&format!("s-{}", path.len())), State::Private);
+    }
+    // What isn't sure is refused, and other files with a line across the page go as they are.
+    let odd = t.newer(
+        "o1",
+        "x.txt",
+        Some("---\nvisibility: Private\n---\nsecret words\n"),
+    );
+    assert!(refused(t.go(odd)).starts_with("unreadable"));
+    let odd = t.newer(
+        "o1",
+        "x.txt",
+        Some("---\nvisibility: private\nsecret words\n"),
+    );
+    assert!(refused(t.go(odd)).starts_with("unreadable"));
+    for (id, path, text) in [
+        ("w1", "ci.yml", "---\non: push\njobs: {}\n"),
+        ("w2", "two.yml", "---\na: [1\n---\nb: 2\n"),
+        (
+            "w3",
+            "plain.txt",
+            "visibility: private is how one says it\n",
+        ),
+    ] {
+        t.put(id, path, Some(text));
+        t.commits();
+        assert_eq!(t.in_git(path).unwrap(), text);
+    }
+    t.same_again();
+    // It goes on being private until somebody opens it.
+    let bare = t.newer("s2", "pay.txt", Some("secret words\n"));
+    assert!(refused(t.go(bare)).starts_with("mark_missing"));
+    t.put("s3", "pay.txt", None);
+    let again = t.newer("s4", "pay.txt", Some("no secret\n"));
+    assert!(refused(t.go(again)).starts_with("name_taken"));
+    let open = "---\nvisibility: world\n---\nfor all\n";
+    t.put("s5", "README.md", Some(open));
+    t.commits();
+    assert_eq!(t.in_git("README.md").unwrap(), open);
+    assert!(!t.history().contains("secret words"));
+}
+
+#[test]
+fn a_private_fact_gets_into_no_repository_that_others_have() {
+    let mut t = start("harms-fact");
+    let had = table(&[("Has a cat", "private"), ("Likes tea", "world")]);
+    // A person has put one there himself. That one can stay, and be struck out.
+    t.by_hand("alice.md", Some(&had));
+    t.commits();
+    let more = had.replace("| Likes tea |", "| Likes green tea |");
+    t.put("s1", "alice.md", Some(&more));
+    let struck = more.replace("| Has a cat |", "| ~~Has a cat~~ |");
+    t.put("s2", "alice.md", Some(&struck));
+    t.commits();
+    assert_eq!(t.in_git("alice.md").unwrap(), struck);
+
+    let secret = table(&[("Is ill", "private")]);
+    let cut_short = secret.replace(" high |  |  | chat |  |", "");
+    let no_end = secret.replace("<!--- gbrain:facts:end -->", "");
+    let odd = secret.replace("| private |", "| secret |");
+    for text in [&secret, &cut_short, &no_end, &odd] {
+        for path in ["alice.md", "new.md"] {
+            let s = t.newer("s3", path, Some(text));
+            let why = refused(t.go(s));
+            let is = text == &no_end && !why.starts_with("private_fact");
+            assert!(why.starts_with("private_fact") || is, "{text} {why}");
+        }
+    }
+    // On a page that is private it's fine, until that one is opened.
+    let marked = format!("---\nvisibility: private\n---\n{secret}");
+    t.put("s4", "diary.md", Some(&marked));
+    let open = t.newer(
+        "s5",
+        "diary.md",
+        Some(&marked.replace("private\n", "world\n")),
+    );
+    assert!(refused(t.go(open)).starts_with("private_fact"));
+    t.commits();
+    assert!(!t.history().contains("Is ill"));
+    assert_eq!(facts(&t, "s", "diary"), ["Is ill"]);
+    t.same_again();
+
+    // A source that is for one person alone takes it.
+    let t = with_other("harms-fact-own", "alice");
+    let s = save("p1", "alice.md", Base::Nothing, Some(&secret));
+    t.save("o", s, Value::Null, &|_| Ok(())).unwrap();
+    t.round("o").unwrap();
+    assert!(matches!(t.state("p1"), State::InGit { .. }));
+}
+
+#[test]
+fn a_withdrawal_tells_no_repository_what_only_private_pages_say() {
+    let mut t = start("harms-withdrawal");
+    t.put(
+        "s1",
+        "secret/project.md",
+        Some(&format!(
+            "{SECRET}{}",
+            table(&[("Starts in June", "world")])
+        )),
+    );
+    let mut hidden = vec![
+        // About a private page, and one that nobody knows the page of.
+        Withdrawal::of(
+            "s",
+            "world",
+            "secret/project",
+            "Starts in May",
+            "2026-01-01",
+        ),
+        Withdrawal::of("s", "private", "alice", "Earns a lot", "2026-01-01"),
+        // Only a private page says so, though it's about everything.
+        Withdrawal::of("s", "world", "*", "Starts in June", "2026-01-01"),
+    ];
+    // With an open page. That one goes to Git.
+    for (n, w) in hidden.iter().enumerate() {
+        let mut s = t.newer(&format!("w{n}"), &format!("open{n}.md"), Some("Hello.\n"));
+        s.files.push(new(&w.path(), &w.text()));
+        let known = t.go(s.clone()).unwrap();
+        assert_eq!(known.state, State::Waiting(None));
+        // Asked again, it's the same.
+        t.go(s).unwrap();
+    }
+    // And alone.
+    let alone = Withdrawal::of("s", "private", "alice", "Owes money", "2026-01-01");
+    t.go(save(
+        "w9",
+        &alone.path(),
+        Base::Nothing,
+        Some(&alone.text()),
+    ))
+    .unwrap();
+    hidden.push(alone);
+    for made_again in [false, true] {
+        if made_again {
+            t.made_again();
+        }
+        t.commits();
+        for n in 0..3 {
+            assert_eq!(t.in_git(&format!("open{n}.md")).unwrap(), "Hello.\n");
+        }
+        assert_eq!(t.state("w0:private"), State::Private);
+        assert_eq!(t.state("w9"), State::Private);
+        let v = t.engine().store.snapshot().unwrap();
+        for w in &hidden {
+            assert!(!t.history().contains(&w.path()), "{w:?}");
+            assert!(v.unchecked().is_withdrawn_in_file(w).unwrap());
+        }
+        assert!(facts(&t, "s", "secret/project").is_empty());
+    }
+
+    // Its page has another name by now, or is deleted.
+    let page = t.file("s", "secret/project.md").unwrap().bytes.unwrap();
+    let page = String::from_utf8(page).unwrap();
+    let mut s = t.newer("m1", "secret/project.md", Some(&page));
+    s.files[0].from = Some("secret/project.md".into());
+    s.files[0].path = "secret/plan.md".into();
+    t.go(s).unwrap();
+    for (n, slug) in ["secret/project", "secret/plan"].into_iter().enumerate() {
+        if n == 1 {
+            t.put("m2", "secret/plan.md", None);
+        }
+        for made_again in [false, true] {
+            if made_again {
+                t.made_again();
+            }
+            let what = format!("Starts in {n} {made_again}");
+            let w = Withdrawal::of("s", "world", slug, &what, "2026-01-01");
+            let id = format!("gone-{n}-{made_again}");
+            t.go(save(&id, &w.path(), Base::Nothing, Some(&w.text())))
+                .unwrap();
+            t.commits();
+            assert_eq!(t.state(&id), State::Private);
+            assert!(!t.history().contains(&w.path()), "{w:?}");
+        }
+    }
+
+    // Git has the private fact already, from before. Then every copy has to hear that it's withdrawn.
+    t.by_hand("bob.md", Some(&table(&[("Has a cat", "private")])));
+    t.commits();
+    let w = Withdrawal::of("s", "private", "bob", "Has a cat", "2026-01-01");
+    let mut s = t.newer("b1", "bob.md", Some(&table(&[])));
+    s.files.push(new(&w.path(), &w.text()));
+    t.go(s).unwrap();
+    t.commits();
+    assert_eq!(t.in_git(&w.path()).unwrap(), w.text());
+}
+
+#[test]
+fn a_page_that_leaves_a_private_source_open_leaves_its_private_withdrawals_behind() {
+    let t = with_other("harms-left", "alice");
+    let w = Withdrawal::of("o", "private", "plan", "Is ill", "2026-01-01");
+    let mut s = save("s1", "plan.md", Base::Nothing, Some("For all.\n"));
+    s.files.push(new(&w.path(), &w.text()));
+    t.save("o", s, Value::Null, &|_| Ok(())).unwrap();
+    t.round("o").unwrap();
+    t.move_page(
+        &to("o", "s", "plan.md", Caller::member("alice"), true),
+        empty("m1"),
+        Value::Null,
+        &|_| Ok(()),
+    )
+    .unwrap();
+    t.commits();
+    assert_eq!(t.in_git("plan.md").unwrap(), "For all.\n");
+    assert!(!t.history().contains(&w.path()));
+    let v = t.engine().store.snapshot().unwrap();
+    let there = Withdrawal {
+        source: "s".into(),
+        ..w
+    };
+    assert!(v.unchecked().is_withdrawn_in_file(&there).unwrap());
+}
+fn to(from: &str, to: &str, path: &str, by: Caller, opens: bool) -> Move {
+    Move {
+        by,
+        from: from.into(),
+        path: path.into(),
+        to: to.into(),
+        new_path: path.into(),
+        opens,
+    }
+}
+fn empty(id: &str) -> Save {
+    let mut s = save(id, "x", Base::Nothing, None);
+    s.files.clear();
+    s
+}
+
+#[test]
+fn nobody_moves_a_page_that_he_may_not_read() {
+    let t = with_other("harms-move", "bob");
+    t.put("s1", "pay.md", Some(SECRET));
+    let go = |who: &str, path: &str| {
+        let m = to("s", "o", path, Caller::member(who), false);
+        t.move_page(&m, empty("m1"), Value::Null, &|_| Ok(()))
+    };
+    let none = refused(go("bob", "none.md")).replace("none", "pay");
+    assert_eq!(refused(go("bob", "pay.md")), none);
+    assert!(none.starts_with("no_such_page"));
+    assert!(t.sees("owner", "pay"));
+    go("owner", "pay.md").unwrap();
+}
+
+#[test]
+fn whoever_may_not_save_learns_nothing() {
+    let t = with_other("harms-check", "bob");
+    t.put("s1", "pay.md", Some(SECRET));
+    let no = |_: &Access| Err(Error::Refused("may_not".into()));
+    for path in ["pay.md", "none.md"] {
+        let s = || save("x", path, Base::Nothing, Some(SECRET));
+        assert_eq!(refused(t.save("s", s(), Value::Null, &no)), "may_not");
+        assert_eq!(refused(t.purge("s", s(), Value::Null, &no)), "may_not");
+        let m = to("s", "o", path, Caller::local(), false);
+        assert_eq!(
+            refused(t.move_page(&m, empty("m"), Value::Null, &no)),
+            "may_not"
+        );
+    }
+}
+
+#[test]
+fn a_private_source_in_a_repository_that_others_have_takes_nothing() {
+    let mut t = start("harms-shared");
+    let inner = t.repo().join("mine");
+    std::fs::create_dir_all(&inner).unwrap();
+    t.b = None;
+    t.places.push(place("mine", &inner));
+    t.open();
+    // It's private only after the save.
+    let s = |id: &str| {
+        save(
+            id,
+            &format!("{id}.md"),
+            Base::Nothing,
+            Some("secret words\n"),
+        )
+    };
+    t.save("mine", s("s1"), Value::Null, &|_| Ok(())).unwrap();
+    t.source("mine", "alice");
+    let no = t.save("mine", s("s2"), Value::Null, &|_| Ok(()));
+    assert!(refused(no).starts_with("repository_shared"));
+    t.round("mine").unwrap();
+    assert!(
+        matches!(t.state("s1"), State::Waiting(Some(why)) if why.starts_with("repository_shared"))
+    );
+    // The other one goes on.
+    t.put("s3", "c.md", Some("c\n"));
+    t.commits();
+    assert!(t.in_git("c.md").is_some() && !t.history().contains("secret words"));
+    // Two of the same person can share.
+    t.commit(&Change::PutSource(Source {
+        id: "s".into(),
+        private_to: "alice".into(),
+        ..Source::default()
+    }));
+    t.round("mine").unwrap();
+    assert!(matches!(t.state("s1"), State::InGit { .. }));
+}
+
+#[test]
+fn a_private_save_that_got_into_git_is_known_to_be_there_once_the_source_is_open() {
+    let mut t = with_other("harms-opened", "alice");
+    let dies = Arc::new(AtomicBool::new(true));
+    let d = dies.clone();
+    t.options.step = Arc::new(move |s| assert!(!(s == "the index is free" && d.load(SeqCst))));
+    t.open();
+    let s = save("s1", "pay.md", Base::Nothing, Some(SECRET));
+    t.save("o", s, Value::Null, &|_| Ok(())).unwrap();
+    assert!(catch_unwind(AssertUnwindSafe(|| t.round("o"))).is_err());
+    dies.store(false, SeqCst);
+    t.open();
+    t.commit(&Change::OpenPrivateSource { source: "o".into() });
+    t.round("o").unwrap();
+    assert!(matches!(t.state("s1"), State::InGit { .. }));
+}
+
+#[test]
+fn no_version_of_a_purged_page_comes_back() {
+    for lost in [false, true] {
+        let mut t = start(&format!("harms-versions-{lost}"));
+        t.by_hand("old.md", Some("The very first words.\n"));
+        t.by_hand(
+            "old.md",
+            Some("The very first words, and more of them in a second line.\n"),
+        );
+        git(&t.repo(), &["mv", "old.md", "p.md"]);
+        t.by_hand(
+            "p.md",
+            Some("The very first words, and more of them in a second line.\n"),
+        );
+        t.by_hand("p.md", Some("The last words.\n"));
+        let all = git(&t.repo(), &["log", "--format=%H", "--", "old.md", "p.md"]);
+        let all: Vec<String> = all.lines().map(Into::into).collect();
+        assert_eq!(all.len(), 4);
+        t.commits();
+        if lost {
+            t.made_again();
+        }
+        t.purge("s", t.newer("p1", "p.md", None), Value::Null, &|_| Ok(()))
+            .unwrap();
+        t.commits();
+        for made_again in [false, true] {
+            if made_again {
+                t.made_again();
+            }
+            for (commit, was) in all.iter().zip(["p.md", "p.md", "old.md", "old.md"]) {
+                let text = git(&t.repo(), &["show", &format!("{commit}:{was}")]);
+                for path in ["p.md", "old.md"] {
+                    t.by_hand(path, Some(&text));
+                    t.commits();
+                    assert_eq!(
+                        t.text(path.strip_suffix(".md").unwrap()),
+                        None,
+                        "{path} {text}"
+                    );
+                    // Somebody hears of it.
+                    let why = unread(&t);
+                    assert_eq!(why, [(path.to_string(), "its text was purged here".into())]);
+                    t.by_hand(path, None);
+                    t.commits();
+                    assert!(unread(&t).is_empty());
+                }
+            }
+        }
+    }
+}
+
+/// One that no round has seen, and one from under a name that Git doesn't connect with the page, because the text was new too.
+#[test]
+fn a_version_that_the_store_never_had_stays_purged_too() {
+    const FIRST: &str = "---\ntitle: Alice\n---\nThe very first words, of which nothing is left.\n";
+    const NEXT: &str = "Something else altogether, in other words.\n";
+    for how in ["not seen", "renamed", "renamed and deleted"] {
+        let mut t = start(&format!("harms-unseen-{}", how.len()));
+        t.put("s1", "Al Ice.md", Some(FIRST));
+        t.commits();
+        if how == "not seen" {
+            t.by_hand("Al Ice.md", Some("In between.\n"));
+            t.by_hand("Al Ice.md", Some(NEXT));
+        } else {
+            let mut s = t.newer("s2", "Al Ice.md", Some(NEXT));
+            s.files[0].from = Some("Al Ice.md".into());
+            s.files[0].path = "jones.md".into();
+            t.go(s).unwrap();
+            t.commits();
+            t.made_again();
+        }
+        let path = if how == "not seen" {
+            "Al Ice.md"
+        } else {
+            "jones.md"
+        };
+        let mut p = t.newer("p1", path, None);
+        if how == "not seen" {
+            p.files[0].base = Base::Bytes(Bytes(NEXT.into()));
+        }
+        if how == "renamed and deleted" {
+            t.put("d1", path, None);
+            t.commits();
+            p = t.newer("p1", path, None);
+        }
+        t.purge("s", p, Value::Null, &|_| Ok(())).unwrap();
+        t.commits();
+        // Whoever has the name now keeps it.
+        t.by_hand("other.md", Some("Another page.\n"));
+        for text in [FIRST, "In between.\n", NEXT] {
+            if text == "In between.\n" && how != "not seen" {
+                continue;
+            }
+            for path in [path, "Al Ice.md"] {
+                t.by_hand(path, Some(text));
+                for made_again in [false, true] {
+                    if made_again {
+                        t.made_again();
+                    }
+                    t.commits();
+                    let slug = gbrain_pages::slug(path);
+                    assert_eq!(t.text(&slug), None, "{how} {path} {text}");
+                    assert_eq!(unread(&t).len(), 1);
+                }
+                t.by_hand(path, None);
+                t.commits();
+            }
+        }
+        assert_eq!(t.text("other").as_deref(), Some("Another page."));
+    }
+}
+
+#[test]
+fn a_name_that_a_private_page_had_stays_private_after_it_left() {
+    let mut t = with_other("harms-left-its-name", "owner");
+    t.put("s1", "pay.md", Some(SECRET));
+    let m = to("s", "o", "pay.md", Caller::local(), false);
+    t.move_page(&m, empty("m1"), Value::Null, &|_| Ok(()))
+        .unwrap();
+    for _ in 0..2 {
+        t.by_hand("pay.md", Some("secret words\n"));
+        t.commits();
+        assert!(!t.sees("bob", "pay"));
+        t.by_hand("pay.md", None);
+        t.commits();
+        t.made_again();
+    }
+}
+
+/// Whoever mends a table that couldn't be read says nothing that Git doesn't have.
+#[test]
+fn a_broken_table_with_a_private_fact_can_be_mended() {
+    let t = start("harms-mended");
+    let whole = table(&[("Has a cat", "private")]);
+    t.by_hand(
+        "alice.md",
+        Some(&whole.replace(" high |  |  | chat |  |", "")),
+    );
+    t.commits();
+    t.put("s1", "alice.md", Some(&whole));
+    t.commits();
+    assert_eq!(facts(&t, "s", "alice"), ["Has a cat"]);
+}
+
+#[test]
+fn a_file_whose_name_another_page_had_is_a_page_once_that_one_is_gone() {
+    for how in ["purge", "move", "delete"] {
+        let t = with_other(&format!("harms-freed-{how}"), "owner");
+        t.put(
+            "s1",
+            "Plan.md",
+            Some(if how == "delete" { "Mine.\n" } else { SECRET }),
+        );
+        t.by_hand("plan.md", Some("Everybody's.\n"));
+        t.commits();
+        assert_eq!(unread(&t).len(), 1);
+        match how {
+            "purge" => t
+                .purge(
+                    "s",
+                    t.newer("p1", "Plan.md", None),
+                    Value::Null,
+                    &|_| Ok(()),
+                )
+                .unwrap(),
+            "move" => t
+                .move_page(
+                    &to("s", "o", "Plan.md", Caller::local(), false),
+                    empty("m1"),
+                    Value::Null,
+                    &|_| Ok(()),
+                )
+                .unwrap(),
+            _ => t.put("d1", "Plan.md", None),
+        };
+        t.commits();
+        t.commits();
+        assert_eq!(
+            (t.text("plan").as_deref(), unread(&t).len()),
+            (Some("Everybody's."), usize::from(how == "move")),
+            "{how}"
+        );
+        // Its name was a private page's here, so whoever owns this one has to say that it's open.
+        if how == "move" {
+            assert!(!t.sees("bob", "plan"));
+            t.put(
+                "w1",
+                "plan.md",
+                Some("---\nvisibility: world\n---\nEverybody's.\n"),
+            );
+            assert!(t.sees("bob", "plan") && unread(&t).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_page_that_waits_keeps_its_name_when_the_store_is_made_again() {
+    let mut t = start("harms-name");
+    t.put("s1", "plan.md", Some(SECRET));
+    t.by_hand("Plan.md", Some("His.\n"));
+    t.commits();
+    assert_eq!(unread(&t)[0].0, "Plan.md");
+    t.same_again();
+    assert!(t.sees("owner", "plan") && !t.sees("bob", "plan"));
+    assert_eq!(unread(&t)[0].0, "Plan.md");
+}
+
+#[test]
+fn names_that_arent_utf8_are_noted_and_stop_nothing() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut t = start("harms-odd");
+    let names = [b"caf\xe9.md", b"caf\xe8.md"];
+    let odd = names.map(|b| t.repo().join(std::ffi::OsStr::from_bytes(b)));
+    // A Mac's disk refuses such names. Git has them there too, from somebody else's commit.
+    let on_disk = odd.each_ref().map(|at| std::fs::write(at, "old\n").is_ok());
+    assert!(cfg!(target_os = "macos") || on_disk == [true, true]);
+    std::fs::write(t.repo().join("old.md"), "old\n").unwrap();
+    let blob = git(&t.repo(), &["hash-object", "-w", "old.md"]);
+    std::fs::remove_file(t.repo().join("old.md")).unwrap();
+    let mut add = std::process::Command::new("git")
+        .current_dir(t.repo())
+        .args(["update-index", "-z", "--index-info"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for name in names {
+        let line = [format!("100644 {}\t", blob.trim()).as_bytes(), name, b"\0"].concat();
+        std::io::Write::write_all(add.stdin.as_mut().unwrap(), &line).unwrap();
+    }
+    assert!(add.wait().unwrap().success());
+    git(&t.repo(), &["commit", "-qm", "old names"]);
+    t.put("s1", "new.md", Some("new\n"));
+    t.commits();
+    for made_again in [false, true] {
+        if made_again {
+            t.made_again();
+        }
+        assert_eq!(t.in_git("new.md").unwrap(), "new\n");
+        assert_eq!(unread(&t).len(), 1);
+    }
+    for at in odd.iter().filter(|_| on_disk[0]) {
+        std::fs::remove_file(at).unwrap();
+    }
+    git(&t.repo(), &["commit", "-qam", "gone"]);
+    t.commits();
+    assert!(unread(&t).is_empty());
+}
+
+#[test]
+fn a_mark_that_a_commit_drops_is_reported() {
+    let t = start("harms-dropped");
+    t.by_hand("p.md", Some(SECRET));
+    t.commits();
+    t.by_hand("p.md", Some("secret words\n"));
+    t.commits();
+    assert!(!t.sees("bob", "p"));
+    assert!(
+        unread(&t)[0].1.contains("stays private"),
+        "{:?}",
+        unread(&t)
+    );
+    t.by_hand("p.md", Some(SECRET));
+    t.commits();
+    assert!(unread(&t).is_empty());
+}
+
+#[test]
+fn a_save_whose_commit_is_taken_out_of_the_branch_isnt_called_in_git() {
+    let t = Test::new("harms-reset");
+    t.put("s1", "a.md", Some("saved words\n"));
+    t.commits();
+    git(&t.repo(), &["reset", "-q", "--hard", "HEAD~1"]);
+    t.commits();
+    assert!(matches!(t.state("s1"), State::TakenOut { .. }));
+    // Its commit is made anew, as `git commit --amend` and a rebase do.
+    t.put("s2", "a.md", Some("other words\n"));
+    t.commits();
+    git(
+        &t.repo(),
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--no-edit",
+            "--date=2020-01-01T00:00:00Z",
+        ],
+    );
+    t.commits();
+    assert!(matches!(t.state("s2"), State::InGit { .. }));
+}
+
+#[test]
+fn two_files_with_one_text_that_an_old_editor_puts_back_are_both_kept() {
+    let t = Test::new("harms-both");
+    for path in ["x.md", "y.md"] {
+        t.by_hand(path, Some(&format!("old {path}\n\nend\n")));
+    }
+    t.commits();
+    for path in ["x.md", "y.md"] {
+        t.put(path, path, Some("same\n"));
+    }
+    t.commits();
+    for path in ["x.md", "y.md"] {
+        edit(&t.repo().join(path), &format!("old {path}\n\nend\n"));
+    }
+    git(&t.repo(), &["commit", "-qam", "both"]);
+    t.commits();
+    assert_eq!(t.held("s").len(), 2);
+}
+
+#[test]
+fn a_withdrawn_claim_stays_away_from_a_page_with_a_new_name_in_every_copy() {
+    let mut t = start("harms-renamed");
+    let text = table(&[("Looks for a new job", "world")]);
+    t.by_hand("alice.md", Some(&text));
+    t.commits();
+    let w = Withdrawal::of("s", "world", "alice", "Looks for a new job", "2026-01-01");
+    t.put("w1", &w.path(), Some(&w.text()));
+    let mut s = t.newer("s1", "alice.md", Some(&text));
+    s.files[0].from = Some("alice.md".into());
+    s.files[0].path = "people/alice.md".into();
+    t.go(s).unwrap();
+    t.commits();
+    assert!(facts(&t, "s", "people/alice").is_empty());
+    // One that has only what is in Git.
+    t.b = None;
+    std::fs::remove_dir_all(t.dir.at("brain")).unwrap();
+    t.open();
+    assert!(facts(&t, "s", "people/alice").is_empty());
+}
+
+#[test]
+fn a_push_that_is_on_sends_no_private_text() {
+    let mut t = start("harms-push");
+    let bare = t.dir.at("bare");
+    git(
+        &t.repo(),
+        &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+    );
+    git(
+        &t.repo(),
+        &["remote", "add", "origin", bare.to_str().unwrap()],
+    );
+    git(&t.repo(), &["push", "-q", "-u", "origin", "main"]);
+    t.places = vec![Place {
+        push: Push::Usual,
+        ..place("s", &t.repo())
+    }];
+    t.open();
+    t.put("s1", "Pay [draft].md", Some(SECRET));
+    let w = Withdrawal::of("s", "private", "alice", "Is ill", "2026-01-01");
+    let mut s = t.newer("s2", "open.md", Some("Hello.\n"));
+    s.files.push(new(&w.path(), &w.text()));
+    t.go(s).unwrap();
+    t.commits();
+    t.push("s").unwrap();
+    let there = git(&bare, &["log", "-p", "--all"]);
+    assert!(
+        there.contains("Hello.") && !there.contains("secret words") && !there.contains(&w.path())
+    );
+}
+
+/// `git rebase` reads where the branch is, then a save is committed, and then it puts the branch back to where it was.
+fn is_put_back_by(name: &str, git_does: impl Fn(&Test, &str, &str)) {
+    let mut t = start(name);
+    t.by_hand("secret.md", Some("nobody may see this\n"));
+    t.commits();
+    let head = |t: &Test| git(&t.repo(), &["rev-parse", "main"]).trim().to_string();
+    let before = head(&t);
+    t.put("s1", "a.md", Some("text a\n\nmore\n\nend a\n"));
+    t.put("s2", "new.md", Some("a new one\n"));
+    t.put("s3", "b.md", None);
+    let s = t.newer("p1", "secret.md", None);
+    t.purge("s", s, Value::Null, &|_| Ok(())).unwrap();
+    t.commits();
+    let after = head(&t);
+    git_does(&t, &before, &after);
+    assert_eq!(head(&t), before);
+    t.commits();
+    for _ in 0..2 {
+        let held = t.held("s");
+        assert_eq!((held.len(), held[0].state.code()), (1, "undone"));
+        let files = &held[0].save.as_ref().unwrap().files;
+        let said = |path: &str| {
+            let f = files.iter().find(|f| f.path == path).unwrap();
+            f.bytes
+                .as_ref()
+                .map(|b| String::from_utf8_lossy(&b.0).into_owned())
+        };
+        assert_eq!(said("a.md").as_deref(), Some("text a\n\nmore\n\nend a\n"));
+        assert_eq!(said("new.md").as_deref(), Some("a new one\n"));
+        assert_eq!((said("b.md"), files.len()), (None, 3));
+        assert!(t.text("secret").is_none() && t.in_git("secret.md").is_none());
+        assert_eq!(t.text("a").as_deref(), Some("text a\n\nend a"));
+        t.made_again();
+        t.commits();
+    }
+}
+#[test]
+fn a_rebase_that_is_given_up_loses_no_save_from_after_it_began() {
+    is_put_back_by("given-up", |t, before, after| {
+        let repo = t.repo();
+        let sets = |to: &str| git(&repo, &["update-ref", "refs/heads/main", to]);
+        // He is there before the save.
+        sets(before);
+        git(&repo, &["reset", "-q", "--hard"]);
+        git(&repo, &["switch", "-qc", "his", "HEAD~1"]);
+        edit(&repo.join("secret.md"), "other\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "his"]);
+        git(&repo, &["switch", "-q", "main"]);
+        let done = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=p",
+                "-c",
+                "user.email=p@example.com",
+                "rebase",
+                "-q",
+                "his",
+            ])
+            .output();
+        assert!(!done.unwrap().status.success());
+        sets(after);
+        git(&repo, &["rebase", "--abort"]);
+    });
+}
+#[test]
+fn a_reset_to_where_the_branch_is_loses_no_save_that_it_did_not_see() {
+    is_put_back_by("moved-to-head", |t, before, _| {
+        let repo = t.repo();
+        let why = "reset: moving to HEAD";
+        git(&repo, &["update-ref", "-m", why, "refs/heads/main", before]);
+        git(&repo, &["reset", "-q", "--hard"]);
+    });
+}
+
+#[test]
+fn a_held_save_stays_held_when_the_store_is_made_again() {
+    let mut t = Test::new("held-again");
+    let old = t.in_git("a.md").unwrap();
+    let s = t.newer("s1", "a.md", Some("hers\n\nend a\n"));
+    t.by_hand("a.md", Some("his\n\nend a\n"));
+    t.go(s).unwrap();
+    t.commits();
+    assert_eq!(t.state("s1").code(), "conflict");
+    // It would fit again by now, and nobody has settled it.
+    t.by_hand("a.md", Some(&old));
+    t.commits();
+    for _ in 0..2 {
+        assert_eq!(t.state("s1").code(), "conflict");
+        assert_eq!(t.in_git("a.md").as_ref(), Some(&old));
+        t.made_again();
+        t.commits();
+    }
+}
+
+#[test]
+fn a_file_that_is_no_page_can_say_that_it_is_private() {
+    let t = start("no-page");
+    let odd = "---\nvisibility: private\ntitle: [\n---\nwhat he earns\n";
+    t.by_hand("odd.md", Some(odd));
+    t.commits();
+    assert!(t.text("odd").is_none());
+    let bare = t.newer("s1", "odd.md", Some("---\ntitle: O\n---\nwhat he earns\n"));
+    assert!(refused(t.go(bare)).starts_with("mark_missing"));
+}
+
+/// His editor still had the text from before the save, and his `git commit --amend` keeps the save's line in the message.
+#[test]
+fn what_an_amended_commit_says_no_more_is_kept() {
+    let t = Test::new("amended");
+    let old = t.in_git("a.md").unwrap();
+    t.put("s1", "a.md", Some("text a\n\nmore\n\nend a\n"));
+    t.commits();
+    edit(&t.repo().join("a.md"), &format!("{old}his\n"));
+    git(&t.repo(), &["commit", "-qa", "--amend", "--no-edit"]);
+    t.commits();
+    let head = git(&t.repo(), &["rev-parse", "main"]).trim().to_string();
+    assert!(matches!(t.state("s1"), State::InGit { commit, .. } if commit == head));
+    let held = t.held("s");
+    assert_eq!((held.len(), held[0].state.code()), (1, "undone"));
+    let said = &held[0].save.as_ref().unwrap().files[0].bytes;
+    assert_eq!(*said, Some(Bytes(b"text a\n\nmore\n\nend a\n".to_vec())));
+}
+
+/// A branch from before `git commit --amend` has the save too, in the commit that was replaced.
+#[test]
+fn a_save_that_two_commits_have_is_known_by_the_one_that_the_branch_has() {
+    let t = Test::new("in-two");
+    let repo = t.repo();
+    t.put("s1", "a.md", Some("text a\n\nmore\n\nend a\n"));
+    t.commits();
+    git(&repo, &["branch", "first"]);
+    git(
+        &repo,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "-m",
+            "x\n\nmore about it",
+            "--trailer",
+            &trailer(&repo),
+        ],
+    );
+    t.commits();
+    git(&repo, &["merge", "-q", "--no-edit", "first"]);
+    t.commits();
+    git(&repo, &["reset", "-q", "--hard", "HEAD^"]);
+    t.commits();
+    let head = git(&repo, &["rev-parse", "main"]).trim().to_string();
+    assert!(matches!(t.state("s1"), State::InGit { commit, .. } if commit == head));
+}
+/// The line that says which save the last commit has.
+fn trailer(repo: &std::path::Path) -> String {
+    git(repo, &["log", "-1", "--format=%(trailers:only,unfold)"])
+        .trim()
+        .into()
+}
+
+#[test]
+fn a_held_save_is_still_there_once_its_page_was_private_and_is_open_again() {
+    let mut t = start("harms-held-opened");
+    t.by_hand("a.md", Some("---\ntitle: A\n---\none\n"));
+    t.commits();
+    t.put("s1", "a.md", Some("---\ntitle: A\n---\nsaved\n"));
+    t.by_hand("a.md", Some("---\ntitle: A\n---\nby hand\n"));
+    t.commits();
+    let is_held = |t: &Test| {
+        assert_eq!(t.state("s1"), State::Held(Held::Conflict));
+        let held = t.held("s");
+        let said = held[0].save.as_ref().unwrap().files[0].bytes.as_ref();
+        assert!(String::from_utf8_lossy(&said.unwrap().0).contains("saved"));
+        assert_eq!(held.len(), 1);
+    };
+    is_held(&t);
+    t.put(
+        "s2",
+        "a.md",
+        Some("---\nvisibility: private\ntitle: A\n---\nmine\n"),
+    );
+    is_held(&t);
+    t.made_again();
+    is_held(&t);
+    t.put(
+        "s3",
+        "a.md",
+        Some("---\nvisibility: world\ntitle: A\n---\nopen\n"),
+    );
+    is_held(&t);
+    // And nothing holds up what comes after it.
+    t.commits();
+    assert!(matches!(t.state("s3"), State::InGit { .. }));
+    assert!(t.in_git("a.md").unwrap().contains("open"));
+    t.made_again();
+    is_held(&t);
+    assert!(t.sees("bob", "a") && !t.history().contains("mine"));
+}
+
+/// Each time something else is put back, and each is kept.
+#[test]
+fn whoever_goes_to_the_same_commit_twice_stops_nothing() {
+    let mut t = start("harms-to-and-fro");
+    let text = |n: &str| format!("one\n\ntwo\n\n{n}\n");
+    t.by_hand("a.md", Some(&text("three")));
+    t.commits();
+    t.put("s1", "a.md", Some(&text("saved")));
+    t.commits();
+    let saved = git(&t.repo(), &["rev-parse", "HEAD"]);
+    t.by_hand("a.md", Some(&text("three")));
+    let back = git(&t.repo(), &["rev-parse", "HEAD"]);
+    t.commits();
+    assert_eq!(t.held("s").len(), 1);
+    git(&t.repo(), &["reset", "-q", "--hard", saved.trim()]);
+    t.commits();
+    t.by_hand("a.md", Some(&format!("{}by hand\n", text("saved"))));
+    t.commits();
+    git(&t.repo(), &["reset", "-q", "--hard", back.trim()]);
+    t.commits();
+    assert_eq!(t.now("s").unwrap().trouble, None);
+    t.put("s2", "b.md", Some("goes on\n"));
+    t.commits();
+    assert!(matches!(t.state("s2"), State::InGit { .. }));
+    assert_eq!(t.held("s").len(), 2);
+    t.made_again();
+    assert_eq!(t.held("s").len(), 2);
+}

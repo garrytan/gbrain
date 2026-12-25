@@ -18,6 +18,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SOURCE = 'skills/conventions/brain-first.md';
@@ -42,6 +43,7 @@ for (const file of COPIES) {
 }
 if (check && stale.length > 0) {
   console.error(`FAIL: the lookup table copy is stale in ${stale.join(', ')}\nWhy: every copy must match the region in ${SOURCE}.\nFix: bun scripts/build-lookup-table.ts (or bun run regen:all)`);
+  console.error(shownLine('bun scripts/build-lookup-table.ts'));
   process.exit(1);
 }
 console.log(check ? 'lookup table copies are current' : `lookup table: ${stale.length} file(s) rewritten`);
