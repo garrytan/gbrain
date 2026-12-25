@@ -128,6 +128,7 @@ test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
+test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
@@ -932,7 +933,9 @@ test/paged-read-tie-order.test.ts
 test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
+test/paid-calls-off.test.ts
 test/paid-phases-refresh-13967.test.ts
+test/paid-step-switches.test.ts
 test/parallel-projection-drain-9192.test.ts
 test/part6-source-lock-invariant.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
@@ -1113,6 +1116,7 @@ test/purge-closing-mark-database.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
 test/purge-deleted-overlong-filename-11404.test.ts
+test/purge-derived-cascade-13501.test.ts
 test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact-markers-matrix.test.ts
@@ -1254,6 +1258,7 @@ test/search-keyword-evidence-label-gbra449.test.ts
 test/search-operator-meeting-quote.test.ts
 test/search-read-keyword-bound.test.ts
 test/search-remote-page-cap.test.ts
+test/search-steps-within-limit.test.ts
 test/search-transcript-quote-8384.test.ts
 test/search-transcript-quote-8384b.test.ts
 test/search-transcript-quote-budget.test.ts

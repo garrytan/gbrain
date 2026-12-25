@@ -25,6 +25,11 @@ import { degradedStampFor, degradedStampLine, type DegradedStamp } from '../core
 
 let pending: Notice[] = [];
 
+/** Test isolation: module-level pending notices outlive a test file otherwise. */
+export function __resetCliOpNoticesForTests(): void {
+  pending = [];
+}
+
 export function captureOpNotice(n: Notice): void {
   pending.push(n);
 }

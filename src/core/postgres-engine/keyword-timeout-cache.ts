@@ -88,7 +88,8 @@ export function isGenuineStatementTimeout(error: unknown): boolean {
 /** Thrown instead of running a keyword statement that timed out within the TTL. */
 export class KeywordSkippedAfterTimeoutError extends Error {
   readonly code = 'keyword_skipped_after_timeout';
-  constructor(readonly retryAfterSeconds: number) {
+  /** `unanswered`: the short partial statement just failed too, so it isn't worth trying yet. */
+  constructor(readonly retryAfterSeconds: number, readonly unanswered = false) {
     super(`keyword statement skipped: the same statement hit the keyword statement timeout and is skipped for ${retryAfterSeconds}s more (${KEYWORD_TIMEOUT_NEGATIVE_CACHE_KEY})`);
     this.name = 'KeywordSkippedAfterTimeoutError';
   }
@@ -154,7 +155,14 @@ export function keywordRerunPoolIdle(pool: DriverPoolStats | null, disconnecting
   return pool !== null && !disconnecting && pool.checked_out + 1 < pool.max && pool.waiters === 0;
 }
 
-interface Entry { expiresAt: number; rerunAfterMs: number; exec: () => Promise<unknown>; cancel?: () => void }
+interface Entry {
+  expiresAt: number; rerunAfterMs: number; exec: () => Promise<unknown>; cancel?: () => void;
+  /** Until then the short partial statement isn't tried either: it just failed as well. */
+  unansweredUntil?: number;
+}
+/** Long enough that a retry behind a lock or a dead disk holds no connection, short enough that a slow moment silences nothing. */
+const UNANSWERED_PAUSE_MS = 10_000;
+const hashOf = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
 /** One engine's negative cache (see the module comment). */
 export class KeywordTimeoutNegativeCache {
@@ -175,14 +183,13 @@ export class KeywordTimeoutNegativeCache {
    */
   async run<T>(enabled: boolean, db: KeywordTimeoutDb, keyParts: unknown[] | (() => unknown[]), exec: () => Promise<T>, rerunExec: () => Promise<unknown> = exec): Promise<T> {
     if (!enabled) return exec();
-    const hashOf = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
     const key = hashOf(typeof keyParts === 'function' ? keyParts() : keyParts);
     const entry = this.entries.get(key);
     if (entry !== undefined) {
       const remaining = entry.expiresAt - this.now();
       if (remaining > 0) {
         this.pendingSkips++;
-        throw new KeywordSkippedAfterTimeoutError(Math.ceil(remaining / 1000));
+        throw new KeywordSkippedAfterTimeoutError(Math.ceil(remaining / 1000), this.now() < (entry.unansweredUntil ?? 0));
       }
       this.drop(key);
     }
@@ -195,6 +202,12 @@ export class KeywordTimeoutNegativeCache {
       }
       throw error;
     }
+  }
+
+  /** Nothing answered this key, the short partial statement included: the next searches skip that one too for a moment. */
+  noteUnanswered(keyParts: unknown[]): void {
+    const entry = this.entries.get(hashOf(keyParts));
+    if (entry) entry.unansweredUntil = this.now() + UNANSWERED_PAUSE_MS;
   }
 
   private drop(key: string): void {

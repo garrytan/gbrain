@@ -1820,7 +1820,7 @@ function refuse(scope) {
   scope.expired = true;
   throw new StatementDeadlineError(Date.now() - scope.startedAt);
 }
-var CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"';
+var PAID_CALLS_OFF_KEY = "mcp.paid_calls_off", CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C"';
 var init_config_values = __esm(() => {
   init_read_deadline();
   init_statement_deadline();
@@ -6840,7 +6840,8 @@ async function readRemotePolicyNow(engine) {
       SERVES_DERIVED_KEY,
       SERVES_SINCE_KEY,
       REQUESTER_SCOPE_ENFORCE_KEY,
-      SCHEMA_VERSION_KEY
+      SCHEMA_VERSION_KEY,
+      PAID_CALLS_OFF_KEY
     ]);
     return remotePolicyFrom(Object.fromEntries(rows.map((r) => [r.key, r.value])));
   } catch {
@@ -6862,7 +6863,8 @@ function remotePolicyFrom(config) {
     ownerReadsRestricted: config[OWNER_READS_RESTRICTED_KEY]?.trim() === "1",
     membersReadLineage: config[MEMBERS_READ_LINEAGE_KEY]?.trim() === "1",
     serves: servesPolicyFrom(config),
-    ...Number.isFinite(schemaVersion) ? { schemaVersion } : {}
+    ...Number.isFinite(schemaVersion) ? { schemaVersion } : {},
+    paidCallsOff: config[PAID_CALLS_OFF_KEY] ?? null
   };
 }
 var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
@@ -6996,6 +6998,13 @@ var init_config_runtime_keys = __esm(() => {
     "cycle.propose_takes.budget_usd",
     "cycle.grade_takes.budget_usd",
     "cycle.calibration_profile.budget_usd",
+    "maintenance.embed",
+    "cycle.grade_takes.enabled",
+    "cycle.calibration_profile.enabled",
+    "cycle.standing_questions.refresh",
+    "cycle.extract_atoms.enabled",
+    "cycle.synthesize_concepts.enabled",
+    "dream.triage.enabled",
     "cycle.grade_takes.auto_resolve.enabled",
     "embedding_image_ocr_max_images",
     "embedding_image_ocr_max_usd",
@@ -7019,6 +7028,7 @@ var init_config_runtime_keys = __esm(() => {
     "sources.refresh_drain_wait_ms",
     "sources.refresh_publish_diverged",
     "serve.vector_prewarm",
+    "mcp.paid_calls_off",
     "mcp.stdio_member",
     "persistence.adopt_quiet_ms",
     "persistence.fast_import_ahead",
@@ -8645,7 +8655,7 @@ function isMissingSchemaObject(error, kind, names) {
   const identifier = match?.[1] ?? match?.[2];
   return identifier !== undefined && wanted.has(identifier.split(".").pop());
 }
-var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys;
+var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys, _warnedLast;
 var init_utils = __esm(() => {
   init_quarantine();
   init_embed_skip();
@@ -8662,6 +8672,7 @@ var init_utils = __esm(() => {
     "trust_tier"
   ];
   _warnedKeys = new Set;
+  _warnedLast = new Map;
 });
 
 // src/core/guests/note.ts

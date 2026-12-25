@@ -490,9 +490,25 @@ export function warnOncePerProcess(key: string, message: string): void {
   console.warn(message);
 }
 
+const WARN_AGAIN_AFTER_MS = 60_000;
+const _warnedLast = new Map<string, { at: number; held: number }>();
+
+/**
+ * A failure line for a log that has to show failures over time: `key` prints at most once a minute, and the next line
+ * says how many it held back. A warm CLI socket request keeps its own once-set (setWarnOnceScope).
+ */
+export function warnOncePerMinute(key: string, message: string, now: number = Date.now()): void {
+  if (warnOnceScope?.()) return warnOncePerProcess(key, message);
+  const last = _warnedLast.get(key);
+  if (last && now - last.at < WARN_AGAIN_AFTER_MS) { last.held += 1; return; }
+  _warnedLast.set(key, { at: now, held: 0 });
+  console.warn(last?.held ? `${message} (and ${last.held} more since the last line)` : message);
+}
+
 /** @internal test seam */
 export function _resetWarnOnceForTests(): void {
   _warnedKeys.clear();
+  _warnedLast.clear();
 }
 
 let _tryParseEmbeddingWarned = false;

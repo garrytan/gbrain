@@ -34,6 +34,7 @@ import { loadReceipt, parseImportArgs, runProfileImport, saveReceipt } from '../
 import { localPrincipal } from '../src/commands/profile.ts';
 import { run as runProfileCli } from '../src/cli/commands/profile.ts';
 import { makeContext } from '../src/cli/main.ts';
+import { applyCliOpNotices } from '../src/cli/op-notices.ts';
 import { RemoteMcpError } from '../src/core/remote-mcp-error.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -64,7 +65,7 @@ async function cli(args: string[], call: ImportCall, profile: string, home: stri
 }
 
 beforeAll(() => { __setEmbedTransportForTests((async () => { throw new Error('profile import makes no model call'); }) as never); });
-afterAll(() => { __setEmbedTransportForTests(null); });
+afterAll(() => { __setEmbedTransportForTests(null); applyCliOpNotices(null, true); });
 
 const MUSE = [
   '# Memory', '', '## Allergies', '- Allergic to peanuts canarymusepeanut', '', '## Food', '- Eats vegetarian canarymuseveg',
