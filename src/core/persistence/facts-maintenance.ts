@@ -25,7 +25,7 @@ import { authorizePageVisibility } from './page-visibility.ts';
 import { initializeLocalPersistence } from './page-mutations.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
-import { readRefreshHoldingSource } from '../engine-sql/persistence-admission.ts';
+import { checkoutRefreshRefusal } from './refresh-hold.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { admitWriteInTransaction, getWriteRequest, getWriteRequestById, receiptFor } from './journal.ts';
@@ -89,17 +89,6 @@ export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
     && err.code === 'writer_lock_unavailable'
     && err.writeRequest === undefined
     && (err as unknown as Record<symbol, unknown>)[PRE_EXTRACTION_WRITER_BUSY] === true;
-}
-/**
- * GST-6991: the refusal a managed facts write to this source would get now because a refresh holds its checkout, or null. Asked
- * before the model call: admission refuses only afterwards, when the answer is already paid for and nothing keeps it.
- */
-export async function factsWriteRefreshRefusal(engine: BrainEngine, sourceId: string): Promise<OperationError | null> {
-  if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
-  const refresh = await readRefreshHoldingSource(engine, sourceId);
-  return refresh && opError('worktree_refreshing', `Refresh ${refresh.id} holds source ${sourceId}'s checkout (${refresh.state}); extraction has not started.`,
-    `Nothing was admitted. The extraction runs once the refresh ends; if it does not end, gbrain sources writer status ${sourceId} shows why.`,
-    { fix: ownerStatusFix(sourceId) });
 }
 export interface ManagedFactOrigin { slug: string; pageId: number; revision: string; }
 export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'valid_until' | 'expired_at'> & {
@@ -1033,7 +1022,7 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
       await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
     } catch (refusal) {
       if (!(refusal instanceof OperationError)) throw refusal;
-      const refresh = await factsWriteRefreshRefusal(engine, sourceId);
+      const refresh = await checkoutRefreshRefusal(engine, sourceId, 'extraction');
       if (refresh) throw refresh;
       const current = await engine.readPageSnapshot(row.slug, { sourceId });
       if (current?.page.id !== page.page.id || current.revision === page.revision) return null;

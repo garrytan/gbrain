@@ -215,13 +215,62 @@ shows.
 Another correction, approval or retirement of the same rule, or another correction from the same connection, was
 running. Retry in a few seconds.
 
+### correction_brain_not_eligible
+A private owner correction (`gbrain correct --scoped`) was refused because someone other than the owner uses this brain, or
+gbrain could not tell. Nothing was saved. The message names the reason, and `gbrain correct explain` shows it again. If
+several of your own clients made it look shared, say that only you use it: `gbrain config set brain.audience personal`.
+
+### correction_not_saved
+A private owner correction was refused before anything was saved: it repeats words you already saved or undid earlier, the
+correction it should replace is not saved, or a check could not be read. The suggestion says which and what to do.
+
 ### correct_proposals_capped
 This connection already has 20 corrections waiting. Ask the owner to approve or retire them (`gbrain rules list`),
 or finish a stopped one with `correct {"receipt_id": ..., "resume": true}`.
 
+## Corrections you never have to repeat
+
+On a brain only you use, save a correction once and later Claude Code and Codex prompts it fits show it, with its date
+and source:
+
+```bash
+gbrain correct --scoped "Prepare the weekly update as a draft only, never send it automatically." --sends draft-only
+```
+
+- **You confirm it.** Run it in your own terminal, outside an agent session. gbrain shows your words, whether
+  they hold a send, which prompts will show them, and the saved correction they replace, then asks for a short code. Type
+  anything else to cancel.
+- **Which prompts show it.** Prompts that use two of its distinctive words; daily, weekly and monthly count too. With
+  `--entity <slug>`, prompts that name that person, company or project. A correction with fewer than two distinctive words, or in another script than Latin, shows with
+  every prompt. A prompt shows at most 12, those with `--sends` first, and says how many it left out. For something that
+  always applies, such as the language to answer in, save a standing rule with plain `gbrain correct`.
+- **Where it applies.** Without `--source` it shows in your sessions in every source. Saved with `--source <id>`, only
+  sessions that use that source show it. A source that keeps its pages as files also keeps this one as a file, so don't
+  save a private correction in a repository other people read.
+- **gbrain doesn't interpret your words.** Without `--sends`, agents are shown them and nothing is blocked. With
+  `--sends draft-only`, `ask-first` or `never`, agents are also told so, and
+  gbrain stops a matching send itself while policy enforcement is on (see Draft-only mode).
+- **An agent can only propose.** The `save_scoped_correction` tool, or the same command without your terminal, saves a
+  proposal that is shown to no agent. Its reply carries the `gbrain rules approve <id>@<revision>` command for you to run.
+- **Replace an earlier one** with `--replaces <fact number>`. Without it every correction stays; before you confirm, gbrain
+  lists the saved ones that share words with the new one, with their numbers. Pass `--entity <slug>` when it applies to
+  one person, company or project only.
+- **Undo it** with `gbrain rules retire <id>`. To bring it back, save it in other words: gbrain can refuse the exact
+  words you undid. Undoing a correction does not bring back one it replaced.
+- **To change it,** save the new words with `--replaces`. If you edit its page instead, run `gbrain rules approve` on the new
+  revision; until then the words you confirmed keep showing.
+- **Upgrade every host first.** An older gbrain on the same brain approves a proposal as an ordinary standing rule, and
+  can't undo a correction on a brain with managed writes.
+- **See what is saved** with `gbrain correct explain`. On a brain other people use, nothing is saved or shown, and it says
+  why, for example `because access.serves is set to several`.
+- **With a local PGLite brain,** an open agent session holds the database. Close it, save or approve the correction, then
+  open a new session.
+
+A rule saved with plain `gbrain correct` is a standing rule. It is not shown per prompt.
+
 ## Draft-only mode
 
-Scoped owner corrections (`rule_meta:v1`, inspectable locally with `gbrain correct explain`) are controlled by a
+Scoped owner corrections (`rule_meta:v1` facts, saved as above) are controlled by a
 single configuration enum, `memory_moment.correction_mode`, with three modes:
 
 - `draft_only` (default for eligible personal brains on fresh and upgraded installs): silent no-op when no active

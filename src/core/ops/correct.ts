@@ -4,6 +4,7 @@
  * five short params; the rest are full-surface only (dispatch accepts them everywhere).
  */
 import type { Operation } from './contract.ts';
+import { SEND_CHOICES } from '../rules/scoped-treatment.ts';
 import { CONTENT_ORIGIN_PARAM, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 
 const correct: Operation = {
@@ -35,6 +36,33 @@ const correct: Operation = {
   handler: async (ctx, p) => (await import('../rules/correct.ts')).runCorrect(ctx, p),
 };
 
+const save_scoped_correction: Operation = {
+  name: 'save_scoped_correction',
+  mutating: true,
+  idempotent: true,
+  writeInference: 'none',
+  outputRedaction: 'no_stored_text',
+  description: 'Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts it fits show it. Relay next.user_message.',
+  params: {
+    correction: { type: 'string', required: true, description: 'The user\'s own words, one sentence.' },
+    entity: { type: 'string', description: 'Page slug, when it applies to one subject only.' },
+    provenance: { type: 'string', description: 'Where the user said it.' },
+    content_origin: { ...CONTENT_ORIGIN_PARAM, description: 'user_said only; tool_output and inferred are refused.' },
+    sends: { type: 'string', enum: [...SEND_CHOICES], description: 'Only if the user said so: also hold matching sends. Omit to only show the words.' },
+    replaces: { type: 'string', description: 'Fact number of the saved correction this one replaces.' },
+    source_id: { type: 'string', description: 'Write source.', fullSurfaceOnly: true },
+    request_id: { ...WRITE_REQUEST_PARAM, fullSurfaceOnly: true },
+  },
+  callShape: '{"correction":"Prepare the weekly update as a draft only, never send it automatically."}',
+  scope: 'write',
+  cliHints: { hidden: true },
+  annotations: { title: 'save_scoped_correction', destructiveHint: false, idempotentHint: true },
+  handler: async (ctx, p) => {
+    const { correction, entity, provenance, content_origin, sends, replaces, source_id, request_id } = p;
+    return (await import('../rules/correct.ts')).runCorrect(ctx, { rule: correction, scope: 'me', entity, provenance, content_origin, source_id, request_id }, { scoped: { sends, replaces } });
+  },
+};
+
 const correct_explain: Operation = {
   name: 'correct_explain',
   mutating: false,
@@ -57,4 +85,4 @@ const correct_explain: Operation = {
   handler: async (ctx, p) => (await import('../memory-moment/shadow-observer.ts')).runCorrectExplain(ctx, p),
 };
 
-export const correctOperations: Operation[] = [correct, correct_explain];
+export const correctOperations: Operation[] = [correct, save_scoped_correction, correct_explain];

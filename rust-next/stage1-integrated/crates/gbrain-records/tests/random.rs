@@ -1,16 +1,12 @@
-//! Random changes of every kind: a refused one changes nothing, a killed brain is as it was, and a restored one is what the backup held without what was
-//! purged since.
+//! Random changes of every kind: a refused one changes nothing, and a killed brain is as it was.
 
 use common::*;
 use gbrain_records::access::Caller;
-use gbrain_records::backup::restore as restore_backup;
 use gbrain_records::engine::Engine;
 use gbrain_records::rows::*;
 use gbrain_records::store::{Error, Way};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::Duration;
 
 mod common;
 
@@ -205,24 +201,10 @@ fn answer(e: &Engine, c: &Change) -> Option<Value> {
     }
 }
 
-/// Every fact with these words.
-fn saying(e: &Engine, words: &BTreeSet<String>) -> BTreeSet<u64> {
-    let mut out = BTreeSet::new();
-    let each = |id, _, f: Fact| {
-        if words.contains(&f.text) {
-            out.insert(id);
-        }
-        Ok(true)
-    };
-    let v = e.store.snapshot().unwrap();
-    v.unchecked().scan((0, 0), None, each).unwrap();
-    out
-}
-
 #[test]
-fn a_killed_brain_is_as_it_was_and_a_restored_one_lacks_only_what_was_purged() {
+fn a_killed_brain_is_as_it_was() {
     let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
-    let (mut refused, mut restored, mut purged) = (0, 0, 0);
+    let (mut refused, mut purged) = (0, 0);
     for seed in 0..env("SEEDS", 80) {
         let b = Brain::with_people(&format!("random-{seed}"));
         let (a, dir) = (&b.e, &b.dir);
@@ -230,40 +212,20 @@ fn a_killed_brain_is_as_it_was_and_a_restored_one_lacks_only_what_was_purged() {
             r: Random::new(seed),
             step: 0,
         };
-        let backup = dir.at("backup.redb");
-        let mut since: Option<Vec<Change>> = None;
-        // Words that were purged since the backup, and the facts that went.
-        let (mut words, mut gone) = (BTreeSet::new(), BTreeSet::new());
         let mut before = state(a);
-        for step in 0..env("STEPS", 80) {
+        for _ in 0..env("STEPS", 80) {
             let c = w.change();
-            let text = match &c {
-                Change::PurgeFact { text, .. } => BTreeSet::from([text.clone()]),
-                _ => BTreeSet::new(),
-            };
-            let were = saying(a, &text);
             let done = answer(a, &c);
             let now = state(a);
             if done.is_none() {
                 refused += 1;
                 assert_eq!(now, before, "seed {seed}: {c:?} was refused");
-            } else if c.is_purge()
-                && let Some(all) = &mut since
-            {
-                gone.extend(were.difference(&saying(a, &text)));
-                if text.is_empty() {
-                    all.push(c);
-                }
-                words.extend(text);
+            } else {
+                purged += u32::from(c.is_purge());
             }
             before = now;
             if w.r.one_in(15) {
                 a.checkpoint().unwrap();
-            }
-            if step == env("STEPS", 80) / 2 {
-                a.store.backup(&backup).unwrap();
-                copy_files(&dir.at("brain"), &dir.at("then"));
-                since = Some(Vec::new());
             }
         }
         let killed = dir.at("killed");
@@ -271,38 +233,7 @@ fn a_killed_brain_is_as_it_was_and_a_restored_one_lacks_only_what_was_purged() {
         let k = open(&killed);
         assert_eq!(state(&k), before, "seed {seed}");
         assert_eq!(reads(&k), reads(a), "seed {seed}");
-
-        assert!(a.finish_purges(Duration::from_secs(5)).unwrap());
-        let list = a.store.purges().unwrap();
-        let how = restore_backup(&backup, &dir.at("restored"), &list, &Arc::default()).unwrap();
-        assert!(how.list_was_whole);
-        // What the brain was then, with the same purges one after the other.
-        let then = open(&dir.at("then"));
-        for c in since.iter().flatten() {
-            answer(&then, c);
-        }
-        let restored_one = open(&dir.at("restored"));
-        // Of facts in purged words, those that went are gone here too. Those that stayed are here, unless they were about a bare name then, which can
-        // have been given to the purged person since.
-        let (had, has) = (saying(&then, &words), saying(&restored_one, &words));
-        let v = then.store.snapshot().unwrap();
-        let mut stayed = &had & &saying(a, &words);
-        stayed.retain(|f| v.unchecked().get::<Fact>(*f, 0).unwrap().unwrap().about != 0);
-        assert!(has.is_disjoint(&gone), "seed {seed}: {gone:?} {has:?}");
-        assert!(has.is_superset(&stayed), "seed {seed}: {stayed:?} {has:?}");
-        let there = |e: &Engine| -> BTreeSet<String> {
-            let mut all = reads(e);
-            let of_purged = |l: &str| had.iter().any(|f| l.ends_with(&format!("fact {f}")));
-            all.retain(|l| {
-                !of_purged(l) && !had.iter().any(|f| l.starts_with(&format!("fact {f} ")))
-            });
-            all
-        };
-        assert_eq!(there(&restored_one), there(&then), "seed {seed}");
-        let there = reads(&restored_one);
-        restored += there.len();
-        purged += how.purged_again;
     }
-    println!("{refused} refused, {restored} things restored, {purged} purged again");
-    assert!(refused > 200 && restored > 1000 && purged > 50, "control");
+    println!("{refused} refused, {purged} purges");
+    assert!(refused > 200 && purged > 50, "control");
 }

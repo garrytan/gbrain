@@ -26,6 +26,8 @@
 
 import { retainToolWriteRequestId, awaitCommittedToolWrite, isPendingToolWrite } from '../tool-write-identity.ts';
 import Anthropic from '@anthropic-ai/sdk';
+import { hasGatewayTurns } from '../../engine-sql/held-synthesis.ts';
+import { subagentRefreshHold, type SubagentJobContext } from './subagent-refresh-hold.ts';
 import type { MinionJobContext, MinionJob } from '../types.ts';
 import { UnrecoverableError } from '../types.ts';
 import type {
@@ -312,7 +314,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
     } = {};
     const submitted = snapshotFromJob(ctx.data);
-    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner(ctx, modeState));
+    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner({ ...ctx, ...subagentRefreshHold(engine, ctx) }, modeState));
     // #4216: stamp which execution path produced the result. Jobs with no
     // `mode` field keep the legacy result shape (REGRESSION pin).
     // Honesty rule: 'agentic_fallback' is stamped ONLY when the oneshot
@@ -354,7 +356,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
   };
 
   async function subagentHandlerInner(
-    ctx: MinionJobContext,
+    ctx: SubagentJobContext,
     modeState: {
     fallbackReason?: OneshotFallbackReason;
     oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
@@ -363,9 +365,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     const data = { ...(ctx.data ?? {}) } as unknown as SubagentHandlerData;
     const submitted = snapshotFromJob(ctx.data);
     await applyDelegatedData(engine, submitted, ctx.id, data);
-    if (!data.prompt || typeof data.prompt !== 'string') {
-      throw new Error('subagent job data.prompt is required (string)');
-    }
+    if (!data.prompt || typeof data.prompt !== 'string') throw new Error('subagent job data.prompt is required (string)');
     if (!submitted) await (await import('../../cycle/synthesize-source-routing.ts')).refuseChangedSessionSource(engine, data); // #7850
 
     // v0.38 (S1.5 + S1.7) — capability-based gate replaces the v0.31.12
@@ -488,7 +488,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     // cannot speak OR). Auto-enable the gateway loop for the OR families
     // that have a live abort/retry pin (anthropic/, deepseek/) so the legacy
     // pin does not refuse them when the flag is off.
-    const useGatewayLoop = isConfigTruthy(useGatewayLoopRaw) || isOpenRouterSubagentFamily(model);
+    const useGatewayLoop = isConfigTruthy(useGatewayLoopRaw) || isOpenRouterSubagentFamily(model) || await hasGatewayTurns(engine, ctx.id);
     if (!useGatewayLoop && !isAnthropicProvider(model)) {
       throw new Error(
         `subagent job: resolved model "${model}" is non-Anthropic but agent.use_gateway_loop is not enabled. ` +
@@ -511,7 +511,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       brainId: data.brain_id,
       allowedSlugPrefixes: data.allowed_slug_prefixes,
       // #1586: cycle-resolved source scope for tool-call OperationContexts.
-      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, ...privateMarkRule(data, submitted), // GBRA-60: trusted local jobs only
+      sourceId: data.source_id, readBudgetBytes: data.read_budget_bytes, stageWrites: data.stage_writes === true && !submitted, ...privateMarkRule(data, submitted), refuseDuringRefresh: ctx.deferForRefresh !== undefined, // GBRA-60: trusted local jobs only
     });
     const selectedTools = selectAllowedTools(registry, data.allowed_tools);
     const guardTools = (tools: ToolDef[], deferEmbeds = false) => guardDelegatedTools(engine, config, submitted, ctx.id, tools, deps.toolRegistry !== undefined, deferEmbeds);
@@ -577,7 +577,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           brainId: data.brain_id,
           allowedSlugPrefixes: data.allowed_slug_prefixes,
           sourceId: data.source_id,
-          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes, ...privateMarkRule(data, submitted),
+          deferEmbeds: true, readBudgetBytes: data.read_budget_bytes, ...privateMarkRule(data, submitted), refuseDuringRefresh: ctx.deferForRefresh !== undefined,
         };
         const oneshotRegistry = deps.toolRegistry ?? buildBrainTools(oneshotToolOpts);
         // Honor allowed_tools EXACTLY like the loop registry — a submitter
@@ -776,6 +776,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       // ordering is load-bearing: a budget throw must NOT consume a
       // lease slot, because the lease is the rate-limit pacer for the
       // entire fleet.
+      await ctx.deferWhileRefreshing?.();
       const lease = await acquireLease(engine, rateLeaseKey, ctx.id, maxConcurrent, { ttlMs: leaseTtlMs });
       if (!lease.acquired) {
         // No slots — treat as a renewable error so the worker re-claims
@@ -1057,7 +1058,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
 
 interface GatewayRunArgs {
   engine: BrainEngine;
-  ctx: MinionJobContext;
+  ctx: SubagentJobContext;
   data: SubagentHandlerData;
   model: string;
   systemPrompt: string;
@@ -1117,7 +1118,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       idempotent: t.idempotent === true,
       async execute(input: unknown, signal: AbortSignal): Promise<unknown> {
         try {
-          return await awaitCommittedToolWrite({ deadlineAtMs: ctx.deadlineAtMs, signal }, t.name,
+          return await awaitCommittedToolWrite({ deadlineAtMs: ctx.deadlineAtMs, signal, deferWhileRefreshing: ctx.deferWhileRefreshing, deferForRefresh: ctx.deferForRefresh }, t.name,
             () => t.execute(input, { engine, jobId: ctx.id, remote: true, signal }));
         } catch (error) {
           if (isPendingToolWrite(error)) pendingToolWrite = error;
@@ -1185,6 +1186,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       toolDefs,
       signal: ctx.signal,
       jobDeadlineAtMs: ctx.deadlineAtMs,
+      refreshHold: { deferWhileRefreshing: ctx.deferWhileRefreshing, deferForRefresh: ctx.deferForRefresh },
       tracker: doomTracker,
     });
 
@@ -1272,6 +1274,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       maxConcurrent,
       leaseTtlMs,
       onLeaseLost: () => { leaseLostDuringTurn = true; },
+      deferWhileRefreshing: ctx.deferWhileRefreshing,
     }),
     // ALWAYS pass replayState (even on fresh runs) so the gateway loop's
     // messageIdx counter starts at `nextMessageIdx` (1 on fresh, after the

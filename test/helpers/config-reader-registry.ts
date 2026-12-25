@@ -37,6 +37,8 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'policy.enforcement', reason: 'the enforcement mode with the owner\'s proof (policy/enforcement.ts); written only by an owner-confirmed gbrain policy enforce under withReservedConfigWrite, refused to config set' },
   { key: 'policy.tool_map', reason: 'the owner-approved tool map the policy hooks gate (policy/tool-map.ts); written only by an owner-confirmed gbrain policy map set under withReservedConfigWrite, refused to config set' },
   { key: 'policy.approval.', prefix: true, reason: 'one held or approved agent action per approval id (policy/approvals.ts); written by the policy guard and gbrain policy approve under withReservedConfigWrite, refused to config set' },
+  { key: 'transcripts.archive.ledger.~redacted.', prefix: true, reason: 'where a secret stood in each redacted message of a chat, as hashes and positions (transcripts/known-secrets.ts); without it a shortened chat can bring the secret back' },
+  { key: 'transcripts.archive.ledger.~own.', prefix: true, reason: 'what gbrain itself wrote on a chat\'s pages, as lengths and hashes (transcripts/saved-page.ts); it tells the chat\'s words from text someone added' },
   { key: 'transcripts.archive.pinned_timezone.', prefix: true, reason: 'the timezone the conversation archive pinned for a source on its first run (transcripts/archive.ts); a hand edit would re-slice every archived day' },
   { key: 'transcripts.archive.audience.', prefix: true, reason: 'the audience (personal or shared) the conversation archive last ran under per source (transcripts/archive.ts); it decides when earlier pages are kept to the owner' },
   { key: 'transcripts.archive.rescope_capped.', prefix: true, reason: 'the number of archive folders when the owner-only re-scope passed the per-source rule limit and kept the whole conversations/ folder to the owner instead (transcripts/archive.ts); status and doctor report it' },
@@ -71,6 +73,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'facts.absorb_retry.state', reason: 'dead facts-absorb re-submit set (facts/dead-absorb-retry.ts); gbrain facts retry-dead edits it' },
   { key: 'google.file_modes_notice', reason: 'one-time upgrade notice marker (v0.60.31 migration)' },
   { key: 'notices.behavior_changes.http', reason: 'behavior-change notice shown-marker for serve --http' },
+  { key: 'notices.retired_features.http', reason: 'retired-feature upgrade warning shown-marker for serve --http: which warning signature each client already saw' },
   { key: 'ocr_attempted', reason: 'image-OCR run counter (import-file.ts), read by doctor queue_assets' },
   { key: 'ocr_succeeded', reason: 'image-OCR run counter (import-file.ts), read by doctor queue_assets' },
   { key: 'ocr_failed_no_key', reason: 'image-OCR run counter (import-file.ts), read by doctor queue_assets' },
@@ -119,6 +122,9 @@ export interface UnresolvedConfigRead {
 const P = 'parameter' as const;
 
 export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
+  { file: 'src/core/paid-step-switch.ts', expr: 'key', why: P },
+  { file: 'src/commands/config/paid-switch-zero.ts', expr: 'old', why: 'the old dollar settings beside a paid step\'s switch (OLD_ZERO and OTHER_ZEROS there), each registered by the step that reads it' },
+  { file: 'src/commands/config/paid-switch-zero.ts', expr: 'key', why: 'decide.provider, decide.egress_fallback and decide.slots.<slot>.provider for every DECIDE_SLOTS slot, registered by the decide config reader (src/core/ai/decide/config.ts)' },
   { file: 'src/commands/skill-share.ts', expr: 'proposalKey(id)', why: 'non-publishing team skill share proposal record key under SHARE_PROPOSAL_KEY_PREFIX (shared_skills.share_proposal.v1.<uuid>, internal skill-share state)' },
   { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
   { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
@@ -144,6 +150,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/config-db-merge.ts', expr: 'key', why: 'listConfigKeys walk filtered to the cycle. and provider_chat_options. prefixes' },
   { file: 'src/core/config-snapshot.ts', expr: 'key', why: P },
   { file: 'src/core/config.ts', expr: 'key', why: P },
+  { file: 'src/cli/retired-feature-warnings-delivery.ts', expr: 'key', why: P },
   { file: 'src/core/connectors/sync.ts', expr: 'key', why: P },
   { file: 'src/core/connectors/sync.ts', expr: 'key', why: P },
   { file: 'src/core/consent-cli.ts', expr: 'key', why: P },

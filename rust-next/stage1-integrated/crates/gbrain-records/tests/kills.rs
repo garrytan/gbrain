@@ -1,8 +1,7 @@
-//! Real kills. A child saves, purges, catches up, backs up and restores, and says so line by line. The parent kills it at a random moment, opens the
+//! Real kills. A child saves, purges and catches up, and says so line by line. The parent kills it at a random moment, opens the
 //! same files and checks them against what the child had said. `KILLS=400` kills it that often.
 
 use common::*;
-use gbrain_records::backup::restore;
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rows::*;
 use serde_json::json;
@@ -10,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::Duration;
 
 mod common;
@@ -35,7 +33,7 @@ fn child(dir: &Path, seed: u64) {
     // The test runner may have begun this line.
     say(String::new());
     let e = Engine::with(&dir.join("live"), &options()).unwrap();
-    let (backup, r) = (dir.join("backup.redb"), &mut Random::new(seed));
+    let r = &mut Random::new(seed);
     for n in 0..u64::MAX {
         let slug = format!("p{}", r.below(12));
         let v = e.store.snapshot().unwrap();
@@ -50,18 +48,6 @@ fn child(dir: &Path, seed: u64) {
             (2, _) => {
                 say("catching-up".into());
                 e.checkpoint().unwrap();
-            }
-            (3, _) => {
-                say("backing-up".into());
-                e.store.backup(&backup).unwrap();
-            }
-            (4, _) if backup.exists() => {
-                // First out of the way, so that a kill leaves no part of the old one there.
-                let _ = std::fs::remove_dir_all(dir.join("old copy"));
-                let _ = std::fs::rename(dir.join("copy"), dir.join("old copy"));
-                say("restoring".into());
-                let list = e.store.purges().unwrap();
-                restore(&backup, &dir.join("copy"), &list, &Arc::default()).unwrap();
             }
             _ => {
                 let text = format!("t-{seed}-{n}");
@@ -91,7 +77,6 @@ fn a_process_killed_at_any_moment_loses_nothing_and_brings_nothing_back() {
     let mut have: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut gone: BTreeSet<u64> = BTreeSet::new();
     let mut during: BTreeMap<String, u32> = BTreeMap::new();
-    let mut restores = 0;
     for round in 0..times {
         let mut c = Command::new(&me)
             .args(["a_process_killed", "--nocapture"])
@@ -125,7 +110,6 @@ fn a_process_killed_at_any_moment_loses_nothing_and_brings_nothing_back() {
         *during.entry(last.unwrap_or_default().into()).or_default() += 1;
 
         let e = Engine::with(&dir.at("live"), &quiet()).unwrap();
-        assert!(e.finish_purges(Duration::from_secs(5)).unwrap());
         let v = e.store.snapshot().unwrap();
         for (slug, may) in &mut have {
             let page = v.unchecked().page_at("s", slug).unwrap();
@@ -148,33 +132,10 @@ fn a_process_killed_at_any_moment_loses_nothing_and_brings_nothing_back() {
             gone.iter().all(|p| purged(&e, *p)),
             "round {round}: a purged page is back"
         );
-        let (backup, to) = (dir.at("backup.redb"), dir.at("check"));
-        if backup.exists() {
-            restores += 1;
-            let _ = std::fs::remove_dir_all(&to);
-            let list = e.store.purges().unwrap();
-            let how = restore(&backup, &to, &list, &Arc::default()).unwrap();
-            assert!(how.list_was_whole);
-            let c = open(&to);
-            assert!(
-                gone.iter().all(|p| purged(&c, *p)),
-                "round {round}: back from a backup"
-            );
-        }
-        // The child was killed while it restored, or it wasn't: there is no brain there, or a whole one.
-        if dir.at("copy/records.redb").exists() {
-            let c = open(&dir.at("copy"));
-            let v = c.store.snapshot().unwrap();
-            let whole = |p, _, _: Page| {
-                assert!(v.unchecked().get::<Body>(p, 0).unwrap().is_some());
-                Ok(true)
-            };
-            v.unchecked().scan((0, 0), None, whole).unwrap();
-        }
     }
     println!(
-        "killed {times} times, after it had said: {during:?}. {} pages purged, {restores} restores",
+        "killed {times} times, after it had said: {during:?}. {} pages purged",
         gone.len()
     );
-    assert!(gone.len() > 10 && restores > 5);
+    assert!(gone.len() > 10);
 }

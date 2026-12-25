@@ -109,7 +109,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
     requestId = params.request_id as string;
     const config = configOverride ?? loadConfig(), cli = getCliOptions();
     let result: Record<string, unknown>;
-    let notices: string | undefined;
+    let meta: Record<string, unknown> | undefined;
     if (isThinClient(config)) {
       if (operation === 'takes_remove') throw invalid('takes remove runs only on the brain host.',
         'Run gbrain takes remove on the brain host; a remote connection cannot remove takes.');
@@ -124,7 +124,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
       const delegated = await maybeDelegateLocalOperation(operation, params, config, {
         brain: cli.brain, source: parsed.sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: parsed.newRequestId,
       });
-      if (delegated.handled) result = delegated.result as Record<string, unknown>;
+      if (delegated.handled) { result = delegated.result as Record<string, unknown>; meta = delegated.meta; }
       else {
         const connected = typeof engine === 'function' ? await engine() : engine;
         const { operations } = await import('../core/operations.ts');
@@ -134,10 +134,10 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
           logger: { info: message => console.error(message), warn: message => console.error(message), error: message => console.error(message) },
         }, params) as Record<string, unknown>;
       }
-      const shown = withCommandNotices(operation, result, parsed.json, delegated.handled ? delegated.meta : undefined);
-      result = shown.result as Record<string, unknown>;
-      notices = shown.stderr;
     }
+    const shown = withCommandNotices(operation, result, parsed.json, meta);
+    result = shown.result as Record<string, unknown>;
+    const notices = shown.stderr;
     if (isWriteReceipt(result.write_request) && result.write_request.state !== 'committed') {
       const pending = new OperationError('write_pending', 'The take mutation has not committed.', `Retry the same arguments with --request-id ${requestId}.`);
       pending.writeRequest = result.write_request;

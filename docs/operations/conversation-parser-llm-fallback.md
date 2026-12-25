@@ -81,8 +81,11 @@ only and never send unmatched content to a provider.
 ## Data sent to the model
 
 The full unmatched body is processed in overlapping windows of at most 100
-non-empty lines, with up to 20 lines of preceding context. Blank lines are
-omitted. Every model request receives:
+non-empty lines, with up to 20 lines of preceding context. The model repeats
+every message, so a window ends earlier where long lines would fill the answer.
+Such a shorter window repeats no lines; the next request names the author and
+time of the last message instead, so a message that continues there keeps both.
+Blank lines are omitted. Every model request receives:
 
 - an instruction to treat the transcript as untrusted data;
 - an authoritative page date when one can be derived;
@@ -102,6 +105,12 @@ Fallback calls allow up to 8,000 output tokens. Any non-terminal model stop,
 including length truncation, refusal, content filtering, tool use, or an
 unrecognized provider stop, is rejected before parsing and caching. A
 syntactically valid partial JSON array therefore cannot advance a checkpoint.
+
+An answer cut off at the output limit is asked for again with half the lines.
+The cut is remembered per window and model, so a later run goes straight to the
+smaller windows. When a single line is too long to repeat, the page is reported
+as `answer_too_long` and nothing is sent again until its text or the model
+changes.
 
 The utility model is resolved once per source run through the normal model
 configuration chain. The default fallback is the utility-tier Anthropic model.

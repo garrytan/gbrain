@@ -17,6 +17,8 @@ mutating: false
 when_to_use: "Use when the user asks: \"where does this go\", \"filing rules\", \"create new page\", \"which directory\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Repo Architecture — Filing Rules
 
 > **Full filing rules:** See `skills/_brain-filing-rules.md`

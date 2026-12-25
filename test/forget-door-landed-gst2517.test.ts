@@ -116,7 +116,10 @@ for (const backend of testBackends()) describe(`[${backend}] GST-2517: a forget 
 
   /** The forget committed in one strike commit, the withdrawal row recorded, and the same claim refused again. */
   async function expectWithdrawn(b: Brain, claim: string, rel: string, withdrawal: { visibility: string; subject: string }, strikeCommit: string) {
-    expect(git(b.root, 'rev-parse', 'HEAD').trim()).toBe(strikeCommit);
+    // The withdrawal's own file (facts/withdrawal-files.ts) is committed once the forget has: after a recovery nobody waits for it.
+    await waitFor(() => git(b.root, 'rev-parse', 'HEAD').trim() !== strikeCommit && git(b.root, 'status', '--porcelain') === '', { timeoutMs: 30_000, label: "the withdrawal's file is committed" });
+    expect(git(b.root, 'rev-parse', 'HEAD~1').trim()).toBe(strikeCommit);
+    expect(git(b.root, 'show', '--name-only', '--format=', 'HEAD').trim()).toStartWith('.gbrain/withdrawals/');
     expect(git(b.root, 'show', `HEAD:${rel}`).split('\n').find(line => line.includes(claim))).toContain(`~~${claim}~~`);
     expect(git(b.root, 'status', '--porcelain')).toBe('');
     expect(await factState(b.engine, claim)).toEqual({ facts: [false], withdrawals: [withdrawal] });
@@ -158,7 +161,8 @@ for (const backend of testBackends()) describe(`[${backend}] GST-2517: a forget 
     expect(strikes).toHaveLength(before + 1);
     expect((await forgets(b.engine)).map(row => [row.state, row.error_code])).toEqual([['committed', null]]);
     expect(await factState(b.engine, claim)).toEqual({ facts: [false], withdrawals: [{ visibility: 'private', subject: MEMBER_PAGE }] });
-    expect(git(b.root, 'rev-parse', 'HEAD').trim()).toBe(strikes[0]);
+    expect(git(b.root, 'rev-parse', 'HEAD~1').trim()).toBe(strikes[0]);
+    expect(git(b.root, 'show', '--name-only', '--format=', 'HEAD').trim()).toStartWith('.gbrain/withdrawals/');
     expect(git(b.root, 'status', '--porcelain')).toBe('');
   }), 240_000);
 

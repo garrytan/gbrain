@@ -114,7 +114,7 @@ have no per-client row: they serve the server-resolved surface directly.
 
 ## The verbs
 
-### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, session_id?, limit?, …) — read
+### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, until?, session_id?, limit?, …) — read
 
 Retrieve saved facts and (with `query`) budget-packed page snippets.
 
@@ -129,6 +129,12 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   which also returns undated facts saved inside the window. It composes with
   `entity` and `session_id` in the same query, before the per-arm limit. An
   unparseable value is rejected with `invalid_params`.
+- `until` (additive): the last day of a period, in the same date forms as
+  `query`. The pages dated from `since` to `until` come first and the normal
+  results fill the rest of `limit`. The facts then come back as if no period was
+  given, each with its own `valid_from`: a fact from before the period can still
+  hold in it. A call that searches no pages, or the supersession log, is refused
+  with `invalid_params`.
 - `limit` is a PER-ARM cap (facts and search results each).
 - `question`: optional string (at most 2,000 characters). The FACTS arm then
   returns active facts (every fact, expired and superseded included, with
@@ -333,7 +339,8 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +
   similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example").
+  supersedes the old ("X at acme-example" → "X left acme-example"), unless
+  the new one [may not end it](#what-may-end-a-fact-additive).
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -426,6 +433,31 @@ Optional, and safety never depends on it. `remember` lists it on every
 surface, and each `items[]` entry takes its own. `put_page` and `capture` take
 the same parameter, listed on the full surface only.
 
+#### What may end a fact (additive)
+
+What the user said is ended only by the user, or by a save that names it.
+`content_origin` decides, on both facts:
+
+| New fact | Old fact `user_said`, or with no `content_origin` | Old fact `inferred` or `tool_output` |
+|---|---|---|
+| `user_said` | superseded | superseded |
+| no `content_origin` | both stay; superseded when `replaces` names it | superseded |
+| `inferred`, `tool_output` | both stay, `replaces` or not | superseded |
+
+When both stay, `status` is `inserted`, `contested` names the older fact and
+`status_text` says that they disagree. `recall` marks both as `contested`, and
+nothing waits for an approval. If the user said the new one, remember it again
+with `content_origin: "user_said"`: that ends the older fact and the unmarked
+copy together. A fact saved without `content_origin` counts as something the
+user may have said, because most facts saved before agents saw the field carry
+none. A save that only repeats the same text and adds an entity or a typed
+claim still links the copy as above, and the trust tiers still apply: a fact
+from outside never ends one an agent saved.
+
+The same rule holds for a page write that changes or drops rows of the
+`## Facts` table while marked `inferred` or `tool_output`, and for the nightly
+consolidation, which dates no end for a fact from a later one that may not end it.
+
 #### remember entity attribution fields (additive)
 
 Optional response fields; clients must ignore any they do not know.
@@ -482,8 +514,14 @@ the fact is saved in the database only and asks whether to create a page for
 the entity, and its fix is the `put_page` call to make once the user agrees.
 When the fact is held in Git (`write_through.held_for`), the notice only says
 where it is and that it moves once the page exists; it has no fix. Once the
-page exists, the next maintenance cycle can move the entity's facts into its
-Facts table and file. A brain with no Git repository gets no such notice.
+page exists, the next maintenance cycle writes the facts saved under its slug
+into its Facts table and file; facts saved under a bare name move with
+`gbrain repair facts-rehome`, after the user agrees. An `entity` slug that a
+page was renamed away from, and that no other page ever had, names that page, so
+`entity_slug` and `page` in the reply carry its current slug. A
+bare name that used to be a page's name is not resolved to it: the fact keeps
+the name, and the notice names the page and asks whether the fact is about it.
+A brain with no Git repository gets no such notice.
 
 #### remember items: several facts in one call (additive)
 

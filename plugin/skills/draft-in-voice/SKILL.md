@@ -27,6 +27,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"draft in voice\", \"write this as\", \"make this sound like\", \"ghostwrite\", \"draft a tweet as\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # draft-in-voice — Memory-Grounded Ghostwriting
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md) —

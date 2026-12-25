@@ -43,6 +43,7 @@ export {
   type ResolveQuestionModelOpts,
 };
 import { canonicalLookup } from '../model-pricing.ts';
+import { STANDING_QUESTIONS_REFRESH_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
@@ -57,7 +58,7 @@ import type { ConflictCitation } from './contradictions.ts';
 import { excerptPage } from './excerpt.ts';
 import { acquireLease, getPin, pinId, releaseLease, type AnswerSentence, type PinRow } from './store.ts';
 
-export type BlockedReason = 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
+export type BlockedReason = 'refresh_off' | 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
 
 export interface QuestionChatRequest { model: string; system: string; user: string; maxTokens: number; signal?: AbortSignal }
 /** `truncated`: the reply stopped at the output cap (`maxTokens`), so its text is cut off. */
@@ -420,6 +421,9 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   if (!pin) throw new Error(`pinned question ${sourceId}:${slug} not found`);
   if (pin.state === 'archived') return { status: 'skipped', reason: 'archived' };
   if (pin.state === 'inactive') return { status: 'blocked', blocked_reason: 'awaiting_consent', detail: `pin is inactive (${pin.inactive_reason ?? 'awaiting_consent'})` };
+  if (await paidStepOff(engine, STANDING_QUESTIONS_REFRESH_SWITCH)) {
+    return { status: 'blocked', blocked_reason: 'refresh_off', detail: `${STANDING_QUESTIONS_REFRESH_SWITCH} is off, so no model was called` };
+  }
   const preFull = isFullRefresh(pin, false, opts.full === true)
     || (await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false })).needsFull;
   const preMode: RefreshMode = preFull ? 'full' : 'incremental';

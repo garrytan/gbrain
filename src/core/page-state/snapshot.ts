@@ -136,7 +136,23 @@ export async function readPageSnapshot(query: ReadQuery, slug: string, opts?: Pa
   return readSnapshotStatement(query, slug, opts);
 }
 
-async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
+/** Reads a page's withdrawal-overlaid timeline (or segmented `timeline_lead`) for FTS vector refreshes. */
+export async function readPageTimelineLead(
+  query: ReadQuery,
+  slug: string,
+  opts?: Pick<PageSnapshotOptions, 'sourceId' | 'includeDeleted'>,
+): Promise<string | null> {
+  const out: { lead?: string } = {};
+  const snapshot = await readSnapshotStatement(query, slug, opts, out);
+  return snapshot ? (out.lead ?? '') : null;
+}
+
+async function readSnapshotStatement(
+  query: ReadQuery,
+  slug: string,
+  opts?: PageSnapshotOptions,
+  timelineLeadOut?: { lead?: string },
+): Promise<PageSnapshot | null> {
   const params: unknown[] = [slug];
   const filters: string[] = [];
   if (opts?.sourceIds?.length) {
@@ -208,6 +224,12 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
   if (!isSegmentedPage(page)) {
     page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals);
     page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals);
+  }
+  if (timelineLeadOut) {
+    const rawLead = isSegmentedPage(page) ? String(row.timeline_lead ?? '') : (page.timeline ?? '');
+    timelineLeadOut.lead = isSegmentedPage(page)
+      ? (await overlayCanonicalBodies(query, '', rawLead, withdrawals, { sourceId: page.source_id, marker: globalPurges, withdrawalMarker: globalWithdrawals })).timeline
+      : rawLead;
   }
   return { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
     sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),

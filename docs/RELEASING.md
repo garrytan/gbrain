@@ -1,14 +1,13 @@
 # Releasing & contributing (gbrain)
 
 The full release + contributor process. CLAUDE.md keeps the ship-critical IRON RULES
-inline (the Version-locations table, branch=workspace, post-ship `/document-release`,
-the Privacy + Responsible-disclosure rules, PR-title-version-first, never-hand-roll-ship)
-and points here for everything else. **Before any ship, read this in full. Use `/ship` —
-never hand-roll a release.**
+inline (the Version-locations table, branch=workspace, the Privacy +
+Responsible-disclosure rules, PR-title-version-first) and points here for everything
+else. **For a release, read this in full and use `/ship` — never hand-roll a release.**
 
 ## Pre-ship requirements
 
-Before shipping (/ship) or reviewing (/review), always run the full test suite.
+Before a release (/ship) or reviewing (/review), always run the full test suite.
 Two equivalent paths:
 
 **Path A — local CI gate (recommended, v0.23.1+):**
@@ -1073,6 +1072,25 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
 
+- **Workflow files.** The run pushes `stable` with GitHub's own token. For every
+  file in `.github/workflows/` that differs between the release and master,
+  GitHub looks something up, and it refuses the push after about 5 seconds with
+  "Unable to determine if workflow can be created or updated due to timeout".
+  Measured on December 25, 2026, with pushes like a promotion's: up to 4
+  differing files worked every time, 5 worked 2 of 8 times, and 7 or more never
+  worked. The run logs the number before it pushes, tries again up to twice
+  after exactly this refusal, and changes nothing if it stays refused. So while
+  a published release waits for stable, merge a workflow change only if at most
+  4 files differ afterwards:
+
+  ```sh
+  git fetch origin master --tags
+  git diff --name-only v<version> origin/master -- .github/workflows
+  ```
+
+  Past that, promote the next release instead. A rollback has the same limit,
+  so an old release with many differing files cannot become stable again this way.
+
 <a id="daily-stable-check"></a>
 ### Daily stable check
 
@@ -1556,23 +1574,28 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## ClawHub bundle plugin publish (manual)
+## OpenClaw plugin on ClawHub (manual, not released yet)
 
-`openclaw.plugin.json` makes this repository a ClawHub bundle plugin (see
-[docs/mcp/OPENCLAW.md](mcp/OPENCLAW.md)). Publishing a new version to ClawHub is
-a manual step outside `release.yml`, run from a clean checkout of the release
-tag by an owner with an authenticated `clawhub` CLI:
+[`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
+plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
+does not publish it. The first release and every later one need the owner's
+explicit go. Publish only once the stable release contains the plugin's own commit:
+the plugin installs stable, and an older `gbrain call` still refuses `query`,
+`search` and `recall` beside a program with other provider keys. From a clean
+checkout of the release tag:
 
 ```bash
-bun run prepublish:clawhub   # bun run build:all: bin/gbrain-darwin-arm64 + bin/gbrain-linux-x64
-bun run publish:clawhub      # clawhub package publish . --family bundle-plugin
+bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
+clawhub package validate /tmp/gbrain-plugin/package
+clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
 ```
 
-`build:all` compiles only those two targets; the full binary matrix ships
-through the GitHub release job above. `gbrain upgrade` never runs
-`clawhub update gbrain` (#8464): that command updates a ClawHub *skill* named
-gbrain from any publisher, and we publish none, so it would install someone
-else's package.
+ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as
+`A.B.(1000*C+D)`: 0.60.885.2 becomes 0.60.885002.
+
+`gbrain upgrade` never runs `clawhub update gbrain` (#8464): that command updates
+a ClawHub *skill* named gbrain from any publisher, and we publish none, so it
+would install someone else's package.
 
 ## Plugin dist tree (codex/claude lanes)
 

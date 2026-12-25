@@ -157,8 +157,8 @@ prep (`interview-prep`).
   On starter-surface MCP hosts, `list_pages`, `get_page`, `search`, `query`,
   `recall`, `delta`, `get_recent_salience`, and `find_anomalies` are already
   starter-callable; `open_loops`, `whois`, and `get_brain_health` require
-  widening via `request_tools({ surface: "full" })`. If `request_tools` is
-  refused (`delegated_operation_unsupported` or `permission_denied`), degrade
+  widening via `request_tools({ surface: "full", tools: ["open_loops",
+  "whois", "get_brain_health"] })`. If `request_tools` is refused (`delegated_operation_unsupported` or `permission_denied`), degrade
   gracefully using the starter-callable tools and state explicitly which
   sections (open loops, attendee `whois`, or brain health) were skipped.
 
