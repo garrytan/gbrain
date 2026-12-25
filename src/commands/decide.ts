@@ -230,6 +230,7 @@ export async function buildStatus(engine: BrainEngine, state: DecideState) {
     budget: {
       daily_usd: state.cfg.dailyUsd, spent_today_usd: Number(spend.total.toFixed(6)), remote_today_usd: Number(spend.remote.toFixed(6)),
       remote_share: state.cfg.remoteShare,
+      remote_enabled: state.cfg.remote,
       excluded: ['S1 on: reranker spend controls (BudgetKind rerank)', 'llm: providers: chat spend controls (BudgetKind chat)'],
     },
     reranker: {
@@ -251,7 +252,7 @@ async function cmdStatus(engine: BrainEngine, args: string[]): Promise<number> {
   console.log(`System One (decide): provider ${status.provider}${status.provider !== 'none' && !status.provider_pinned ? ' (alias: pin with gbrain decide enable <slot>)' : ''}; key: ${state.key.from ?? 'not set'}`);
   const keyDefaults = status.slots.filter((s) => s.key_default).map((s) => `${s.slot} (${SLOT_SPECS[s.slot].egressClasses.join(', ')})`);
   console.log(`egress: private=${status.egress.private}; consent ${EVIDENCE_CLASSES.map((c) => `${c}=${status.egress.consent[c]}`).join(' ')}; deny_sources: ${status.egress.deny_sources.join(',') || 'none'}; fallback: ${status.egress.fallback}${keyDefaults.length ? `; on by key default: ${keyDefaults.join(', ')}` : ''}`);
-  console.log(`budget: $${status.budget.spent_today_usd.toFixed(4)} of $${status.budget.daily_usd.toFixed(2)} today (remote $${status.budget.remote_today_usd.toFixed(4)}, cap ${Math.round(status.budget.remote_share * 100)}%); not covered: ${status.budget.excluded.join('; ')}`);
+  console.log(`budget: $${status.budget.spent_today_usd.toFixed(4)} of $${status.budget.daily_usd.toFixed(2)} today (remote $${status.budget.remote_today_usd.toFixed(4)}, ${status.budget.remote_enabled ? `cap ${Math.round(status.budget.remote_share * 100)}%` : 'off: decide.remote'}); not covered: ${status.budget.excluded.join('; ')}`);
   console.log(`reranker: ${status.reranker.model} (${status.reranker.enabled ? 'enabled' : 'disabled'}, mode ${status.reranker.search_mode}); Jev called: ${status.reranker.jev_called}`);
   console.log('');
   for (const s of status.slots) {

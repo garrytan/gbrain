@@ -1028,21 +1028,35 @@ test('13. drain starvation: a writer every 50 ms is refused during draining and 
   // The git effect the refresh drains becomes runnable once the writer has been refused four times (not after a fixed
   // delay), so the draining window always spans several writer attempts however slow one write is on the host.
   const effect = await requeueGitEffect(f, 60_000);
-  let stop = false;
   const outcomes: string[] = [];
-  const writer = (async () => {
-    while (!stop) {
+  const inFlight = new Set<Promise<void>>();
+  let requeued = false;
+  let cadence: ReturnType<typeof setInterval> | undefined;
+  let stop = false;
+  // Before the fence one slow admission would otherwise stretch the loop to one attempt every several seconds, so hold a
+  // single attempt until the first refusal. After the fence every attempt is refused and queues nothing, so a steady
+  // 50 ms cadence can overlap them.
+  const attempt = (): Promise<void> => {
+    const pending = (async () => {
       try { await f.put(f.alpha, `notes/w-${randomUUID().slice(0, 8)}`, page('W', 'steady traffic')); outcomes.push('accepted'); }
       catch (error) { outcomes.push((error as { code?: string }).code ?? 'error'); }
-      if (outcomes.filter(code => code === 'worktree_refreshing').length === 4) await f.engine.executeRaw('UPDATE persistence_effects SET next_attempt_at=now() WHERE id=$1', [effect]);
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+      if (!cadence && outcomes.includes('worktree_refreshing')) cadence = setInterval(attempt, 50);
+      if (!requeued && outcomes.filter(code => code === 'worktree_refreshing').length >= 4) {
+        requeued = true;
+        await f.engine.executeRaw('UPDATE persistence_effects SET next_attempt_at=now() WHERE id=$1', [effect]);
+      }
+    })().finally(() => { inFlight.delete(pending); });
+    inFlight.add(pending);
+    return pending;
+  };
+  const drive = (async () => {
+    while (!cadence && !stop) { await attempt(); if (!cadence) await new Promise(resolve => setTimeout(resolve, 50)); }
   })();
   let result;
   try {
     await new Promise(resolve => setTimeout(resolve, 120));
     result = await refreshWorktree(f.engine, f.alpha, { waitDrainMs: 15_000 });
-  } finally { stop = true; await writer; }
+  } finally { stop = true; clearInterval(cadence); await drive; await Promise.all([...inFlight]); }
   expect(result.status).toBe('completed');
   expect(result.target_head).toBe(target);
   expect(outcomes.filter(code => code === 'worktree_refreshing').length).toBeGreaterThan(3);

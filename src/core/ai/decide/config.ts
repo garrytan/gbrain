@@ -67,6 +67,7 @@ const GLOBAL_KEYS: Record<string, Validator> = {
   'decide.query_budget_ms': number(50, 60_000, true),
   'decide.budget.daily_usd': number(0, 1000),
   'decide.budget.remote_share': number(0, 1),
+  'decide.remote': bool,
   'decide.egress.private': oneOf('deny', 'allow'),
   'decide.egress.deny_sources': sourceList,
   'decide.receipts.retention_days': number(1, 365, true),
@@ -142,6 +143,8 @@ export interface DecideConfig {
   queryBudgetMs: number;
   dailyUsd: number;
   remoteShare: number;
+  /** decide.remote: false keeps every decision a remote caller triggers away from the provider; the owner's own calls still run. */
+  remote: boolean;
   egressPrivate: 'deny' | 'allow';
   denySources: string[];
   consent: Record<EvidenceClass, boolean>;
@@ -240,6 +243,7 @@ export function readDecideConfig(snapshot: Record<string, string | undefined> | 
     queryBudgetMs: num(get('decide.query_budget_ms'), 1500, GLOBAL_KEYS['decide.query_budget_ms']!),
     dailyUsd: num(get('decide.budget.daily_usd'), 1, GLOBAL_KEYS['decide.budget.daily_usd']!),
     remoteShare: num(get('decide.budget.remote_share'), 0.5, GLOBAL_KEYS['decide.budget.remote_share']!),
+    remote: get('decide.remote') === undefined || truthy(get('decide.remote')),
     egressPrivate: get('decide.egress.private') === 'deny' ? 'deny' : 'allow',
     denySources,
     consent: Object.fromEntries(EVIDENCE_CLASSES.map((c) => [c, get(`decide.egress.typesafe.${c}`) !== 'deny'])) as Record<EvidenceClass, boolean>,

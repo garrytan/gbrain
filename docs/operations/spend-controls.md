@@ -102,6 +102,104 @@ them (and stops claiming at the first one in its queue order), so restart
 every worker after upgrading. Rolling the binary back leaves those queued rows
 unclaimable; cancel them first (`gbrain jobs cancel --group <id>`).
 
+## Turning a paid step off
+
+Each step that pays a model by itself has a switch that isn't a dollar amount:
+
+```bash
+gbrain config set maintenance.embed false     # off
+gbrain config set maintenance.embed true      # on again
+```
+
+| Paid step | Off |
+|---|---|
+| Embedding by unattended upkeep | `maintenance.embed false` |
+| Grading takes in the dream cycle | `cycle.grade_takes.enabled false` |
+| Calibration profile in the dream cycle | `cycle.calibration_profile.enabled false` |
+| Refreshing pinned questions in the dream cycle (question pages still sync) | `cycle.standing_questions.refresh false` |
+| Atom extraction in every source: the cycle, its drains, retries and the auto-drain | `cycle.extract_atoms.enabled false` |
+| Concept synthesis | `cycle.synthesize_concepts.enabled false` |
+| Sorting new conversations before dream synthesis (one model call each; stored results still count) | `dream.triage.enabled false` |
+| Dream synthesis, sorting included | `dream.synthesize.enabled false` |
+| System One decisions for MCP clients (the owner's own still run) | `decide.remote false` |
+| All System One decisions | `decide.provider none` |
+| Proposing takes | `cycle.propose_takes.enabled false` |
+| Edge contradictions | `dream.edge_contradictions.mode off` |
+| Fact extraction from saved pages | `facts.extraction_enabled false` |
+| Events from saved pages | `auto_chronicle false` |
+| Open loops from messages | `loops.extraction_enabled false` |
+| Fence and content repair by a model | `fences.repair.llm false` |
+| Every paid call of one MCP client | [`mcp.paid_calls_off`](#paid-calls-of-one-connection) |
+
+Drift, thin-page enrichment, the conversation-facts backfill, people synthesis,
+the nightly quality probe, the takes bootstrap and Exa lookups are off until
+you turn them on. A switch reads `true`, `1`, `yes` and `on` as on; anything else you
+save is off.
+
+**The old way still works.** A dollar cap saved as `0` keeps its step off. Six
+switches keep that 0 in step, so a gbrain version from before the switches
+keeps the step off too: turning one off also saves its cap as `0`, turning it
+on removes that `0`, and both say so. While the switch is off, the cap can't be
+changed or removed. One gap: the `0` of `decide.remote` stops only a
+`typesafe:` provider in an older version. With an `llm:` provider or
+fallback, `config set` prints what to turn off before you go back.
+
+| Switch | Its cap |
+|---|---|
+| `maintenance.embed` | `maintenance.embed_daily_usd` |
+| `cycle.grade_takes.enabled` | `cycle.grade_takes.budget_usd` |
+| `cycle.calibration_profile.enabled` | `cycle.calibration_profile.budget_usd` |
+| `cycle.standing_questions.refresh` | `cycle.standing_questions.budget_usd` |
+| `cycle.extract_atoms.enabled` | `cycle.extract_atoms.budget_usd` |
+| `decide.remote` | `decide.budget.remote_share` |
+
+`dream.triage.enabled`, `cycle.synthesize_concepts.enabled` and
+`mcp.paid_calls_off` have no such cap. After going back to a version that
+doesn't know them, that work is paid for again. Turning on a switch that isn't
+in this table changes no cap: `config set` names a saved `0` that still keeps
+the step off, and you remove it yourself.
+
+`dream.synthesize.budget_usd 0` stops synthesis but not the sorting before it.
+
+## Paid calls of one connection
+
+`mcp.paid_calls_off` turns every paid model call off for the MCP clients you
+list, by OAuth client id or access token id, or for `all` of them. `all` also
+covers the agents on this machine that connect over stdio, such as one set up
+with `gbrain setup claude-code`; they have no id of their own. Use `all` too
+when clients can register themselves, because a new registration gets a new id:
+
+```bash
+gbrain config set mcp.paid_calls_off <id>,<id>
+gbrain config set mcp.paid_calls_off all
+gbrain config unset mcp.paid_calls_off
+```
+
+An id no client has is refused, and the refusal lists the ones that exist.
+`gbrain auth rescope --client <id>` with no other flag shows the switch for a listed client.
+For a listed client:
+
+- `search` and `query` match words only, and the answer says so
+  (`paid_calls_off`). `think` returns the pages it found without a written answer.
+- A page it saves is stored and found by its words at once. No fact or event is
+  extracted from it, and its embedding is held, also for later sweeps, until you
+  approve it with `gbrain embed --held --source <id> --max-usd <usd>`, or until someone who may use
+  paid calls saves the page over MCP. Your own edit to the file on disk doesn't end the wait.
+- A fact it saves makes no paid call then; upkeep embeds it later with all other
+  facts (a few tokens), and `maintenance.embed false` stops that.
+- `synthesize`, agent jobs, sync and import jobs, `run_skillopt` and automatic
+  onboarding are refused with `paid_calls_off`. So is `POST /ingest`. A question
+  it pins stays inactive until you or another client activates it.
+- Work it queued before you listed it is checked again before it pays: its jobs
+  and the steps of its `run_onboard` are refused, and a page or `POST /ingest`
+  capture still waiting is saved without paid work.
+- Models that cost nothing, such as a local server, keep working.
+
+The steps that run over the whole brain are yours, not the client's: the dream
+cycle reads a listed client's pages like any other, and
+[its own switches](#turning-a-paid-step-off) stop it. A value nobody can read
+counts as `all`.
+
 ## Off switches (`off` / `unlimited` / `none`)
 
 The USD-limit knobs accept `off`, `unlimited`, or `none` (case-insensitive) to mean
@@ -153,15 +251,15 @@ line naming the cap, its source and how to remove it, e.g.
 | Dream `enrich_thin` daily caps | `cycle.enrich_thin.max_daily_cost_usd` / `cycle.enrich_thin.max_daily_pages` | unset (no daily cap) | stops the phase for the rest of the owner's day (`brain.timezone`, UTC when unset), counted across every run that day, on top of the per-tick caps (`max_cost_usd`, `max_total_cost_usd`, `max_pages_per_tick`) | `gbrain config set cycle.enrich_thin.enabled false` (`0` on a cap = no enrich that day; a value that is not a number skips the phase with `daily_cap_invalid` until fixed) | **not** consulted |
 | `onboard --auto` | `--max-usd` (per-call) | — | refuses without `--max-usd` (exit 2); manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
 | Image-OCR per-run ceiling | `embedding_image_ocr_max_images` / `embedding_image_ocr_max_usd` | `200` images / `$1.00` (estimated) | skips OCR over-cap (import continues; skips counted in `ocr_skipped_budget`, surfaced by doctor `ocr_health`) | `0` disables that cap | **not** bypassed (per-run cap, not a tracker gate) |
-| Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `0` = spend nothing | **not** consulted (phase budget enforces regardless) |
+| Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `gbrain config set cycle.extract_atoms.enabled false` (`0` = spend nothing) | **not** consulted (phase budget enforces regardless) |
 | Atom auto-drain daily cap | `autopilot.auto_drain.max_usd_per_day` | `2.00` | daily cap on drain **attempts** (`floor(max / 0.30)` = 6), not a dollar ledger | `gbrain config set autopilot.auto_drain.enabled false` | **not** consulted |
 | `extract_atoms` batch route | `cycle.extract_atoms.route` | `sync` | `batch` sends atom extraction through Anthropic Message Batches at half the per-token price, with answers within a day; holds count against the same phase budget at the batch rate ([batch route](../guides/batch-route.md)) | `sync` | **not** consulted |
 | Connector email/meeting atoms | `cycle.extract_atoms.connector_pages` | on (unset) | Gmail/Calendar `email`/`meeting` pages are extracted like other pages, under the auto-drain cap | `false` | **not** consulted |
 | Life Chronicle event extraction | `chronicle.job_budget_usd` (per page) / `chronicle.auto_daily_limit` (calls per rolling 24 h) | `0.25` / `200` | caps one extraction call; past the daily limit pending pages wait for a free slot | `gbrain config set auto_chronicle false` | **not** consulted |
 | [Fence model repair (Tier 3)](#fence-model-repair-tier-3) | `fences.repair.max_usd_per_page` / `fences.repair.max_usd_per_day` | `0.30` / `1.00` | refuses the call: a page whose estimate is over the per-page cap or over today's remainder in the durable USD ledger (`llm_repair`/`fences`, per UTC day across every process) waits as `budget_exhausted`, and `gbrain repair fences --apply` stops there with exit 1. `--max-usd <n>` lowers a run's cap, never raises it | `gbrain config set fences.repair.llm false` (`0` on a cap = no model spend) | **not** consulted |
-| Dream `synthesize` per-run budget | `dream.synthesize.budget_usd` | `5` | defers the transcript and the rest of the run before submission (estimate: prompt size + child output cap, x `max_turns` in agentic mode) | `unlimited` (`0` = submit nothing) | **not** consulted |
+| Dream `synthesize` per-run budget | `dream.synthesize.budget_usd` | `5` | defers the transcript and the rest of the run before submission (estimate: prompt size + child output cap, x `max_turns` in agentic mode) | `unlimited` (`0` = submit nothing; sorting still pays one call per new conversation, `dream.triage.enabled false` stops it) | **not** consulted |
 | Dream `synthesize` daily submission cap | `dream.synthesize.max_submissions_per_source_per_day` | `0` (off) | skips whole files; a failed count query submits nothing that run | `0` | **not** consulted |
-| Dream `BudgetMeter` phases (drift, propose/grade takes, calibration) | `dream.drift.budget`, `cycle.<phase>.budget_usd` | per phase | refuses the next submit past the cap | `unlimited` (`0` = spend nothing) | **not** consulted |
+| Dream `BudgetMeter` phases (drift, propose/grade takes, calibration) | `dream.drift.budget`, `cycle.<phase>.budget_usd` | per phase | refuses the next submit past the cap | `unlimited`; [each phase's switch](#turning-a-paid-step-off) turns it off (`0` = spend nothing) | **not** consulted |
 | Pinned-question refreshes (`standing_questions` phase, `questions_pin`, `questions_refresh`) | `cycle.standing_questions.budget_usd`, `cycle.standing_questions.max_per_cycle`; an MCP refresh is also capped by `consent.preapprove.paid.max_usd_per_run` | per run | refuses the refresh before any model call (`blocked_reason: budget_exhausted`) | `$1.00`, 5 pins per cycle (`0` = spend nothing) | an MCP-created pin stays inactive until the owner activates it or this preapproval exists |
 
 Dream `BudgetMeter` phases meter a model missing from the pricing table at a
