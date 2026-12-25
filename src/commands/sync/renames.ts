@@ -3,6 +3,7 @@
  * renames with an observed fallback to add + reconcile (#3056), guarded by
  * the tracked-file liveness index (#3583) and `<rename:…>` sentinels.
  */
+import { carryContextFacts } from '../../core/persistence/context-facts.ts';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { softDeleteSyncPages } from '../../core/company-brain/profile.ts';
@@ -386,6 +387,7 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
   const publication = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
+      await carryContextFacts(tx, sourceId, staleSlug, newSlug);
       await renewSlugAlias(tx, sourceId, staleSlug);
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
       await moveSlugBindings(tx, sourceId, staleSlug, newSlug);

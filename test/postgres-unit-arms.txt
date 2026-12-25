@@ -525,6 +525,7 @@ test/facts-absorb-refresh-fence-6991.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
 test/facts-embedding-refusal-heal-8526.test.ts
 test/facts-entity-moved-7602.test.ts
+test/facts-follow-renamed-page.test.ts
 test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
@@ -1419,6 +1420,7 @@ test/sync-storage-invalid-8007.test.ts
 test/sync-strategy-override-10649.test.ts
 test/sync-strict-skip-gst2520.test.ts
 test/sync-strict-unmanaged-gst2492.test.ts
+test/sync-tail-reads.test.ts
 test/sync-tree-reuse-gbra133.test.ts
 test/sync-two-hosts-rewritten-history-13599.test.ts
 test/sync-unblock-repair-error-gbra130.test.ts
