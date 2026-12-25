@@ -2,7 +2,9 @@
 # class: R1 (process.env mutation) | R2 (mock.module) | global-state (other process-wide state) | exclusive (EXCLUSIVE_FILES in scripts/run-serial-tests.sh).
 # Before adding a row, run: bash scripts/check-test-isolation.sh --as-parallel <file>  (docs/TESTING.md#when-to-quarantine-instead-of-fix)
 path	class	reason
+test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
 test/git-gap-path-history-8693.serial.test.ts	global-state	global-state: spyOn hardenedGitStream export to count the bytes a real Git history walk streams; restored in finally
+test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide
 test/unmanaged-push-every-site-gst2456.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real commit-push, hook, helper and sources pushes to local bare remotes
 test/unmanaged-push-history-scan-8902.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real policy, scaffolding, sources push and bootstrap pushes to local bare remotes
 test/http-db-config.serial.test.ts	global-state	global-state: binds HTTP listeners; drains process-wide pending eval capture registry; withEnv scopes GBRAIN_HOME and GBRAIN_CONTRIBUTOR_MODE
@@ -560,7 +562,3 @@ test/repair-mark-folder-13387.serial.test.ts	global-state	global-state: process.
 test/embeddings-paid-once-12110.serial.test.ts	global-state	global-state: configureGateway changes the process-wide AI gateway, which points at a local loopback embedding server; setSystemTime moves the process clock
 test/sync-no-embed-14120.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway; spyOn console and process stdout/stderr
 test/whoknows-clear-matches.serial.test.ts	global-state	global-state: configures the module-level AI gateway and replaces its embedding and rerank transports, and sets GBRAIN_SOURCE via withEnv
-test/agent-journey-recovery.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll
-test/brainbench-poisoning-mutations.serial.test.ts	global-state	global-state: the BrainBench trust brain sets process.env GBRAIN_HOME and BRAINBENCH_CONNECTOR_TOKEN for its run (src/eval/brainbench/trust-scenario.ts) and the detector probe swaps the write gate's module-level detector
-test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
-test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide
