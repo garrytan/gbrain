@@ -34,6 +34,7 @@ import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './re
 import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
+import { hydratePurgeOutcome } from '../engine-sql/derived-purge-filter.ts';
 import { hasUncoveredDerivedAuthoritySql, UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { readManagedMode } from './managed-mode.ts';
@@ -1412,11 +1413,11 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
   });
 }
 export function receiptFor(stored: WriteRequest, facts?: WriteHealthFacts, now = Date.now()) {
-  // PR B: a deferred row reads as queued (every receipt reader, an older client's included, knows that state) plus `deferred`.
   const state: Exclude<RequestState, 'deferred'> = stored.state === 'deferred' ? 'queued' : stored.state;
   const row = { ...stored, state };
   let outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
   if (outcome && '_affected_withdrawal' in outcome) outcome = (({ _affected_withdrawal: _w, ...rest }) => rest)(outcome);
+  outcome = hydratePurgeOutcome(outcome);
   return {
     ...(outcome ?? {}),
     ...(outcome ? { outcome } : {}),
