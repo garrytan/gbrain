@@ -603,7 +603,7 @@ export const SYNOPSIS_DERIVATION_VERSION = 2;
  * `purge_sweep_pending` when a fact purge's pending derivation sweep covers the page), the
  * segment `partial` and the windows already installed kept. A window whose synopsis is refused, empty or malformed
  * embeds at the title tier, which a synopsis page accepts (page_fallback; the segment is settled with the fallback in
- * its receipt, so it is not paid for again until its inputs change). Each segment runs under the page's embedding lease:
+ * its receipt, so it is not paid for again until its inputs change). The pass runs under the page's embedding lease:
  * a lease another path holds through the wait returns a retryable result before any provider call, and a lease lost
  * before an install (assertHeld) installs nothing and returns one too. Vectors install through installSegmentedVectors;
  * the page is stamped `per_chunk_synopsis` once every segment is settled.
@@ -654,9 +654,9 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
   let embedded = 0;
   let fallbackKind: SynopsisFailureKind | null = null;
   let unpricedModel: string | null = null;
+  await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: args.abortSignal });
+  if (lease.busy) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, false).message };
   for (const segment of plan.todo) {
-    await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: args.abortSignal });
-    if (lease.busy) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, false).message };
     const anchors: Array<{ first_chunk: number; last_chunk: number; chunks: number; document_sha256: string; tier: EmbeddingTier }> = [];
     // Read under the lease: another job may have settled the segment while this one waited for the page.
     const fresh = await engine.readSegmentDerivations(page.id, { kind: 'synopsis', occurrenceIds: [segment.occurrenceId] });
