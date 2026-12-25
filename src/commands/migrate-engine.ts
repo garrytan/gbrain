@@ -1084,6 +1084,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const resumingMatchingManifest = manifest !== null;
 
     const targetStats = await targetEngine.getStats();
+    const targetPageCount = targetStats.page_count + (targetStats.archived_page_count ?? 0);
     if (opts.force) {
       console.log('--force: wiping target brain...');
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
@@ -1094,9 +1095,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       manifest = null;
     } else if (conflict && conflict !== 'other') {
       nonEmptyMessage = conflict.why;
-    } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
-      nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
-    } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
+    } else if (targetPageCount > 0 && !resumingMatchingManifest) {
+      nonEmptyMessage = `Target brain is not empty (${targetPageCount} pages).`;
+    } else if (targetPageCount > 0 && resumingMatchingManifest) {
       console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
     } else if (!resumingMatchingManifest) {
       const nonEmptyTable = await occupiedTargetTable(targetEngine);
@@ -1398,7 +1399,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     try {
       let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
       const sourceFilesCount = filesResult.table_missing ? undefined : await countMigrationFiles(sourceEngine);
-      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount, sourceFilesCount);
+      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count + (sourceStats.archived_page_count ?? 0), sourceTimelineCount, sourceFilesCount);
     } catch (e) {
       console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1441,11 +1442,12 @@ async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefi
 export async function verifyTarget(engine: BrainEngine, expectedPages: number, expectedTimelineEntries?: number, expectedFiles?: number): Promise<boolean> {
   let parityOk = true;
   const stats = await engine.getStats();
-  if (stats.page_count === expectedPages) {
-    console.log(`  ok  pages: ${stats.page_count} (matches source)`);
+  const pageCount = stats.page_count + (stats.archived_page_count ?? 0);
+  if (pageCount === expectedPages) {
+    console.log(`  ok  pages: ${pageCount} (matches source)`);
   } else {
     parityOk = false;
-    console.warn(`  WARN pages: ${stats.page_count} (source had ${expectedPages})`);
+    console.warn(`  WARN pages: ${pageCount} (source had ${expectedPages})`);
   }
 
   // #4485: row-level parity for the timeline table — scoped to live pages on BOTH sides.
