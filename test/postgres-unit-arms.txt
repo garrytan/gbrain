@@ -1429,6 +1429,7 @@ test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
+test/transcripts-openclaw-long-messages-13413.test.ts
 test/transcripts-reimport-keeps-additions.test.ts
 test/transcripts-resumed-session-pages-12714.test.ts
 test/transcripts-saved-turns-13414.test.ts
