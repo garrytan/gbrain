@@ -10,7 +10,8 @@ import { VERSION } from '../version.ts';
 import { buildVisibleToolDefs } from './tool-defs.ts';
 import type { ToolResult } from './dispatch.ts';
 import { findInvalidParam, normalizeOptionalParams, schemaInvalidParams, parseStrictParamsMode } from './validate-params.ts';
-import { clampSurface, createStdioSurfaceState, resolveAdvertisedSurface, stdioToolListing, sessionWidenAllowed, surfaceEnvInvalidNotice, type McpAccess, type McpSurface, type SurfaceSource } from './surface.ts';
+import { createUnlistedToolNotice } from './unlisted-tools.ts';
+import { advertisedOps, clampSurface, createStdioSurfaceState, resolveAdvertisedSurface, stdioToolListing, sessionWidenAllowed, surfaceEnvInvalidNotice, type McpAccess, type McpSurface, type SurfaceSource } from './surface.ts';
 import { noticeBlock, renderNotice, type Notice } from '../core/agent-output.ts';
 import { disabledOpsForPublishGates } from './publish-gates.ts';
 import { parseResultRowsMode, resolveResultRowsMode } from './result-rows.ts';
@@ -333,16 +334,28 @@ function stdioSurfaceSession(
  */
 const READ_ONLY_SERVE_NOTE = '[gbrain-serve] read-only: no persistence consumer, on-commit sync or sweep runs here; a read-write serve, jobs work or autopilot owns them.\n';
 
+/** The session's tools/list bookkeeping, and the step that names a served but unlisted tool a result's own guidance mentions. */
+function stdioListing(engine: BrainEngine, session: ReturnType<typeof createStdioSurfaceState>, advertised: () => Promise<McpSurface | null>, server: Server) {
+  const listing = stdioToolListing(advertised, session, server);
+  const withUnlistedNotice = createUnlistedToolNotice(new Set(OPERATION_MANIFEST.map(op => op.name)), async () => {
+    const visible = await stdioVisibleTools(engine, session.surfacedOps);
+    if (!visible.some(op => op.name === 'request_tools')) return new Set();
+    const listed = new Set((await listing.listed(visible)).map(op => op.name));
+    return new Set(visible.filter(op => !listed.has(op.name)).map(op => op.name));
+  });
+  return { listing, withUnlistedNotice };
+}
+
 /**
- * The ambient writeback section's options for a stdio serve: what the session can call, and whether the stdio member (`--stdio-member`, else mcp.stdio_member) binds
+ * The ambient writeback section's options for a stdio serve: what the session lists (a client such as Claude Code cannot call the rest until it loads them), and whether the stdio member (`--stdio-member`, else mcp.stdio_member) binds
  * it to a member, whose writes stay private unless shared (GST-2243), so its rule never says "pass visibility: world". The lookup runs only when a
  * member is named; one that fails with access_identity_unavailable or a transient database failure still reads as bound and serve starts, and any
  * other error is thrown.
  */
-export async function stdioAmbientOpts(engine: BrainEngine, writeback: WritebackConfig, allowedOps: ReadonlySet<string> | undefined, stdioMember?: string) {
+export async function stdioAmbientOpts(engine: BrainEngine, writeback: WritebackConfig, listed: ReadonlySet<string> | undefined, stdioMember?: string) {
   return ambientOptsFrom(writeback, {
-    remember: allowedOps ? allowedOps.has('remember') : true,
-    extractFacts: allowedOps ? allowedOps.has('extract_facts') : true,
+    remember: listed ? listed.has('remember') : true,
+    extractFacts: listed ? listed.has('extract_facts') : true,
     member: await stdioMemberIdentity(engine, stdioMember).then(identity => identity.some(p => p.startsWith('member:')), (error: unknown) => {
       if ((error instanceof OperationError && error.code === 'access_identity_unavailable') || transientDatabaseFailure(error)) return true;
       throw error;
@@ -444,7 +457,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // F4 status-only mode: boot never touches the lazy engine; tool calls and watchForRelease reconnect it.
   const statusMode = statusModeOf(engine);
   const writeback = statusMode ? null : (await resolveAgentWriteback(engine, config)).bundle;
-  const writebackOpts = writeback ? await stdioAmbientOpts(engine, writeback, session.allowedOps, opts.stdioMember) : null;
+  const advertised = () => resolveAdvertisedSurface(isEngineDegraded(engine) ? null : engine, config, opts.advertise ?? null);
+  const writebackOpts = writeback ? await stdioAmbientOpts(engine, writeback, new Set(advertisedOps(session.surfacedOps, session.surface, await advertised()).map(op => op.name)), opts.stdioMember) : null;
   server = new Server(
     { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
     // listChanged: a client that handshakes during DEGRADED mode receives the
@@ -458,7 +472,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       instructions: resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
     },
   );
-  const listing = stdioToolListing(() => resolveAdvertisedSurface(isEngineDegraded(engine) ? null : engine, config, opts.advertise ?? null), session, server);
+  const { listing, withUnlistedNotice } = stdioListing(engine, session, advertised, server);
   // F1: callable-set contract + readiness tail (or status-only line), resolved at client initialize.
   installInstructionsResolver(server, async () => {
     if (statusMode && isEngineDegraded(engine)) {
@@ -566,7 +580,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
     const callEngine = session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only', { allowAuditLog: true }) : engine;
-    return finishResult(await dispatchToolCall(callEngine, name, params, {
+    return withUnlistedNotice(name, finishResult(await dispatchToolCall(callEngine, name, params, {
       remote: true, admissionOrigin: 'interactive',
       // #1061: mark the transport so whoami can report {transport: 'stdio'}
       // instead of throwing unknown_transport. Trust posture unchanged —
@@ -597,7 +611,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       // request_tools bounds its catalog by; its {surface} call widens the session.
       surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed, servedToClient: listing.servedToClient,
       resultRows,
-    }), dispatchRenderContext);
+    }), dispatchRenderContext), () => dispatchRenderContext({ transport: 'stdio', remote: true, surface: session.surface, allowedOps: session.allowedOps }));
   })));
 
   const transport = mcpStdioTransport();

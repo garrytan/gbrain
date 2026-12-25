@@ -27,6 +27,8 @@ mutating: false
 when_to_use: "Use when the user asks: \"idea lineage\", \"trace the lineage of this idea\", \"how my thinking about\", \"how has my thinking about\", \"current version of this idea\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # idea-lineage - Single-Idea Evolution Through the Brain
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

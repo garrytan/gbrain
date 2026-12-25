@@ -2569,6 +2569,16 @@
         "unconditionalFor": []
       },
       {
+        "commands": [],
+        "condition": "command !== 'serve' && command !== 'hook' && isThinClient(tryLoadConfig())",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
+        "thinClientCheck": true,
+        "unconditionalFor": []
+      },
+      {
         "commands": [
           "search"
         ],

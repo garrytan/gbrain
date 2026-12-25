@@ -77,15 +77,30 @@ impl Look<'_> {
         self.known.borrow_mut().insert(page, is);
         Ok(is)
     }
-    /// A row as this caller gets it.
-    fn give<R: Kept>(&self, mut row: R) -> R {
+    /// A row as this caller gets it: without the names of pages that he may not read.
+    fn give<R: Kept>(&self, mut row: R) -> Result<R> {
         if !self.access.is_for_the_owner(&self.rights) {
             *row.kept() = serde_json::Value::Null;
         }
-        row
+        if let Some(from) = row.taken_from().filter(|_| !self.rights.is_local()) {
+            let mut may = Vec::new();
+            for o in std::mem::take(from) {
+                let page = self.now.page_meant(&o.source, &o.slug, false)?;
+                if page.map_or(Ok(false), |p| self.page(p))? {
+                    may.push(o);
+                }
+            }
+            *from = may;
+        }
+        Ok(row)
     }
     fn page(&self, page: u64) -> Result<bool> {
         Ok(self.look(page)?.is_some())
+    }
+    /// Whether it's the caller's own, so that he may read what is marked private in it.
+    fn owns(&self, page: u64) -> Result<bool> {
+        let source = self.now.saved(page)?.unwrap_or_default().source;
+        Ok(self.access.may_read(&self.rights, &source, true))
     }
     /// What is on the page.
     fn on(&self, page: u64) -> Result<bool> {
@@ -97,11 +112,52 @@ impl Look<'_> {
     }
 
     fn link(&self, from: u64, id: u64) -> Result<Option<Link>> {
-        let Some(l) = self.both::<Link>(from, id)? else {
+        let Some(mut l) = self.both::<Link>(from, id)? else {
             return Ok(None);
         };
+        if l.to == 0 && self.on(from)? {
+            let source = self.now.saved(from)?.unwrap_or_default().source;
+            l.to = self.elsewhere(&source, &l.to_slug)?.unwrap_or(0);
+        }
         let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.page(l.origin)?);
-        Ok(may.then(|| self.give(l)))
+        may.then(|| self.give(l)).transpose()
+    }
+    /// The page of this name in another source, for a link that finds none in its own: in a private source of whoever asks, or if the link is in one,
+    /// anywhere he reads. Of two, nobody knows which is meant.
+    fn elsewhere(&self, source: &str, slug: &str) -> Result<Option<u64>> {
+        let mut found = None;
+        for s in self.near(source) {
+            if let Some(p) = self.now.page_meant(s, slug, false)?
+                && self.on(p)?
+                && found.replace(p).is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(found)
+    }
+    /// The other sources whose pages a link in this one can mean, and the other way round.
+    fn near(&self, source: &str) -> impl Iterator<Item = &str> {
+        let is_own = self.access.is_private(source);
+        let others = self.access.sources.iter().filter(move |s| {
+            s.id != source
+                && (is_own || self.access.is_private(&s.id))
+                && self.access.may_read(&self.rights, &s.id, false)
+        });
+        others.map(|s| &*s.id)
+    }
+    /// Links to this page from other sources, which say only its name.
+    fn links_from_elsewhere(&self, page: u64) -> Result<Vec<(u64, u64)>> {
+        let mut all = Vec::new();
+        let Some(row) = self.now.get::<Page>(page, 0)? else {
+            return Ok(all);
+        };
+        for slug in std::iter::once(&row.slug).chain(row.other_names.iter().map(|n| &n.slug)) {
+            for source in self.near(&row.source) {
+                all.extend(self.now.links_to_name(source, slug)?);
+            }
+        }
+        Ok(all)
     }
     /// A row as it was in this snapshot, if it's still there.
     fn both<R: Kept>(&self, owner: u64, id: u64) -> Result<Option<R>> {
@@ -137,7 +193,7 @@ impl Look<'_> {
         if self.now.get::<Fact>(f.superseded_by, 0)?.is_none() {
             f.superseded_by = 0;
         }
-        Ok(Some(self.give(f)))
+        self.give(f).map(Some)
     }
     /// The page of this name is deleted. It can come back, or another one can get the name. `its_own`: a page that only had the name
     /// doesn't count, nor one that is deleted for good.
@@ -211,11 +267,24 @@ impl Snapshot<'_> {
             if !look.page(id)? {
                 return Ok(None);
             }
-            Ok(self.reader.get(id, 0)?.map(|p| look.give(p)))
+            self.reader.get(id, 0)?.map(|p| look.give(p)).transpose()
         })
     }
+    /// Whoever doesn't own the page gets it without the lines of private facts, and can't see that there are any.
     pub fn read_body(&self, caller: &Caller, id: u64) -> Result<Option<Body>> {
-        self.of_page(caller, id, || self.reader.get(id, 0))
+        self.looking(caller, |look| {
+            if !look.page(id)? {
+                return Ok(None);
+            }
+            let mut body = self.reader.get::<Body>(id, 0)?;
+            if let Some(b) = &mut body
+                && let Some(open) = b.open.take()
+                && !look.owns(id)?
+            {
+                (b.truth, b.timeline) = open;
+            }
+            Ok(body)
+        })
     }
     pub fn read_chunks(&self, caller: &Caller, id: u64) -> Result<Vec<Chunk>> {
         self.of_page(caller, id, || {
@@ -228,11 +297,15 @@ impl Snapshot<'_> {
             if !look.page(id)? {
                 return Ok(Vec::new());
             }
-            let source = look.now.saved(id)?.unwrap_or_default().source;
-            let owns = look.access.may_read(&look.rights, &source, true);
+            let owns = look.owns(id)?;
             let mut all = self.reader.children::<Version>(id)?;
             all.retain(|(_, v)| owns || !v.is_private());
-            Ok(all.into_iter().map(|(n, v)| (n, look.give(v))).collect())
+            for (_, v) in &mut all {
+                if let Some(open) = v.open.take().filter(|_| !owns) {
+                    (v.truth, v.timeline) = open;
+                }
+            }
+            Ok(all)
         })
     }
     /// The save that last changed the text of a page, or that last changed a fact, if this caller may read it.
@@ -325,10 +398,15 @@ impl Snapshot<'_> {
                     let all = self.reader.children::<Link>(page)?;
                     all.into_iter().map(|(id, _)| (page, id)).collect()
                 }
-                Way::To => self.reader.backlinks(page)?,
+                Way::To => {
+                    let mut all = self.reader.backlinks(page)?;
+                    all.extend(look.links_from_elsewhere(page)?);
+                    all
+                }
             };
             for (from, id) in ends {
                 if let Some(l) = look.link(from, id)?
+                    && (way == Way::From || l.to == page)
                     && (kinds.is_empty() || kinds.contains(&&*l.kind))
                     && !out.add((from, l), max)
                 {
@@ -359,7 +437,7 @@ impl Snapshot<'_> {
             if look.on(page)? {
                 for (id, x) in self.reader.children::<R>(page)? {
                     if look.now.get::<R>(page, id)?.is_some() && is_shown(look, &x)? {
-                        out.push(look.give(x));
+                        out.push(look.give(x)?);
                     }
                 }
             }

@@ -346,6 +346,7 @@ fn a_load_replaces_a_page_with_its_embeddings_and_a_fact_by_its_label() {
         &dir.0,
         &[
             json!({ "change": { "PutMember": { "id": "bob" } } }),
+            json!({ "change": { "PutSource": { "id": "s" } } }),
             page("kettle", "The kettle whistles", Value::Null, Some("one")),
             fact("The kettle is red", "old", &[]),
             import(page("kettle", "The kettle whistles loudly", Value::Null, Some("two"))),

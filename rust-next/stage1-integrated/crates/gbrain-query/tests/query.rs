@@ -371,6 +371,7 @@ fn what_is_closed_or_purged_during_a_question_is_not_in_its_answer() {
         for step in [Step::Admitted, Step::Read] {
             let b = Brain::new();
             four(&b);
+            b.commit(Change::PutSource(Source { id: "t".into(), ..Source::default() }));
             let clean = b.ask("bob", "robot arm", Mode::Hybrid);
             let page = b.put(best("round/a").source("t"));
             assert_eq!(
@@ -618,7 +619,8 @@ fn an_index_that_is_behind_or_unchecked_is_not_complete() {
     assert!(!slugs(&a).contains(&"projects/arm"));
 
     let dir = std::env::temp_dir().join(format!("gbrain-query-unchecked-{}", std::process::id()));
-    let unchecked = gbrain_search::Indexes::open(&dir, 1, &[("chunks", DIMS)]).unwrap();
+    let of = gbrain_search::Of { brain: 1, made: 1 };
+    let unchecked = gbrain_search::Indexes::open(&dir, of, &[("chunks", DIMS)]).unwrap();
     let a = Search::new(&b.engine.store, &unchecked)
         .query(&Caller::member("bob"), &ask("robot arm", Mode::Keyword))
         .unwrap();

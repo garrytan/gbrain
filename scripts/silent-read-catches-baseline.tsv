@@ -7,8 +7,6 @@
 # finding (docs/research/gbrain-behavior-audit.md "The silent-failure class") that the fix for the row deletes.
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
 src/cli/commands/notability-eval.ts#run	catch_empty	1
-src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
-src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
 src/cli/fix-routing-provider.ts#cliRoutingProvider<anon@1>	catch_empty	2
@@ -684,7 +682,6 @@ src/core/bootstrap/lock.ts#readMeta	catch_empty	1
 src/core/bootstrap/opencode-json.ts#opencodeRemoteEntryExists	catch_empty	1
 src/core/bootstrap/opencode-json.ts#parseOpencodeEntryBearer	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#claudeAnyRegistrationExists>readJson	catch_empty	1
-src/core/bootstrap/plugin-lanes.ts#claudePluginEnabled	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#codexAnyRegistrationExists	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#codexPluginEnabled	catch_empty	1
 src/core/bootstrap/plugin-lanes.ts#pluginHookYields	catch_empty	2
@@ -1402,7 +1399,6 @@ src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
 src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
-src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
 src/core/persistence/links-preparation.ts#prepareFinishedLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1

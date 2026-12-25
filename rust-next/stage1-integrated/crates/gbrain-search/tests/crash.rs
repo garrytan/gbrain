@@ -1,9 +1,9 @@
 mod common;
 
-use common::{Done, Random, Recorder, Temp, all_bytes, every, find};
+use common::{Done, Random, Recorder, Temp, all_bytes, every, find, plain, again, of};
 use gbrain_search::files::{Step, Watch};
 use gbrain_search::quantize::{Code, Rotation, to_f16};
-use gbrain_search::{Indexes, words};
+use gbrain_search::{Indexes, Origin, words};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
@@ -29,7 +29,7 @@ impl Version {
 
     fn put(&self, index: &Indexes, page: u32) -> io::Result<()> {
         index.put_text(page, self.lsn, &self.text.iter().enumerate().map(|(i, t)| (i as u32, t.as_str())).collect::<Vec<_>>())?;
-        index.put_vectors("chunks", page, self.lsn, &self.vectors.iter().enumerate().map(|(i, v)| (i as u32, v.as_slice())).collect::<Vec<_>>())
+        index.put_vectors("chunks", page, self.lsn, &plain(&self.vectors.iter().enumerate().map(|(i, v)| (i as u32, v.as_slice())).collect::<Vec<_>>()))
     }
 
     fn is_in(&self, index: &Indexes, page: u32) -> bool {
@@ -131,7 +131,7 @@ impl Expected {
         let extra: Vec<u32> = known.into_iter().filter(|p| !self.now.contains_key(p)).collect();
         index.purge(&extra).unwrap();
         self.now.iter().filter(|(p, v)| !v.is_in(index, **p)).for_each(|(p, v)| v.put(index, *p).unwrap());
-        index.checked();
+        index.checked().unwrap();
     }
 
     fn check_all(&self, index: &Indexes, r: &mut Random) {
@@ -158,7 +158,7 @@ fn check_cut(ops: &[Op], ends: &[usize], count: usize, dir: &Path, r: &mut Rando
     ops[..done].iter().for_each(|op| expected.apply(op));
     expected.check_purged(dir, &turn);
 
-    let index = Indexes::open(dir, 1, COLUMNS).unwrap();
+    let index = Indexes::open(dir, of(1), COLUMNS).unwrap();
     assert!(index.text().whole() && index.column("chunks").unwrap().whole(), "a power cut isn't damage");
     let purging: &[u32] = if let Some(Op::Purge(pages)) = ops.get(done) { pages } else { &[] };
     // A page that was put again since the flush may be missing: the log has it.
@@ -180,7 +180,7 @@ fn check_cut(ops: &[Op], ends: &[usize], count: usize, dir: &Path, r: &mut Rando
     expected.check_all(&index, r);
     index.flush().unwrap();
     drop(index);
-    let index = Indexes::open(dir, 1, COLUMNS).unwrap();
+    let index = Indexes::open(dir, of(1), COLUMNS).unwrap();
     expected.check_all(&index, r);
     expected.check_purged(dir, &turn);
 }
@@ -190,7 +190,7 @@ fn a_power_cut_at_any_step_loses_nothing_flushed_and_brings_nothing_back() {
     for (seed, first, then, every) in [(2, 12, 120, 1), (3, 12, 120, 1), (4, 60, 250, 3)] {
         let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
         let ops = script(seed, first, then);
-        let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap();
+        let index = Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(recorder.watch())).unwrap();
         let start = recorder.count();
         let ends: Vec<usize> = ops
             .iter()
@@ -228,7 +228,7 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
     let total = {
         let temp = Temp::new();
         let (watch, seen) = failing(usize::MAX - 9, 0);
-        let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch)).unwrap();
+        let index = Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(watch)).unwrap();
         ops.iter().for_each(|op| op.run(&index).unwrap());
         seen.load(SeqCst)
     };
@@ -237,8 +237,8 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
     for at in 0..total {
         let temp = Temp::new();
         let (watch, seen) = failing(at, at % 3);
-        let Ok(mut index) = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch.clone())) else {
-            assert!(Indexes::open(&temp.0, 1, COLUMNS).is_ok());
+        let Ok(mut index) = Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(watch.clone())) else {
+            assert!(Indexes::open(&temp.0, of(1), COLUMNS).is_ok());
             continue;
         };
         let mut expected = Expected::default();
@@ -252,7 +252,7 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
                 // An index that can't tell what the disk holds refuses until it is opened again.
                 if attempt > 4 {
                     drop(index);
-                    index = Indexes::open(&temp.0, 1, COLUMNS).unwrap();
+                    index = Indexes::open(&temp.0, of(1), COLUMNS).unwrap();
                     expected.repair(&index);
                 }
             }
@@ -264,7 +264,7 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
         expected.check_all(&index, &mut r);
         index.flush().unwrap();
         drop(index);
-        expected.check_all(&Indexes::open(&temp.0, 1, COLUMNS).unwrap(), &mut r);
+        expected.check_all(&Indexes::open(&temp.0, of(1), COLUMNS).unwrap(), &mut r);
     }
 }
 
@@ -272,7 +272,7 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
 #[test]
 fn a_purge_called_again_after_a_power_cut_leaves_nothing_to_a_second_one() {
     let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
-    let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap();
+    let index = Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(recorder.watch())).unwrap();
     index.put_text(1, 1, &[(0, "keep")]).unwrap();
     index.put_text(2, 1, &[(0, "secret")]).unwrap();
     index.flush().unwrap();
@@ -285,7 +285,7 @@ fn a_purge_called_again_after_a_power_cut_leaves_nothing_to_a_second_one() {
         let cut = Temp::new();
         recorder.cut(&temp.0, count, 1, &cut.0);
         let again = Arc::new(Recorder::default());
-        Indexes::open_watched(&cut.0, 1, COLUMNS, Some(again.watch())).unwrap().purge(&[2]).unwrap();
+        Indexes::open_watched(&cut.0, of(1), COLUMNS, Some(again.watch())).unwrap().purge(&[2]).unwrap();
         let steps = again.steps.lock().unwrap();
         let removed = steps.iter().rposition(|(p, d)| matches!(d, Done::Remove) && p.file_name().unwrap().to_string_lossy().starts_with("words-"));
         if let Some(at) = removed {
@@ -328,8 +328,8 @@ fn a_purge_repeated_after_a_start_outlasts_a_power_cut() {
                     watch(path, step)
                 })
             };
-            let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch)).unwrap();
-            index.put_vectors("chunks", 2, 1, &[(0, &v)]).unwrap();
+            let index = Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(watch)).unwrap();
+            index.put_vectors("chunks", 2, 1, &plain(&[(0, &v)])).unwrap();
             if flushed {
                 index.flush().unwrap();
             } else {
@@ -342,12 +342,12 @@ fn a_purge_repeated_after_a_start_outlasts_a_power_cut() {
             }
             stopped += 1;
             drop(index);
-            Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap().purge(&[2]).unwrap();
+            Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(recorder.watch())).unwrap().purge(&[2]).unwrap();
             for seed in 0..8 {
                 let cut = Temp::new();
                 recorder.cut(&temp.0, recorder.count(), seed, &cut.0);
                 assert_eq!(find(&all_bytes(&cut.0), &traces), None, "flushed {flushed}, lost {lost}, stopped at {stop}");
-                assert!(Indexes::open(&cut.0, 1, COLUMNS).unwrap().column("chunks").unwrap().version(2).is_none());
+                assert!(Indexes::open(&cut.0, of(1), COLUMNS).unwrap().column("chunks").unwrap().version(2).is_none());
             }
         }
         assert!(stopped >= 4, "{stopped}");
@@ -372,10 +372,10 @@ fn a_flush_after_a_killed_one_keeps_the_page_through_a_power_cut() {
                 watch(path, step)
             })
         };
-        let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(watch)).unwrap();
-        index.put_vectors("chunks", 2, 1, &[(0, &versions[0])]).unwrap();
+        let index = Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(watch)).unwrap();
+        index.put_vectors("chunks", 2, 1, &plain(&[(0, &versions[0])])).unwrap();
         index.flush().unwrap();
-        index.put_vectors("chunks", 2, 2, &[(0, &versions[1])]).unwrap();
+        index.put_vectors("chunks", 2, 2, &plain(&[(0, &versions[1])])).unwrap();
         left.store(stop, SeqCst);
         if index.flush().is_ok() {
             assert!(stop >= 4, "{stop}");
@@ -383,12 +383,12 @@ fn a_flush_after_a_killed_one_keeps_the_page_through_a_power_cut() {
         }
         drop(index);
         let before = recorder.count();
-        Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap().flush().unwrap();
+        Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(recorder.watch())).unwrap().flush().unwrap();
         for count in before..=recorder.count() {
             for seed in 0..8 {
                 let cut = Temp::new();
                 recorder.cut(&temp.0, count, seed, &cut.0);
-                let index = Indexes::open(&cut.0, 1, COLUMNS).unwrap();
+                let index = Indexes::open(&cut.0, of(1), COLUMNS).unwrap();
                 let (lsn, _) = index.column("chunks").unwrap().version(2).unwrap_or_else(|| panic!("lost, stopped at {stop}, cut at {count}"));
                 let found = index.search_vectors("chunks", &versions[lsn as usize - 1], every(), 1).unwrap().hits;
                 assert!(found.len() == 1 && found[0].score > 0.999, "stopped at {stop}, cut at {count}: {found:?}");
@@ -396,4 +396,53 @@ fn a_flush_after_a_killed_one_keeps_the_page_through_a_power_cut() {
             }
         }
     }
+}
+
+/// The store was rebuilt, so the pages have new numbers. The power fails at any step of the first start after that, then once more. Every vector
+/// is still found by what it was made from, and in the end nothing of the store before is left.
+#[test]
+fn a_power_cut_after_a_rebuild_costs_no_embedding() {
+    let mut r = Random(8);
+    let made: Vec<(Origin, Vec<f32>)> = (0..12).map(|i| (Origin::of("model", &format!("text {i}")), r.vector(DIMS))).collect();
+    let fill = |index: &Indexes, first: u32| {
+        for (i, (origin, vector)) in made.iter().enumerate() {
+            index.put_vectors("chunks", first + i as u32, 1, &[(0, *origin, vector)]).unwrap();
+        }
+        index.flush().unwrap();
+    };
+    // Like the caller after a rebuild: other numbers, and in another order.
+    let compare = |index: &Indexes, first: u32, at: &str| {
+        for (i, (origin, _)) in made.iter().rev().enumerate() {
+            assert!(index.take_vectors("chunks", first + i as u32, 1, &[(0, *origin)]).unwrap().is_empty(), "{at}: text {i} from the end");
+        }
+        index.checked()
+    };
+    let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
+    fill(&Indexes::open_watched(&temp.0, of(1), COLUMNS, Some(recorder.watch())).unwrap(), 0);
+    let before = recorder.count();
+    let index = Indexes::open_watched(&temp.0, again(2), COLUMNS, Some(recorder.watch())).unwrap();
+    compare(&index, 100, "whole").unwrap();
+    drop(index);
+    let mut aside = 0;
+    for count in before..=recorder.count() {
+        for seed in 0..6 {
+            let cut = Temp::new();
+            recorder.cut(&temp.0, count, seed, &cut.0);
+            let at = format!("cut at {count}, {seed}");
+            aside += usize::from(cut.0.join("vectors-chunks/old-slots").exists());
+            // Rebuilt once more, or the same store again.
+            for store in [2 + seed % 2, 2 + seed % 3] {
+                let index = Indexes::open(&cut.0, again(u128::from(store)), COLUMNS).unwrap();
+                assert!(index.column("chunks").unwrap().whole(), "{at}");
+                compare(&index, 100, &at).unwrap();
+                assert_eq!(index.column("chunks").unwrap().pages(), (100..112).collect(), "{at}");
+                for (i, (_, vector)) in made.iter().rev().enumerate() {
+                    let hit = index.search_vectors("chunks", vector, every(), 1).unwrap().hits[0];
+                    assert!(hit.page == 100 + i as u32 && hit.score > 0.999, "{at}: {hit:?}");
+                }
+                assert!(!cut.0.join("vectors-chunks/old-slots").exists() && !cut.0.join("vectors-chunks/old-vectors").exists());
+            }
+        }
+    }
+    assert!(aside > 20, "{aside}");
 }
