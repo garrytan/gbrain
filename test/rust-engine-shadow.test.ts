@@ -1418,9 +1418,12 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       try {
         h.sup.send(sample(0)); await turn(); const s0 = h.sessions[0]!;
         h.disk.failing = true; h.sup.owe(1); await turn(); failClear = 2;
-        h.disk.failing = false; await wait(150);
+        h.disk.failing = false;
+        const marker = join(h.dir, `write-pending.${s0}.json`);
+        for (let i = 0; i < 500 && existsSync(marker); i++) await wait(10); // two failed tries can take longer than a fixed wait on a busy machine
+        await wait(100); // time for a second write, if there were one
         expect(h.owed(0)).toMatchObject({ owed: 2 });
-        expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(false); // cleared on a later try
+        expect(existsSync(marker)).toBe(false); // cleared on a later try
         expect(h.okWrites.filter((n) => n === 2)).toHaveLength(1); // written once, never again for the clean-up
       } finally { spy.mockRestore(); h.done(); }
     });
