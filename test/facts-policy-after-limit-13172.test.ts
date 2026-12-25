@@ -116,6 +116,11 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
       await engine.initSchema();
     }
     noteSchemaVersion(engine, LATEST_VERSION);
+    // Keep autovacuum off the tens of thousands of rows this file inserts:
+    // the row-level-security test takes an ACCESS EXCLUSIVE lock with
+    // ALTER TABLE facts, and Postgres reports a deadlock instead of waiting
+    // when an autovacuum worker holds the table (runs 51695874451, 51696235576).
+    if (backend === 'postgres') await engine.executeRaw('ALTER TABLE facts SET (autovacuum_enabled = off, toast.autovacuum_enabled = off)');
     const [col] = await engine.executeRaw<{ dims: number; type: string }>(`SELECT a.atttypmod AS dims, t.typname AS type FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
       WHERE a.attrelid = 'facts'::regclass AND a.attname = 'embedding'`);
     const dims = Number(col!.dims);
@@ -181,6 +186,7 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
     try {
       for (const t of ['write_gate_receipts', 'needs_rederive', 'fact_withdrawals', 'facts', 'pages']) await engine.executeRaw(`DELETE FROM ${t} WHERE source_id = ANY($1::text[])`, [SOURCES]);
       await engine.executeRaw('DELETE FROM sources WHERE id = ANY($1::text[])', [SOURCES]);
+      await engine.executeRaw('ALTER TABLE facts RESET (autovacuum_enabled, toast.autovacuum_enabled)');
     } finally {
       await teardownDB();
     }
