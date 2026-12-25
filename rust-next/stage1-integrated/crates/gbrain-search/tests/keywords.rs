@@ -220,7 +220,7 @@ fn a_joined_file_never_brings_back_an_older_version() {
 }
 
 #[test]
-fn other_brains_and_damaged_files_are_reported_and_dropped() {
+fn damaged_files_are_reported_and_those_of_another_store_go() {
     let temp = Temp::new();
     let dir = Dir::open(&temp.0, None).unwrap();
     let index = Keywords::open(&dir, 1).unwrap();
@@ -252,7 +252,7 @@ fn other_brains_and_damaged_files_are_reported_and_dropped() {
     assert!(index.whole() && index.len() == 6);
     drop(index);
     let index = Keywords::open(&dir, 2).unwrap();
-    assert!(!index.whole() && index.is_empty() && index.pages().is_empty());
+    assert!(index.whole() && index.is_empty() && index.pages().is_empty());
     assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 1);
 }
 

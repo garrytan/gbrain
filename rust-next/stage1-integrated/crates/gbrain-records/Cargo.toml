@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+gbrain-git = { workspace = true }
 redb = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true, features = ["rc"] }

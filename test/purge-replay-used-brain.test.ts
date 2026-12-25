@@ -149,6 +149,8 @@ for (const kind of testBackends()) {
       for (const slug of ['notes/mine', 'notes/theirs']) await purgePage(first, slug);
       const lines = await purgeLinesFromDatabase(first), result: PurgeReplayResult = await replay(second, archivedAt, lines);
       expect(await history()).toEqual(before);
+      // The replay records its restore time with sub-millisecond precision; a known_as_of taken in that same millisecond reads as inside the restore gap.
+      await Bun.sleep(5);
       expect((await call(second, 'get_page', { slug: 'notes/mine', known_as_of: new Date().toISOString() })).compiled_truth).toContain('The only account of the visit.');
       expect(await second.executeRaw('SELECT slug FROM pages ORDER BY slug')).toEqual([{ slug: 'notes/mine' }]);
       expect((await call(second, 'get_page', { slug: 'notes/mine' })).compiled_truth).toContain('The only account of the visit.');
