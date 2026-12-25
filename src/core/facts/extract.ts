@@ -24,8 +24,10 @@
  */
 
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
-import { chat, embedOne, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
-import { classifyGlobalLlmError, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
+import { chat, embed, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
+import { classifyGlobalLlmError, readProviderFailureSignals, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
+import { isEmbeddingZeroNormError } from '../ai/embedding-guard.ts';
+import { readPartialEmbedProgress } from '../ai/embed-batch-plan.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import type { ChatResult } from '../ai/gateway.ts';
 import { INJECTION_PATTERNS, restoreNeutralized } from '../think/sanitize.ts';
@@ -889,22 +891,6 @@ export async function extractFactsFromTurnWithOutcome(
       ? candidate.notability as FactNotability
       : 'medium';
 
-    let embedding: Float32Array | null = null;
-    let embeddingModel: string | null = null;
-    try {
-      if (embedFacts) {
-        embeddingModel = input.embedding?.model ?? getEmbeddingModel();
-        embedding = await embedOne(factText, { abortSignal: input.abortSignal, inputType: 'document', embeddingModel,
-          ...(input.embedding ? { embeddingModel: input.embedding.model, dimensions: input.embedding.dimensions } : {}) });
-      }
-    } catch (err) {
-      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
-      if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
-      // Gateway-down → NULL embedding; classifier still runs without
-      // fast-path. (eE8 distinction.)
-      embedding = null;
-    }
-
     // v0.35.4 (D-CDX-2) — typed-claim threading. Normalize the metric label
     // here so all storage paths see canonical lowercase snake_case names.
     // Value is already a finite number from parseExtractorJson; unit and
@@ -932,8 +918,8 @@ export async function extractFactsFromTurnWithOutcome(
       source_session: input.sessionId ?? null,
       confidence,
       notability,
-      embedding,
-      embedding_model: embedding ? embeddingModel : null,
+      embedding: null,
+      embedding_model: null,
       claim_metric: claimMetric,
       claim_value:  claimValue,
       claim_unit:   claimUnit,
@@ -948,6 +934,16 @@ export async function extractFactsFromTurnWithOutcome(
     });
   }
 
+  if (embedFacts && facts.length > 0) {
+    const vectors = await embedFactTexts(facts.map(f => f.fact), input);
+    const embeddingModel = vectors.some(Boolean) ? input.embedding?.model ?? getEmbeddingModel() : null;
+    facts.forEach((f, i) => {
+      if (!vectors[i]) return;
+      f.embedding = vectors[i]!;
+      f.embedding_model = embeddingModel;
+    });
+  }
+
   if (junkSkipped > 0) {
     process.stderr.write(
       `[facts-extract] junk filter dropped ${junkSkipped} candidate(s) (source=${input.source})\n`,
@@ -955,6 +951,32 @@ export async function extractFactsFromTurnWithOutcome(
   }
 
   return { ok: true, facts };
+}
+
+/** Statuses with which a provider refuses a request for what one of its texts holds. */
+const INPUT_REFUSAL_STATUSES = new Set([400, 413, 422]);
+
+/**
+ * One embedding request for all facts of a turn (#13227), aligned with `texts`. A null leaves that fact without a
+ * vector: it is stored anyway, and the classifier runs without its fast path. When the provider refuses the request
+ * because of its input, each text is sent alone, so one refused text costs only its own vector. An outage, a rate
+ * limit or a bad key is not retried here.
+ */
+async function embedFactTexts(texts: string[], input: ExtractInput): Promise<(Float32Array | null)[]> {
+  try {
+    return await embed(texts, { abortSignal: input.abortSignal, inputType: 'document',
+      embeddingModel: input.embedding?.model ?? getEmbeddingModel(), dimensions: input.embedding?.dimensions });
+  } catch (err) {
+    rethrowIfAborted(input.abortSignal, 'facts extract aborted');
+    if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
+    const paid = isEmbeddingZeroNormError(err) ? err.vectors : readPartialEmbedProgress(err)?.vectors;
+    if (paid) return paid;
+    const { status } = readProviderFailureSignals(err);
+    if (texts.length === 1 || status === undefined || !INPUT_REFUSAL_STATUSES.has(status)) return texts.map(() => null);
+    const vectors: (Float32Array | null)[] = [];
+    for (const text of texts) vectors.push(...await embedFactTexts([text], input));
+    return vectors;
+  }
 }
 
 // Once-per-(reason, process) memo for the best-effort wrapper below — its
