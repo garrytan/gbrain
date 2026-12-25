@@ -107,7 +107,8 @@ test('a refused or previewed forget', async () => withEnv({ GBRAIN_HOME: home },
   expect(await output(() => runForget(engine, ['--purge', '--match', 'plays chess']))).toContain('gbrain forget <id> --purge --brain work-brain');
   const refused = await said(id, '--purge');
   expect(refused).toContain(`gbrain forget ${id} --purge --dry-run --brain work-brain)`);
-  expect(refused).toContain(`gbrain forget ${id} --purge --yes --brain work-brain --request-id <new uuid>`);
+  expect(refused).toContain('run the command it prints. Reuse its request id to retry.');
+  expect(refused).not.toContain('--purge --yes');
   const op = await operations.find(o => o.name === 'purge_fact')!.handler({ engine, config: { engine: 'pglite' }, remote: false, dryRun: false, sourceId: 'default', logger: console }, { id: Number(id), confirm: 'wrong', request_id: crypto.randomUUID() })
     .then(() => null, (e: { suggestion?: string }) => e.suggestion);
   expect(op).toContain(`gbrain forget ${id} --purge --dry-run --brain work-brain)`);

@@ -74,7 +74,7 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
   };
 }
 
-const PRINTED_COMMAND = /\bgbrain (?:forget|doctor)(?: (?:--source(?: [A-Za-z0-9_./:@-]+)?|--[a-z-]+|<[a-z_-]+>|[0-9a-f-]{8,}|\d+|"[^"]*"))+/g;
+const PRINTED_COMMAND = /\bgbrain (?:forget|doctor)(?: (?:--source [a-z0-9-]+|--[a-z-]+|<[a-z_-]+>|[0-9a-f-]{8,}|\d+|"[^"]*"))+/g;
 const namingBrain = (text: string) => text.replace(PRINTED_COMMAND, command => onThisBrain(command.match(/"[^"]*"|\S+/g) ?? [command]).join(' '));
 
 /**
@@ -225,7 +225,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
       typed = true;
     } else if (!args.includes('--yes') || !requestId) {
       throw opError('confirmation_required', 'A purge without a terminal needs --yes and --request-id.',
-        `Show the user the dry run (${commandOnThisBrain('forget', idArg, '--purge', '--dry-run', ...named)}), then, with their agreement, run ${commandOnThisBrain('forget', idArg, '--purge', '--yes')} --request-id <new uuid>. Reuse that request id to retry.`,
+        `Show the user the dry run (${commandOnThisBrain('forget', idArg, '--purge', '--dry-run', ...named)}), then, with their agreement, run the command it prints. Reuse its request id to retry.`,
         { fix: { argv: ['gbrain', 'forget', idArg, '--purge', '--dry-run', '--json', ...named], consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Prints what the purge would remove, residuals first, without changing anything.' } });
     }
