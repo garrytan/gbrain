@@ -74,8 +74,8 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
   };
 }
 
-const PRINTED_COMMAND = /\bgbrain (?:forget|doctor)(?: (?:--[a-z-]+|<[a-z_-]+>|[0-9a-f-]{8,}|\d+))+/g;
-const namingBrain = (text: string) => text.replace(PRINTED_COMMAND, command => onThisBrain(command.split(' ')).join(' '));
+const PRINTED_COMMAND = /\bgbrain (?:forget|doctor)(?: (?:--source(?: [A-Za-z0-9_./:@-]+)?|--[a-z-]+|<[a-z_-]+>|[0-9a-f-]{8,}|\d+|"[^"]*"))+/g;
+const namingBrain = (text: string) => text.replace(PRINTED_COMMAND, command => onThisBrain(command.match(/"[^"]*"|\S+/g) ?? [command]).join(' '));
 
 /**
  * A purge result for this terminal: its `next` commands name the brain, and `brain` does when this machine has more than one.
