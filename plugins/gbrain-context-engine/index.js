@@ -21617,7 +21617,7 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
   const flagged = trustedSql(activationSuppressedSql("facts", "f"));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
   SELECT i.row_num,
-    (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug AND p.deleted_at IS NULL LIMIT 1) AS page_tier,
+    (SELECT p.trust_tier FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug LIMIT 1) AS page_tier,
     (SELECT f.trust_tier FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num
       ORDER BY f.id DESC LIMIT 1) AS row_tier,
     (SELECT ${flagged} FROM facts f WHERE f.source_id = v.source_id AND f.source_markdown_slug = v.slug AND f.row_num = i.row_num

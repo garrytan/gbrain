@@ -51,7 +51,12 @@ import { asciiLower } from '../edge-whitespace.ts';
 const FENCE_EDIT_OPERATIONS = ['remember', 'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
   'decide_proposal', 'loops_close', 'relink_facts', 'retire_connector_facts', 'add_timeline_entry', 'add_link', 'remove_link', 'trust_release'];
 /** Page writes whose caller supplies the page content: they stamp the marker and can lower the page (CEO-12). */
-const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version', 'restore_page'];
+const CONTENT_OPERATIONS = ['put_page', 'capture', 'edit_page', 'append_page', 'revert_version'];
+
+/** Page writes that leave the page row's own tier as it is: fence edits, and a restore, which adds no text to the page it brings back (#13829). */
+export function keepsPageTier(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
+  return row.operation === 'restore_page' || isFenceEditWrite(row);
+}
 
 export function isFenceEditWrite(row: Pick<WriteRequest, 'operation' | 'intent'>): boolean {
   return FENCE_EDIT_OPERATIONS.includes(row.operation)
@@ -80,10 +85,11 @@ export function pageWriteTrust(row: Pick<WriteRequest, 'id' | 'operation' | 'aut
 /**
  * The tier the page write gate assesses (ENG-18: the tier the page row ends
  * with): a writer below operator_curated cannot raise the page, so the gate
- * sees min(writer, stored). Fence edits are gated per row, not here.
+ * sees min(writer, stored), or the stored tier for a restore. Fence edits are gated per row, not here.
  */
 export function pageGateTrust(row: Pick<WriteRequest, 'operation' | 'intent'>, trust: WriteTrust | undefined, stored: TrustTier | null): WriteTrust | undefined {
   if (!trust || isFenceEditWrite(row)) return undefined;
+  if (stored && keepsPageTier(row)) return { ...trust, tier: stored };
   return stored && compareTrust(trust.tier, OWNER_TIER_FLOOR) < 0 ? { ...trust, tier: minTrust(trust.tier, stored) } : trust;
 }
 
@@ -405,7 +411,8 @@ export function withLabels(frontmatter: Record<string, unknown>, labels: Record<
 export async function recordAgentPageLowering(tx: BrainEngine, row: Pick<WriteRequest, 'operation' | 'source_id' | 'slug'> & { intent?: WriteRequest['intent'] | null },
   prior: { tier: TrustTier; revision: string | null; pageTier?: TrustTier | null } | null, proposer?: string, labels?: HeldPrivacyLabels | null): Promise<{ proposal_ref: string } | null> {
   const derived = !CONTENT_OPERATIONS.includes(row.operation) && declaresDerivation(row.intent);
-  if (!prior || !(proposer || CONTENT_OPERATIONS.includes(row.operation) || derived)) return null;
+  // A restore lowers nothing; it only carries a pending item to the restored page's revision.
+  if (!prior || !(proposer || row.operation === 'restore_page' || CONTENT_OPERATIONS.includes(row.operation) || derived)) return null;
   const snapshot = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   const [page] = snapshot ? await tx.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id = $1', [snapshot.page.id]) : [];
   if (!snapshot || !page) return null;
