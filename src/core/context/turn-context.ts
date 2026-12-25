@@ -551,8 +551,11 @@ export async function assembleTurnContext(
   let armsTimedOut = false;
   const correctionsDue = Boolean(opts.ownerSession && lastTurn?.role === 'user' && lastTurn.text?.trim());
   const correctionsCut = correctionsDue && turnDeadlineAt !== undefined && turnDeadlineAt - Date.now() <= 25;
+  let correctionsTimedOut = false;
   const correctionsArm = correctionsDue && !correctionsCut
-    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn!.text).catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
+    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn!.text)
+      .then((r) => { correctionsTimedOut = r.timedOut; return r.lines; })
+      .catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
     : Promise.resolve([] as string[]);
   if (turnDeadlineAt !== undefined) {
     const timed = await raceDeadline(Promise.all([pointersVolunteerArm.then((r) => { reflex = r; }), factsArm.then((f) => { rawFacts = f; }), correctionsArm.then((c) => { correctionLines = c; })]).then(() => {}), Math.max(1, turnDeadlineAt - Date.now()));
@@ -581,7 +584,7 @@ export async function assembleTurnContext(
     );
   }
   const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
-  const degradedReason = budget.degradedReason ?? (armsTimedOut || correctionsCut ? 'server_budget' : mergedCorrections.truncated ? 'budget_trimmed' : undefined);
+  const degradedReason = budget.degradedReason ?? (armsTimedOut || correctionsCut || correctionsTimedOut ? 'server_budget' : mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {
     text: mergedCorrections.text,
