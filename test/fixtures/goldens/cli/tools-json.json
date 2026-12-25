@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367231,
-    "stdoutSha256": "d5ee17371f14cbd69882a931cdc7b0127c11ca7846911847433aa7ca9c3e4620",
+    "stdoutBytes": 369254,
+    "stdoutSha256": "c6bcd1d594ab01c9dbe8e93f8efe2f61dca4c3d9cc126e778f255d9555848653",
     "toolNames": [
       "remember",
       "entity",
@@ -105,6 +105,7 @@
       "reveal_secret",
       "check_claims",
       "correct",
+      "save_scoped_correction",
       "correct_explain",
       "policy_check",
       "agent_policy",
@@ -5227,6 +5228,75 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "scope": "write"
+      },
+      {
+        "description": "Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts it fits show it. Relay next.user_message.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "save_scoped_correction",
+        "parameters": {
+          "content_origin": "string?",
+          "correction": "string",
+          "entity": "string?",
+          "provenance": "string?",
+          "replaces": "string?",
+          "request_id": "string?",
+          "sends": "string?",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "content_origin": {
+              "description": "user_said only; tool_output and inferred are refused.",
+              "enum": [
+                "user_said",
+                "tool_output",
+                "inferred"
+              ],
+              "type": "string"
+            },
+            "correction": {
+              "description": "The user's own words, one sentence.",
+              "type": "string"
+            },
+            "entity": {
+              "description": "Page slug, when it applies to one subject only.",
+              "type": "string"
+            },
+            "provenance": {
+              "description": "Where the user said it.",
+              "type": "string"
+            },
+            "replaces": {
+              "description": "Fact number of the saved correction this one replaces.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Reuse only to retry.",
+              "type": "string"
+            },
+            "sends": {
+              "description": "Only if the user said so: also hold matching sends. Omit to only show the words.",
+              "enum": [
+                "draft-only",
+                "ask-first",
+                "never"
+              ],
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Write source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "correction"
+          ],
           "type": "object"
         },
         "scope": "write"

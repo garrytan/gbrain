@@ -148,6 +148,7 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     storage_register: { card: { id: 'card-probe', title: 'Probe Card', kind: 'backup', status: 'archived', locations: [{ store: 's3', bucket: 'b', path: 'p', verified_at: '2026-01-01T00:00:00Z' }] } },
     storage_update: { id: 'card-probe', expected_revision: 'rev-1', patch: { title: 'Updated' } },
     correct: { rule: 'Never abbreviate Acme example.', scope: 'me' },
+    save_scoped_correction: { correction: 'Prepare the Acme example digest as a draft only.', provenance: 'dry-run probe' },
     policy_reserve: { verb: 'send', amount: 1, currency: 'USD', summary: 'test' },
     log_action: { verb: 'send', summary: 'test' },
     action_propose: { task_id: 'tsk_dry_run_probe', op_id: 'op_dry_run_probe', channel: 'email', intent_kind: 'send_email', audience: ['internal-review@acme-example.com'], payload: { subject: 'Probe', body: 'Dry run' } },

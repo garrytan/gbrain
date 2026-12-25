@@ -8,7 +8,7 @@ addition/exclusion).
 
 ## MCP surface note (read once)
 
-The plugin's MCP server runs `gbrain serve --surface full` — 237
+The plugin's MCP server runs `gbrain serve --surface full` — 238
 operations. The Claude Code plugin adds `--advertise verbs`,
 so its tool list starts with the everyday memory tools, the same list
 `gbrain setup claude-code` gives. Any other tool loads on request with
