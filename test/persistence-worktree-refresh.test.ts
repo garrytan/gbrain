@@ -1031,26 +1031,32 @@ test('13. drain starvation: a writer every 50 ms is refused during draining and 
   const outcomes: string[] = [];
   const inFlight = new Set<Promise<void>>();
   let requeued = false;
-  // A steady 50 ms cadence even when one admission is slow: a serial loop turns a loaded host into one attempt every
-  // several seconds, so the fourth refusal (which releases the effect) can land after --wait-drain gives up.
-  const attempt = () => {
+  let cadence: ReturnType<typeof setInterval> | undefined;
+  let stop = false;
+  // Before the fence one slow admission would otherwise stretch the loop to one attempt every several seconds, so hold a
+  // single attempt until the first refusal. After the fence every attempt is refused and queues nothing, so a steady
+  // 50 ms cadence can overlap them.
+  const attempt = (): Promise<void> => {
     const pending = (async () => {
       try { await f.put(f.alpha, `notes/w-${randomUUID().slice(0, 8)}`, page('W', 'steady traffic')); outcomes.push('accepted'); }
       catch (error) { outcomes.push((error as { code?: string }).code ?? 'error'); }
+      if (!cadence && outcomes.includes('worktree_refreshing')) cadence = setInterval(attempt, 50);
       if (!requeued && outcomes.filter(code => code === 'worktree_refreshing').length >= 4) {
         requeued = true;
         await f.engine.executeRaw('UPDATE persistence_effects SET next_attempt_at=now() WHERE id=$1', [effect]);
       }
     })().finally(() => { inFlight.delete(pending); });
     inFlight.add(pending);
+    return pending;
   };
-  attempt();
-  const cadence = setInterval(attempt, 50);
+  const drive = (async () => {
+    while (!cadence && !stop) { await attempt(); if (!cadence) await new Promise(resolve => setTimeout(resolve, 50)); }
+  })();
   let result;
   try {
     await new Promise(resolve => setTimeout(resolve, 120));
     result = await refreshWorktree(f.engine, f.alpha, { waitDrainMs: 15_000 });
-  } finally { clearInterval(cadence); await Promise.all([...inFlight]); }
+  } finally { stop = true; clearInterval(cadence); await drive; await Promise.all([...inFlight]); }
   expect(result.status).toBe('completed');
   expect(result.target_head).toBe(target);
   expect(outcomes.filter(code => code === 'worktree_refreshing').length).toBeGreaterThan(3);
