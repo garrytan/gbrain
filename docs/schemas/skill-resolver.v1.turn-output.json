@@ -114,6 +114,17 @@
         },
         "role": {
           "type": "string"
+        },
+        "hardening_docs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Further files the skill asks to be read before acting."
+        },
+        "rev": {
+          "type": "string",
+          "description": "The revision of a saved lesson."
         }
       }
     },
@@ -210,6 +221,7 @@
       "enum": [
         "ack",
         "no_match",
+        "domain_abstained",
         null
       ]
     },
@@ -223,6 +235,7 @@
         "no_match",
         "filtered",
         "weak_top_match",
+        "domain_abstained",
         "deduped",
         "paced",
         "budget_exhausted",
@@ -663,6 +676,112 @@
         }
       }
     },
+    "vetoes": {
+      "type": "array",
+      "description": "Matching skills left out because they do not apply to the turn.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "catalog",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "catalog": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "anti_trigger",
+              "missing_failure_mode",
+              "user_skip_checks",
+              "commerce_intent",
+              "domain_incoherent",
+              "non_action_framing"
+            ]
+          },
+          "matched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "score": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "active_task": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The session's current skill task. Advisory only: it grants no permission.",
+      "required": [
+        "id",
+        "catalog",
+        "status",
+        "continuity_applied",
+        "advisory_only",
+        "grants_execution_authority",
+        "read_confirmed",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "catalog": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "active",
+            "paused",
+            "cancelled"
+          ]
+        },
+        "continuity_applied": {
+          "type": "boolean"
+        },
+        "advisory_only": {
+          "const": true
+        },
+        "grants_execution_authority": {
+          "const": false
+        },
+        "read_confirmed": {
+          "type": "boolean"
+        },
+        "guardrails": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "enum": [
+            "established",
+            "refreshed",
+            "status_followup",
+            "contextual_followup",
+            "retry_continuity",
+            "paused",
+            "paused_no_auto_resume",
+            "cancelled",
+            "cancelled_no_auto_resume",
+            "expired",
+            "topic_switched"
+          ]
+        }
+      }
+    },
     "meta": {
       "type": "object",
       "additionalProperties": false,
@@ -686,6 +805,9 @@
         },
         "index_stale": {
           "type": "boolean"
+        },
+        "applicability_config_invalid": {
+          "type": "string"
         }
       }
     }
