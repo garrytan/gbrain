@@ -2861,6 +2861,7 @@
           "private keywordStatementTimeout",
           "private keywordStatementTimeoutSetting",
           "private keywordTimeouts",
+          "private leadingMinChunks",
           "private linkRead",
           "private onPoisoned",
           "private open",

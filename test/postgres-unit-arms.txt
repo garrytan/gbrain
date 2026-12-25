@@ -1255,6 +1255,7 @@ test/search-keyword-evidence-label-gbra449.test.ts
 test/search-operator-meeting-quote.test.ts
 test/search-read-keyword-bound.test.ts
 test/search-remote-page-cap.test.ts
+test/search-steps-within-limit.test.ts
 test/search-transcript-quote-8384.test.ts
 test/search-transcript-quote-8384b.test.ts
 test/search-transcript-quote-budget.test.ts

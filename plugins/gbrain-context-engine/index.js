@@ -8655,7 +8655,7 @@ function isMissingSchemaObject(error, kind, names) {
   const identifier = match?.[1] ?? match?.[2];
   return identifier !== undefined && wanted.has(identifier.split(".").pop());
 }
-var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys;
+var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys, _warnedLast;
 var init_utils = __esm(() => {
   init_quarantine();
   init_embed_skip();
@@ -8672,6 +8672,7 @@ var init_utils = __esm(() => {
     "trust_tier"
   ];
   _warnedKeys = new Set;
+  _warnedLast = new Map;
 });
 
 // src/core/guests/note.ts
