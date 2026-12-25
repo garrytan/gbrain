@@ -121,6 +121,7 @@ GBrain distinguishes trusted local CLI callers (`OperationContext.remote = false
 3. [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md) — agent install, search-mode matrix, opt-ins, verification, upgrades.
 4. [brains-and-sources.md](docs/architecture/brains-and-sources.md) & [brain-routing.md](skills/conventions/brain-routing.md) — brain (DB) vs source (repo) routing.
 5. [skills/RESOLVER.md](skills/RESOLVER.md) — skill dispatcher; [docs/README.md](docs/README.md) & [llms.txt](llms.txt) / [llms-full.txt](llms-full.txt) — full docs map.
+6. [docs/SECURITY.md](docs/SECURITY.md) — what GBrain protects against, what is never a finding; read before a review or a security report.
 
 ## On-demand task index
 
