@@ -574,7 +574,7 @@ Contributed by @helsinglight.
 
 ### Before you upgrade
 - **Who it affects:** brains with managed writes that use the default schema pack, `gbrain-base-v2` (this version has a newer one), and brains that upgrade from v0.60.881.0 or older. A brain with its own schema pack that comes from v0.60.882.0 or newer isn't read again.
-- **How long it takes:** 10,000 files took 2 to 3 minutes in our test. A brain with a few hundred thousand files on a server can need 15 to 20 hours in total. Sync spreads that over many runs of at most 15 minutes, and imports your new commits first in each one.
+- **How long it takes:** 10,000 files took about 5 minutes in our test. A brain with a few hundred thousand files on a server can need 15 to 20 hours in total. Sync spreads that over many runs of at most 15 minutes, and imports your new commits first in each one.
 
 ### Known issues
 - **If you set `purge.retention_hours`, don't run `gbrain pages purge-deleted --yes`,** even if `gbrain doctor` proposes it. It ignores this setting, always uses 72 hours, and keeps no copy ([#14116](https://github.com/garrytan/gbrain/issues/14116)).
