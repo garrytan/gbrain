@@ -415,7 +415,9 @@ It works on every provider; on a local one that bills nothing the printed N is
 $0.01 and the run costs nothing. A run stopped by its cap, or interrupted,
 keeps every vector it wrote: the page it was on is no longer held and the stale
 sweep finishes it under its new allowance, and pages it never reached stay
-held for the next approval. `--yes` never approves a held page. An approval is
+held for the next approval. `gbrain embed --held --source <id> --yes` approves
+the listed pages without an amount from you: it prints N and uses it. `--yes` on
+`--slugs` never approves a held page. An approval is
 refused, with every hold and cap unchanged, when embeddings are unavailable
 (disabled, no provider credentials) or the paid model has no price.
 

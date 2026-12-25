@@ -9206,7 +9206,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_cost_usd": {
         "type": "number",
-        "description": "Finite total paid authorization. Required for new work and must cover plan.worst_case_authorization (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume preserves debits. Increase explicitly to renew."
+        "description": "Finite total paid authorization. Optional: yes=true alone authorizes plan.worst_case_authorization. When given it must cover that worst case (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume keeps the stored total and its debits. Increase explicitly to renew."
       },
       "retarget": {
         "type": "boolean",
@@ -9392,6 +9392,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "mode": {
         "type": "string",
+        "enum": [
+          "check",
+          "auto",
+          "auto-with-prompt"
+        ],
         "description": "'check' (default), 'auto', or 'auto-with-prompt'"
       },
       "target_score": {
@@ -9400,7 +9405,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "max_usd": {
         "type": "number",
-        "description": "USD cap for autopilot path (required for auto modes)"
+        "description": "USD cap for the auto modes. Auto modes need this or yes=true."
+      },
+      "yes": {
+        "type": "boolean",
+        "description": "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted."
       }
     },
     "mutating": true,

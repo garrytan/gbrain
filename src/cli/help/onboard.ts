@@ -5,13 +5,13 @@ export const help: CliHelpSpec = {
   summary: 'Onboarding plan for the brain: what to fix to reach the target score, and optionally run it; --propose brings mail, calendar and agent sessions in and ranks the jobs the brain could take over.',
   usage: [
     'gbrain onboard [--check] [--target-score <n>] [--explain] [--json]',
-    'gbrain onboard --auto --max-usd <n|off> [--target-score <n>] [--json]',
+    'gbrain onboard --auto (--yes | --max-usd <n|off>) [--target-score <n>] [--json]',
     'gbrain onboard --history [--json]',
     'gbrain onboard --propose [--days <n>] [--import-history | --history-decision <id>] [--no-google] [--no-ingest] [--hourly-usd <n> | --no-usd] [--examples] [--yes] [--json]',
   ].join('\n'),
   flags: [
     { name: '--check', type: 'boolean', desc: 'Print the plan; submit nothing (the default mode).' },
-    { name: '--auto', type: 'boolean', desc: 'Run the plan\'s job steps (refuses without --max-usd unless spend.posture=tokenmax). Manual-only steps (pack upgrade, takes bootstrap) never run; their commands are printed.', consent: ['paid'] },
+    { name: '--auto', type: 'boolean', desc: 'Run the plan\'s job steps (refuses without --yes or --max-usd unless spend.posture=tokenmax). Manual-only steps (pack upgrade, takes bootstrap) never run; their commands are printed.', consent: ['paid'] },
     { name: '--max-usd', type: 'string', desc: 'USD cap for --auto, or off / unlimited / none to run uncapped (spend still ledgered).', consent: ['paid'] },
     { name: '--target-score', type: 'number', desc: 'Brain score the plan aims for (default 90).' },
     { name: '--explain', type: 'boolean', desc: 'With --check: per-cluster narrative for an available schema-pack upgrade.' },
@@ -28,7 +28,7 @@ export const help: CliHelpSpec = {
     { name: '--hourly-usd', type: 'string', desc: 'With --propose: your hourly rate, so time saved also shows in dollars.' },
     { name: '--no-usd', type: 'boolean', desc: 'With --propose: show minutes only.' },
     { name: '--examples', type: 'boolean', desc: 'With --propose: name example pages for each job (owner terminal only).' },
-    { name: '--yes', type: 'boolean', desc: 'With --propose: never prompt; take the safe default (offer the import, do not run it).' },
+    { name: '--yes', type: 'boolean', desc: 'With --auto: your yes to the plan\'s estimate; the run may spend 1.5 times that estimate (at least $0.25). With --propose: never prompt; take the safe default (offer the import, do not run it).', consent: ['paid'] },
   ],
   examples: [
     'gbrain onboard --json',

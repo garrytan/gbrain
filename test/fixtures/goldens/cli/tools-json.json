@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 370217,
-    "stdoutSha256": "f0886501bea1417df520de942f09982ccfbb81bc3986d1334ad180bd4d5171a6",
+    "stdoutBytes": 370758,
+    "stdoutSha256": "18744550b7d89e3c21bd1b138cd4d0919a52f214f3f1b61f34a7c40465b62582",
     "toolNames": [
       "remember",
       "entity",
@@ -9992,7 +9992,7 @@
               "type": "boolean"
             },
             "max_cost_usd": {
-              "description": "Finite total paid authorization. Required for new work and must cover plan.worst_case_authorization (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume preserves debits. Increase explicitly to renew.",
+              "description": "Finite total paid authorization. Optional: yes=true alone authorizes plan.worst_case_authorization. When given it must cover that worst case (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume keeps the stored total and its debits. Increase explicitly to renew.",
               "type": "number"
             },
             "reranker": {
@@ -10216,22 +10216,32 @@
         "parameters": {
           "max_usd": "number?",
           "mode": "string?",
-          "target_score": "number?"
+          "target_score": "number?",
+          "yes": "boolean?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
             "max_usd": {
-              "description": "USD cap for autopilot path (required for auto modes)",
+              "description": "USD cap for the auto modes. Auto modes need this or yes=true.",
               "type": "number"
             },
             "mode": {
               "description": "'check' (default), 'auto', or 'auto-with-prompt'",
+              "enum": [
+                "check",
+                "auto",
+                "auto-with-prompt"
+              ],
               "type": "string"
             },
             "target_score": {
               "description": "Target brain_score (default 90)",
               "type": "number"
+            },
+            "yes": {
+              "description": "The user agreed to the plan mode 'check' showed. Auto modes then run without max_usd: this server stops the run once it has spent approved_max_usd (returned; 1.5 times the plan's estimate, at least $0.25). A step that a separate worker runs isn't counted.",
+              "type": "boolean"
             }
           },
           "required": [],

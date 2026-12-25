@@ -901,7 +901,8 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   }
 
   if (args.includes('--held')) {
-    const held = await heldEmbedArgv(engine, args, currentEmbeddingSignature(), args.includes('--json') ? serr : slog);
+    const held = await heldEmbedArgv(engine, args, currentEmbeddingSignature(), args.includes('--json') ? serr : slog,
+      consent?.authorization?.via === 'tty_prompt' || args.includes('--yes') ? consent?.authorization?.cap_usd ?? 'auto' : undefined);
     return 'argv' in held ? runEmbed(engine, held.argv, selectedConfig, consent) : held;
   }
   const authorization = consent?.authorization ?? null;
