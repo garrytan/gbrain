@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367008,
-    "stdoutSha256": "6e7dcd433b1fe92402e9a0b8ec31cb65f0be1931eaec367b2efa8e3417ffb22e",
+    "stdoutBytes": 367199,
+    "stdoutSha256": "d011c40b07d14cbf7dcbd3d084a868761ab0526d97d744487f90c338a80ce9e0",
     "toolNames": [
       "remember",
       "entity",
@@ -9057,11 +9057,11 @@
               "type": "boolean"
             },
             "dry_run": {
-              "description": "Return the receipt with would-remove counts and the confirmation token; changes nothing.",
+              "description": "List what the purge would delete (would_delete, would_edit_pages, would_edit_kept_copies) with counts, the confirmation token and expected_revision; changes nothing.",
               "type": "boolean"
             },
             "expected_revision": {
-              "description": "The expected_revision from the dry run; required for a real run, which refuses when the target set changed since.",
+              "description": "Required to purge: the expected_revision from the dry run the user saw; refuses when what it would delete changed since.",
               "type": "string"
             },
             "id": {
@@ -10297,7 +10297,7 @@
         "scope": "read"
       },
       {
-        "description": "The open-loop engine's killer output: who is waiting on you, what you promised, and the context needed to respond. Grouped by counterparty (default, ranked; each group shows at most 5 loops, the rest counted in loops_omitted) or flat. Loops that name no counterparty are never ranked as a person: they come back in no_counterparty (null when none). Loops come from the deterministic Gmail thread-state detector and the LLM commitment extractor. Remote callers get redacted evidence (no verbatim quotes); trusted local callers also get quotes, Gmail deep links, entity-card context, and a pre-rendered text digest. Carries google-source freshness (stale flag) and completeness: when it is \"partial\", some mail in the window is held after repeated import failures (or, with no_google_sources: null, the sources could not be read); present the answer as partial and name the held items and their retry command. The grouped view also returns withheld_noise (null when none): open reply-owed loops from senders whose mail the detector now treats as automated, with a per-sender preview_command for closing them.",
+        "description": "The open-loop engine's killer output: who is waiting on you, what you promised, and the context needed to respond. Grouped by counterparty (default, ranked; each group shows at most 5 loops, the rest counted in loops_omitted) or flat. Loops that name no counterparty are never ranked as a person: they come back in no_counterparty (null when none). Loops come from the deterministic Gmail thread-state detector and the LLM commitment extractor. Remote callers get redacted evidence (no verbatim quotes); trusted local callers also get quotes, Gmail deep links, entity-card context, and a pre-rendered text digest. Carries google-source freshness (stale flag) and completeness: when it is \"partial\", some mail in the window is held after repeated import failures (or, with no_google_sources: null, the sources could not be read), or saved mail was not read for promises (unread_mail: threads per source); present the answer as partial, name the held items and their retry command, and read the unread mail yourself. The grouped view also returns withheld_noise (null when none): open reply-owed loops from senders whose mail the detector now treats as automated, with a per-sender preview_command for closing them.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

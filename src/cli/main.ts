@@ -34,6 +34,7 @@ import { resolveBrainId as resolveBrainIdForDbMarker } from '../core/brain-resol
 import { captureHookSessionCwd } from '../core/session-cwd.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AIGatewayConfig } from '../core/ai/types.ts';
+import { timelineScopeLabel } from '../core/timeline-grading.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, type OperationMeta, opError, opOwnsSource } from '../core/ops/contract.ts';
 import { cliOps } from './op-manifest.ts';
@@ -1637,14 +1638,17 @@ export function formatResult(
     case 'get_stats': {
       const s = result as any;
       if (Array.isArray(s?.groups)) return formatStatsBy(s);
-      const lines = [
-        `Pages:     ${s.page_count}`,
+      const lines = [`Pages:     ${s.page_count}`];
+      if (typeof s.archived_page_count === 'number') {
+        lines.push(`Archived:  ${s.archived_page_count} pages in archived sources`);
+      }
+      lines.push(
         `Chunks:    ${s.chunk_count}`,
         `Embedded:  ${s.embedded_count}`,
         `Links:     ${s.link_count}`,
         `Tags:      ${s.tag_count}`,
         `Timeline:  ${s.timeline_entry_count}`,
-      ];
+      );
       if (s.pages_by_type) {
         lines.push('', 'By type:');
         for (const [k, v] of Object.entries(s.pages_by_type)) {
@@ -1687,7 +1691,7 @@ export function formatResult(
         lines.push(`Timeline coverage (entity pages): ${entityNa}`);
       }
       if (h.timeline_coverage_score !== undefined) {
-        lines.push(`Timeline density (entity and event pages): ${h.timeline_coverage_score}/15 (brain-score component)`);
+        lines.push(`Timeline density (${timelineScopeLabel(h.timeline_graded_scope)}): ${h.timeline_coverage_score}/15 (brain-score component)`);
       }
       if (Array.isArray(h.most_connected) && h.most_connected.length > 0) {
         lines.push('Most connected entities:');

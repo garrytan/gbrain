@@ -189,6 +189,8 @@ export interface GoogleSyncDeps {
   /** Threads whose newest message falls in the recent window — LLM
    *  extraction candidates, enqueued (capped) after the sweep. */
   extractCandidates: Array<{ slug: string; threadId: string; newestMs: number }>;
+  /** #13281: what this sweep decided about each landed thread, recorded before the cursor is saved. */
+  loopVerdicts?: Map<string, { rev: number; outcome: string }>;
   /** #5868: the run's state (grace holds are recorded on it) and the threads detection ran on. */
   loopState?: GoogleSourceState;
   processedThreads: Set<string>;

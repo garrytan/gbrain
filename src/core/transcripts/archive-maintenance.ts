@@ -54,15 +54,15 @@ export const ARCHIVE_MAINTENANCE_BUDGET_MS = 120_000;
 /** Run refusals that end this pass's archive step as a recorded skip the next pass retries (the floor ignores a skip). */
 export const ARCHIVE_RETRYABLE_CODES: readonly string[] = ['archive_run_busy', 'archive_audience_unproven', 'archive_audience_changed'];
 
-/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. `long_files`: the machines whose sessions over 50 MiB were all read. */
-interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true; long_files?: string[] }
+/** Every day before `through` was archived after it closed, or while a later pass still had it in its window. `owed`: a catch-up began and has not finished. `long_files`: the machines whose sessions over 50 MiB were all read. `long_messages`: those that also read OpenClaw's long messages, which a release with only `long_files` did not. */
+interface ArchiveBackfillState { done: true; at: string; through?: string; owed?: true; long_files?: string[]; long_messages?: string[] }
 
 const validDay = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day));
 
 function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
   try {
     const parsed = raw ? JSON.parse(raw) as Partial<ArchiveBackfillState> | null : null;
-    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}), ...(parsed.owed ? { owed: true } : {}), ...(Array.isArray(parsed.long_files) ? { long_files: parsed.long_files } : {}) } : null;
+    return parsed?.done === true ? { done: true, at: String(parsed.at ?? ''), ...(validDay(parsed.through) ? { through: parsed.through } : {}), ...(parsed.owed ? { owed: true } : {}), ...(Array.isArray(parsed.long_files) ? { long_files: parsed.long_files } : {}), ...(Array.isArray(parsed.long_messages) ? { long_messages: parsed.long_messages } : {}) } : null;
   } catch {
     return null;
   }
@@ -189,11 +189,10 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
         const from = forward.from && backfillFrom(state, forward.to, at);
         const behind = !state?.through || state.owed || from < forward.from || forward.deferred_days.length > 0;
-        // A backfill that finished on a release that skipped or cut sessions over 50 MiB is followed by one over those
-        // only, on every machine (each has its own session files), until each of them could be read.
+        // A backfill that finished on a release that skipped or cut sessions over 50 MiB, and OpenClaw messages over 8,000
+        // characters, is followed by one over those only, on every machine (each has its own session files), until each of them could be read.
         const machine = hostname();
-        const longDone = state?.long_files ?? [];
-        const longDue = !!state && !longDone.includes(machine);
+        const longDue = !!state && !(state.long_files?.includes(machine) && state.long_messages?.includes(machine));
         let next: ArchiveBackfillState | null = state;
         const saveState = (value: ArchiveBackfillState) => engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify(next = value));
         if (state && forward.from && behind && !state.owed) await saveState({ ...state, owed: true });
@@ -216,12 +215,14 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         if (forward.from && (!behind || caughtUp?.done)) {
           // Nothing older than this window is missing, so even a forward run cut short reached the window's first day.
           const through = forwardReach(forward) ?? (behind ? forward.from : from);
-          const long_files = state ? state.long_files : caughtUp?.unread ? [] : [machine];
-          if (behind || through !== state?.through) await saveState({ done: true, at: state?.at || at, through, ...(long_files ? { long_files } : {}) });
+          const fresh = caughtUp?.unread ? [] : [machine];
+          const { long_files, long_messages } = state ?? { long_files: fresh, long_messages: fresh };
+          if (behind || through !== state?.through) await saveState({ done: true, at: state?.at || at, through, ...(long_files ? { long_files } : {}), ...(long_messages ? { long_messages } : {}) });
         }
         if (longDue && forward.from && hasTurn()) {
           const long = await backfillOnce({ longFilesOnly: true, from: ARCHIVE_BACKFILL_EARLIEST });
-          if (long.done && !long.unread) await saveState({ ...next!, long_files: [...longDone, machine] });
+          const withMachine = (done: string[] = []) => [...new Set([...done, machine])];
+          if (long.done && !long.unread) await saveState({ ...next!, long_files: withMachine(state.long_files), long_messages: withMachine(state.long_messages) });
         }
         if (record.errors.length) {
           record.status = 'partial';

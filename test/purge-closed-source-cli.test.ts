@@ -82,7 +82,7 @@ for (const kind of testBackends()) {
         expect(sent()).toContain('GARDENWORD');
         expect(agent('get_page', { slug: DIARY })).toContain('closed after a restore');
 
-        const printed = (text: string) => argvOf(/(gbrain (?:forget|takes) [^\n]*?)(?:, then the command it prints)?$/m.exec(text)![1]!);
+        const printed = (text: string) => argvOf(/(gbrain (?:--brain \S+ )?(?:forget|takes) [^\n]*?)(?:, then the command it prints)?$/m.exec(text)![1]!);
         // The take first: deleting the fact also deletes a take that says the same about the same person.
         for (const what of ['takes remove', 'forget']) {
           const ran = cli(printed(cli(['beliefs', 'hidden']).out.split('\n').find(line => line.includes(`gbrain ${what}`))!));

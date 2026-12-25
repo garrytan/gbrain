@@ -548,9 +548,9 @@ describe('the purge record on disk', () => {
       try { await copy.brain.put('notes/copy', page('notes/copy', gone)); } finally { await copy.close(); }
       run(printed(run(printed(open.said, /gbrain delete \S+ --source \S+ --purge --dry-run/), [0]), /gbrain delete \S+ --purge --source-id \S+ --expected-revision [\w-]+/), [19]);
       const dry = run(printed(open.said, /gbrain forget \d+ --purge --dry-run --source \S+/), [0]);
-      const done = run(printed(dry, /gbrain forget \d+ --purge --yes --request-id \S+ --expected-revision \w+ --source \S+/), [10, 19]);
-      const status = run(printed(done, /gbrain forget --purge --status --request-id [\w-]+/), [10, 19]);
-      run(printed(`${done}\n${status}`, /gbrain forget --purge --status --request-id [\w-]+ --match "<the fact's text>"/).replace("<the fact's text>", gone), [10, 19]);
+      const done = run(printed(dry, /gbrain (?:--brain host )?forget \d+ --purge --yes --request-id \S+ --expected-revision \w+ --source \S+/), [10, 19]);
+      const status = run(printed(done, /gbrain (?:--brain host )?forget --purge --status --request-id [\w-]+/), [10, 19]);
+      run(printed(`${done}\n${status}`, /gbrain (?:--brain host )?forget --purge --status --request-id [\w-]+ --match "<the fact's text>"/).replace("<the fact's text>", gone), [10, 19]);
       run(`gbrain forget --purge --match "${later}" --source ${source}`, [0]);
       const { brain, close } = await openFileBeliefBrain(join(open.into, '.gbrain', 'brain.pglite'), source, join(open.into, 'content'));
       try { expect({ facts: await factIds(brain.engine, gone), pages: await brain.engine.executeRaw('SELECT 1 FROM pages WHERE slug=$1', [slug]) }).toEqual({ facts: [], pages: [] }); } finally { await close(); }

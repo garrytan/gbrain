@@ -264,7 +264,9 @@ gbrain waiting [--top N] [--json] [--stale-ok]
     after repeated import failures, the answer carries
     completeness: "partial" and names each held thread with its retry
     command (gbrain sources retry-held <id>); an empty partial answer says
-    coverage is partial instead of "You are clean".
+    coverage is partial instead of "You are clean". It is partial too while
+    saved mail of the last 30 days was not read for promises: `unread_mail`
+    lists `{source_id, threads}` per source.
 
 gbrain loops list|show <id>          inspect
 gbrain loops done <id> | drop <id>   close (a closed commitment retires its
@@ -386,6 +388,16 @@ source's suppression is as much a targeted write as planting one). `open_loops` 
 `source_id` (an MCP client whose transport is bound to another source can
 point the read at the google source, grant-checked for remote callers) and
 `all_sources` (trusted local spans the brain; remote stays in-grant).
+
+**Mail that was not read.** A thread can be saved without a model reading it
+for promises: the sync stopped, the day's amount was used up, no key was set,
+or the job died. Each sweep records those threads, and until one is read
+`waiting` counts it in `unread_mail` instead of saying "You are clean". It only
+counts: nothing is queued or read again because of it. Your agent can read the
+saved mail itself (`gbrain list --type email --source-id <id>`) and tell you what
+you promised. Mail synced before this version counts only if a job for it was
+queued and did not finish. With `loops.extraction_enabled false` or a daily
+amount of 0, nothing counts.
 
 **Who counts as a person.** Grouped output ranks counterparties only. A loop
 with neither a counterparty page nor an email (a `decision_pending` the
