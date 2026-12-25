@@ -9,7 +9,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  * Three layers:
  *   1. Impact preview — always shown before destructive actions
  *   2. Confirmation gate — requires --confirm-destructive or interactive "type source name"
- *   3. Soft-delete with TTL — sources are tombstoned for 72h before permanent deletion
+ *   3. Soft-delete — an archived source stays stored until somebody purges it
  *
  * Design principle: the blast radius should be visible BEFORE you pull the trigger,
  * and recoverable AFTER you pull it (within a grace period).
@@ -326,11 +326,11 @@ export function checkDestructiveConfirmation(
 // ── Soft Delete ─────────────────────────────────────────────
 
 /**
- * Soft-delete a source: mark `archived = true` with a 72h TTL. Pages remain
+ * Soft-delete a source: mark `archived = true` with a 72h `archive_expires_at`. Pages remain
  * in DB; the source is hidden from search via `buildVisibilityClause` and
  * federation is disabled via the existing `config.federated` JSONB key. After
- * TTL expires, the autopilot purge phase or manual `gbrain sources purge`
- * permanently removes the row (cascade delete to pages + chunks).
+ * that time a manual `gbrain sources purge` or a submitted `purge` job permanently removes
+ * the row (cascade delete to pages + chunks); nothing removes it on its own.
  *
  * v0.26.5: archive state moved from `config` JSONB keys to real columns
  * (`archived`, `archived_at`, `archive_expires_at`). Migration v34 backfills
@@ -400,8 +400,9 @@ export async function restoreSource(
     const result=await runManagedSourceLifecycle(engine,{operation:'restore',sourceId,refederate});return !result.noop;
   }
   await assertUnmanagedCanonicalWriter(engine, 'sources restore');
-  // GST-1113: a scope source is never federated, so restore leaves it unfederated.
-  const federate = refederate && !(await (await import('./access/attest-sources.ts')).markedScopeSources(engine, [sourceId])).size;
+  // GST-1113: a scope source is never federated, nor is a private source (#295631), so restore leaves it unfederated.
+  const federate = refederate && !(await (await import('./access/attest-sources.ts')).markedScopeSources(engine, [sourceId])).size
+    && !await (await import('./access/private-source.ts')).isPrivateSource(engine, sourceId);
   return engine.restoreArchivedSource(sourceId, federate);
 }
 
@@ -466,7 +467,7 @@ export interface PurgeExpiredResult {
  *
  * v0.26.5 used a single set-based DELETE; gbrain#4115 showed one FK-blocked
  * source (a revoked-but-retained oauth_client under v64's ON DELETE RESTRICT)
- * aborted the whole statement, wedging the nightly purge forever. The sweep is
+ * aborted the whole statement, wedging the purge forever. The sweep is
  * now per-source: each DELETE re-checks the expiry predicate (no
  * select-then-delete race with a concurrent restore), ONLY the FK-restriction
  * error class (SQLSTATE 23503) is treated as blocked-and-reported.
@@ -640,16 +641,13 @@ export function formatImpact(impact: DestructiveImpact): string {
 }
 
 export function formatSoftDelete(sd: SoftDeletedSource): string {
-  const hours = Math.round((sd.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60));
   return [
     ``,
     `Source "${sd.id}" archived (soft-deleted).`,
-    `  ${sd.pageCount.toLocaleString()} pages preserved for ${SOFT_DELETE_TTL_HOURS}h.`,
-    `  Expires: ${sd.expiresAt.toISOString()} (~${hours}h from now)`,
-    `  Removed from search. Data intact.`,
+    `  ${sd.pageCount.toLocaleString()} pages removed from search. Their text stays stored until someone deletes the source for good.`,
     ``,
     `  Restore:  gbrain sources restore ${sd.id}`,
-    `  Purge now: gbrain sources purge ${sd.id} --confirm-destructive`,
+    `  Delete for good: gbrain sources purge ${sd.id} --confirm-destructive`,
     ``,
   ].join('\n');
 }

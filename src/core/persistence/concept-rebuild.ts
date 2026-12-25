@@ -20,6 +20,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
+import { keepPages } from './kept-pages.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
@@ -63,6 +64,7 @@ export const REBUILD_STORES: Readonly<Record<string, 'stated' | 'derived'>> = {
   retrieval_weights: 'derived', 'eval_candidates.retrieved_slugs': 'derived', mention_gazetteer_entries: 'derived',
   context_volunteer_events: 'derived', op_checkpoints: 'derived', belief_events: 'derived',
   page_body_manifest: 'derived', page_body_stagings: 'derived', page_segment_texts: 'derived', model_batch_items: 'derived',
+  kept_pages: 'derived', kept_page_rows: 'derived',
 };
 
 /**
@@ -230,6 +232,7 @@ async function purgeHeldConcept(tx: BrainEngine, sourceId: string, slug: string,
   if ((await parkUncarriedInPurge(tx, [rebuild.page_id])).length) {
     return { parked: 'A page written since depends on the concept for its privacy, so the concept is parked until the next purge labels it and the rebuild wrote nothing.' };
   }
+  await keepPages(tx, [rebuild.page_id]);
   const purged = await tx.purgeDeletedPages(0, { onlyIds: [rebuild.page_id] });
   if (purged.count !== 1 || !access) return 'The tombstone is held by another purge rule, so the rebuild wrote nothing and it stays held.';
   await redactExpiredPageJournal(tx, sourceId, [slug]);

@@ -18,6 +18,7 @@ import type { GBrainConfig } from '../core/config.ts';
 import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { OperationError, opError, type OperationContext } from '../core/ops/contract.ts';
 import type { Principal } from '../core/persistence/model.ts';
+import type { ConfirmedTiers } from '../core/facts/proposal-supersede.ts';
 import { maintenanceAttribution } from '../core/persistence/attribution.ts';
 import { requireOwnerConfirmation, trustRaiseRefusal } from '../core/trust/confirm.ts';
 import {
@@ -169,7 +170,7 @@ export async function runOwnerAction(backend: TrustBackend, input: OwnerActionIn
 
 function resultLine(r: OwnerActionResult): string {
   const tier = r.tier ? ` (now "${trustLabel(r.tier)}"${r.prior_tier && r.prior_tier !== r.tier ? `, was "${trustLabel(r.prior_tier)}"` : ''})` : '';
-  return `${r.ref}: ${r.status}${tier}`;
+  return `${r.ref}: ${r.status}${tier}${typeof r.detail?.note === 'string' ? `\n  ${r.detail.note}` : ''}`;
 }
 
 /**
@@ -350,8 +351,9 @@ export async function maybeDelegateTrust(hostConfig: GBrainConfig | null, args: 
  * row, so accepting it needs the owner's typed confirmation (one prompt for a
  * batch). Proposals that cross no tier return without a prompt and keep
  * today's path. Throws `confirmation_required` (non-TTY) or `insufficient_scope`.
+ * `confirmed` receives the tiers the owner saw, which the accept checks again before it writes.
  */
-export async function confirmTierCrossingAccepts(engine: BrainEngine, ids: readonly number[], command: string[]): Promise<number[]> {
+export async function confirmTierCrossingAccepts(engine: BrainEngine, ids: readonly number[], command: string[], confirmed?: Map<number, ConfirmedTiers>): Promise<number[]> {
   if (ids.length === 0) return [];
   const { compareTrust, storedTrustTier } = await import('../core/trust/tier.ts');
   const rows = await engine.executeRaw<{ id: number; new_tier: string; old_tier: string }>(
@@ -367,5 +369,6 @@ export async function confirmTierCrossingAccepts(engine: BrainEngine, ids: reado
     ref: refs.join(', '), token, command: command.filter(a => a !== '--yes' && a !== '--json'),
     summary: crossing.map(r => `Accept ${`#${Number(r.id)}`}: a "${trustLabel(storedTrustTier(r.new_tier))}" fact supersedes a "${trustLabel(storedTrustTier(r.old_tier))}" one`).join('\n'),
   });
+  for (const r of crossing) confirmed?.set(Number(r.id), { old: storedTrustTier(r.old_tier), new: storedTrustTier(r.new_tier) });
   return crossing.map(r => Number(r.id));
 }

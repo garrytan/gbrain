@@ -47,7 +47,7 @@ import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/en
 import { isMissingSchemaObject } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
 import { parseMarkdown } from '../core/markdown.ts';
-import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, isSelfSupersedesLinkRow, exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES, type LinkPageMetadata } from '../core/link-reconciliation.ts';
+import { resolveCandidateSources, resolveLinkFallbackDefault, slugAliasFollower, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, isSelfSupersedesLinkRow, exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES, type LinkPageMetadata } from '../core/link-reconciliation.ts';
 import { extractPlainTextBodyAttendees, isAttendanceOriginPage, isTranscriptLikeOrigin, parseAttendanceEntry } from '../core/attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from '../core/entities/resolve.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, wantedReadAt } from '../core/wanted-links.ts';
@@ -69,6 +69,7 @@ import {
   LINK_EXTRACTOR_VERSION_TS, type UnresolvedFrontmatterRef, type LinkCandidate, type LinkExtractionPack,
 } from '../core/link-extraction.ts';
 import { withPageSlug } from '../core/link-target-roles.ts';
+import { TextScanLimitError } from '../core/text-scan.ts';
 // #3190: pack-aware link typing on every extract surface (db/stale/fs).
 import { loadActivePackForLocalEngine } from '../core/schema-pack/best-effort.ts';
 import { resolveIncludeFrontmatter } from '../core/extract-frontmatter.ts';
@@ -81,7 +82,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, walkEngineMarkdownFiles, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -268,6 +269,8 @@ export interface ExtractedLink {
 }
 
 interface ExtractResult {
+  /** Pages whose text took too long to read; their links are unfinished. */
+  skipped_unfinished?: number;
   skipped_lock_busy?: number;
   links_created: number;
   timeline_entries_created: number;
@@ -475,12 +478,12 @@ async function loadSourceLinkPacks(engine: BrainEngine, sourceIds: string[], pac
   }
 }
 
-function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null, extraTypes?: ReadonlyMap<string, string>): Map<string, string> {
+function loadFsPageTypes(files: MarkdownTree['files'], pack: LinkExtractionPack | null, extraTypes?: ReadonlyMap<string, string>): Map<string, string> {
   const types = seedPageTypes(extraTypes);
   const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
   for (const file of files) {
-    try { types.set(pathToSlug(file.relPath), parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
-    catch { types.set(pathToSlug(file.relPath), 'unknown'); }
+    try { types.set(file.slug, parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
+    catch { types.set(file.slug, 'unknown'); }
   }
   return types;
 }
@@ -508,13 +511,13 @@ export async function extractLinksFromFile(
   content: string, relPath: string, allSlugs: Set<string>,
   opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null;
     pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>;
-    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean }; sourceId?: string },
+    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean }; sourceId?: string; slug?: string },
 ): Promise<ExtractedLink[]> {
   const links: ExtractedLink[] = [];
   // Renamed pages: `allSlugs` also holds their old slugs (see
   // loadSlugAliasTargets), which resolve here to the page's current slug.
   const canonical = (target: string) => opts?.aliases?.get(target) ?? target;
-  const slug = pathToSlug(relPath);
+  const slug = opts?.slug ?? pathToSlug(relPath);
   const fileDir = dirname(relPath);
   // Issue #972: globalBasename routes bare `[[name]]` wikilinks through
   // basename lookup against allSlugs when the ancestor walk fails. Off
@@ -802,8 +805,8 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
   let stampRefs: Array<{ slug: string; source_id: string; extractedAt: string }> = [];
   if (!dryRun && opts.mode === 'all') {
     const stampSourceId = opts.sourceId ?? 'default';
-    const walkRefs = (await walkEngineMarkdownFiles(engine, opts.dir))
-      .map(f => ({ slug: pathToSlug(f.relPath), source_id: stampSourceId }));
+    const walkRefs = (await indexEngineMarkdownTree(engine, opts.dir, { sourceId: stampSourceId, includePreserved: false })).files
+      .map(f => ({ slug: f.slug, source_id: stampSourceId }));
     stampRefs = refsWithSnapshotStamps(walkRefs, await snapshotStampTimes(engine, walkRefs));
   }
   if (opts.mode === 'links' || opts.mode === 'all') {
@@ -917,6 +920,7 @@ async function extractFromDB(engine: BrainEngine, result: ExtractResult, subcomm
       result.skipped_missing_target = r.skippedMissingTarget;
       result.skipped_cross_source = r.skippedCrossSource;
       if (r.skippedAttendanceIncomplete) result.skipped_attendance_incomplete = r.skippedAttendanceIncomplete;
+      if (r.skippedUnfinished) result.skipped_unfinished = r.skippedUnfinished;
       if (r.skippedConcurrentWrite) result.skipped_concurrent_write = r.skippedConcurrentWrite;
       if (r.skippedLockBusy) result.skipped_lock_busy = r.skippedLockBusy;
       if (r.unknownSource.length) { result.skipped_unknown_source = r.unknownSource.length; result.unknown_source_pages = r.unknownSource.slice(0, 20); }
@@ -1466,7 +1470,7 @@ async function extractForSlugs(
         const content = readFileSync(fullPath, 'utf-8');
 
         if (doLinks) {
-          const links = await extractLinksFromFile(content, relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' });
+          const links = await extractLinksFromFile(content, relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default', slug });
           if (dryRun) {
             for (const link of links) {
               if (!stdoutQuiet) console.log(`  ${link.from_slug} → ${link.to_slug} (${link.link_type})`);
@@ -1552,6 +1556,7 @@ async function extractLinksFromDir(
   if (!pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
   const pageTypes = loadFsPageTypes(files, pack, tree.preservedTargets);
   const ownership = dryRun ? undefined : await fileLinkOwnership(engine, sourceId ?? 'default');
+  const aliases = await loadSlugAliasTargets(engine, sourceId ?? 'default', allSlugs);
   const processed: string[] = [];
 
   // Progress stream on stderr (separate from the action-events --json writes
@@ -1573,18 +1578,18 @@ async function extractLinksFromDir(
     onItem: async (file) => {
       // #1972: bail before this file on abort; each page's links are replaced in its own transaction.
       if (isAborted(signal)) return;
-      if (quarantined.has(pathToSlug(file.relPath))) return;
+      if (quarantined.has(file.slug)) return;
       try {
-        const slug = pathToSlug(file.relPath);
+        const { slug } = file;
         const snapshot = ownership && (isLinkPageMetadataAttendanceOrigin(ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)) || ownership.origins.has(slug))
           ? await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default' }) : null;
         const content = readFileSync(file.path, 'utf-8');
-        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, sourceId: sourceId ?? 'default' });
+        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, aliases, sourceId: sourceId ?? 'default', slug });
         if (ownership) {
           const written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], async () => {
             if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
               if (!snapshot) throw new Error('Link extraction origin is missing');
-              const replaced = await replaceFileLinks(engine, slug, sourceId ?? 'default', links, false, snapshot, ownership, content, { pack, globalBasename });
+              const replaced = await replaceFileLinks(engine, slug, sourceId ?? 'default', links, false, snapshot, ownership, content, { pack, globalBasename, aliases });
               if (replaced !== undefined) return replaced;
             }
             // A file with no page row yet has nothing to reconcile; it is not processed.
@@ -1629,7 +1634,7 @@ async function extractTimelineFromDir(
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const processed: string[] = [];
   const stdoutQuiet = jsonMode || quiet;
-  const files = await walkEngineMarkdownFiles(engine, brainDir);
+  const { files } = await indexEngineMarkdownTree(engine, brainDir, { sourceId, includePreserved: false });
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -1665,10 +1670,10 @@ async function extractTimelineFromDir(
     onItem: async (file) => {
       // #1972: bail before this file on abort; trailing flush() commits the batch.
       if (isAborted(signal)) return;
-      if (quarantined.has(pathToSlug(file.relPath))) return;
+      if (quarantined.has(file.slug)) return;
       try {
         const content = readFileSync(file.path, 'utf-8');
-        const slug = pathToSlug(file.relPath);
+        const { slug } = file;
         if (!dryRunSeen) await retractRemovedTimelineEntries(engine, slug, sourceId ?? 'default', content);
         for (const entry of extractTimelineFromContent(content, slug)) {
           if (dryRunSeen) {
@@ -1772,7 +1777,7 @@ export async function extractLinksForSlugs(
     const out: Array<{ slug: string; relPath: string; content: string; links: LinkBatchInput[] } | { slug: string; error: string }> = [];
     for (const file of files) {
       if ('error' in file) { out.push(file); continue; }
-      try { out.push({ ...file, links: await extractLinksFromFile(file.content, file.relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' }) }); }
+      try { out.push({ ...file, links: await extractLinksFromFile(file.content, file.relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default', slug: file.slug }) }); }
       catch (e) { out.push({ slug: file.slug, error: e instanceof Error ? e.message : String(e) }); }
     }
     return out;
@@ -1813,7 +1818,7 @@ export async function extractTimelineForSlugs(
 ): Promise<ExtractForSlugsResult> {
   // Real-path resolution, same as extractLinksForSlugs. Both halves come off
   // one `links_extracted_at` stamp, so both must agree on what was read.
-  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath, { includePreserved: false })).slugToPath;
+  const slugToPath = (opts?.tree ?? await indexEngineMarkdownTree(engine, repoPath, { sourceId: opts?.sourceId, includePreserved: false })).slugToPath;
   // v0.18.0+ multi-source: source-qualify so timeline rows don't fan out
   // across every source containing the slug (Data R1's HIGH 2).
   const sourceId = opts?.sourceId ?? 'default';
@@ -1875,7 +1880,7 @@ async function extractLinksFromDB(
   typeFilter: PageType | undefined,
   since: string | undefined,
   opts?: { includeFrontmatter?: boolean; sourceIdFilter?: string; completed?: Set<string> },
-): Promise<{ created: number; pages: number; unresolved: UnresolvedFrontmatterRef[]; skippedMissingTarget: number; skippedCrossSource: number; skippedAttendanceIncomplete: number; skippedConcurrentWrite?: number; skippedLockBusy?: number; unknownSource: UnknownSourceSkip[] }> {
+): Promise<{ created: number; pages: number; unresolved: UnresolvedFrontmatterRef[]; skippedMissingTarget: number; skippedCrossSource: number; skippedAttendanceIncomplete: number; skippedUnfinished?: number; skippedConcurrentWrite?: number; skippedLockBusy?: number; unknownSource: UnknownSourceSkip[] }> {
   const includeFrontmatter = opts?.includeFrontmatter ?? false;
   const sourceIdFilter = opts?.sourceIdFilter;
   // C3 (D6) + S4 (P2.18): the links_extracted_at watermark covers links AND timeline, so this phase never stamps it;
@@ -1935,11 +1940,12 @@ async function extractLinksFromDB(
   const federatedSourceIds = new Set(allSourcesForExtract.filter(s => isSourceFederated(s.config)).map(s => s.id));
   const publishedWorksSourceIds = new Set(allSourcesForExtract.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((await loadLinkPageMetadata(engine)).map(p => [`${p.source_id}\0${p.slug}`, p]));
+  const followFor = slugAliasFollower(engine, targetMetadata);
   await loadSourceLinkPacks(engine, walkRefs.filter(ref => !typeFilter
     || targetMetadata.get(`${ref.source_id}\0${ref.slug}`)?.type === typeFilter).map(ref => ref.source_id), packs);
   if ([...packs.values()].some(pack => !pack)) throw new Error('Cannot extract links: active schema pack is unavailable.');
   let processed = 0, created = 0;
-  let skippedAttendanceIncomplete = 0;
+  let skippedAttendanceIncomplete = 0, skippedUnfinished = 0;
   // #2576: skipped-candidate counter — see extractStaleFromDB's twin.
   let skippedMissingTarget = 0;
   // #2589: target resolved (via global_basename) to a page that exists only
@@ -2011,20 +2017,28 @@ async function extractLinksFromDB(
     // user-invoked `gbrain extract links` stays outgoing-only.
     // Issue #972: globalBasename routes bare `[[name]]` wikilinks through
     // basename lookup; off by default for back-compat.
-    const linkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIds.has(source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
+    const follow = await followFor(source_id);
+    const linkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIds.has(source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (written: string, targetSourceId?: string) => {
+      const { targetSlug } = follow({ targetSlug: written, targetSourceId });
       const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
         source_id, allSlugs, slugToSources, federatedSourceIds.has(source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
       return !resolved.ok ? undefined : targetSlug === slug && resolved.toSourceId === source_id ? page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;
     } };
     // A segmented body is read block by block, with its temporal inputs for the publication (page-body/segment-links.ts).
-    const extracted: Awaited<ReturnType<typeof extractSegmentedPageLinks>> = isSegmentedPage(page)
-      ? await extractSegmentedPageLinks(engine, { id: Number(page.id), slug, source_id, type: page.type, frontmatter: page.frontmatter }, resolver,
+    const extracted: Awaited<ReturnType<typeof extractSegmentedPageLinks>> | null = await (isSegmentedPage(page)
+      ? extractSegmentedPageLinks(engine, { id: Number(page.id), slug, source_id, type: page.type, frontmatter: page.frontmatter }, resolver,
         { ...linkOpts, temporal: true })
-      : await extractPageLinks(slug, page.compiled_truth + '\n' + page.timeline, page.frontmatter, page.type, resolver, linkOpts);
+      : extractPageLinks(slug, page.compiled_truth + '\n' + page.timeline, page.frontmatter, page.type, resolver, linkOpts)).catch((error: unknown) => {
+      if (!(error instanceof TextScanLimitError)) throw error;
+      process.stderr.write(`[extract] ${source_id}:${slug}: ${error.message}\n`);
+      return null;
+    });
+    if (!extracted) { skippedUnfinished++; pendingRetry.set(`${source_id}\0${slug}`, { source_id, slug }); continue; }
     unresolved.push(...extracted.unresolved);
     if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; pendingRetry.set(`${source_id}\0${slug}`, { source_id, slug }); continue; }
 
-    for (const c of extracted.candidates) {
+    const candidates = extracted.candidates.map(follow);
+    for (const c of candidates) {
       // v0.32.8 F10 cross-source link resolution, extracted to the shared pure
       // helper in v0.42.7 (#1696) so extract --stale reuses the exact same
       // endpoint-validation + from/to source-id picking. #2589: the reason
@@ -2064,7 +2078,7 @@ async function extractLinksFromDB(
     if (!dryRun) {
       try {
         const suppressWanted = isTranscriptOriginForWantedLinks(page);
-        const wanted = wantedPages && !suppressWanted ? collectWantedLinks({ candidates: extracted.candidates,
+        const wanted = wantedPages && !suppressWanted ? collectWantedLinks({ candidates,
           frontmatterUnresolved: includeFrontmatter ? extracted.unresolved : [], originSourceId: source_id,
           crossSourceAllowed: federatedSourceIds.has(source_id) || crossSource, resolve: c => resolveCandidateSources(c, slug, source_id,
             allSlugs, slugToSources, federatedSourceIds.has(source_id), { crossSource, defaultSourceId: linkDefaultSourceId }) }) : [];
@@ -2116,7 +2130,7 @@ async function extractLinksFromDB(
   // #2589: the counters ride the return value so machine consumers (and the
   // --json path, which has no summary event on this path) can see the drops —
   // "counted, never silent" must hold beyond human-mode console lines.
-  return { created, pages: processed, unresolved, skippedMissingTarget, skippedCrossSource, skippedAttendanceIncomplete, ...(skippedSettingsChanged ? { skippedSettingsChanged } : {}), ...(skippedConcurrentWrite ? { skippedConcurrentWrite } : {}), ...(skippedLockBusy ? { skippedLockBusy } : {}), unknownSource };
+  return { created, pages: processed, unresolved, skippedMissingTarget, skippedCrossSource, skippedAttendanceIncomplete, ...(skippedUnfinished ? { skippedUnfinished } : {}), ...(skippedSettingsChanged ? { skippedSettingsChanged } : {}), ...(skippedConcurrentWrite ? { skippedConcurrentWrite } : {}), ...(skippedLockBusy ? { skippedLockBusy } : {}), unknownSource };
 }
 
 /**
@@ -2229,6 +2243,7 @@ export async function extractStaleFromDB(
   const federatedSourceIds = new Set(allSourcesStale.filter(s => isSourceFederated(s.config)).map(s => s.id));
   const publishedWorksSourceIdsStale = new Set(allSourcesStale.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
+  const followFor = slugAliasFollower(engine, targetMetadata);
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.stale', totalStale);
@@ -2277,7 +2292,9 @@ export async function extractStaleFromDB(
         const linkRows: LinkBatchInput[] = [];
         if (!resolvers.has(page.source_id)) resolvers.set(page.source_id, makeResolver(engine, { mode: 'batch', sourceId: page.source_id }));
         const resolver = resolvers.get(page.source_id)!;
-        const pageLinkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIdsStale.has(page.source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
+        const follow = await followFor(page.source_id);
+        const pageLinkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIdsStale.has(page.source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (written: string, targetSourceId?: string) => {
+          const { targetSlug } = follow({ targetSlug: written, targetSourceId });
           const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, page.slug,
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           return !resolved.ok ? undefined : targetSlug === page.slug && resolved.toSourceId === page.source_id ? snapshot.page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;
@@ -2292,14 +2309,15 @@ export async function extractStaleFromDB(
         });
         if (!extracted) continue;
         if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; attendanceBlocked.push({ slug: page.slug, source_id: page.source_id, revision: snapshot.revision }); continue; }
-        for (const c of extracted.candidates) {
+        const candidates = extracted.candidates.map(follow);
+        for (const c of candidates) {
           const r = resolveCandidateSources(c, page.slug, page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           if (!r.ok) { if (r.reason === 'cross_source') skippedCrossSource++; else skippedMissingTarget++; continue; }
           const linkRow = resolvedLinkCandidate(c, page.slug, page.source_id, r); if (!isSelfSupersedesLinkRow(linkRow)) linkRows.push(linkRow);
         }
         const origin = { slug: page.slug, sourceId: page.source_id, expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
         const suppressWanted = isTranscriptOriginForWantedLinks(snapshot.page);
-        const wanted = wantedEnabled && !suppressWanted ? collectWantedLinks({ candidates: extracted.candidates, frontmatterUnresolved: includeFrontmatter ? extracted.unresolved : [], originSourceId: page.source_id,
+        const wanted = wantedEnabled && !suppressWanted ? collectWantedLinks({ candidates, frontmatterUnresolved: includeFrontmatter ? extracted.unresolved : [], originSourceId: page.source_id,
           crossSourceAllowed: federatedSourceIds.has(page.source_id) || crossSource, resolve: c => resolveCandidateSources(c, page.slug,
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId }) }) : [];
         const linkOpts = { includeFrontmatter, lineGrammar: grammar, ...derivedLinkLockTimeoutOpt(engine.kind, DB_LINK_LOCK_TIMEOUT_MS), expectedEndpoints: capturedLinkEndpoints(linkRows, targetMetadata, origin),

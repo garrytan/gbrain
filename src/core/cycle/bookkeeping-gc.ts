@@ -78,6 +78,8 @@ export async function runPhaseBookkeepingGc(engine: BrainEngine, dryRun: boolean
   }
   let secretPublish: Record<string, number> = {};
   try { secretPublish = await (await import('../git/redact-finish.ts')).secretPublishMaintenance(engine); } catch { /* never fatal */ }
+  // #13556: pages that lost a queued search-text rebuild are queued again (keyless; a config read once the brain was scanned).
+  try { await (await import('../page-state/lost-rebuilds.ts')).queueLostRebuilds(engine, { budgetMs: 60_000 }); } catch { /* the next cycle continues the scan */ }
   const rechecks = await heldWriteRechecks(engine, false);
   // A sweep that failed or could not see its evidence leaves held text it owes; the phase says so instead of ok.
   const sweepOwed = rechecks?.status === 'fail' || rechecks?.status === 'unknown';

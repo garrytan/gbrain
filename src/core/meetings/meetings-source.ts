@@ -174,6 +174,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (runScoped(error)) throw error;
       summary.failedFiles++;
       await holds.fail(key, error, { slug });
+      process.stderr.write(`[meetings] ${sourceId}: item ${key} failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
   };
@@ -199,7 +200,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const ordered = [...listed.stubs.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     let sinceSave = 0;
     for (const stub of ordered) {
-      if (done.has(stub.id) || state.pending[stub.id]) continue;
+      if (state.pending[stub.id]) continue;
+      if (done.has(stub.id)) { holds.succeed(stub.id); continue; }
       if (!holds.shouldAttempt(stub.id)) continue;
       const ok = await handle(stub.id, async () => {
         const record = await provider!.fetchMeeting(stub.id, { transcript: cfg.transcript === 'full', signal });
@@ -232,6 +234,9 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
           holds.drop(id);
         }, null);
       }
+    }
+    state.item_holds = holds.finish();
+    if (listed.stable) {
       const unfinished = ordered.some(stub => !done.has(stub.id) && !state.pending[stub.id] && !holds.isHeld(stub.id));
       if (!unfinished) {
         const horizon = closeCoverageWindow(state, cfg.lookbackDays);
@@ -242,7 +247,6 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       process.stderr.write(`[meetings] ${sourceId}: the meeting list kept changing across ${MAX_LISTING_PASSES} passes; the window stays open and is re-read next run\n`);
     }
     if (summary.failedFiles > 0) summary.status = 'partial';
-    state.item_holds = holds.finish();
     await save(true);
     await holds.complete();
     // A finished run, partial included, sets the schedule's clock; held items wait for their own retry time, not the next tick.

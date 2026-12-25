@@ -79,6 +79,12 @@ gbrain works attach-transcript <slug> --source my-works --file ./episode.vtt
 
 (`gbrain works transcript` is an alias for `attach-transcript`.) The normalized transcript is stored inside a GBrain-owned fence (`<!-- gbrain:owner-transcript:start -->`) with `transcript_status: owner_attached`. It survives deleting the local file and takes precedence over provider captions across future retitled re-syncs.
 
+## Who Is Speaking
+
+A transcript that names its speakers (WebVTT `<v Name>` voices, or the podcast namespace's JSON format) is stored as one `Name: words` paragraph per turn. In such a file, words without a name are stored under `Unknown speaker`, never under the owner's name. When a feed offers several transcripts, one in a format that can name speakers is used before SubRip or plain text. Most YouTube captions and SubRip files name nobody; their text is stored as one unattributed paragraph.
+
+Transcripts stored before gbrain kept the names are not changed by an ordinary sync. `gbrain works list --source my-works --json` shows which works have a transcript (`transcript_status`); `gbrain sync --source my-works --full` reads the published ones again, and a file you attached must be attached again. The catalog never extracts facts from its pages. If you ran fact or atom extraction on them yourself, run it again after the transcripts are corrected.
+
 ## Authorship, Shared Channels & Adoption
 
 - **Solo feeds (`--ownership solo`):** Feed-level author metadata is checked against your `--owner-slug` page's title and aliases. Mismatches hold the feed (`feed_author_mismatch`) instead of miscrediting third-party content as `first_party`.

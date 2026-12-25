@@ -223,6 +223,10 @@
       },
       {
         "category": "ops",
+        "name": "custody"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
       },
       {

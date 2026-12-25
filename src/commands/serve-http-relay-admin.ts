@@ -53,6 +53,7 @@ import type {
   RelayHandoffSummary,
   RelayStore,
 } from '../mcp/relay-store.ts';
+import type { AdminSessions } from './serve-http-admin-sessions.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const QUERY_TOKEN_KEYS = new Set([
@@ -115,7 +116,7 @@ export function guardOAuthVerifierFromAdminToken(
 }
 
 export function buildRelayAdminContext(
-  adminSessions: Map<string, number>,
+  adminSessions: AdminSessions,
   opts: {
     scopedGrants?: import('../mcp/scope-middleware.ts').ScopedGrantStore;
     relayAudit?: RelayAuditSink;
@@ -370,7 +371,7 @@ async function readBoundedJsonObject(
  * the parameterized Express route template on auth/CSRF denials.
  */
 export function createRequireRelayAdmin(
-  adminSessions: Map<string, number>,
+  adminSessions: AdminSessions,
   relayAdminTokenHash: string | undefined,
   auditSink?: RelayAuditSink,
   issuerUrl?: URL | string,

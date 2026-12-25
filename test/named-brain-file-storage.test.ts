@@ -139,8 +139,10 @@ describe('two PGLite brains', () => {
 
   test('a purge reports the attachment it could not delete and leaves the main brain\'s file alone', async () => {
     const before = fileHashes(storage);
-    const run = await gbrain('--brain', TEAM, 'delete', 'people/example', '--purge', '--force', '--json');
-    expect(run.exitCode, run.stderr).toBe(0);
+    const shown = await gbrain('--brain', TEAM, 'delete', 'people/example', '--purge', '--dry-run', '--json');
+    const run = await gbrain('--brain', TEAM, 'delete', 'people/example', '--purge', '--expected-revision', JSON.parse(shown.stdout).expected_revision, '--json');
+    // Purged, with a file left that the purge names.
+    expect(run.exitCode, run.stderr).toBe(19);
     expect(fileHashes(storage)).toEqual(before);
     expect(run.stdout).toContain('people/example/floor-plan.txt');
   }, 120_000);

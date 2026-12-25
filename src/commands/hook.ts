@@ -104,7 +104,8 @@ import {
 } from '../core/context/session-start-output.ts';
 import { claudeCodePressure } from '../core/context/pressure.ts';
 import { readManifest, readReceipt, type InstallReceipt } from '../core/bootstrap/format.ts';
-import { githubOwnerRepoString } from '../core/repo-visibility.ts';
+import { movedWorkspaceNotice } from '../core/bootstrap/moved-workspace.ts';
+import { duePublicRemoteNotices, githubOwnerRepoString } from '../core/repo-visibility.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
   livePushStatuses,
@@ -218,6 +219,10 @@ export interface HookIo {
   spawnBackupCheck?: () => void;
   /** TEST SEAM: user-prompt deadline override (wall-clock flake control). */
   userPromptDeadlineMs?: number;
+  /** TEST SEAM: session-start deadline override, for cases that check what the hook delivers rather than how fast. */
+  sessionStartDeadlineMs?: number;
+  /** TEST SEAM: how long session-start and user-prompt wait for the serve's answer (default from hookBudgetsForConfig). */
+  serveAnswerTimeoutMs?: number;
   /** TEST SEAM: compact deadline override (drives the per-step degrade paths). */
   compactDeadlineMs?: number;
   /**
@@ -228,7 +233,8 @@ export interface HookIo {
    */
   configOverride?: GBrainConfig | null;
   /**
-   * TEST SEAM (v0.46.15): suppress the pending-push failure banner. The
+   * Suppress the pending banners, for a run whose output nobody reads
+   * (`bootstrap verify`'s smoke check, benches). The
    * banner reads the OPERATOR's real push-status files — on a bench run
    * that's environmental contamination (a locally-failing push would inject
    * a banner on stay-silent turns and read as a false fire).
@@ -545,7 +551,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     void import('../core/policy/hosted.ts').then(m => m.refreshHostedPolicySoon(sessionCfg)).catch(() => undefined);
     const ws = io.cwd ?? (typeof j?.cwd === 'string' ? (j.cwd as string) : hookSessionCwd());
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);
-    const deadlineMs = awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : budgets.sessionStartMs;
+    const deadlineMs = io.sessionStartDeadlineMs ?? (awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : budgets.sessionStartMs);
     let serveNotReady = false;
 
     const work = (async () => {
@@ -605,7 +611,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           sections: ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'],
           harness: io.harness ?? 'claude-code',
           retryOnce: startup,
-          clientTimeoutMs: budgets.contextPackClientMs,
+          clientTimeoutMs: io.serveAnswerTimeoutMs ?? budgets.contextPackClientMs,
         });
         serveNotReady = res.serveNotReady;
         if (res.ipcUnavailable && outcome === 'ok') { outcome = 'degraded'; reason = 'ipc_unavailable'; }
@@ -811,17 +817,16 @@ function githubOwnerName(url: string): string | null {
 }
 
 /**
- * The no-daemon workspace push must NOT fire until the repo phase has verified
- * the origin's privacy and recorded `repo_url`. In a create-repo-first install
- * the origin exists (the clone) BEFORE the repo phase, and hooks are wired one
- * phase earlier — so an ungated session-end/recovery push could publish
- * workspace content to an as-yet-unverified (possibly public) remote. A recorded
- * `repo_url` means the repo phase completed against a verified-private remote.
+ * The no-daemon workspace push must NOT fire until the repo phase has recorded
+ * `repo_url`. In a create-repo-first install the origin exists (the clone)
+ * BEFORE the repo phase, and hooks are wired one phase earlier — so an ungated
+ * session-end/recovery push could publish workspace content to a repo the user
+ * has not chosen yet. A recorded `repo_url` means the repo phase completed.
  *
  * Bound to the recorded repo: the current origin — BOTH the fetch URL and the
  * push URL (`git push` uses the push URL when set) — must still resolve to the
  * same owner/name as `repo_url`, so a later `git remote set-url` can't redirect
- * the push to another (possibly public) repo. No receipt / no repo_url / a
+ * the push to another repo. No receipt / no repo_url / a
  * changed origin → defer (fail-closed).
  */
 async function repoPhaseComplete(root: string): Promise<boolean> {
@@ -831,13 +836,12 @@ async function repoPhaseComplete(root: string): Promise<boolean> {
     if (realpathOrResolve(receipt.workspace_dir) !== realpathOrResolve(root)) return false;
     const want = githubOwnerName(receipt.repo_url);
     const fetchUrl = await tryExecAsync('git', ['-C', root, 'remote', 'get-url', 'origin']);
-    // Push URL (remote.origin.pushurl) via the config key directly (no dash-flag):
-    // unset → `git push` uses the fetch URL (already matched). Only a configured
-    // push URL that points elsewhere blocks the push.
-    const pushUrl = await tryExecAsync('git', ['-C', root, 'config', 'remote.origin.pushurl']);
+    // `git push` sends to every push URL, so one that points elsewhere blocks the push. For GitHub that is what Git
+    // resolves (`pushInsteadOf` too); below, the config key itself. Unset means the fetch URL (already matched).
+    const pushUrls = async (...args: string[]) => (await tryExecAsync('git', ['-C', root, ...args]) ?? '').split('\n').map(u => u.trim()).filter(Boolean);
     if (want) {
       if (githubOwnerName(fetchUrl ?? '') !== want) return false;
-      return !pushUrl || githubOwnerName(pushUrl) === want;
+      return (await pushUrls('remote', 'get-url', '--push', '--all', 'origin')).every(u => githubOwnerName(u) === want);
     }
     // Non-github repo_url (self-hosted / explicitly-trusted transports): bind
     // by EXACT URL equality — the recorded url is what the repo phase (or the
@@ -845,7 +849,7 @@ async function repoPhaseComplete(root: string): Promise<boolean> {
     // push. Without this branch, every non-github install's no-daemon push
     // deferred forever (post-#4024 regression).
     if ((fetchUrl ?? '').trim() !== receipt.repo_url) return false;
-    return !pushUrl || pushUrl.trim() === receipt.repo_url;
+    return (await pushUrls('config', '--get-all', 'remote.origin.pushurl')).every(u => u === receipt.repo_url);
   } catch {
     return false;
   }
@@ -866,7 +870,8 @@ function spawnDetachedPush(root: string): void {
   const argv = /[/\\]gbrain(\.exe)?$/.test(exec) ? pushArgs : [process.argv[1], ...pushArgs];
   // Explicit env: a child spawned without one does not see the parent's
   // cwd-.env quarantine deletions (core/env-trust.ts).
-  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: process.env });
+  // GBRAIN_PUSH_UNSEEN: nobody reads this child's output, so its public-remote warning stays due for the next prompt.
+  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: { ...process.env, GBRAIN_PUSH_UNSEEN: '1' } });
   child.unref();
 }
 
@@ -882,11 +887,13 @@ async function dirtyTreePush(
 ): Promise<{ note?: string; reason?: string; degraded?: boolean } | null> {
   try {
     const root = await resolveBootstrapWorkspaceRoot(ws);
-    if (!root) return null;
+    if (!root) {
+      const note = await movedWorkspaceNotice(resolveGbrainHome(), ws, dir => tryExecAsync('git', ['-C', dir, 'remote', 'get-url', 'origin']));
+      return note ? { note, reason: 'push_workspace_moved', degraded: true } : null;
+    }
     if (!(await treeNeedsPush(root))) return null; // clean + up to date → nothing to recover
     if (isManagedFilesystemPath(root)) return { reason: 'push_managed_coordinator' };
-    // There IS unpushed work. Defer until the repo phase verified privacy +
-    // recorded repo_url — never recover-push to an unverified origin
+    // There IS unpushed work. Defer until the repo phase recorded repo_url
     // (create-repo-first race). Only fires when work actually exists (P2-1).
     if (!(await repoPhaseComplete(root))) {
       return {
@@ -1089,6 +1096,12 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
   }
 }
 
+/** The one warning that a background backup goes to a remote that is, or might be, public. */
+function pendingPublicRemoteBanner(): { text: string; record: () => void } | null {
+  const { texts, record } = duePublicRemoteNotices();
+  return texts.length === 0 ? null : { text: `NOTICE: ${texts.join(' ')}`, record };
+}
+
 // ── monthly backup-coverage notices (cache readers; engine-free) ────────────
 
 /**
@@ -1188,7 +1201,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     if (typeof j?.prompt === 'string' && /^\s*<(task-notification|teammate-message)[\s>]/.test(j.prompt)) { turnRule = null; return { outcome: 'ok', reason: 'harness_prompt' }; }
     // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners.
     if (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE) return { outcome: 'ok', reason: 'rule_only' };
-    banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingBackupBanner());
+    banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingPublicRemoteBanner() ?? pendingBackupBanner());
     if (!j) return { outcome: 'degraded', reason: 'no_stdin' };
 
     // S3#8: transcript_path is untrusted input. A present-but-unconfined
@@ -1270,7 +1283,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       // hooks for Claude Code only today; a future codex registration passes
       // `--harness codex` on the hook command.
       channel: io.harness ?? 'claude-code',
-    }, { timeoutMs: hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).turnContextClientMs });
+    }, { timeoutMs: io.serveAnswerTimeoutMs ?? hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).turnContextClientMs });
     if (res === IPC_UNAVAILABLE) {
       return { outcome: 'degraded', reason: 'ipc_unavailable', turns: turns.length };
     }
@@ -1568,7 +1581,7 @@ async function hookStop(io: HookIo): Promise<number> {
       const ws = io.cwd ?? (typeof j?.cwd === 'string' ? j.cwd : hookSessionCwd());
       if (isClaudeCliSelfTranscriptPath(conf.path) || isClaudeCliSelfTranscriptPath(ws)) return 'self_capture';
       const findLastUser = (parsed: ReturnType<typeof parseTranscript>): WindowTurn | undefined => {
-        const index = parsed.genuineUserTurnIndexes.at(-1);
+        const index = (parsed.openingUserTurnIndexes ?? parsed.genuineUserTurnIndexes).at(-1); // the request, not an answer given while it ran
         return index === undefined ? undefined : parsed.turns[index];
       };
       let lastUser: WindowTurn | undefined;

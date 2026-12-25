@@ -18,6 +18,9 @@ const ROOT = join(import.meta.dir, '..', '..');
 const EXPECTED_PATHS = [
   'rust-next/stage1-integrated/**',
   'rust-next/Cargo.toml',
+  'src/cli/rust-next/**',
+  'src/core/rust-next/**',
+  'test/rust-next-query*.test.ts',
   '.github/workflows/rust-next.yml',
 ];
 

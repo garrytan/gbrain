@@ -186,6 +186,15 @@ sweep picks up where it left off; nothing was spent in between. An id-shaped
 token (`Label_12`, `CATEGORY_FORUMS`) still applies when the list cannot be
 read.
 
+**When a fact can't be saved.** A commitment is saved twice: as an open loop and
+as a fact on the person's page. If that page refuses the fact, for example
+because its `## Facts` table has a row gbrain can't read, the loop is still
+saved and the job's result says `facts_not_saved` with the page and the row
+(`gbrain jobs get <id>`). Repair the row, then save the fact with
+`gbrain remember`. If the fact was still being saved when the job ended, the
+result gives a request to check with `gbrain write-request <id>` instead. The job doesn't run again by itself, because that would pay
+for reading the mail a second time.
+
 **What it may spend.** Extraction runs under a daily cap,
 `loops.extraction_max_usd_per_day` (default $2.00, per UTC day, across every
 source of the brain). Every `loops_extract` job a sweep or the managed
