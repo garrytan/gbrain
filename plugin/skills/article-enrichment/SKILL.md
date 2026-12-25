@@ -17,6 +17,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"enrich this article\", \"enrich the article\", \"enriching the article\", \"enrich brain pages\", \"batch enrich\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # article-enrichment — From Raw Dumps to Useful Brain Pages
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

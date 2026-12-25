@@ -40,6 +40,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"meeting transcript\", \"process this meeting\", \"meeting notes\", \"meeting recorder\", \"ingest this recording\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Meeting Ingestion Skill — Unified Pipeline
 
 > **Filing rule:** Read `skills/_brain-filing-rules.md` before creating any new page.
