@@ -525,7 +525,7 @@ array in `scripts/run-verify-parallel.sh` is the single execution list
 `check:no-legacy-getconnection`). The guard REGISTRY is `scripts/guards-manifest.tsv` (see "Guard registry and
 self-test" below).
 
-`bun run typecheck` ([heap ceiling](operations/verify-and-nightly-e2e.md#typecheck-heap)) uses TypeScript's native incremental analysis in
+`bun run typecheck` ([compiler and memory](operations/verify-and-nightly-e2e.md#typecheck-compiler-and-memory)) uses TypeScript 7's incremental analysis in
 `node_modules/.cache/gbrain-typecheck.tsbuildinfo`. Every invocation still runs
 the compiler; source, root-file, configuration and dependency changes invalidate
 the affected analysis, and cached diagnostics remain failures. CI's `typecheck`
@@ -1443,11 +1443,11 @@ consumer suites:
   Bun's `--timeout` in `run-unit-shard.sh`.
 - `brain-template.ts` — disk-backed PGLite brains cloned from one initialized
   template per process and embedding shape (about 1s instead of about 3s of
-  migration replay). The template is captured right after `initSchema` with no
-  source, writer or physical-root reservation, nothing outside the data
-  directory is copied, and each clone regenerates its brain identity. Use it
-  for fixtures that need any initialized disk brain; tests of `gbrain init` or
-  migrations keep a real `initSchema` on an empty directory.
+  migration replay). Only the data directory is copied, right after
+  `initSchema`, and each clone gets its own brain identity. Tests of
+  `gbrain init` or migrations keep a real `initSchema` on an empty directory.
+- `postgres-template.ts` — the migrated PostgreSQL database that `isolatedPersistencePostgres`
+  copies per test. A test of the migrations uses `encodedPostgres` and `initSchema`.
 - `git-fixture.ts` — `makeGitFixture(dir)`: build-once git repo +
   `reset()`/`commitAll()` between tests, replacing per-test `git init` chains.
 - `fs-perms.ts` — `permsEnforced()` / `crontabAvailable()` probes: some hosts

@@ -221,7 +221,7 @@ Ask this before "is it correct?", when you write a change and when you review on
 ## PR acceptance, fix waves, and test capture
 
 - **Evidence, not trust:** treat every PR (including our own) as untrusted until proven. Reproduce the defect on a pinned baseline. Read the full diff, including workflows, generated files and callers outside it, before running untrusted code, and never give that code credentials, live databases, private corpora or paid providers. Write regression tests that fail before and pass after, attack auth/source/concurrency/crash boundaries, and record evidence honestly.
-- **Fix waves ship as ONE PR** unless the user overrides it: scope strictly to the named issues and adjacent safety boundaries, integrate into one branch, and run `/ship` (community waves also require `bun run wave-security-scan <base>..<head>`).
+- **Fix waves ship as ONE PR** unless the user overrides it: scope strictly to the named issues and adjacent safety boundaries, integrate into one branch (community waves also require `bun run wave-security-scan <base>..<head>`).
 - **Never pipe test output through `tail` or `head`:** redirect to a file first (`bun test > /tmp/ship_units.txt 2>&1; rc=$?; cat /tmp/ship_units.txt; exit "$rc"`) so real failures and exit codes are never hidden.
 
 ## Version locations (single source of truth: `VERSION`)
@@ -247,16 +247,16 @@ Ask this before "is it correct?", when you write a change and when you review on
 
 ## Ship and safety IRON RULES
 
-- **Conductor branch-name = workspace-name:** in a Conductor workspace, match `git branch --show-current` tail to `basename "$PWD"` via `/ship`; never silently rename unrelated branches.
-- **Releasing & Post-ship (MANDATORY):** read [RELEASING.md](docs/RELEASING.md) and **NEVER hand-roll ship operations** — invoke `/ship` (and ensure `/document-release` completes after every `/ship`). Shipping rules never override user scope or merge/deploy consent.
+- **Conductor branch-name = workspace-name:** in a Conductor workspace, match `git branch --show-current` tail to `basename "$PWD"`; never silently rename unrelated branches.
+- **Releasing & Post-ship (MANDATORY):** read [RELEASING.md](docs/RELEASING.md). A change that can be undone needs tests and green CI; say in the pull request how to undo it. A change that can lose data, open access, spend money or publish something is read by a second model first. Shipping rules never override user scope or merge/deploy consent.
 - **PR title format:** ordinary PRs use plain English with no version; release PRs and version-bump commits start with `vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#ref)`.
 - **"Say to your agent" rule:** every public feature doc addresses the end user with 1–3 natural-language prompts (`**Say to your agent:** *"<outcome>"*`) backed by real skill triggers or named CLI commands, using generic placeholders.
 - **Privacy & responsible disclosure:** never commit real people, companies, funds, or private agent names in public artifacts (`CHANGELOG.md`, `README.md`, `docs/`, `skills/`, PRs, commits, code comments). Use `alice-example`, `charlie-example`, `acme-example`, `widget-co`, `fund-a`, `your OpenClaw` (reader-facing) / `Garry's OpenClaw` (first-person origin story) instead of private fork names (public brands like Stripe/GitHub are fine as illustrative API examples). Describe security fixes functionally without broadcasting attack-surface tables or exposure windows.
 
 ## Skill routing
 
-When a request matches an available skill, invoke it via the Skill tool FIRST — **NEVER hand-roll ship** (git commit + push + PR creation) when `/ship` is available:
-- Ship/push/create PR → `ship` · Post-ship doc sync → `document-release` · Code review → `review` · Bugs/500s → `investigate`
+When a request matches an available skill, invoke it via the Skill tool FIRST:
+- Code review → `review` · Bugs/500s → `investigate`
 - Architecture review → `plan-eng-review` · Brainstorming/product → `office-hours` · QA → `qa` · Visual/design → `design-review` / `design-consultation`
 - Checkpoint/resume → `checkpoint` · Health check → `health` · Weekly retro → `retro`
 
@@ -432,6 +432,8 @@ and read a degraded notice before concluding the brain has nothing.
 - **opencode:** `opencode mcp add gbrain --env GBRAIN_HOME=$HOME -- "$(command -v gbrain)" serve --surface starter --advertise verbs` — verify `opencode mcp list` and restart ([OPENCODE.md](docs/mcp/OPENCODE.md)).
 
 Read [skills/RESOLVER.md](skills/RESOLVER.md) before brain tasks. Shared brains follow the canonical catalog ([shared-brain-skills.md](docs/guides/shared-brain-skills.md), [harness-adapters.md](docs/guides/harness-adapters.md)); standalone workspaces can run `gbrain skillpack scaffold --harness openclaw --workspace <dir>` or `--all`.
+
+GBrain doesn't install [gskills](https://github.com/garrytan/gskills), a separate skill set. If the user wants it, follow its [quickstart](https://github.com/garrytan/gskills#quickstart).
 
 ## Step 6: Identity (optional)
 
@@ -1170,7 +1172,7 @@ gbrain returns these content blocks:
     "consent": [],
     "actor": "user",
     "next": "tell_user_to_run",
-    "why": "Nothing needs fixing: once the session that owns the brain (another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session) ends, call gbrain_status again and this server opens the brain in place (re-checked at most every 5 s). If your client does not refresh its tool list after recovery, restart this MCP server.",
+    "why": "Nothing needs fixing: once the session that owns the brain (another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session) ends, this server opens the brain in place by itself within a few seconds. If your client does not refresh its tool list after recovery, restart this MCP server.",
     "user_message": "Your gbrain brain is open in another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session. That's expected with two agent sessions open, and nothing needs fixing: session-start context still reaches this session through that server, and this session's memory tools come back once that session ends. If you want both sessions to use memory tools at the same time, I can set up one shared gbrain server. Want that?",
     "requires_exclusive": false
   },
@@ -1182,7 +1184,7 @@ gbrain returns these content blocks:
       "options": [
         {
           "id": "close_owner",
-          "label": "Close another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; this server recovers on the next gbrain_status call."
+          "label": "Close another gbrain serve (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; this server then opens the brain by itself within a few seconds."
         },
         {
           "id": "share_http",
@@ -1218,7 +1220,7 @@ gbrain returns these content blocks:
         "persistent_install"
       ],
       "actor": "user",
-      "why": "Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal).",
+      "why": "Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal). If a waiting session opens the brain first, the server waits and takes over once that session closes.",
       "requires_exclusive": true,
       "then": {
         "argv": [
@@ -1258,7 +1260,7 @@ gbrain returns these content blocks:
 }
 ```
 
-`reason: lock_held` names the owner (`lock_owner.pid`, and `lock_owner.started_at` when known). `fix.next` is `tell_user_to_run` because only the user can close the other session: the agent relays `user_message` and offers `close_owner` or `share_http`. Calling `gbrain_status` again after the owner exits opens the brain in place and the full tool list arrives through `tools/list_changed`. The owner here is another agent session's stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.
+`reason: lock_held` names the owner (`lock_owner.pid`, and `lock_owner.started_at` when known). `fix.next` is `tell_user_to_run` because only the user can close the other session: the agent relays `user_message` and offers `close_owner` or `share_http`. Once the owner exits, this server opens the brain by itself within a few seconds (calling `gbrain_status` again also re-checks) and the full tool list arrives through `tools/list_changed`. The owner here is another agent session's stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.
 <!-- END GENERATED agent-protocol:transcripts -->
 
 ## The error envelope
@@ -1594,6 +1596,15 @@ and none of them ever refuses the work:
 | `room_hints_unavailable` | `degraded` | the room could not be judged (`_meta.room.unavailable` names why): the answer is complete, treat every item as above the room, and follow `fix` when one is given |
 | `room_conflict` | `safety` | the `room` argument named a different room than the harness did: the answer was marked for everyone either names; trust the harness's room |
 
+### Closed source
+
+After a restore, a source can be closed until its owner opens it. Every
+answer to a connection that reads it then carries the `source_closed` notice
+(`kind: degraded`), refusals included. It is not proof of "no notes" and a retry
+does not help. Tell the user that the owner has to run `gbrain beliefs open` at a
+terminal on the brain's machine. Only they can
+([after a restore](../guides/memory-boundaries.md#hidden-after-restore)).
+
 ## Degraded stamp
 
 Every successful read whose result is partial or degraded carries one stamp,
@@ -1783,6 +1794,7 @@ that work in this conversation.
 | 16 | `host_upgrade_required` | relay `gbrain upgrade` on the host |
 | 17 | `doctor_alert_act`: `gbrain doctor --alert` found a page-class check that needs someone now | follow each `alert.items[].fix` in the `--json` document |
 | 18 | `doctor_alert_unknown`: `gbrain doctor --alert` found nothing to act on, but a page-class check did not run fresh | run each `alert.unknown[].fix`; page only when `alert.consecutive_unknown` is 2 or more |
+| 19 | a purge did all this version can, and the rest is unproven | do not retry; relay the message |
 | 75 | another runner holds the migration lock | wait, then retry |
 | 124 | the command's deadline elapsed | inspect what is still running |
 | 130 | interrupted | ask the user whether to re-run |
@@ -2658,6 +2670,10 @@ Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or 
 A server that is shutting down (its agent session ended, or it got a signal) writes a closing hint next to its lock, and a PGLite open waits up to 6 s for it to exit instead of refusing at once; a server that is not closing still refuses immediately. `gbrain transcripts archive run` also retries `live_serve` for up to 15 s (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, at most 60000; `0`, `--no-retry-connect` or `GBRAIN_NO_RETRY_CONNECT=1` turns the wait off), so archiving right after a session waits for that session's server to finish closing.
 
 <a id="legacy-pglite-lock"></a>
+### One PGLite brain in a container and on its host (`pglite_busy`)
+
+The kernel lock is a file beside the data directory. A container that mounts only the data directory has its own copy of that file, and the lock does not reach virtual machines or other computers on a shared folder. Each open therefore also checks the owner's record inside the data directory. If that owner reported within the last 90 seconds and gbrain cannot prove it has stopped, the open is refused with `pglite_busy`. Close the other session and retry. After a crash or power loss the brain opens again at most 90 seconds after the last report. Report times come from the file system that holds the brain, so clocks that differ do not matter. A computer that slept with the brain open for longer than that defeats this check. Use Postgres when several machines or containers need the brain at the same time.
+
 ### Legacy PGLite lock (`pglite_busy` reason `legacy_owner_unverified`)
 
 Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An old `<data-dir>/.gbrain-lock/` folder is cleaned up automatically only when the recorded PID is proven dead in this namespace since boot; otherwise open refuses with `pglite_busy` (`reason: legacy_owner_unverified`, exit 3):
@@ -3496,7 +3512,7 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | Doctor warns `purge_parked_pages` | a park an older gbrain wrote is retried once by the next purge run after an upgrade and is not counted; for the rest, fix the cause each page's last error names, preview `gbrain pages purge-deleted --retry-parked --dry-run --json`, then with the user's agreement run `gbrain pages purge-deleted --retry-parked --yes` | agent, after the user agrees | `destructive` | `gbrain doctor --only purge_parked_pages --json` |
 | Doctor warns `purge_mirror` | some purges of the last 30 days have no line in the purge mirror this process uses (`<config dir>/purge-events.jsonl`), so a restore from an older backup would not replay them; gbrain ran in a home directory removed after the run, or on another machine. Run every gbrain writer with `GBRAIN_HOME` set to one durable directory | brain host operator | none | `gbrain doctor --only purge_mirror --json` |
 | Doctor warns `claimed_folder_sync`, or `gbrain sync` refuses `writer_coordinator_required` on a brain that never activated managed persistence | the folder was claimed for managed writing, so classic sync is fenced and edits made there by hand do not reach the brain; [release the claim or activate](../architecture/topologies.md#pre-activation-claims). A folder gbrain claimed by itself on the first save syncs normally |
-| Doctor warns `derived_origin_parked` | a soft-deleted page is kept from the purge because a page derived from it could not be labelled private; fix the cause the reason names, or preview the blocking page's own label with the fix's `gbrain repair visibility --source <id> --slug <page>`; the next purge labels the rest and frees the page, and the purge after removes it (a consented `gbrain pages purge-deleted --yes` does both). A page whose own `gbrain delete <slug> --purge` was held is named with `gbrain delete <slug> --purge --source-id <id>`: run it again as a new request once the blocking page is labelled, so the purge tombstones are written | agent | none (the preview writes nothing) | `gbrain doctor --only derived_origin_parked --json` |
+| Doctor warns `derived_origin_parked` | a soft-deleted page is kept from the purge because a page derived from it could not be labelled private; fix the cause the reason names, or preview the blocking page's own label with the fix's `gbrain repair visibility --source <id> --slug <page>`; the next purge labels the rest and frees the page, and the purge after removes it (a consented `gbrain pages purge-deleted --yes` does both). A page whose own `gbrain delete <slug> --purge` was held is named with `gbrain delete <slug> --purge --source-id <id> --dry-run`: run it once the blocking page is labelled, then the command it prints, as a new request, so the purge tombstones are written | agent | none (the preview writes nothing) | `gbrain doctor --only derived_origin_parked --json` |
 | [`gbrain repair fences` skipped a file `sync_in_progress` while a sync runs](repair.md#fence-repair-during-a-sync) | nothing: a write in flight or the running sync's frozen manifest still names that file; every other candidate repairs now and the next run picks this one up (`gbrain sync --source <id> --no-pull` finishes the sync) | agent | none | `gbrain doctor --only fence_integrity --json` |
 | [A Google or GitHub item is held (`connector_held_items`)](#held-connector-items) | `gbrain sources status <id>`, fix the cause, then `gbrain sources retry-held <id>` and `gbrain sync --source <id>` | agent, after the user agrees | `egress` (fetches from the provider again) | `gbrain doctor --only connector_held_items --json` |
 | `gbrain google status` exits 1 naming `calendar_unreadable`, doctor warns `google_calendar_readable`, or the sync log prints `[google] calendar_unreadable` (calendar pages stop arriving) | `gbrain google calendars --account <email>` lists the calendars the account can read; then `gbrain sources set-calendar <source> <calendar-id>` and `gbrain sync --source <source>` ([unreadable calendar](google-connect.md#unreadable-calendar)) | agent, after the user agrees which calendar | none (on a managed brain whose source also syncs Gmail or Contacts, the change re-reads their history: `confirmation_required`, re-run with `--yes` after the user agrees) | `gbrain doctor --only google_calendar_readable --json` is ok |
@@ -3623,7 +3639,7 @@ Turning the `preparation_deadlines` switch off (`gbrain config set persistence.p
 
 <a id="tracked-ownership-marker"></a>**`gbrain doctor` warns `tracked_ownership_marker`, or `gbrain sources push` / `bootstrap verify` refuses a `.gbrain-owner*.json` or `.gbrain-bootstrap.lock/` path?** An ownership marker (`.gbrain-owner.json`, the `.gbrain-owner-<hash>.json` reservation beside a root, a `.gbrain-owner.json.<uuid>.tmp` staging file) or the bootstrap lock directory was committed to a source checkout (#5186). These files are this machine's claim on the checkout, never brain content, and must not reach a remote. Since this fix gbrain appends their patterns to the checkout's `.git/info/exclude` whenever it stamps or adopts a root, the bootstrap `.gitignore` template lists them, and the push deny list refuses a tracked one while an untracked one is excluded from the commit (`excludedUntracked`). None of that un-tracks a file already in the index: run the `git -C <root> rm --cached <paths>` the check prints (the files stay on disk, gbrain keeps reading them), commit, push, then `gbrain doctor --only tracked_ownership_marker --json`. A root stamped before this fix gains the exclude rule on its next stamp or transfer; until then the deny list is the backstop, and `bootstrap verify`'s `deny_globs` treats a merely-on-disk marker as fine. If a marker already reached a remote, rotate it the same way you would any published credential: the token alone is not remote authority (the reservation that proves ownership lives outside the root), but treat the history as exposed.
 
-**`brain_score` shows a low "timeline density (entity and event pages)"?** The 15-point timeline component grades only linkable pages whose type's active-pack primitive is `entity` or `temporal` (people, companies, meetings, emails, events…); reference documents such as notes, writing and guides have no events and are not graded, so do not stamp "page created" rows onto them. Types the pack does not declare are still graded. Raise the score by giving those entity and event pages real timeline entries (`gbrain extract timeline`).
+**`brain_score` shows a low "timeline density (entity and event pages)"?** The 15-point timeline component grades only linkable pages whose type's active-pack primitive is `entity` or `temporal` (people, companies, meetings, emails, events…); reference documents such as notes, writing and guides have no events and are not graded, so do not stamp "page created" rows onto them. Types the pack does not declare are still graded. When no schema pack loads, every linkable page is graded and the label says "all linkable pages; schema pack unavailable": run `gbrain doctor --only schema_pack_active` and fix the `schema_pack` setting first. Raise the score by giving those entity and event pages real timeline entries (`gbrain extract timeline`).
 
 **`gbrain doctor` warns `slug_collisions`, or sync prints slug collisions?** Two or more files in a source map to the same page slug (for example `notes/Foo Bar.md` and `notes/foo-bar.md`), and only one is indexed. Rename all but one file in each group, commit, then sync.
 
@@ -4781,7 +4797,7 @@ Current builds open an isolated single-connection pool for `--from-url-env` (clo
 5. Verify that previously purged data is erased and no pending purges remain (read-only):
    - Re-run the dry run from step 3 and confirm `replays` is empty (`0 purge(s)`).
    - Check known purged slugs and topics with `gbrain get <slug>` (must return not found) and `gbrain recall "<topic>" --json` (must return no resurrected facts).
-6. If neither the pre-restore Postgres database nor `purge-events.jsonl` was retained, automatic replay cannot reconstruct the purge list. Audit known erased slugs or facts manually with `gbrain get <slug>` / `gbrain recall "<topic>" --json` and re-run `gbrain delete <slug> --purge` (one page at a time with explicit owner approval) or `gbrain forget <fact-id> --purge` (with explicit owner approval) for any resurrected purged facts.
+6. If neither the pre-restore Postgres database nor `purge-events.jsonl` was retained, automatic replay cannot reconstruct the purge list. Audit known erased slugs or facts manually with `gbrain get <slug>` / `gbrain recall "<topic>" --json` and re-run `gbrain delete <slug> --purge --dry-run` and the command it prints (one page at a time with explicit owner approval) or `gbrain forget <fact-id> --purge` (with explicit owner approval) for any resurrected purged facts.
 
 ## Detecting and recovering pages soft-deleted by phantom redirect with unmoved data
 

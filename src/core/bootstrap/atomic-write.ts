@@ -35,8 +35,17 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
+
+/** `path` below its nearest folder that exists, as a real path. A link at `path` itself is not followed. */
+export function realLocation(path: string): { dir: string; file: string } {
+  const full = resolve(path);
+  let dir = dirname(full);
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  const real = realpathSync(dir);
+  return { dir: real, file: join(real, relative(dir, full)) };
+}
 
 /** Resolve the write target through symlinks, INCLUDING dangling ones.
  * existsSync follows symlinks, so a DANGLING link reads "absent" and a bare
@@ -44,7 +53,7 @@ import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
  * link text is resolved hop by hop (relative to each link's dir, bounded
  * against loops) and the write lands at the final target, preserving the
  * link the same way the live-symlink realpath branch does. */
-function resolveWriteTarget(path: string): string {
+export function resolveWriteTarget(path: string): string {
   if (existsSync(path)) {
     // TOCTOU guard: the file can vanish between existsSync and realpathSync
     // (a concurrent unlink), which would throw a raw ENOENT out of a writer
@@ -62,7 +71,13 @@ function resolveWriteTarget(path: string): string {
     try {
       st = lstatSync(target);
     } catch {
-      return target; // truly absent — fresh-file target
+      // Truly absent: a fresh-file target. `link/..` goes up from where the link leads, which only the system resolves.
+      let folder = dirname(target);
+      if (folder.split(/[\\/]/).includes('..')) {
+        while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+        target = join(realpathSync.native(folder), relative(folder, target));
+      }
+      return realLocation(target).file;
     }
     if (!st.isSymbolicLink()) return target;
     const linkText = readlinkSync(target);

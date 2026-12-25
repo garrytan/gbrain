@@ -33,14 +33,16 @@ let width = 1536;
 
 const useModel = (model: string) => configureGateway({ embedding_model: model, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test-fake' } });
 
+const provider = async ({ values }: { values: string[] }) => {
+  for (const text of values) await onText?.(text);
+  sent.push(...values);
+  const vector = Array.from({ length: width }, () => 0.1);
+  return { embeddings: values.map(() => vector), usage: { tokens: 0 } } as never;
+};
+
 beforeAll(async () => {
   useModel(SMALL);
-  __setEmbedTransportForTests(async ({ values }: { values: string[] }) => {
-    for (const text of values) await onText?.(text);
-    sent.push(...values);
-    const vector = Array.from({ length: width }, () => 0.1);
-    return { embeddings: values.map(() => vector), usage: { tokens: 0 } } as never;
-  });
+  __setEmbedTransportForTests(provider);
   const lite = new PGLiteEngine();
   await lite.connect({});
   await lite.initSchema();
@@ -125,6 +127,9 @@ for (const kind of ['pglite', 'postgres']) {
     });
 
     test('vectors of the wrong width stop the run after one request, and it goes on with every page once the provider is repaired', async () => {
+      resetGateway();
+      useModel(SMALL);
+      __setEmbedTransportForTests(provider);
       width = 768;
       const stopped = await embedAll(engine);
       expect({ sent: sent.length, reason: stopped.reason, left: stopped.all_run?.pages_left, missing: await missing(engine) })

@@ -117,6 +117,8 @@ export interface PersistenceIpcCapabilities {
   meta?: true;
   /** GST-4183: the owner runs its trusted local CLI's call under the `agent_marker` it names. */
   agent_marker?: true;
+  /** The owner purges no fact without the revision of its preview (facts/purge.ts). */
+  purge_revision?: true;
   /** The owner asks for the brain owner's code before it withdraws or purges a saved rule while enforcement is on. */
   saved_rules?: true;
   /** G8: the reads beyond `operations` this owner answers (PERSISTENCE_IPC_READ_EXTENSIONS); an entry this build does not know is ignored. */
@@ -353,6 +355,7 @@ export async function startPersistenceIpcServer(
               room: true,
               meta: true,
               agent_marker: true,
+              purge_revision: true,
               saved_rules: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
@@ -504,7 +507,7 @@ function remoteOperationError(value: unknown): OperationError {
  * #7707, #8130: the owner sends a refusal's `fix` already rendered (`toJSON`), or as the stored Action when it never loaded the renderer.
  * Back to an Action, so a delegated refusal prints the same structured fix as the direct path; a value of any other shape is dropped.
  */
-function wireAction(value: unknown): Action | undefined {
+export function wireAction(value: unknown): Action | undefined {
   if (!record(value) || !Array.isArray(value.consent) || typeof value.actor !== 'string' || typeof value.why !== 'string'
     || typeof value.requires_exclusive !== 'boolean') return undefined;
   const argv = Array.isArray(value.argv) && value.argv.every(arg => typeof arg === 'string') ? value.argv as string[] : undefined;

@@ -136,6 +136,16 @@ for (const backend of testBackends()) describe(`#13967 (${backend}): paid work w
     expect({ paid, saved: await work.enrich!.saved(b) }).toEqual({ paid: 1, saved: true });
   }), 60_000);
 
+  for (const state of ['syncing', 'recovery_required'] as const) test(`enrich: a page paid for as a refresh outlasts the wait (${state}) is not paid for again`, () => brain(async b => {
+    await work.enrich!.seed(b);
+    _setRepairRefreshWaitForTests(300);
+    let paid = 0;
+    await work.enrich!.run(b, async () => { paid++; await refreshStarts(engine, b.sourceId, state); }).catch(() => {});
+    await refreshEnds(engine, b.sourceId);
+    await work.enrich!.run(b, async () => { paid++; });
+    expect({ paid, saved: await work.enrich!.saved(b) }).toEqual({ paid: 1, saved: false });
+  }), 60_000);
+
   test('enrich: evidence the refresh took away is not written into the page by the save after it', () => brain(async b => {
     await work.enrich!.seed(b);
     let paid = 0;
