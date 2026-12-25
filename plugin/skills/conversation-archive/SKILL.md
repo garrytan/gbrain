@@ -27,6 +27,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"chatgpt export\", \"claude export\", \"perplexity export\", \"conversation history\", \"import my conversations\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # conversation-archive — AI-Chat Exports + Session Transcripts as Brain Pages
 
 > **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)

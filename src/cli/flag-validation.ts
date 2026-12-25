@@ -8,6 +8,7 @@
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST, cliOps } from './op-manifest.ts';
 import { CLI_ONLY } from './command-table.ts';
+import { dryRunRefusal } from './dry-run-policy.ts';
 import { findUnknownFlag } from './flag-equals.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
@@ -77,6 +78,7 @@ function flagValidationExempt(command: string, subArgs: string[]): boolean {
 
 /** Returns the first unknown flag (e.g. '--dry-run') or null when clean. */
 export function validateCommandFlags(command: string, subArgs: string[]): string | null {
+  if (dryRunRefusal(command, subArgs)) return '--dry-run';
   if (flagValidationExempt(command, subArgs)) return null;
   if (command === 'retrieval-upgrade' || command === 'migrate' && subArgs[0] === 'embeddings') return migrationCliArgumentError(command, subArgs)?.flag ?? null;
   // Lane order MUST mirror dispatch order (CLI_ONLY first): commands that are

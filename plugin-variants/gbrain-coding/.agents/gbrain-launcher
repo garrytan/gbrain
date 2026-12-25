@@ -13,7 +13,9 @@
 # GBRAIN_SURFACE: when set and argv[0] is `serve`, replaces the value of an
 # existing `--surface <x>` pair, or appends `--surface $GBRAIN_SURFACE` if
 # the pair is absent — so a user can widen (full) or narrow (verbs) this
-# machine's plugin surface without editing the plugin snapshot.
+# machine's plugin surface without editing the plugin snapshot. It also drops
+# `--advertise <x>` / `--advertise=<x>`, so tools/list shows every tool of
+# the surface the user chose.
 #
 # No auto-install by design: an MCP server start must never run a network
 # install. On a miss this exits 127 with the recovery path on stderr; the
@@ -127,23 +129,30 @@ fi
 # Surface override — only for `serve` invocations. Rebuilds the positional
 # params in place (rotate-through-sentinel idiom; no eval, no word-splitting
 # hazards): replace the value of an existing `--surface <x>` pair, or append
-# the pair when absent.
+# the pair when absent, and drop `--advertise`.
 if [ -n "${GBRAIN_SURFACE:-}" ] && [ "${1:-}" = "serve" ]; then
   replaced=0
   expect_value=0
+  drop_value=0
   set -- "$@" "__gbrain_end__"
   while [ "$1" != "__gbrain_end__" ]; do
     a="$1"
     shift
+    if [ "$drop_value" = 1 ]; then
+      drop_value=0
+      continue
+    fi
     if [ "$expect_value" = 1 ]; then
       expect_value=0
       replaced=1
       set -- "$@" "$GBRAIN_SURFACE"
       continue
     fi
-    if [ "$a" = "--surface" ]; then
-      expect_value=1
-    fi
+    case "$a" in
+      --surface) expect_value=1 ;;
+      --advertise) drop_value=1; continue ;;
+      --advertise=*) continue ;;
+    esac
     set -- "$@" "$a"
   done
   shift
