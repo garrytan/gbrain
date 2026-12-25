@@ -1957,7 +1957,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         }
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         for (const gcDir of ownFolder ? [dir, root] : []) { // the spool and the legacy top level
-          gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)
+          gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; a file with unread turns stays (#13603)
           gcCorpusArtifacts(gcDir, retentionMs, [CORPUS_INGESTED_SUFFIX, CORPUS_CLAIM_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, HARVEST_RECEIPT_SUFFIX, CORPUS_FAILURE_SUFFIX], [dir, root]); // #6611
         }
       }

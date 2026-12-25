@@ -26919,6 +26919,15 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   }
   return backlog;
 }
+function recordsBearOutFinish(full) {
+  try {
+    if (!JSON.parse(readFileSync18(full + INGESTED_SUFFIX, "utf8")))
+      return false;
+  } catch {
+    return false;
+  }
+  return !CORPUS_NON_TERMINAL_SKIPS.includes(readCorpusProgressFile(full)?.skipped_reason ?? "");
+}
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
     for (const name of readdirSync4(dir)) {
@@ -26926,12 +26935,11 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         continue;
       const p = join20(dir, name);
       try {
-        const age = now - statSync7(p).mtimeMs;
-        if (age <= retentionMs)
+        const checked = statSync7(p);
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p))
           continue;
-        const finished = corpusFileFinished(corpusFileCompletion(p, name));
-        const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        const last = statSync7(p);
+        if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs)
           rmSync5(p, { force: true });
       } catch {}
     }

@@ -111,9 +111,8 @@ async function remoteFactReaders(engine: BrainEngine): Promise<string[]> {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * E-N1: corpus turn files nothing has extracted yet. Retention keeps them up
- * to CORPUS_UNINGESTED_RETENTION_FACTOR x `corpus_retention_days`; once one is
- * past plain retention it is on its way to deletion, so the check says so.
+ * E-N1: corpus turn files nothing has extracted yet. Retention keeps them until
+ * they are read (#13603), so once one is past it the check says how many wait.
  * Records `details.corpus_backlog`; returns the warning text or null.
  */
 async function sessionCorpusDir(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>): Promise<string> {
@@ -274,36 +273,27 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
   const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
   const sourceMissing = topGone.pastRetention + spoolGone.pastRetention;
-  const extractionOff = await extractionTurnedOff(engine);
-  const sourceMissingHeld = extractionOff ? 0 : topGone.held + spoolGone.held;
+  const sourceMissingHeld = topGone.held + spoolGone.held;
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);
-  const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: extractionOff ? 0 : top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
+  const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
   const oldestDays = backlog.oldestPendingMtimeMs === null ? null : Math.floor((now - backlog.oldestPendingMtimeMs) / DAY_MS);
-  const purgeDays = days * CORPUS_UNINGESTED_RETENTION_FACTOR;
   const chosen = !isOwnCorpusFolder(dir, resolveGbrainHome()); // #13401: nothing is deleted there
-  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, ...(chosen && backlog.pastRetention ? { kept_past_retention: backlog.pastRetention } : {}), source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
-  const goneDisposition = chosen ? '' : sourceMissingHeld === 0
-    ? `, so they are deleted at ${purgeDays}d`
-    : sourceMissingHeld === sourceMissing
-      ? `; ${sourceMissingHeld} already partly read are retained on disk rather than auto-deleted at ${purgeDays}d`
-      : `, so ${sourceMissing - sourceMissingHeld} are deleted at ${purgeDays}d (${sourceMissingHeld} already partly read are retained on disk)`;
-  const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them${goneDisposition}` : '';
+  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, ...(chosen && backlog.pastRetention ? { kept_past_retention: backlog.pastRetention } : {}), source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days };
+  const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them; they are retained on disk in ${dir} until you delete them` : '';
   if (backlog.pastRetention === 0) return gone || null;
-  const kept = backlog.held ? ` (${backlog.held} whose reading has started are kept until they are read to the end)` : '';
   return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `
-    + `(oldest ${oldestDays}d); ${chosen ? 'gbrain deletes nothing in a folder you chose' : `they are deleted at ${purgeDays}d${kept}`}. Extract them now: gbrain sweep --once --budget-ms 600000`
+    + `(oldest ${oldestDays}d); ${chosen ? 'gbrain deletes nothing in a folder you chose' : `they stay in ${dir} until they are read`}. ${await extractionTurnedOff(engine) ? 'Fact extraction is off, so nothing reads them; delete the ones you do not need' : 'Extract them now: gbrain sweep --once --budget-ms 600000'}`
     + (gone ? `. Separately, ${gone}` : '');
 }
 
-/** #13438: with fact extraction turned off, a transcript that was started waits for nothing and goes at the ceiling (sweep.ts). */
 const extractionTurnedOff = async (engine: BrainEngine): Promise<boolean> =>
   !(await isFactsExtractionEnabled(engine).catch(() => true));
 
 const MAX_KEPT_NAMED = 5;
 
 /**
- * #13438: transcripts kept past the un-ingested ceiling because their extraction started and a part is still unread.
- * Each is named with the day it would have been deleted, what it waits for, and both ways out: have it read, or delete
+ * #13438: old transcripts whose extraction started and a part is still unread, unless extraction is off (then none is read).
+ * Each is named with the day it got that old, what it waits for, and both ways out: have it read, or delete
  * it. Records every one in `details.transcripts_kept`; the message names the oldest MAX_KEPT_NAMED.
  */
 async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
@@ -334,7 +324,7 @@ async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<ty
   kept.sort((a, b) => a.kept_since.localeCompare(b.kept_since));
   details.transcripts_kept = kept;
   const named = kept.slice(0, MAX_KEPT_NAMED).map((k) => `${k.file}, since ${k.kept_since}: ${k.waits_for}. ${k.read ? `To have it read: ${k.read}. ` : ''}To delete it unread: ${k.delete}`);
-  return `${kept.length} transcript(s) stay past the ${days}-day limit because gbrain started reading them and a part is still unread. ${named.join(' | ')}`
+  return `${kept.length} transcript(s) older than ${days} days stay because gbrain started reading them and a part is still unread. ${named.join(' | ')}`
     + (kept.length > named.length ? ` | and ${kept.length - named.length} more in details.transcripts_kept` : '');
 }
 
@@ -492,6 +482,8 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       if (offHoldProblem) offProblems.push(offHoldProblem);
       const offCompactProblem = explicitOff ? null : await openclawCompactionProblem(details).catch(() => null);
       if (offCompactProblem) offProblems.push(offCompactProblem);
+      const offBacklogProblem = explicitOff ? null : await corpusBacklogProblem(engine, fileCfg, details, sourceIds).catch(() => null);
+      if (offBacklogProblem) offProblems.push(offBacklogProblem);
       const offKeptProblem = explicitOff ? null : await keptTranscriptProblem(engine, fileCfg, details, sourceIds).catch(() => null);
       if (offKeptProblem) offProblems.push(offKeptProblem);
       const offFailureProblem = explicitOff ? null : await corpusFailureProblem(engine, fileCfg, details).catch(() => null);
