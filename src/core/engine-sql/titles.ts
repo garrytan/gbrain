@@ -58,6 +58,7 @@ import { boundWebsearchQuery, buildOrFallbackWebsearchQuery, orFallbackTokens } 
 import { buildSearchTitlesStatement, type SearchTitlesDialect } from '../search/title-statement.ts';
 import { RARITY_MAX_TERMS } from '../search/keyword-or-rarity.ts';
 import { holdsIdentifiers, identifierTokens } from '../search/keyword-identifier-probe.ts';
+import { ranOutOfTime, warnSearchStepCutShort } from '../postgres-engine/answer-within-limit.ts';
 import { rowToSearchResult } from '../utils.ts';
 import type { ScopedRead } from './brands.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
@@ -67,10 +68,15 @@ import type { ScopedReadRunner } from './cjk-search.ts';
  * statement timeout bounds it like the title statement (#6495: a probe outside the transaction waited on a lock with
  * no bound) and it answers for the role that read runs as. Unset reads the manifest.
  */
+/** How many matching pages a title step that ran out of time still ranks. */
+const PARTIAL_TITLE_PAGES = 500;
+
 export type SearchTitlesRunDialect = Omit<SearchTitlesDialect, 'chunkManifest'> & {
   chunkManifest?: (exec: ScopedRead) => Promise<boolean>;
   /** Transaction-local settings for every attempt (Postgres: the keyword statement's work_mem, so a common term's bitmap stays exact). */
   statementSettings?: Readonly<Record<string, string>>;
+  /** The bound of the answer from the pages already loaded, after a statement timeout (Postgres; unset: the timeout is thrown). */
+  partialTimeout?: string;
 };
 
 export async function searchTitles(
@@ -86,14 +92,14 @@ export async function searchTitles(
   if (opts?.limit && opts.limit > searchLimitCap()) {
     console.warn(`[gbrain] Warning: search limit clamped from ${opts.limit} to ${searchLimitCap()}`);
   }
-  type Attempt = { text: string; kind: 'whole' | 'title' | 'complete' | 'rare' };
-  const statementFor = (chunkManifest: boolean, kind: Attempt['kind'] = 'whole') => buildSearchTitlesStatement(query, opts, { ...dialect, chunkManifest, relaxed: kind === 'title' || kind === 'rare', completeOnly: kind === 'complete', rareOnly: kind === 'rare' });
+  type Attempt = { text: string; kind: 'whole' | 'title' | 'complete' | 'rare' | 'partial' };
+  const statementFor = (chunkManifest: boolean, kind: Attempt['kind'] = 'whole') => buildSearchTitlesStatement(query, opts, { ...dialect, chunkManifest, relaxed: kind === 'title' || kind === 'rare' || kind === 'partial', partial: kind === 'partial' ? PARTIAL_TITLE_PAGES : undefined, completeOnly: kind === 'complete', rareOnly: kind === 'rare' });
   const statement = statementFor(true);
   /** One scoped read running one statement per attempt, in order; `top` replaces the caller's limit and offset. */
-  const run = (attempts: Attempt[], anyWord: boolean, top?: number) => {
+  const run = (attempts: Attempt[], anyWord: boolean, top?: number, timeout = dialect.statementTimeout) => {
     const preferIndex = anyWord && dialect.relaxedPrefersIndex && !statement.safeChunks;
     const settings = {
-      ...(dialect.statementTimeout ? { statement_timeout: dialect.statementTimeout } : {}),
+      ...(timeout ? { statement_timeout: timeout } : {}),
       ...dialect.statementSettings,
       ...(preferIndex ? { enable_seqscan: 'off' } : {}),
     };
@@ -107,33 +113,55 @@ export async function searchTitles(
 
   const strictQuery = statement.params[0] as string;
   const limit = statement.params[2] as number, offset = statement.params[3] as number;
-  const [rows] = await run([{ text: strictQuery, kind: 'whole' }], false, offset + limit);
-  if (rows.length > 0 && rows[0].candidates_cut === true) {
-    opts?.onKeywordIncomplete?.('candidate_budget');
-    const [titleRows] = await run([{ text: strictQuery, kind: 'title' }], true, offset + limit);
-    const titled = new Set(titleRows.map(r => r.page_id));
-    return [...titleRows, ...rows.filter(r => !titled.has(r.page_id))].slice(offset, offset + limit).map(rowToSearchResult);
+  /** A step out of time ranks the first matching pages, which the cancelled statement has mostly loaded. */
+  const partly = async (cause: unknown): Promise<SearchResult[]> => {
+    if (!dialect.partialTimeout || !ranOutOfTime(cause)) throw cause;
+    const any = buildOrFallbackWebsearchQuery(strictQuery);
+    try {
+      const ask = async (text: string) => (await run([{ text, kind: 'partial' }], true, undefined, dialect.partialTimeout))[0].map(rowToSearchResult);
+      const strict = await ask(strictQuery);
+      const rows = strict.length > 0 || !any ? strict : (await ask(boundWebsearchQuery(any))).map(r => ({ ...r, keyword_relaxed: true as const }));
+      opts?.onKeywordIncomplete?.('timeout');
+      warnSearchStepCutShort('title');
+      return rows;
+    } catch (error) {
+      throw ranOutOfTime(error) ? cause : error;
+    }
+  };
+  try {
+    return await ranked();
+  } catch (error) {
+    return partly(error);
   }
-  if (rows.length > offset) return rows.slice(offset).map(rowToSearchResult);
-  const orQuery = buildOrFallbackWebsearchQuery(strictQuery);
-  if (!orQuery) return [];
-  const terms = orFallbackTokens(strictQuery);
-  const rarity = terms.length <= RARITY_MAX_TERMS && !opts?.offset;
-  const anyWord = boundWebsearchQuery(orQuery);
-  const wordAttempts: Attempt[] = rarity ? terms.map(text => ({ text, kind: 'rare' })) : [];
-  // A local caller's retry matches timelines too while every matching page fits the cap; otherwise, and for remote callers, titles alone.
-  let [orRows, ...wordLists] = await run([{ text: anyWord, kind: statement.safeChunks ? 'title' : 'complete' }, ...wordAttempts], true);
-  if (orRows[0]?.candidates_cut === true && !statement.safeChunks) [orRows] = await run([{ text: anyWord, kind: 'title' }], true);
-  const relaxedRows = (rarity ? rankByRarity(orRows, wordLists, limit) : orRows).map(rowToSearchResult);
-  // 2026-09 (#3617 follow-up): relaxed rows are TAGGED so hybrid's fusion can
-  // demote them (SearchResult.keyword_relaxed). #7491: a title holding every
-  // identifier the query names (search/keyword-identifier-probe.ts) is the
-  // identifier probe's match on the title, so it leads untagged.
-  const idents = identifierTokens(query);
-  const named = idents ? relaxedRows.filter(r => holdsIdentifiers(r.title, idents)) : [];
-  return [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))];
-}
 
+  async function ranked(): Promise<SearchResult[]> {
+    const [rows] = await run([{ text: strictQuery, kind: 'whole' }], false, offset + limit);
+    if (rows.length > 0 && rows[0].candidates_cut === true) {
+      opts?.onKeywordIncomplete?.('candidate_budget');
+      const [titleRows] = await run([{ text: strictQuery, kind: 'title' }], true, offset + limit);
+      const titled = new Set(titleRows.map(r => r.page_id));
+      return [...titleRows, ...rows.filter(r => !titled.has(r.page_id))].slice(offset, offset + limit).map(rowToSearchResult);
+    }
+    if (rows.length > offset) return rows.slice(offset).map(rowToSearchResult);
+    const orQuery = buildOrFallbackWebsearchQuery(strictQuery);
+    if (!orQuery) return [];
+    const terms = orFallbackTokens(strictQuery);
+    const rarity = terms.length <= RARITY_MAX_TERMS && !opts?.offset;
+    const anyWord = boundWebsearchQuery(orQuery);
+    const wordAttempts: Attempt[] = rarity ? terms.map(text => ({ text, kind: 'rare' })) : [];
+    // A local caller's retry matches timelines too while every matching page fits the cap; otherwise, and for remote callers, titles alone.
+    let [orRows, ...wordLists] = await run([{ text: anyWord, kind: statement.safeChunks ? 'title' : 'complete' }, ...wordAttempts], true);
+    if (orRows[0]?.candidates_cut === true && !statement.safeChunks) [orRows] = await run([{ text: anyWord, kind: 'title' }], true);
+    const relaxedRows = (rarity ? rankByRarity(orRows, wordLists, limit) : orRows).map(rowToSearchResult);
+    // 2026-09 (#3617 follow-up): relaxed rows are TAGGED so hybrid's fusion can
+    // demote them (SearchResult.keyword_relaxed). #7491: a title holding every
+    // identifier the query names (search/keyword-identifier-probe.ts) is the
+    // identifier probe's match on the title, so it leads untagged.
+    const idents = identifierTokens(query);
+    const named = idents ? relaxedRows.filter(r => holdsIdentifiers(r.title, idents)) : [];
+    return [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))];
+  }
+}
 
 /**
  * #7471: the OR fallback ranks every title holding one query word alike
