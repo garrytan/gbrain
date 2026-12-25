@@ -426,6 +426,32 @@ async function mirrored(engine: BrainEngine): Promise<void> {
   }
 }
 
+/** Puts the Git step of a purge back in the queue, for now or for later. */
+const queueGit = (engine: BrainEngine, requestId: string, wait: string) => engine.transaction(async tx => {
+  await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+  expect((await tx.executeRaw("UPDATE persistence_effects e SET state='queued', next_attempt_at=now()+$2::interval FROM persistence_requests r WHERE r.id=e.request_id AND r.request_id=$1::uuid AND e.kind='git' RETURNING e.id", [requestId, wait])).length).toBeGreaterThan(0);
+});
+
+test('a page purge names a hand-edited file that still has a fact made from the page, and prints no command that commits it', () => managedBrain(async ({ engine, ctx, root }) => {
+  const path = join(root, `${slug}.md`), origin = 'notes/origin-example', call = (name: string, params: object) => operationsByName[name]!.handler(ctx, params as never) as Promise<Record<string, any>>;
+  await put(ctx, factOnly(page('First text.')));
+  await call('put_page', { slug: origin, content: '---\ntitle: Origin\ntype: note\n---\n# Origin\n\nWhat was said.\n', request_id: randomUUID() });
+  await settled(engine);
+  await engine.executeRaw("INSERT INTO derivation_inputs (derived_table,derived_id,input_table,input_id,source_id) SELECT 'facts',f.id::text,'pages',p.id::text,'default' FROM facts f, pages p WHERE f.fact=$1 AND p.slug=$2", [CLAIM, origin]);
+  writeFileSync(path, readFileSync(path, 'utf8').replace('PROSE-BELOW', 'PROSE-EDITED'));
+  const { revision } = await call('get_page', { slug: origin }), request_id = randomUUID();
+  await call('delete_page', { slug: origin, purge: true, expected_revision: revision, request_id });
+  await settled(engine);
+  expect([readFileSync(path, 'utf8').includes(CLAIM), (await stored(engine)).live.includes(CLAIM)]).toEqual([true, false]);
+  const status = () => call('purge_fact', { status: true, request_id });
+  const left = await status();
+  expect(left).toMatchObject({ page_deleted: true, completion: 'incomplete', exit_code: 19, incomplete_reason: 'page_file_present', held_files: [`${slug}.md`] });
+  expect(left.next.join()).toContain(`Take the text out of ${slug}.md by hand`);
+  expect(left.next.join()).not.toMatch(/Commit the changed file|git -C/);
+  writeFileSync(path, readFileSync(path, 'utf8').replace(`${FACT_ROW}\n`, ''));
+  expect(await status()).not.toHaveProperty('held_files');
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
 test('a purge that leaves a hand-edited file alone names that file and never reports complete', () => managedBrain(async ({ engine, ctx, root }) => {
   const path = join(root, `${slug}.md`);
   await put(ctx, factOnly(page('First text.')));
@@ -440,9 +466,17 @@ test('a purge that leaves a hand-edited file alone names that file and never rep
   expect(report).toMatchObject({ remaining: 1, items: [`${slug}.md`] });
   expect(report.detail).toContain(`${slug}.md`);
   await mirrored(engine);
+  await settled(engine);
   expect(readFileSync(path, 'utf8')).toBe(edited);
   const status = () => operationsByName.purge_fact!.handler(ctx, { status: true, request_id });
-  expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 75, held_files: [`${slug}.md`], next: [expect.stringContaining(`${slug}.md`)] });
+  // While other work of the purge is queued, trying again helps.
+  await queueGit(engine, request_id, '1 hour');
+  expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 75, incomplete_reason: 'temporary', held_files: [`${slug}.md`], next: expect.arrayContaining([expect.stringContaining('--continue')]) });
+  expect((await status() as { message: string }).message).not.toContain('trying again does not change it');
+  await queueGit(engine, request_id, '0');
+  await settled(engine);
+  expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 19, incomplete_reason: 'page_file_present', held_files: [`${slug}.md`], next: expect.arrayContaining([expect.stringContaining(`Take the text out of ${slug}.md by hand`)]) });
+  expect((await status() as { next: string[] }).next.join()).not.toContain('Commit the changed file');
   const without = edited.replace(`${FACT_ROW}\n`, '');
   writeFileSync(path, without);
   expect(await status()).not.toHaveProperty('held_files');

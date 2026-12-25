@@ -42,6 +42,8 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
+import { setAsideLabelledPages, withStoredLabels } from '../connectors/owner-labels.ts';
+import { slugifyPath } from '../sync.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -59,8 +61,7 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
+import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -306,7 +307,7 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  markdown = await withStoredLabels(deps.engine, deps.sourceId, markdown, slugifyPath(rendered.relPath));
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -397,6 +398,12 @@ export const GMAIL_PENDING_MAX_BYTES = 64 * 1024;
 export const gmailPendingCap = { ids: GMAIL_PENDING_MAX_IDS, bytes: GMAIL_PENDING_MAX_BYTES };
 const fitsPendingCap = (ids: readonly string[]) => ids.length <= gmailPendingCap.ids && Buffer.byteLength(JSON.stringify(ids)) <= gmailPendingCap.bytes;
 
+/** Records the messages of a thread that were cut to fit its page (#13269). */
+function countTruncated(summary: GoogleSyncSummary, thread: GmailThreadData | null | undefined, slug: string | null | undefined): void {
+  if (!slug) return;
+  for (const m of thread?.messages ?? []) if (m.bodyTruncated) (summary.truncatedMessages ??= new Set()).add(m.id);
+}
+
 type WalkOutcome = 'done' | 'failed' | 'aborted' | 'more';
 
 interface GmailSweep {
@@ -432,9 +439,10 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     g.deps.tick(`thread ${tid} unchanged`);
     return { kind: 'landed', newestMs: known.ms };
   }
-  const seen: { thread?: GmailThreadData } = {};
+  const seen: { thread?: GmailThreadData; slug?: string | null } = {};
   try {
     const thread = await processThread(g.deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen, cutoffMs);
+    countTruncated(g.summary, thread, seen.slug);
     g.holds.succeed(tid);
     const last = thread?.messages[thread.messages.length - 1];
     const newestMs = last?.internalDateMs ?? 0;
@@ -819,6 +827,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       failure = e instanceof Error ? e.message : String(e);
       continue;
     }
+    countTruncated(g.summary, seen.thread, seen.slug);
     if (typeof seen.slug !== 'string') {
       if (seen.excludedSettled) {
         deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed stale page(s) while re-tiering as private`);
@@ -877,7 +886,9 @@ async function settleGraceHolds(g: GmailSweep, cutoffMs: number): Promise<'abort
   const settled = await settleDueGraceHolds({ engine: deps.engine, sourceId: deps.sourceId, state, log: deps.log, signal: deps.opts.signal,
     exclusion: deps.exclusion, processed: deps.processedThreads, refetch: async (tid) => {
       try {
-        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
+        const seen: { slug?: string | null } = {};
+        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
+        countTruncated(g.summary, thread, seen.slug);
         if (thread && thread.messages.length === 0 && (thread.excludedMessageCount ?? 0) === 0) return 'failed';
         return 'ok';
       } catch (e) {
@@ -1036,7 +1047,7 @@ async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: strin
   const slugs = pages.map((p) => p.slug);
   const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
-  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
+  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(await setAsideLabelledPages(deps.engine, deps.sourceId, slugs), { sourceId: deps.sourceId });
   removeFiles();
   return pages.length;
 }
@@ -1432,6 +1443,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (activeServices.includes('gmail')) {
       log(`[google] attachment inspection (this sweep only): ${Object.entries(summary.attachmentInspection).map(([state, count]) => `${state}=${count}`).join(' ') || 'no messages inspected'}; historical completeness is not established by incremental sync.`);
     }
+    const truncated = summary.truncatedMessages?.size ?? 0;
+    if (truncated > 0) log(`[google] ${truncated} message(s) were too long for their thread page and were cut to fit; each ends with [truncated] and its page has thread_incomplete: true`);
     return {
       status:
         summary.status === 'partial'
@@ -1453,6 +1466,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       ...(summary.failedFiles > 0 ? { failedFiles: summary.failedFiles } : {}),
       ...(stoppedOnUsageLimit && !holds.summary().held ? { stopped_on: 'usage_limit' as const } : {}),
       ...(summary.status === 'partial' && summary.partialCauses?.length ? { partial_causes: summary.partialCauses } : {}),
+      ...(truncated > 0 ? { messages_truncated: truncated } : {}),
       ...(loopsEnqueue ? { loops_enqueue: loopsEnqueue } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),
     };

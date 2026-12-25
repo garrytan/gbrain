@@ -1374,7 +1374,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1598 column(s) verified against live schema",
+          "message": "1611 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1382,7 +1382,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 215 table(s) the applied migrations create exist.",
+          "message": "All 217 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -1398,7 +1398,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+          "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
           "name": "schema_pack_active",
           "priority": "hygiene",
           "status": "ok"
@@ -4527,6 +4527,11 @@
               "total": 0
             },
             "uncommitted_repairs": 0,
+            "unfiled_facts": {
+              "complete": true,
+              "sources": [],
+              "total": 0
+            },
             "unrenderable_legacy_facts": {
               "complete": true,
               "pages": [],
@@ -4843,7 +4848,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "priority": "hygiene",
           "status": "ok"

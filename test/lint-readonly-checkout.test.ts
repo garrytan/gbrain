@@ -24,6 +24,8 @@ import { makeLintFixHandler } from '../src/core/minions/handlers/lint-fix.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const PAGE = '---\ntitle: Widget\ntype: concept\ncreated: 2026-01-02\n---\nOf course. Here is a detailed brain page for Widget.\n\n# Widget\n\nContent that stays.\n';
+/** What an unattended run repairs by itself (#13987): the whole page in a fence, no preamble. */
+const WRAPPED = `\`\`\`markdown\n${PAGE.replace('Of course. Here is a detailed brain page for Widget.\n\n', '')}\`\`\`\n`;
 const dir = mkdtempSync(join(tmpdir(), 'gbrain-lint-readonly-'));
 const engines: BrainEngine[] = [];
 let closePostgres: (() => Promise<void>) | undefined;
@@ -47,11 +49,11 @@ afterAll(async () => {
 });
 
 /** An upstream repository with one page that has a fixable finding, and a checkout of it registered with `config`. */
-async function checkout(engine: BrainEngine, config: Record<string, unknown>) {
+async function checkout(engine: BrainEngine, config: Record<string, unknown>, page = PAGE) {
   const id = `lint-${randomUUID().slice(0, 8)}`;
   const upstream = join(dir, `${id}-upstream`), root = join(dir, id);
   execFileSync('git', ['init', '-q', '-b', 'main', upstream]);
-  writeFileSync(join(upstream, 'widget.md'), PAGE);
+  writeFileSync(join(upstream, 'widget.md'), page);
   git(upstream, 'add', 'widget.md');
   git(upstream, 'commit', '-q', '-m', 'page');
   execFileSync('git', ['clone', '-q', upstream, root]);
@@ -157,14 +159,14 @@ describe('lint in a checkout gbrain never writes', () => {
 
   test('an ordinary checkout is still repaired by the phase and the job', async () => {
     for (const engine of engines) {
-      const a = await checkout(engine, {});
+      const a = await checkout(engine, {}, WRAPPED);
       const phase = await runPhaseLint(a.root, false, engine, undefined, a.id);
       expect(phase.details).toMatchObject({ fixed: 1, write_path: 'filesystem' });
       expect(phase.details).not.toHaveProperty('read_only');
-      expect(a.read()).not.toContain('Of course');
-      const b = await checkout(engine, {});
+      expect(a.read()).toStartWith('---\ntitle: Widget');
+      const b = await checkout(engine, {}, WRAPPED);
       expect(await makeLintFixHandler(engine)(job({ dir: b.root, sourceId: b.id }))).toMatchObject({ total_fixed: 1, write_path: 'filesystem' });
-      expect(b.read()).not.toContain('Of course');
+      expect(b.read()).toStartWith('---\ntitle: Widget');
     }
   }, 60_000);
 });

@@ -102,10 +102,10 @@ describe.skipIf(process.platform === 'win32')('#7584 hardened reads of a reposit
   });
 });
 
-test('#7584 gitChildEnv carries the environment safe.directory entries and drops every other GIT_CONFIG key', () => {
+test('#7584 gitChildEnv carries the environment safe.directory entries and drops every other GIT_CONFIG key it inherits', () => {
   const source = { PATH: '/usr/bin', GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: '/tmp/x',
     GIT_CONFIG_KEY_1: 'Safe.Directory', GIT_CONFIG_VALUE_1: '/srv/notes', GIT_CONFIG_KEY_2: 'core.hooksPath', GIT_CONFIG_VALUE_2: '/tmp/h',
     GIT_CONFIG_KEY_3: 'safe.directory', GIT_CONFIG_VALUE_3: '/beyond-count' };
-  expect(gitChildEnv({}, source)).toEqual({ PATH: '/usr/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/srv/notes' });
-  expect(gitChildEnv({}, { PATH: '/usr/bin', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/srv/notes' })).toEqual({ PATH: '/usr/bin' });
+  expect(gitChildEnv({}, source)).toEqual({ PATH: '/usr/bin', GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/srv/notes', GIT_CONFIG_KEY_1: 'core.fsync', GIT_CONFIG_VALUE_1: 'all' });
+  expect(gitChildEnv({}, { PATH: '/usr/bin', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/srv/notes' })).toEqual({ PATH: '/usr/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsync', GIT_CONFIG_VALUE_0: 'all' });
 });

@@ -679,7 +679,6 @@ src/core/behavior-change-notice.ts#takeHttpBehaviorNotice	promise_catch_empty	1
 src/core/behavior-change-notice.ts#upgradedAcrossRelease	catch_empty	1
 src/core/belief/changes.ts#readBodySubjects	promise_catch_empty	1
 src/core/belief/changes.ts#readCreationSubjects	promise_catch_empty	1
-src/core/belief/purge-mirror.ts#readPurgeMirror	catch_empty	1
 src/core/binary-self-update.ts#fetchAlphaRelease	catch_empty	1
 src/core/binary-self-update.ts#fetchReleaseJson	catch_empty	1
 src/core/bootstrap/format.ts#readReceipt	catch_empty	1
@@ -1111,8 +1110,6 @@ src/core/google/loops-extract.ts#runLoopsExtract	catch_empty	1
 src/core/google/loops-reciprocity.ts#ownerWroteToFor	catch_empty	1
 src/core/google/loops-spend.ts#loopsSpendGate	catch_empty	1
 src/core/google/loops-spend.ts#readLoopsExtractDailyCap	catch_empty	1
-src/core/google/people-calendar-sweep.ts#calendarPageRelPathByEventId	capability_refusal_swallowed	1
-src/core/google/people-calendar-sweep.ts#contactPageRelPathByContactId	capability_refusal_swallowed	1
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
 src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1
@@ -1417,7 +1414,7 @@ src/core/persistence/journal.ts#writeHealthFacts	capability_refusal_swallowed	1
 src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
-src/core/persistence/links-preparation.ts#prepareAutomaticLinks	promise_catch_empty	1
+src/core/persistence/links-preparation.ts#prepareFinishedLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1
 src/core/persistence/local-edit-adoption.ts#quietMs	promise_catch_empty	1
@@ -1925,7 +1922,6 @@ src/core/transcripts/archive.ts#readersFor	promise_catch_empty	1
 src/core/transcripts/claude-code.ts#detect	catch_empty	1
 src/core/transcripts/codex-hook-lane.ts#discoverNewestCodexRollout>numericDesc	catch_empty	1
 src/core/transcripts/codex-hook-lane.ts#discoverNewestCodexRollout>rolloutsIn	catch_empty	1
-src/core/transcripts/discover.ts#walk	catch_empty	1
 src/core/transcripts/grok.ts#isGrokSessionSidecarStrict	catch_empty	1
 src/core/transcripts/grok.ts#readGrokSummary	catch_empty	1
 src/core/transcripts/secret-audit.ts#loadTranscriptSecretAudit	catch_empty	1
