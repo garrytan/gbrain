@@ -248,7 +248,7 @@ pub struct ErrorEnvelope {
     pub mapping: AgentErrorMapping,
     /// Structured typed `KernelError`.
     pub error: KernelError,
-    /// Redacted human-readable message.
+    /// Human-readable message.
     pub message: String,
     /// Execution metadata.
     pub meta: ResponseMeta,

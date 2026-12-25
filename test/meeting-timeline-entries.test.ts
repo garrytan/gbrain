@@ -143,7 +143,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
         await check([]);
         expect(await extractTimelineFromMeetings(b.engine)).toMatchObject({ batch_errors: 0, entries_created: 0 });
         await check([]);
-        await b.put(PLAN, meeting('Quincefruit planning'));
+        const { revision } = (await b.engine.readPageSnapshot(PLAN, { sourceId: b.sourceId }))!;
+        await b.op('edit_page', { slug: PLAN, expected_revision: revision, edits: [{ old_text: `${mark}\n`, new_text: '' }] });
         await check(READS);
         expect(await copied(b)).toEqual([row!]);
       }), 240_000);

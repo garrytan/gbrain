@@ -103,10 +103,9 @@ describe("CLAUDE.md restructure content contracts", () => {
     const c = claude();
     // Version format — the table stays inline (CI version-gate depends on it).
     expect(c).toContain("MAJOR.MINOR.PATCH.MICRO");
-    // Post-ship discipline — /document-release stays referenced inline.
-    expect(c.toLowerCase()).toContain("document-release");
-    // Never hand-roll ship.
-    expect(c.toLowerCase()).toMatch(/hand-roll ship/);
+    // Ordinary changes need tests and green CI; undoable or not, permanent harm gets a second reader.
+    expect(c).toContain("A change that can be undone needs tests and green CI");
+    expect(c).toContain("read by a second model first");
   });
 
   test("CLAUDE.md carries the resolver + cross-cutting invariants (orientation survived)", () => {

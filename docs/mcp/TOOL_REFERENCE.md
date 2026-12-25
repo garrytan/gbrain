@@ -512,6 +512,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `source_id` | string | starter | Optional concrete source id for both facts and page results. Narrows the caller’s authorized scope, including an explicit default; a denied, missing, or archived source fails rather than widening. Omit to preserve the existing context/grant scope. |
 | `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
 | `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
+| `until` | string | starter | Period end; its pages come first. |
 | `include_undated` | boolean | full only | With since: also facts with no event date saved inside the window. |
 | `session_id` | string | starter | Source session id (e.g. topic-A). Returns facts captured in that session. |
 | `include_expired` | boolean | full only | When true, include expired_at IS NOT NULL rows. Default false. With `question`, expired, superseded and lapsed facts are ranked alongside active ones (each row keeps its `expired_at` and `valid_until`). |
@@ -540,7 +541,6 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `expected_revision` | string | full only | Revision returned by the page read. Required when replacing an existing page unless force is true. Omit both for create-only writes. |
 | `force` | boolean | full only | Explicitly overwrite the current revision. Mutually exclusive with expected_revision; does not bypass authorization or the empty-content guard. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
-| `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 | `fact` | string | starter | The fact to remember, one claim per call. |
 | `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility,content_origin} |
 | `provenance` | string | starter | Where this fact came from (REQUIRED, free text, max 500 chars). Examples: "conversation 2026-06-12", "user said in chat", "import: meeting-notes.md". |
@@ -558,6 +558,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `claim_period` | string | full only | Typed claim period, e.g. monthly. |
 | `facet` | string | starter (callable) | Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile. |
 | `promote_from_library` | boolean | starter (callable) | Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance). |
+| `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 
 ## `request_tools`
 

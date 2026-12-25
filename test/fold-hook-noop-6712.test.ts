@@ -29,6 +29,10 @@
  * identity check already sent (credential_hash added, columns reordered); same row, same FOR SHARE, same order. Both entries
  * were re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement. GST-4037 rewrites put_page's provenance
  * update one-for-one so a managed rewrite keeps the stored `ingested_at` (a CASE on a sixth parameter); same statement, same order.
+ * The timeline detail refresh is the typed updateTimelineDetails, which leaves out an entry linked to a purged fact (as does the
+ * canonical timeline insert); same statements, same order, re-captured with CAPTURE_FOLD_NOOP=1.
+ * The fence guard's locked fact read (trust/fence-guard.ts) also keeps a row a guess may not end (guessKeepsFactSql). Both entries were
+ * re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement; same position, same order.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';

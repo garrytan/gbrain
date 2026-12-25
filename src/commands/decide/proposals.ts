@@ -13,17 +13,23 @@
  */
 import type { BrainEngine } from '../../core/engine.ts';
 import { refusalLine } from '../../core/ai/decide/outcomes.ts';
-import { PROPOSAL_STATUSES, listProposals, proposalIdsFromSweep, type ProposalStatus } from '../../core/ai/decide/proposals-store.ts';
+import { PROPOSAL_STATUSES, getProposal, listProposals, proposalIdsFromSweep, type ProposalStatus } from '../../core/ai/decide/proposals-store.ts';
 import { runConflictSweep, type ConflictSweepResult } from '../../core/ai/decide/sweep.ts';
-import { applyProposalAction, pendingProposalActionResult, rejectProposal, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
+import { applyProposalAction, loadPairFact, pendingProposalActionResult, rejectProposal, type ConfirmedTiers, type ProposalActionResult } from '../../core/facts/proposal-supersede.ts';
 import { listReviewProposals, reviewProposalIdsFromSweep, runReviewLanes, REVIEW_PROPOSAL_STATUSES, type ReviewLaneResult, type ReviewProposalRow } from '../../core/ai/decide/review-lane.ts';
-import { acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
+import { SHARED_IF_READABLE, acceptReviewProposal, pendingReviewAcceptResult, rejectReviewProposal, rememberPrivately, undoReviewProposal, type ReviewActionResult } from '../../core/facts/proposal-review.ts';
 import { flagValue } from '../decide.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../../core/consent.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../../core/exit-codes.ts';
+import { cliRouting, pinRouting } from '../../core/fix-routing.ts';
+import { shellQuote } from '../../core/shell-quote.ts';
 import { acceptPendingCovers, currentCliWriteWait, pendingReceiptOf } from '../../core/persistence/write-wait.ts';
 import { confirmTierCrossingAccepts, reportTrustCliError } from '../trust.ts';
 import { redactedErrorMessage } from '../../core/audit/redact-connection-info.ts';
+
+/** A command the reader runs next, on the brain this one ran on: the same proposal id names another proposal on another brain. */
+const onSameBrain = (...argv: string[]) => pinRouting(['gbrain', ...argv], { brain: cliRouting()?.brain });
+const sameBrain = (...argv: string[]) => onSameBrain(...argv).map(shellQuote).join(' ');
 
 function sweepLine(r: ConflictSweepResult): string {
   if (r.mode === 'off') return `${r.source_id}: the contradiction slot is off; nothing was swept (turn it on: gbrain decide enable conflict).`;
@@ -53,7 +59,7 @@ export async function runSweepCommand(engine: BrainEngine, args: string[]): Prom
   if (json) { console.log(JSON.stringify({ sweeps: results, reviews }, null, 2)); return 0; }
   for (const r of results) console.log(sweepLine(r));
   for (const r of reviews) console.log(reviewLine(r));
-  if (results.some((r) => r.proposals > 0) || reviews.some((r) => r.proposals > 0)) console.log('Review: gbrain decide proposals list');
+  if (results.some((r) => r.proposals > 0) || reviews.some((r) => r.proposals > 0)) console.log(`Review: ${sameBrain('decide', 'proposals', 'list')}`);
   return results.every((r) => r.effective === 'off') ? 1 : 0;
 }
 
@@ -86,11 +92,33 @@ function reviewResultLine(r: ReviewActionResult): string {
 function resultLine(r: ProposalActionResult): string {
   if (r.status === 'not_found') return `proposal ${r.id}: not found`;
   if (r.status === 'pending') return `proposal ${r.id}: ${r.action} pending (${r.reason ?? 'write_pending'}${r.request_id ? `; request ${r.request_id}` : ''})${r.fix ? `. ${r.fix}` : ''}`;
-  if (r.status === 'refused') return `proposal ${r.id}: ${r.action} refused (${r.reason})`;
+  if (r.status === 'refused') return `proposal ${r.id}: ${r.action} refused (${r.reason})${r.fix ? `. ${r.fix}` : ''}`;
   if (r.status === 'stale') return `proposal ${r.id}: stale (${r.reason}); nothing was changed`;
-  if (r.status === 'accepted') return `proposal ${r.id}: accepted; the old fact is superseded. Reverse with: gbrain decide proposals undo ${r.id}`;
+  if (r.status === 'accepted') return `proposal ${r.id}: accepted; the old fact is superseded. Reverse with: ${sameBrain('decide', 'proposals', 'undo', String(r.id))}`;
   if (r.status === 'undone') return `proposal ${r.id}: undone; the old fact and its fence row are restored`;
   return `proposal ${r.id}: rejected`;
+}
+
+const UNDO_CHANGED = new Set(['old_fact_changed', 'new_fact_changed', 'pair_scope_changed', 'fence_changed']);
+
+/**
+ * A refused undo of a changed pair shows both facts as they are now and how to bring the old one back, and an accept whose
+ * tiers changed after the prompt says to confirm again (local CLI only, as `list`).
+ */
+async function withAdvice(engine: BrainEngine, r: ProposalActionResult): Promise<ProposalActionResult> {
+  if (r.action === 'accept' && r.status === 'refused' && r.reason === 'confirmation_required') {
+    return { ...r, fix: `Nothing was changed: the old fact is more trusted than the new one, and you have not confirmed that. `
+      + `To review and confirm it, run ${sameBrain('decide', 'proposals', 'accept', String(r.id))} in a terminal.` };
+  }
+  if (r.action !== 'undo' || r.status !== 'refused' || !UNDO_CHANGED.has(r.reason ?? '')) return r;
+  const proposal = await getProposal(engine, r.id);
+  if (!proposal) return r;
+  const show = async (label: string, id: number) => {
+    const f = await loadPairFact(engine, id);
+    return `${label} #${id}: ${f ? `${f.fact} [${f.entity_slug ?? 'no entity'}, source ${f.source_id}, ${f.visibility}]` : '(fact missing)'}`;
+  };
+  return { ...r, fix: `Nothing was changed: a fact or its page changed since the accept, so undo could bring back the wrong fact. `
+    + `${await show('old', proposal.old_fact_id)}; ${await show('new', proposal.new_fact_id)}. If the old fact still holds, save it again for the right person and source with ${rememberPrivately()}. ${SHARED_IF_READABLE}` };
 }
 
 const LIST_STATUSES = [...new Set([...PROPOSAL_STATUSES, ...REVIEW_PROPOSAL_STATUSES])] as const;
@@ -128,18 +156,19 @@ async function listCommand(engine: BrainEngine, args: string[]): Promise<number>
   const factIds = [...new Set(review.filter(r => r.kind === 'withdraw').flatMap(r => [Number(r.a_ref), Number(r.b_ref)]))];
   const text = new Map((factIds.length ? await engine.executeRaw<{ id: number | string; fact: string }>('SELECT id, fact FROM facts WHERE id = ANY($1::bigint[])', [factIds]) : [])
     .map(f => [String(Number(f.id)), f.fact] as [string, string]));
+  const proposals = (action: string) => sameBrain('decide', 'proposals', action);
   for (const r of review) for (const line of reviewRowLines(r, text)) console.log(line);
   for (const r of rows) {
     console.log(`#${r.id} [${r.status}] ${r.entity_slug ?? '(no entity)'} sweep ${r.sweep_id} p(supersede) ${r.p_supersede.toFixed(3)} (floor ${r.proposal_floor.toFixed(2)}, ${r.direction})`);
     console.log(`  new #${r.new_fact_id}: ${r.new_fact ?? '(fact missing)'}`);
     console.log(`  old #${r.old_fact_id}: ${r.old_fact ?? '(fact missing)'}`);
   }
-  if (status === 'pending') console.log('Accept: gbrain decide proposals accept <id> | reject: gbrain decide proposals reject <id> | undo after accept: gbrain decide proposals undo <id>');
+  if (status === 'pending') console.log(`Accept: ${proposals('accept')} <id> | reject: ${proposals('reject')} <id> | undo after accept: ${proposals('undo')} <id>`);
   if (status === 'pending' && review.some(r => r.kind === 'withdraw')) {
-    console.log('WITHDRAW rows are permanent once accepted (the withdrawal ledger has no undo). These are owner decisions: an agent shows them to the user and accepts only what the user confirms. Accept: gbrain decide proposals accept r<id> --yes');
+    console.log(`WITHDRAW rows are permanent once accepted (the withdrawal ledger has no undo). These are owner decisions: an agent shows them to the user and accepts only what the user confirms. Accept: ${proposals('accept')} r<id> --yes`);
   }
   if ((status === 'accepting' || status === 'all') && review.some(r => r.status === 'accepting')) {
-    console.log('Resume accepting rows: gbrain decide proposals accept r<id> (or --all-from <sweep id> --include-withdrawals to act on the whole sweep)');
+    console.log(`Resume accepting rows: ${proposals('accept')} r<id> (or --all-from <sweep id> --include-withdrawals to act on the whole sweep)`);
   }
   return 0;
 }
@@ -205,15 +234,17 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
     : [];
   const review = reviewIds.length ? await reviewActionCommand(engine, action, reviewIds, args, true, writeWaitMs) : { results: [], refusedForConfirmation: false };
   if (review.refusedForConfirmation) return 1;
+  const confirmed = new Map<number, ConfirmedTiers>();
   if (action === 'accept') {
     // #5575 CEO-9/DX-7: a tier-crossing supersession needs the owner's typed confirmation; others are unchanged.
-    try { await confirmTierCrossingAccepts(engine, ids, ['gbrain', 'decide', 'proposals', 'accept', ...args]); }
+    try { await confirmTierCrossingAccepts(engine, ids, onSameBrain('decide', 'proposals', 'accept', ...args), confirmed); }
     catch (error) { if (await reportTrustCliError(error, json)) return 3; throw error; }
   }
   const results: ProposalActionResult[] = [];
   for (const id of ids) {
     try {
-      results.push(action === 'reject' ? await rejectProposal(engine, id) : await applyProposalAction(engine, id, action, undefined, undefined, writeWaitMs !== undefined ? { writeWaitMs } : undefined));
+      results.push(action === 'reject' ? await rejectProposal(engine, id)
+        : await withAdvice(engine, await applyProposalAction(engine, id, action, undefined, undefined, { writeWaitMs, confirmedTiers: confirmed.get(id) })));
     } catch (err) {
       const receipt = pendingReceiptOf(err);
       if (receipt && action !== 'reject') {
