@@ -34,6 +34,7 @@ import { runRepairCommand } from '../../src/commands/repair.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { fileSha, writeCanonicalPage } from '../helpers/large-page-file.ts';
+import { waitFor } from '../helpers/wait-for.ts';
 import { expectOthersUnchanged, pathologicalArms, snapshotItems } from './harness.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-c22-'));
@@ -90,11 +91,21 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         throw Object.assign(new Error('simulated serialization failure'), { code: '40001' });
       });
       const expected_revision = (await engine.readPageSnapshot(slug, { sourceId }))!.revision;
-      try { await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision, request_id: randomUUID() } }).catch(() => undefined); }
-      finally { installFaultHook(undefined); }
+      let row: { id: string; request_id: string; recovery: any; state?: string; blocked_reason?: string } | undefined;
+      const readRow = async () => ((await engine.executeRaw<typeof row>(
+        "SELECT id::text, request_id::text, recovery, state, blocked_reason FROM persistence_requests WHERE source_id=$1 AND operation='delete_page' ORDER BY created_at DESC LIMIT 1", [sourceId]))[0]);
+      try {
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision, request_id: randomUUID() } }).catch((error: { code?: string }) => {
+          if (error.code !== 'write_pending') throw error;
+        });
+        // A large page's delete prepares slowly on a busy runner; keep the fault hook in place until the recovery is parked.
+        await waitFor(async () => {
+          row = await readRow();
+          return row?.state === 'recovering' && row.blocked_reason === 'unexpected_file_bytes';
+        }, { timeoutMs: 120_000, intervalMs: 100, label: 'the large-file delete parked on unexpected_file_bytes' });
+      } finally { installFaultHook(undefined); }
       await disposePersistenceConsumer(engine);
-      const [row] = await engine.executeRaw<{ id: string; request_id: string; recovery: any }>(
-        "SELECT id::text, request_id::text, recovery FROM persistence_requests WHERE source_id=$1 AND operation='delete_page' AND state='recovering' AND blocked_reason='unexpected_file_bytes'", [sourceId]);
+      expect(row).toMatchObject({ state: 'recovering', blocked_reason: 'unexpected_file_bytes' });
       expect(row!.recovery).toMatchObject({ before: null, beforeHash: prior.sha, staging: { before: { hash: prior.sha, bytes: prior.size } } });
       const edited = { sha: fileSha(file), size: statSync(file).size };
 
