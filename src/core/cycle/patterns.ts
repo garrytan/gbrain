@@ -29,6 +29,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { PhaseResult, PhaseError } from '../cycle.ts';
 import { DEFAULT_PRIVATE_QUEUE_LEASE_MS, MinionQueue } from '../minions/queue.ts';
 import { isQueueQuotaExceededError } from '../minions/admission.ts';
@@ -60,6 +61,7 @@ import { publicationHold, publishOrHold } from '../persistence/accepted-pending.
 import { derivedMaintenanceTransaction, isExternalTier, type DerivationDeclaration } from '../trust/taint.ts';
 import { storedTrustTier, type TaintInput } from '../trust/tier.ts';
 import { patternsDerivation, type Derivation } from './dream-taint.ts';
+import { closedReflections, PRIVATE_MARK, markPagesPrivate, withPrivateMark } from './dream-visibility.ts';
 import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
@@ -354,6 +356,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       ...await patternsChildReadBudgetBytes(engine).then(bytes => bytes ? { read_budget_bytes: bytes } : {}), // #6297: get_page results past it come back summarized
       // #1586: scope every child tool call to the cycle's resolved source so
       // put_page writes land there instead of the hardcoded 'default'.
+      made_from: { reflections: reflectionInputs(submitted) },
       ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(maintenance ? { stage_writes: true } : {}), // GBRA-60: managed pages stage, then publish as one batch
     };
     const submitOpts: Partial<MinionJobInput> = {
@@ -745,6 +748,9 @@ function sharedSeat(reflections: ReflectionRef[]): string | undefined {
   return seats.size === 1 ? (reflections[0]?.seat ?? undefined) : undefined;
 }
 
+/** The reflections as the private-mark check takes them. */
+const reflectionInputs = (reflections: readonly ReflectionRef[]) => reflections.flatMap(r => r.taint ? [{ id: Number(r.taint.id), rawSource: r.rawSource ?? null }] : []);
+
 async function gatherReflections(
   engine: BrainEngine,
   lookbackDays: number,
@@ -760,13 +766,16 @@ async function gatherReflections(
     `SELECT id, slug, title, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at, frontmatter->>'seat' AS seat, frontmatter->>'raw_source' AS raw_source, trust_tier
        FROM pages
       WHERE slug LIKE $2
-        AND source_id = $3 AND deleted_at IS NULL AND COALESCE(frontmatter->>'visibility','') <> 'private'
+        AND source_id = $3 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND COALESCE(frontmatter->>'visibility','') <> 'private'
         AND updated_at >= $1::timestamptz
       ORDER BY updated_at DESC
       LIMIT 100`,
     [since, `${sourceSlugPrefix}/%`, sourceId],
   );
-  return rows.map(r => ({
+  // A pattern is read by everyone who reads the source, so a reflection that not all of them get, or whose conversation
+  // is private now, is not its evidence.
+  const closed = await closedReflections(engine, rows.map(r => ({ id: Number(r.id), rawSource: r.raw_source })));
+  return rows.filter(r => !closed.has(Number(r.id))).map(r => ({
     slug: r.slug,
     title: r.title ?? r.slug,
     // Both engines hand timestamptz back as Date; wrap so a string-returning
@@ -852,7 +861,10 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   const heldSlugs = new Set<string>();
   const run = await beginGroundingRun(engine, sourceId);
   // G6: on a managed brain a page this run grounds carries its provenance stamp in the same publication.
-  const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null };
+  const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null,
+    // A reflection marked private while the child ran: what the child wrote from it is private too.
+    private: (await closedReflections(engine, reflectionInputs(reflections))).size > 0 };
+  if (stamp.private && !maintenance) await markPagesPrivate(engine, [...written, ...appends.map(a => ({ slug: a.slug, source_id: sourceId }))], signal);
   const pages = await groundPatternPages(engine, maintenance, written, reflections, config.outputSlugPrefix, sourceId, cycleDate, signal, heldSlugs, derivation, run, stamp, staged);
   const appended = await groundTimelineAppends(engine, maintenance, appends, reflections, sourceId, cycleDate, signal, heldSlugs, derivation, run);
   const grounding = await finishGroundingRun(engine, run);
@@ -864,7 +876,7 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   // A staged page outside the output prefix is neither grounded nor stamped: it publishes as the child wrote it.
   const elsewhere = maintenance ? [...staged].filter(([slug]) => !slug.startsWith(`${config.outputSlugPrefix}/`)) : [];
   if (elsewhere.length) {
-    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content, derivation: derivation.declaration,
+    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content: stamp.private ? withPrivateMark(content, slug) : content, derivation: derivation.declaration,
       expectedRevision: (await engine.readPageSnapshot(slug, { sourceId }))?.revision ?? null })));
     (await publishMaintenancePages(engine, maintenance!, pages)).forEach((outcome, i) => {
       if (!('error' in outcome)) return;
@@ -893,7 +905,7 @@ async function retryPendingAppends(engine: BrainEngine, opts: PatternsPhaseOpts,
   const slugs = Object.keys(run.pending);
   if (slugs.length === 0) return null;
   const hashes = new Map((await engine.executeRaw<{ slug: string; content_hash: string | null }>(
-    'SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs]))
+    `SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [sourceId, slugs]))
     .map(r => [r.slug, r.content_hash ?? null]));
   const due = slugs.filter(slug => !groundingHeld(run, slug, hashes.get(slug) ?? null, run.pending));
   const maintenance = due.length ? await maintenancePreflight(engine, sourceId, opts.brainDir ?? undefined) : null;
@@ -943,7 +955,7 @@ function withGroundingRetry(result: PhaseResult, retried: AppendRetry): PhaseRes
 }
 
 /** The provenance stamp of a run's pattern outputs; a pattern earns a seat only while its reflections share one (null drops an earlier run's seat). */
-type PatternStamp = { reason: string; seat: string | null };
+type PatternStamp = { reason: string; seat: string | null; private: boolean };
 
 /** GBRA-60: a page as the child's staged put_page leaves it: its staged markdown over the page's current revision (null: a new page). */
 function stagedSnapshot(content: string, slug: string, current: { page: Page; revision: string } | null): { page: Page; tags: string[]; revision: string | null } {
@@ -955,7 +967,7 @@ function stagedSnapshot(content: string, slug: string, current: { page: Page; re
 async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuthority | null,
   refs: Array<{ slug: string; source_id: string }>, cycleDate: string, stamp: PatternStamp, signal: AbortSignal | undefined,
   heldSlugs: Set<string>, derivation: Derivation & { declaration: DerivationDeclaration }, staged: ReadonlyMap<string, string>): Promise<void> {
-  if (!maintenance) return stampDreamProvenance(engine, refs.map(ref => ({ ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, derivation })), cycleDate, signal);
+  if (!maintenance) return stampDreamProvenance(engine, refs.map(ref => ({ ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, private: stamp.private, derivation })), cycleDate, signal);
   // A page whose grounding publish is held must not be stamped over the pending revision.
   const due = refs.filter(ref => !heldSlugs.has(ref.slug));
   if (!due.length) return;
@@ -966,7 +978,7 @@ async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuth
     const snapshot = staging !== undefined
       ? stagedSnapshot(staging, ref.slug, await engine.readPageSnapshot(ref.slug, { sourceId: maintenance.writer.sourceId }))
       : await stampTarget(engine, maintenance, ref.slug);
-    const page = { ...snapshot.page, frontmatter: maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat) };
+    const page = { ...snapshot.page, frontmatter: { ...maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat), ...(stamp.private ? PRIVATE_MARK : {}) } };
     pages.push({ slug: ref.slug, content: serializePageToMarkdown(page, snapshot.tags), expectedRevision: snapshot.revision, derivation: derivation.declaration });
   }
   // G6: the run's stamps are one maintenance batch (one publication group on Postgres).
@@ -1000,7 +1012,7 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
   const { dreamQuoteVerifyEnabled, groundSource, verifyBody } = await import('./synthesize-verify.ts');
   if (!await dreamQuoteVerifyEnabled(engine)) return null;
   const leftover = (await engine.executeRaw<{ slug: string; content_hash: string | null }>(
-    `SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug LIKE $2 AND deleted_at IS NULL
+    `SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug LIKE $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}
        AND frontmatter->>'dream_generated' = 'true' AND frontmatter->>'quote_verified_at' IS NULL`, [sourceId, `${outputSlugPrefix}/%`]))
     .filter(r => !grounding || !groundingHeld(grounding, r.slug, r.content_hash ?? null));
   const slugs = [...new Set([...refs.map(r => r.slug).filter(slug => slug.startsWith(`${outputSlugPrefix}/`)), ...leftover.map(r => r.slug)])];
@@ -1034,7 +1046,7 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
       stats.repaired += ct.normalized + ct.near + tl.normalized + tl.near;
       // #6236: the reflection list is stored once per page (lossless), not on every claim.
       // G6: a page this run wrote takes its provenance stamp in the grounded publication (managed only; stampProvenance skips it).
-      const stamped = maintenance && stamp && derived ? maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat) : snapshot.page.frontmatter;
+      const stamped = maintenance && stamp && derived ? { ...maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat), ...(stamp.private ? PRIVATE_MARK : {}) } : snapshot.page.frontmatter;
       const { frontmatter } = withClaimSources({ ...stamped, quote_verified_at: cycleDate },
         quarantined.map(c => ({ ...c, detected_at: cycleDate })), sources.map(x => x.path));
       const page = { ...snapshot.page,
@@ -1071,7 +1083,7 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
 async function loadGroundingSources<T>(engine: BrainEngine, sourceId: string, reflections: Array<{ slug: string }>,
   groundSource: (path: string, content: string, opts: { tolerant: boolean }) => T): Promise<T[]> {
   const sourcePages = await engine.executeRaw<{ id: number; slug: string; body_storage: string | null; body_bytes: number | string | null; compiled_truth: string | null; timeline: string | null }>(
-    'SELECT id, slug, body_storage, body_bytes, compiled_truth, timeline FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+    `SELECT id, slug, body_storage, body_bytes, compiled_truth, timeline FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`,
     [sourceId, reflections.map(r => r.slug)]);
   const sources: T[] = [];
   for (const p of sourcePages) {
@@ -1101,10 +1113,10 @@ async function writeGroundedPage(engine: BrainEngine, maintenance: MaintenanceAu
     else if (await publishOrHold(publish)) heldSlugs.add(slug);
     return;
   }
-  const [{ importFromContent }, { isAvailable }] = await Promise.all([import('../import-file.ts'), import('../ai/gateway.ts')]);
+  const [{ rewriteStoredPage }, { isAvailable }] = await Promise.all([import('../page-rewrite.ts'), import('../ai/gateway.ts')]);
   // A managed publish projects timeline rows from the Markdown; an import does not, so a removed entry's row goes here.
   const write = async (tx: BrainEngine) => {
-    const result = await importFromContent(tx, slug, content, { noEmbed: !isAvailable('embedding'), sourceId, preserveGateMarkers: true });
+    const result = await rewriteStoredPage(tx, snapshot.page, content, { noEmbed: !isAvailable('embedding') });
     for (const e of removedEntries) {
       await tx.executeRaw('DELETE FROM timeline_entries WHERE page_id = $1 AND event_page_id IS NULL AND date = $2::date AND source = $3 AND summary = $4',
         [snapshot.page.id, e.date, e.source, e.summary]);

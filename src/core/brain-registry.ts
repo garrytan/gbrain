@@ -27,6 +27,7 @@ import { join, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
+import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
@@ -379,6 +380,7 @@ export function mountToEngineConfig(mount: MountEntry): EngineConfig {
     database_path: isPglite && mount.database_path !== undefined
       ? assertValidPgliteDatabasePath(mount.database_path as string)
       : mount.database_path,
+    mounted: true,
   };
 }
 
@@ -388,7 +390,14 @@ function mountToGBrainConfig(mount: MountEntry): GBrainConfig {
     engine: mount.engine,
     database_url: mount.database_url,
     database_path: mount.database_path,
+    mounted: true,
   };
+}
+
+/** What a new connection reads about its brain. The handle is not in the registry yet, so a failure closes the engine here. */
+async function readBrainFacts(engine: BrainEngine): Promise<void> {
+  try { await Promise.all([recordSchemaVersionIfKnown(engine), adoptBrainFtsLanguage(engine)]); }
+  catch (error) { await engine.disconnect().catch(() => undefined); throw error; }
 }
 
 /**
@@ -568,11 +577,12 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
-    await recordSchemaVersionIfKnown(engine);
+    await readBrainFacts(engine);
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
   private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
+    mountOpened = true;
     const engineConfig = mountToEngineConfig(mount);
     const engine = opts?.readOnly
       ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
@@ -587,7 +597,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
-    await recordSchemaVersionIfKnown(engine);
+    await readBrainFacts(engine);
     return {
       id: mount.id,
       engine,
@@ -596,6 +606,11 @@ export class BrainRegistry {
     };
   }
 }
+
+let mountOpened = false;
+/** True once this process opened a mounted brain: its calls can then be for that brain, whatever the options say. */
+export const mountedBrainOpened = (): boolean => mountOpened;
+export const __resetMountedBrainForTests = (): void => { mountOpened = false; };
 
 /** Convenience: build a registry from the default mounts.json location. */
 export function loadRegistry(mountsPath?: string): BrainRegistry {

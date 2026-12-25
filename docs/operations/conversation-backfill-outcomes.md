@@ -204,9 +204,11 @@ declines retain `pages_skipped_unrecognized_speaker`. These subsets explain a
 skip without adding a second page to the aggregate. `--since` filtering is not
 a checkpoint skip, and a parse miss remains retryable. `--json` lists the
 first 50 unparsed pages in `unparsed_pages`, each with its `reason` code
-(`no_format_line`, `below_floor`, `label_list`, `no_formats` or
-`no_message_lines`) and a `cause` that names the closest format and its
-score.
+(`no_format_line`, `below_floor`, `label_list`, `no_formats`,
+`no_message_lines` or `answer_too_long`) and a `cause` that names the closest
+format and its score. `answer_too_long` means the model could not repeat the
+page's messages within one answer; the page is not sent again until its text or
+the model changes.
 
 When the extraction model declines one window (a refusal or a content-filter
 stop), that window is retried once as two halves. Whatever still declines is
@@ -216,8 +218,13 @@ unmanaged brains alike. The declined spans are listed in `declined_windows`
 (page, start, end, reason; first 50) and counted in `windows_declined`, and
 the page is not counted in `pages_failed`. Re-run the page with `--force` to
 try a declined window again. A page where every window and half declined
-stays unfinished (`failed_pages`), so the next run tries it again. Any other
-window failure still fails the whole page.
+stays unfinished (`failed_pages`). Any other window failure, a rate limit
+included, fails the page but keeps the windows finished before it: the page
+stays unfinished, and the next run starts at the window that failed. On a page
+with no facts yet, the finished windows' facts are visible at once, never wider
+than the page itself; on a page that has facts, the old ones stay until the
+whole page is done and are then replaced together. Repeated failures can pause
+that page as described below, and a paused page keeps its finished windows.
 
 The result also exposes separate durable-outcome, partial-progress, and failure
 counters:
@@ -226,17 +233,48 @@ counters:
 - `pages_skipped_non_extractable`
 - `pages_marked_non_extractable`
 - `pages_partial` — pages that saved resumable per-segment progress in
-  `page_segment_derivations` after stopping mid-page on an early stop, an abort
-  signal, or `--segment-limit` (anchoring new-page facts to
+  `page_segment_derivations` after stopping mid-page on an early stop, a failed
+  model call, an abort signal, or `--segment-limit` (anchoring new-page facts to
   `facts.source_window` and staging re-extraction rows off-table until full
   completion so prior facts stay intact; stale progress invalidates
   automatically when the page body, sidecar, visibility, or extraction context
   changes)
 - `pages_failed`
+- `budget_cut_pages` — pages stopped mid-page, with sections done and total;
+  `failed_section` is set when a failed model call stopped the page
+- `pages_retry_paused` (new pauses)
+- `pages_skipped_retry_paused` (already paused)
+- `retry_paused_pages` (first 50, with the latest failure and window)
 
 The CLI aggregates these across sources. The autopilot backfill phase includes
 them in phase details. `gbrain doctor` reports `completed`,
 `scanned_not_extractable`, and `backlog` independently.
+
+### Retry-paused pages
+
+`extraction_retry_paused` means the same section failed on three full runs
+with the same input and extraction settings. The page is unfinished. Its
+previous facts are kept, and automatic runs make no more model calls for it.
+Changing the input or effective extraction settings allows a fresh attempt.
+Malformed or truncated answers, non-terminal stops, content or size refusals,
+and pages with every window declined count. Retries inside one model request
+sequence count as one run. Network errors, rate limits, exhausted budgets,
+previews, narrowed runs and failed `--force` reruns of a completed page do not
+count. A valid empty answer still succeeds. A `--since` run skips an unfinished
+page whose earlier runs saved sections: it could not finish the page and would
+discard them. It extracts nothing and prints the command that continues.
+The doctor check `extraction_input_truncated` lists paused pages separately
+from the actionable `conversation_facts_backlog`, and lists every unfinished
+page with how many of its sections are saved and how many are left.
+To inspect a pause without paying for extraction:
+
+```sh
+gbrain extract-conversation-facts --source-id default --slug conversations/example --retry-paused --dry-run --json
+```
+
+After reviewing the cause and approving the cost, omit `--dry-run` to retry
+that page. `--retry-paused` skips pages that are not paused. `--force` can
+also redo completed work; it cannot be combined with `--retry-paused`.
 
 ### Preview without model calls
 

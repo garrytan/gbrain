@@ -14,7 +14,7 @@
  *  - Seam: none. Real engines, typed methods only.
  */
 import { describe, expect } from 'bun:test';
-import { basisEmbedding, createSource, parityArms, pick } from './harness.ts';
+import { basisEmbedding, comparableStats, createSource, parityArms, pick } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -58,7 +58,7 @@ describe('engine parity: stats with vectors', () => {
         { chunk_index: 1, chunk_text: 'Other one.', chunk_source: 'compiled_truth' },
       ], { sourceId: 'vec-b' });
       const before = {
-        stats: await engine.getStats(),
+        stats: comparableStats(await engine.getStats(), backend),
         health: pick(await engine.getHealth(), HEALTH_KEYS),
       };
       await engine.softDeletePage('notes/vec-gone');
@@ -74,7 +74,7 @@ describe('engine parity: stats with vectors', () => {
       const health = pick(await engine.getHealth(), HEALTH_KEYS);
       const healthDefault = pick(await engine.getHealth({ sourceId: 'default' }), HEALTH_KEYS);
       const healthOther = pick(await engine.getHealth({ sourceId: 'vec-b' }), HEALTH_KEYS);
-      expect(before.stats.embedded_count).toBe(7);
+      expect((before.stats as { embedded_count: number }).embedded_count).toBe(7);
       expect(before.health.missing_embeddings).toBe(2);
       // soft-deleted vec-gone and embed_skip vec-skip still count in getStats.
       expect(stats.embedded_count).toBe(5);
@@ -85,7 +85,13 @@ describe('engine parity: stats with vectors', () => {
       expect(health.missing_embeddings).toBe(3);
       expect(healthDefault.missing_embeddings).toBe(2);
       expect(healthOther.missing_embeddings).toBe(1);
-      return { before, stats, def, other, none, health, healthDefault, healthOther };
+      return {
+        before, health, healthDefault, healthOther,
+        stats: comparableStats(stats, backend),
+        def: comparableStats(def, backend),
+        other: comparableStats(other, backend),
+        none: comparableStats(none, backend),
+      };
     },
   );
 

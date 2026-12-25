@@ -27,6 +27,7 @@ import { ItemRun } from '../../core/item-failure.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { createProgress } from '../../core/progress.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import type { OwedFacts } from '../../core/facts/owed.ts';
 import type { LegacyHolds } from './holds.ts';
 import { resolveSyncCheckpointSeconds, resolveSyncMaxCheckpointFailures, resolveSyncYieldEvery } from './checkpoint.ts';
 
@@ -93,7 +94,8 @@ export interface SyncPlan {
 export interface SyncRun {
   /** The parent engine: checkpoint writes always use it, even from worker engines. */
   readonly engine: BrainEngine;
-  readonly ckptPaths: OpCheckpointKey;
+  /** Null for a run that keeps no checkpoint (a full sync's renames). */
+  readonly ckptPaths: OpCheckpointKey | null;
   readonly onProgress: SyncOpts['onProgress'];
   /** Cross-run skip set, seeded from the resume load. */
   readonly completed: Set<string>;
@@ -106,6 +108,8 @@ export interface SyncRun {
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
   readonly pagesAffected: string[];
+  /** #13122: records each page as owed its facts while it is stored; null when this sync offers none. */
+  owed: OwedFacts | null;
   /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
   readonly unchangedSlugs: string[];
   /** #1284: slugs deleted this run; never handed to auto-embed. */
@@ -149,7 +153,7 @@ export interface SyncRun {
  */
 export function createSyncRun(
   engine: BrainEngine,
-  init: { ckptPaths: OpCheckpointKey; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number },
+  init: { ckptPaths: OpCheckpointKey | null; onProgress: SyncOpts['onProgress']; completedPaths: string[]; checkpointEvery: number; swept: number },
 ): SyncRun {
   // v0.42.x (#1794): durable, race-safe, bankable checkpoint state.
   //  - `completed`: the cross-run skip set (seeded from the resume load).
@@ -175,6 +179,7 @@ export function createSyncRun(
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
     pagesAffected: [],
+    owed: null,
     unchangedSlugs: [],
     deletedSlugs: new Set<string>(),
     succeededPaths: [],
@@ -203,7 +208,7 @@ export function createSyncRun(
 }
 
 export async function flushCheckpoint(run: SyncRun): Promise<void> {
-  if (run.pendingCheckpointPaths.size === 0 || run.flushing) return;
+  if (!run.ckptPaths || run.pendingCheckpointPaths.size === 0 || run.flushing) return;
   run.flushing = true;
   // Synchronous swap (atomic under single-threaded JS): take the current
   // pending set as this flush's batch; workers accumulate into a fresh set.
@@ -264,8 +269,10 @@ export async function markCompleted(run: SyncRun, path: string): Promise<void> {
  * last_commit, so the D4 invariant holds. Deregistered on every normal return.
  */
 export function registerCheckpointCleanup(run: SyncRun): void {
+  const { ckptPaths } = run;
+  if (!ckptPaths) return;
   run.deregisterCheckpointCleanup = registerCleanup('sync-checkpoint', async () => {
-    await appendCompletedOnce(run.engine, run.ckptPaths, [...run.pendingCheckpointPaths]);
+    await appendCompletedOnce(run.engine, ckptPaths, [...run.pendingCheckpointPaths]);
   });
 }
 

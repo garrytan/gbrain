@@ -72,6 +72,9 @@ const PREAMBLE_CODE_PAGE = (title: string) => [
   '',
 ].join('\n');
 
+/** The same page without a preamble, wrapped whole in a fence: the repair an unattended run makes by itself (#13987). */
+const WRAPPED_CODE_PAGE = (title: string) => `\`\`\`\`markdown\n${PREAMBLE_CODE_PAGE(title).replace('Sure! Here is the brain page.\n\n', '')}\`\`\`\`\n`;
+
 beforeAll(async () => {
   configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
   for (const backend of testBackends()) {
@@ -415,19 +418,18 @@ describe('#13005 frontmatter fixability separation & honest total_fixed', () => 
     expect(logged.join('\n')).not.toContain('Run with --fix');
   });
 
-  test('mixed page (preamble + nested quotes + code block) fixes ONLY preamble and counts total_fixed=1', async () => {
+  test('mixed page (wrapper fence + nested quotes + code block) fixes ONLY the wrapper and counts total_fixed=1', async () => {
     const root = makeTempDir('gbrain-lint-13005-mixed-');
     const file = join(root, 'mixed.md');
     writeFileSync(
       file,
       [
+        '````markdown',
         '---',
         'title: "Alice "Al" Example"',
         'type: person',
         'created: 2026-04-11',
         '---',
-        '',
-        'Of course. Here is the brain page.',
         '',
         '# Alice Example',
         '',
@@ -439,6 +441,7 @@ describe('#13005 frontmatter fixability separation & honest total_fixed', () => 
         'def b():',
         '    pass',
         '```',
+        '````',
         '',
       ].join('\n'),
     );
@@ -451,7 +454,7 @@ describe('#13005 frontmatter fixability separation & honest total_fixed', () => 
       expect(first.details).toMatchObject({ fixed: 1 });
       expect(first.summary).toMatch(/^1 fix\(es\) applied, [1-9]\d* remaining$/);
       const afterFirst = readFileSync(file, 'utf8');
-      expect(afterFirst).not.toContain('Of course.');
+      expect(afterFirst).not.toContain('````');
       expect(afterFirst).toContain('def a():\n    pass\n\n\ndef b():\n    pass\n```\n');
 
       const second = await runPhaseLint(root, false, null);
@@ -535,9 +538,13 @@ describe('#13005 classic-brain and managed-brain sync scope parity', () => {
           expect(sub.total_fixed).toBe(0);
         }
 
+        // #13987: the phase covers the same two pages and leaves their preambles; an asked-for fix removes them.
         const phase = await runPhaseLint(root, false, engine, undefined, classicId);
-        expect(phase.status).toBe('ok');
-        expect(phase.details).toMatchObject({ pages_scanned: 2, fixed: 2, write_path: 'filesystem' });
+        expect(phase.details).toMatchObject({ pages_scanned: 2, issues: 2, fixed: 0, write_path: 'filesystem', first_lines_left: ['notes/real-page.md', 'notes/typed/README.md'] });
+        for (const rel of ['notes/real-page.md', 'notes/typed/README.md']) expect(readFileSync(join(root, rel), 'utf8')).toBe(files[rel]!);
+        const asked = await runLintCore({ target: root, fix: true, engine, sourceId: classicId, contentSanity: SANITY_OFF, typePack: null });
+        expect(asked).toMatchObject({ pages_scanned: 2, total_issues: 2, total_fixed: 2, write_path: 'filesystem' });
+        expect((await runPhaseLint(root, false, engine, undefined, classicId)).status).toBe('ok');
 
         for (const rel of ['notes/real-page.md', 'notes/typed/README.md']) {
           const after = readFileSync(join(root, rel), 'utf8');
@@ -620,7 +627,7 @@ describe('#13005 classic-brain and managed-brain sync scope parity', () => {
       initGitRepo(root);
       initGitRepo(codeRoot);
 
-      const real = PREAMBLE_CODE_PAGE('Remote Real');
+      const real = WRAPPED_CODE_PAGE('Remote Real');
       const excluded = PREAMBLE_CODE_PAGE('Remote Excluded');
       const skill = PREAMBLE_CODE_PAGE('Remote Skill');
       const codeReadme = 'Sure! Here is a code repo README.\n\n```sh\nbun test\n```\n';
@@ -673,7 +680,7 @@ describe('#13005 classic-brain and managed-brain sync scope parity', () => {
         expect(fixRes).toMatchObject({ pages_scanned: 1, total_fixable: 1, total_fixed: 1 });
 
         const fixedReal = readFileSync(join(root, 'notes', 'page.md'), 'utf8');
-        expect(fixedReal).not.toContain('Sure! Here is');
+        expect(fixedReal).not.toContain('````');
         expect(fixedReal).toContain('def one():\n    return 1\n\n\ndef two():\n    return 2\n```\n');
         expect(readFileSync(join(root, 'archive', 'old.md'), 'utf8')).toBe(excluded);
         expect(readFileSync(join(root, 'skills', 'demo', 'SKILL.md'), 'utf8')).toBe(skill);

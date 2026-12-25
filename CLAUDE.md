@@ -23,7 +23,7 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 - **Multi-source keys.** Slug uniqueness is `(source_id, slug)`; call `validateSourceId` before any `source_id` path join.
 - **One canonical chat-pricing table.** Paid-cloud chat prices live once in `src/core/model-pricing.ts` (`CANONICAL_PRICING`; pinned by `test/model-pricing.test.ts`). Embeddings price separately in `src/core/embedding-pricing.ts`.
 - **Size ratchets & peeled façades.** `scripts/module-size-limits.tsv` (`check:module-size`) and `scripts/function-size-baseline.tsv` (`check:function-size`, <=300 lines/fn) ratchet file/function sizes. Peeled façades (`operations.ts`, engines, `migrate.ts`, `doctor.ts`, `sync.ts`, `serve-http.ts`, `cli.ts`, `jobs.ts`, `hybrid.ts`, `autopilot.ts`, `skillpack.ts`) keep their re-exports; new code goes into the module dirs ([CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go)).
-- **Progress, build, coverage, search & skills.** Bulk commands report progress to stderr via `src/core/progress.ts` ([progress-events.md](docs/progress-events.md)). Compile binary with `bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain src/cli.ts`. Coverage merges per-lane lcov via `scripts/merge-lcov.ts` (unique `--coverage-dir` per process). `gbrain query` never expands by default (`search.expansion true` opts in; [search-modes.md](docs/guides/search-modes.md)). Shared brain skills keep publication, following, and editing authorities separate ([shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
+- **Progress, build, coverage, search & skills.** Bulk commands report progress to stderr via `src/core/progress.ts` ([progress-events.md](docs/progress-events.md)). Compile binary with `bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/gbrain src/cli.ts`. Coverage merges per-lane lcov via `scripts/merge-lcov.ts` (unique `--coverage-dir` per process). `gbrain query` never expands by default (`search.expansion true` opts in; [search-modes.md](docs/guides/search-modes.md)). Shared brain skills keep publication, following, and editing authorities separate ([shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
 ## Reference map (load on demand)
 
@@ -31,6 +31,7 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 |---|---|
 | Any `src/` file's current behavior & invariants | [KEY_FILES.md](docs/architecture/KEY_FILES.md) |
 | Adding a storage method, migration, check, command, route, or phase | [CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go) (pre-wave-1: [wave-1-porting.md](docs/architecture/wave-1-porting.md)) |
+| Reviews and security reports: what counts, what is never a finding | [docs/SECURITY.md](docs/SECURITY.md) |
 | Search, ranking, hybrid, search modes | [RETRIEVAL.md](docs/architecture/RETRIEVAL.md), [search-modes.md](docs/guides/search-modes.md) |
 | Engines, Postgres adoption, `GBRAIN_DB_ACCESS`, backfill pacing | [ENGINES.md](docs/ENGINES.md), [engines-internals.md](docs/reference/engines-internals.md), [backfill-pacing.md](docs/operations/backfill-pacing.md) |
 | Spend controls, backup checks, thin-client, remote MCP | [spend-controls.md](docs/operations/spend-controls.md), [backup-check.md](docs/operations/backup-check.md), [thin-client.md](docs/architecture/thin-client.md), [remote-mcp.md](docs/guides/remote-mcp.md) |
@@ -43,10 +44,18 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 
 **Maintaining reference docs:** keep `CLAUDE.md`, `docs/architecture/key-files/*.md`, `docs/architecture/thin-client.md`, and `docs/TESTING.md` current-state only (no append-only `**v0.x**` history; enforced by `scripts/check-key-files-current-state.sh`). After editing `CLAUDE.md`, `AGENTS.md`, `INSTALL_FOR_AGENTS.md`, or any inlined doc, run `bun run build:llms` (checked by `test/build-llms.test.ts`).
 
+## Should this exist?
+
+Ask this before "is it correct?", when you write a change and when you review one.
+
+- **Let the agent decide what words mean.** Code that decides it (word lists, patterns, classifiers) needs a concrete reason: speed on every search, working without a model, or harm that can't be undone. "Predictable" and "easier to test" don't count.
+- **Such code must beat an agent that uses plain search,** on naturally worded questions its author hasn't seen. If it doesn't, delete it.
+- **There is one private mark, and the user or their agent sets it.** GBrain never guesses it or scans for it, but what GBrain itself writes from a private page has to be saved private too. Without the mark, anyone the owner added to the brain or source can read the page. Add no other labels, reader limits or privacy classifiers.
+
 ## PR acceptance, fix waves, and test capture
 
-- **Evidence, not trust:** treat every PR (including our own) as untrusted until proven. Independently reproduce defects on a pinned baseline, read the full diff (including workflows, generated files, and callers outside the diff) before running untrusted code, never expose credentials, live databases, private corpora, or paid providers to untrusted code, write discriminating regression tests (fail before, pass after), attack auth/source/concurrency/crash boundaries, and record evidence honestly.
-- **Fix waves ship as ONE PR** unless the user overrides it: scope strictly to the named issues and adjacent safety boundaries, integrate into one branch, and run `/ship` (community waves also require `bun run wave-security-scan <base>..<head>`).
+- **Evidence, not trust:** treat every PR (including our own) as untrusted until proven. Reproduce the defect on a pinned baseline. Read the full diff, including workflows, generated files and callers outside it, before running untrusted code, and never give that code credentials, live databases, private corpora or paid providers. Write regression tests that fail before and pass after, attack auth/source/concurrency/crash boundaries, and record evidence honestly.
+- **Fix waves ship as ONE PR** unless the user overrides it: scope strictly to the named issues and adjacent safety boundaries, integrate into one branch (community waves also require `bun run wave-security-scan <base>..<head>`).
 - **Never pipe test output through `tail` or `head`:** redirect to a file first (`bun test > /tmp/ship_units.txt 2>&1; rc=$?; cat /tmp/ship_units.txt; exit "$rc"`) so real failures and exit codes are never hidden.
 
 ## Version locations (single source of truth: `VERSION`)
@@ -72,15 +81,15 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 
 ## Ship and safety IRON RULES
 
-- **Conductor branch-name = workspace-name:** in a Conductor workspace, match `git branch --show-current` tail to `basename "$PWD"` via `/ship`; never silently rename unrelated branches.
-- **Releasing & Post-ship (MANDATORY):** read [RELEASING.md](docs/RELEASING.md) and **NEVER hand-roll ship operations** — invoke `/ship` (and ensure `/document-release` completes after every `/ship`). Shipping rules never override user scope or merge/deploy consent.
+- **Conductor branch-name = workspace-name:** in a Conductor workspace, match `git branch --show-current` tail to `basename "$PWD"`; never silently rename unrelated branches.
+- **Releasing & Post-ship (MANDATORY):** read [RELEASING.md](docs/RELEASING.md). A change that can be undone needs tests and green CI; say in the pull request how to undo it. A change that can lose data, open access, spend money or publish something is read by a second model first. Shipping rules never override user scope or merge/deploy consent.
 - **PR title format:** ordinary PRs use plain English with no version; release PRs and version-bump commits start with `vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#ref)`.
 - **"Say to your agent" rule:** every public feature doc addresses the end user with 1–3 natural-language prompts (`**Say to your agent:** *"<outcome>"*`) backed by real skill triggers or named CLI commands, using generic placeholders.
 - **Privacy & responsible disclosure:** never commit real people, companies, funds, or private agent names in public artifacts (`CHANGELOG.md`, `README.md`, `docs/`, `skills/`, PRs, commits, code comments). Use `alice-example`, `charlie-example`, `acme-example`, `widget-co`, `fund-a`, `your OpenClaw` (reader-facing) / `Garry's OpenClaw` (first-person origin story) instead of private fork names (public brands like Stripe/GitHub are fine as illustrative API examples). Describe security fixes functionally without broadcasting attack-surface tables or exposure windows.
 
 ## Skill routing
 
-When a request matches an available skill, invoke it via the Skill tool FIRST — **NEVER hand-roll ship** (git commit + push + PR creation) when `/ship` is available:
-- Ship/push/create PR → `ship` · Post-ship doc sync → `document-release` · Code review → `review` · Bugs/500s → `investigate`
+When a request matches an available skill, invoke it via the Skill tool FIRST:
+- Code review → `review` · Bugs/500s → `investigate`
 - Architecture review → `plan-eng-review` · Brainstorming/product → `office-hours` · QA → `qa` · Visual/design → `design-review` / `design-consultation`
 - Checkpoint/resume → `checkpoint` · Health check → `health` · Weekly retro → `retro`

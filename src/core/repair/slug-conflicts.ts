@@ -54,7 +54,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
-import { autoFixFrontmatter, createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
+import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId } from '../brain-writer.ts';
 import { classifyImportHold, coerceFrontmatterString, parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
 import { MAX_FILE_SIZE, type ImportScreenResult } from '../import-screen.ts';
 import { importFromFile } from '../import-file.ts';
@@ -78,11 +78,11 @@ import { fenceRepairLlmEnabled, readFenceRepairCaps } from '../fence-repair/conf
 import { loadFenceSource, type FenceSource } from '../fence-repair/repair-io.ts';
 import { judgmentParticipant, type JudgmentInput, type JudgmentVerdict } from '../content-repair/judgment.ts';
 import { callJudgment, CONTENT_REPAIR_MODEL_KEY, judgmentEstimate, judgmentMemoReason, resolveContentRepairModel } from '../content-repair/llm.ts';
+import { stoppedKeysNote } from '../ai/saved-provider-keys.ts';
 import { CONTENT_REPAIR_MEASURED_MODELS } from '../content-repair/measured.ts';
 import { CONTENT_REPAIR_ACTOR, CONTENT_REPAIR_HOLD_CODE, contentRepairCommitSubject, contentRepairTrailer, type ContentRepairReceipt } from '../content-repair/receipt.ts';
 import { contentPreviewArgv } from '../content-repair/hold-fix.ts';
 import { CONTENT_REPAIR_LANE_VERSION, contentRepairLaneCurrent } from '../persistence/sync-fault-class.ts';
-import { lineDiff } from './frontmatter.ts';
 import { repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairPlanOptions, type RepairResult, type RepairScope } from './core.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { commitPushCommand } from '../git/commit-push.ts';
@@ -257,7 +257,7 @@ async function settings(engine: BrainEngine, opts: Pick<RepairPlanOptions, 'noLl
 /** Held because no measured model has a key: the exact choice the user makes. */
 function noMeasuredModel(path: string): string {
   return `No model measured for the slug-conflict judgment has a provider key here (${CONTENT_REPAIR_MEASURED_MODELS.join(', ')}) and ${CONTENT_REPAIR_MODEL_KEY} is unset, so ${path} stays held. `
-    + `Decide the slug by hand, or ask the user which model to trust, then: gbrain config set ${CONTENT_REPAIR_MODEL_KEY} <provider:model>.`;
+    + `Decide the slug by hand, or ask the user which model to trust, then: gbrain config set ${CONTENT_REPAIR_MODEL_KEY} <provider:model>.${stoppedKeysNote()}`;
 }
 
 /** One candidate's current state, read from the checkout and the page store. */

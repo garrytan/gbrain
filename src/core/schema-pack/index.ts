@@ -32,6 +32,7 @@ export {
   loadPackFromFile,
   loadPackFromString,
   parseYamlMini,
+  assertPackFits,
   SchemaPackLoaderError,
 } from './loader.ts';
 

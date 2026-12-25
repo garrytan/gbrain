@@ -26,6 +26,7 @@ import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { effectiveWriteTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
+import { ownerCorrectionTransaction } from './owner-correction-write.ts';
 import {
   classifyRuleAuthority,
   effectiveFromMs,
@@ -75,27 +76,35 @@ function parseBooleanFlag(raw: string | null | undefined): boolean | null {
  * Fail-closed per-feature switch for PR #3 rule resolution (default OFF = false).
  * Callers may pass `opts.env` for immediate env-override rollback without core reading process.env.
  */
+const RULE_ENABLED_READ_TIMED_OUT = Symbol('rule-resolution-enabled-read-timeout');
+
 export async function isRuleResolutionEnabled(
   engine: Pick<BrainEngine, 'getConfig'>,
-  opts: { env?: Record<string, string | undefined> } = {},
+  opts: { env?: Record<string, string | undefined>; deadlineAtMs?: number } = {},
 ): Promise<boolean> {
   const envVal = parseBooleanFlag(readMemoryMomentEnvRaw(RULE_RESOLUTION_ENABLED_ENV, opts.env));
   if (envVal !== null) return envVal;
 
+  const remainingMs = opts.deadlineAtMs === undefined
+    ? ENABLED_READ_TIMEOUT_MS
+    : opts.deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return true;
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const cfgPromise = engine.getConfig(RULE_RESOLUTION_ENABLED_KEY);
-    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if timeout wins race; outer catch fails closed
-    const raw = await Promise.race<string | null>([
+    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if the deadline wins the race
+    const raw = await Promise.race<string | null | typeof RULE_ENABLED_READ_TIMED_OUT>([
       cfgPromise,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS);
+      new Promise<typeof RULE_ENABLED_READ_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(RULE_ENABLED_READ_TIMED_OUT), remainingMs);
       }),
     ]);
+    if (raw === RULE_ENABLED_READ_TIMED_OUT) return true;
     return parseBooleanFlag(raw) === true;
-  } catch (err) { // silent-read-ok: feature switch must fail closed (OFF) on unreadable config
+  } catch (err) { // silent-read-ok: a failed read is not a setting that was read as off
     rethrowCapabilityRefusal(err);
-    return false;
+    return true;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -181,7 +190,7 @@ export async function saveScopedCorrection(
 
   const replacesId = input.replaces ?? null;
 
-  const result = await maintenanceTransaction(engine, async (tx) => {
+  const write = async (tx: BrainEngine): Promise<SaveScopedCorrectionResult> => {
     // Respect any enclosing transaction's write-trust ceiling (withWriteTrust nests via min)
     // before checking replacement authority or returning the saved authority.
     const enclosingTrust = await currentWriteTrust(tx);
@@ -274,7 +283,7 @@ export async function saveScopedCorrection(
       attributed_to: input.attributed_to ?? null,
     };
 
-    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId }));
+    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId })); // gbrain-allow-direct-insert: a scoped correction has no page fence; the owner's confirmed save runs inside one coordinated transaction
     const inserted = writeTrust.tier === 'user_confirmed' && input.owner_confirmed === true
       ? await withTrustPromotion(tx, 'user_confirmed', doInsert)
       : await doInsert();
@@ -301,9 +310,10 @@ export async function saveScopedCorrection(
       valid_until: validUntil ? validUntil.toISOString() : null,
       embedding_present: false as const,
     };
-  });
-
-  return result;
+  };
+  return input.owner_confirmed === true
+    ? ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_save', entity: input.entity_slug ?? null, ...(replacesId !== null ? { factIds: [replacesId] } : {}) }, write)
+    : maintenanceTransaction(engine, write);
 }
 
 
@@ -561,10 +571,13 @@ export async function resolveCurrentRules(
   query: RuleResolutionQuery = {},
 ): Promise<RuleResolutionResult> {
   const { date: asOfDate, iso: asOfIso, isHistorical } = parseAsOfDate(query.as_of);
+  const deadlineAtMs = typeof query.deadline_at_ms === 'number' && Number.isFinite(query.deadline_at_ms)
+    ? query.deadline_at_ms
+    : null;
 
   const enabled = query.flag_override !== undefined
     ? query.flag_override
-    : await isRuleResolutionEnabled(engine, { env: query.env });
+    : await isRuleResolutionEnabled(engine, { env: query.env, deadlineAtMs: deadlineAtMs ?? undefined });
   if (!enabled) {
     return makeDisabledResult(asOfIso);
   }
@@ -606,9 +619,6 @@ export async function resolveCurrentRules(
   }
 
   const extraFailures: RuleCoverageFailure[] = [];
-  const deadlineAtMs = typeof query.deadline_at_ms === 'number' && Number.isFinite(query.deadline_at_ms)
-    ? query.deadline_at_ms
-    : null;
   let allRows: FactRow[] = [];
   let deadlineExceeded = false;
 

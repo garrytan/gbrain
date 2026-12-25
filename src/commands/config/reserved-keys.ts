@@ -1,6 +1,7 @@
 /**
  * Reserved config keys (agent policy, L1): `policy.approved.*` (the owner's policy approvals), `policy.enforcement` and
- * `policy.approval.*` (the enforcement mode and one-time action approvals, written only by gbrain policy), plus
+ * `policy.approval.*` (the enforcement mode and one-time action approvals, written only by gbrain policy),
+ * `policy.saved_rule.*` (the send rules held until the owner releases them, policy/saved-rules.ts), plus
  * `facts.scoped_withdrawn_ids` (engine-maintained index of withdrawn scoped corrections). `config set|unset` never
  * writes reserved keys. While `policy.enforcement` is `enforced`, changing `memory_moment.correction_mode` requires
  * an interactive owner terminal (general local-CLI tenancy/memory owner-proof hardening is tracked separately).
@@ -19,9 +20,12 @@ import {
   type TerminalProbe,
 } from '../../core/policy/authority.ts';
 import { readEnforcement } from '../../core/policy/enforcement.ts';
+import { SAVED_RULE_PREFIX } from '../../core/policy/saved-rules.ts';
 
 export const SCOPED_WITHDRAWN_IDS_RESERVED_KEY = 'facts.scoped_withdrawn_ids';
-const RESERVED_PREFIXES = [POLICY_APPROVAL_PREFIX, POLICY_ENFORCEMENT_KEY, ACTION_APPROVAL_PREFIX];
+const RESERVED_PREFIXES = [POLICY_APPROVAL_PREFIX, POLICY_ENFORCEMENT_KEY, ACTION_APPROVAL_PREFIX, SAVED_RULE_PREFIX];
+/** Kept by the database and by restores; without them a closed source or a folder rule would no longer hold for other connections. */
+const CLOSING_KEYS = ['access.restrictions_present', 'purge_replay.'];
 const ENFORCED_OWNER_TERMINAL_KEYS = [
   CORRECTION_MODE_CONFIG_KEY,
 ] as const;
@@ -64,8 +68,18 @@ function enforcedTerminalError(args: string[], problem: { reason: 'agent_marker'
 /** Returns true when the args named a reserved key and this handled them (refused with the exit verdict set). */
 export async function runReservedConfigKey(args: string[]): Promise<boolean> {
   const action = args[0];
+  if (action === 'get' && args.slice(1).find(a => !a.startsWith('-'))?.startsWith(SAVED_RULE_PREFIX)) {
+    return fail(opError('policy_approval_reserved', `${SAVED_RULE_PREFIX}* holds the owner's saved send rules, so gbrain config does not print it.`,
+      'The owner lists them with gbrain policy release in their own terminal.'), args);
+  }
   if (action !== 'set' && action !== 'unset') return false;
   const patternAt = action === 'unset' ? args.indexOf('--pattern') : -1;
+  const named = patternAt >= 0 ? args[patternAt + 1] : args.slice(1).find(a => !a.startsWith('-'));
+  // Without --force, config set refuses them as unknown keys.
+  if (named && (action === 'unset' || args.includes('--force')) && CLOSING_KEYS.some(k => named.startsWith(k) || patternAt >= 0 && k.startsWith(named))) {
+    return fail(opError('policy_approval_reserved', `${named} is kept by gbrain itself: it says which folders and sources other connections may not read. Nothing was changed.`,
+      'Change folder rules with gbrain access. To open a source that is closed after a restore, its owner runs gbrain beliefs open in their own terminal.'), args);
+  }
   if (patternAt >= 0) {
     const prefix = args[patternAt + 1];
     if (prefix === undefined || !patternCoversReserved(prefix)) return false;

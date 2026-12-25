@@ -11,6 +11,7 @@
  *     before that reader): fix gbrain transcripts archive run;
  *   - no maintenance pass has run the archive in stale_days (or ever, on a brain older than that): fix
  *     gbrain autopilot --install (persistent, so ask the user first);
+ *   - session files are missing from the archive or saved only in part (archive-unread.ts);
  *   - days are held (listed with their codes), a reader failed, or the last pass recorded an error.
  * A harness with no readable sessions, or one no run has read yet, is informational.
  */
@@ -24,6 +25,7 @@ import {
   ARCHIVE_STALE_DAYS_KEY, DEFAULT_ARCHIVE_STALE_DAYS, readArchiveMaintenance,
 } from '../../../core/transcripts/archive-maintenance.ts';
 import { addDays, localDay } from '../../../core/transcripts/archive-day.ts';
+import { unreadMessage } from '../../../core/transcripts/archive-unread.ts';
 
 const name = 'transcript_archive_freshness';
 const DAY_MS = 86_400_000;
@@ -56,6 +58,8 @@ export async function checkTranscriptArchiveFreshness(
     let fix: Action | undefined;
     const behind: Array<{ harness: string; newest_session_day: string; newest_archived_day: string | null; days_behind: number }> = [];
     for (const h of status.harnesses) {
+      const unread = unreadMessage(h.harness, h.unread);
+      if (unread) problems.push(unread);
       if (h.read_at && nowMs - Date.parse(h.read_at) > staleDays * DAY_MS) {
         problems.push(h.harness + ': no archive run has read ' + h.reader + ' successfully since ' + h.read_at);
         fix ??= agentFix(['gbrain', 'transcripts', 'archive', 'run'], 'Archives the last ' + (runWindow + 1) + ' local days from every readable harness now.', name);
@@ -94,14 +98,16 @@ export async function checkTranscriptArchiveFreshness(
     }
     const details = {
       enabled: true, enabled_by: enablement.source, reason: enablement.reason, ...(enablement.serves_several ? { serves_several: true } : {}), source_id: status.source_id, stale_days: staleDays, behind, held: status.held,
-      harnesses: status.harnesses.map(h => ({ harness: h.harness, reader: h.reader, readable: !h.info, newest_session_day: h.newest_session_day, newest_archived_day: h.newest_archived_day })),
+      harnesses: status.harnesses.map(h => ({ harness: h.harness, reader: h.reader, readable: !h.info, newest_session_day: h.newest_session_day, newest_archived_day: h.newest_archived_day, ...(h.unread ? { unread: h.unread } : {}) })),
       ...(record ? { last_maintenance: record } : {}), docs: 'docs/guides/conversation-archive.md#doctor',
     };
     if (problems.length) return { name, status: 'warn', message: 'Conversation archive: ' + problems.join('; ') + '.', details, ...(fix ? { fix } : {}) };
     const readable = status.harnesses.filter(h => !h.info && h.newest_session_day);
     const idle = [...new Set(status.harnesses.filter(h => h.info).map(h => h.harness))];
     const unread = [...new Set(status.harnesses.filter(h => !h.info && !h.read_at && !h.newest_session_day).map(h => h.harness))];
+    const olderDays = record?.backfill?.deferred ?? 0;
     const idleNote = [
+      ...(olderDays ? [olderDays + ' older day(s) still to archive over the next maintenance passes'] : []),
       ...(idle.length ? ['no readable sessions for ' + idle.join(', ') + ' (gbrain transcripts archive status names each reader)'] : []),
       ...(unread.length ? ['not read by an archive run yet: ' + unread.join(', ')] : []),
     ].join('; ');

@@ -19,6 +19,7 @@
  */
 
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { currentAIAttribution, withAIAttribution, type AIAttribution } from '../ai/invocation-guard.ts';
 import { registerBackgroundWorkDrainer } from '../background-work.ts';
 import { currentEngineScope, runInEngineScope } from '../engine-scope.ts';
@@ -110,7 +111,7 @@ export class FactsQueue {
     this.pending.push({ job, sessionId, enqueuedAt: Date.now(), attribution: { ...currentAIAttribution(), effect: 'facts-queue' }, engine: currentEngineScope() });
     this.counters.enqueued += 1;
     // Non-blocking pump: schedule on microtask so callers stay sync. GBRA-218: outside the enqueuing caller's access record.
-    withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); }));
+    withoutPaidCallsOff(() => withoutCallerAccess(() => queueMicrotask(() => { void this.pump(); })));
     return this.pending.length;
   }
 
@@ -256,6 +257,17 @@ let _singleton: FactsQueue | null = null;
 export function getFactsQueue(opts?: FactsQueueOpts): FactsQueue {
   if (!_singleton) _singleton = new FactsQueue(opts);
   return _singleton;
+}
+
+/**
+ * #13122: a resident serve's last use of the queue, before it closes the database. Running extractions get `graceMs` to
+ * finish; the rest are aborted and get `settleMs` to record that this shutdown interrupted them, so each page is extracted
+ * once more instead of being held. Pages not started stay pending. The total stays well under the callers' 3 s and 5 s exit
+ * deadlines, because a process that exits before the database closes can leave a PGLite brain unable to start.
+ */
+export async function stopFactsQueueForExit(graceMs = 500, settleMs = 500): Promise<void> {
+  const queue = getFactsQueue();
+  if ((await queue.drainPending({ timeout: graceMs })).unfinished > 0) await Promise.race([queue.shutdown(), sleep(settleMs)]);
 }
 
 /** Test helper: reset the process-level singleton. */

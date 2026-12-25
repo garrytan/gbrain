@@ -73,10 +73,12 @@ that tuple lights up the `pack_upgrade_available` onboard check.
 │     b. Catch-all retype: synthesize per-unknown-type rule       │
 │        excluding declared types + explicit targets + page_to_  │
 │        link/alias sources                                      │
-│     c. Page-to-link: parse body+frontmatter, insert link row,  │
-│        soft-delete source page (per-page atomicity)            │
-│     d. Page-to-alias: insert slug_aliases row, soft-delete     │
-│        source page (NO rewriteLinks)                           │
+│     c. Page-to-link: insert link row, read it back, then       │
+│        soft-delete the page; one transaction per page          │
+│     d. Page-to-alias: the same with a slug_aliases row         │
+│        (NO rewriteLinks)                                       │
+│        c+d stay in the page's own source; a page that cannot   │
+│        be replaced is kept and named in the warnings           │
 │  5. Final sync: path-prefix typing for residual UNTYPED rows   │
 │  6. ACTIVE-PACK FLIP:                                          │
 │     - engine.setConfig('schema_pack', target_pack)             │

@@ -27,6 +27,7 @@ import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
 import { waitForWrite, writeResponse } from '../persistence/service.ts';
+import { isPrivateSource } from '../access/private-source.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
@@ -98,10 +99,13 @@ function markedHash(page: StoredPage, marker: SpeakerOwnerMarker) {
     tags: page.tags, frontmatter: { ...page.frontmatter, speaker_owner: marker } });
 }
 
+/** A private page has a file of its own only in a private source (access/private-source.ts). */
+const hasNoPrivateFile = async (engine: BrainEngine, sourceId: string, page: StoredPage) => isPrivacyPrivatePage(page) && !await isPrivateSource(engine, sourceId);
+
 async function fileLocation(engine: BrainEngine, source: Source, page: StoredPage, brainFlag?: string) {
   const rel = page.source_path || page.slug + '.md';
   if (await managedPersistenceEnabled(engine)) {
-    if (source.kind === 'imessage' || isPrivacyPrivatePage(page) || await isWriteThroughDisabled(engine)) return null;
+    if (source.kind === 'imessage' || await hasNoPrivateFile(engine, source.id, page) || await isWriteThroughDisabled(engine)) return null;
     const binding = await getWorktreeBinding(engine, source.id);
     if (!binding) return null;
     const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: source.id });
@@ -252,8 +256,8 @@ async function applySpeakerOwnerPatchInTx(tx: BrainEngine, manifest: Manifest, i
   const newToken = regularPageVersionToken(next.snapshot.page);
   const t = TERMINAL_AUDIT_SOURCE, n = NON_EXTRACTABLE_AUDIT_SOURCE;
   await tx.executeRaw(`UPDATE facts SET source_session=CASE WHEN source=$3 THEN $5 WHEN source=$4 THEN $6 END
-    WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL AND ((source=$3 AND source_session=$7) OR (source=$4 AND source_session=$8))`,
-  [source.id,item.slug,t,n,outcomeSession(t,item.slug,newToken),outcomeSession(n,item.slug,newToken),outcomeSession(t,item.slug,oldToken),outcomeSession(n,item.slug,oldToken)]);
+    WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL AND source=ANY(ARRAY[$3,$4]::text[]) AND starts_with(source_session, source || ':') AND right(source_session, length($7::text) + 1) = ':' || $7::text`,
+  [source.id,item.slug,t,n,outcomeSession(t,item.slug,newToken),outcomeSession(n,item.slug,newToken),oldToken]);
   await tx.executeRaw(`INSERT INTO extract_atoms_page_state(source_incarnation,page_id,content_hash,fail_count,tombstoned,partial_input_chars,input_sha256,updated_at)
     SELECT source_incarnation,page_id,$4,fail_count,tombstoned,partial_input_chars,input_sha256,updated_at FROM extract_atoms_page_state
     WHERE source_incarnation=$1 AND page_id=$2 AND content_hash=$3 ON CONFLICT DO NOTHING`, [source.incarnation,item.page_id,item.old_content_hash,item.new_content_hash]);
@@ -281,7 +285,7 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
   if (typeof check === 'string') throw new OperationError('revision_conflict', 'The page or its owner changed before publication.',
     `Preview the source again with gbrain identity backfill --source ${row.source_id} --json.`);
   let file: PreparedMutation['file'];
-  if (row.worktree_id && check.source.kind !== 'imessage' && !isPrivacyPrivatePage(check.page)) {
+  if (row.worktree_id && check.source.kind !== 'imessage' && !await hasNoPrivateFile(engine, check.source.id, check.page)) {
     const snapshot = await engine.readPageSnapshot(item.slug, { sourceId: m.source_id });
     if (!snapshot || snapshot.revision !== item.revision) throw new OperationError('revision_conflict', 'The reviewed page changed.',
       `Preview the source again with gbrain identity backfill --source ${m.source_id} --json.`);

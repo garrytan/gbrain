@@ -14,8 +14,8 @@ afterEach(() => {
 
 /**
  * A committed git repo carrying the gbrain durability post-commit hook and
- * one page whose only lint issue is fixable (a leading LLM preamble; #5433
- * made `ingested_at` count as temporal provenance, so it is not a finding).
+ * one page wrapped whole in a ```markdown fence, the repair the cycle still
+ * makes by itself since #13987 (a leading LLM preamble is only reported there).
  */
 function hardenedRepoWithNote(opts: { hook?: boolean } = {}): { root: string; page: string } {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-cycle-lint-durability-'));
@@ -23,7 +23,7 @@ function hardenedRepoWithNote(opts: { hook?: boolean } = {}): { root: string; pa
   const page = join(root, 'note.md');
   writeFileSync(
     page,
-    `---\ntype: note\ntitle: Durable\nstatus: active\ningested_at: '2026-08-30T12:00:00Z'\n---\n\nOf course. Here is the page.\n\nBody.\n`,
+    `\`\`\`markdown\n---\ntype: note\ntitle: Durable\nstatus: active\ningested_at: '2026-08-30T12:00:00Z'\n---\n\nBody.\n\`\`\`\n`,
   );
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
@@ -52,10 +52,11 @@ describe('cycle lint durability', () => {
 
     const result = await runPhaseLint(root, false, null);
 
-    expect(result.status).toBe('ok');
-    expect(result.details?.fixed).toBe(1);
+    expect(result.details).toMatchObject({ fixed: 1, changed: ['note.md'] });
     expect(git(root, 'status', '--porcelain')).toBe('');
     expect(git(root, 'log', '-1', '--format=%s')).toBe('gbrain: write-through note');
+    // The scan before the repair also saw no frontmatter (it was inside the fence); the next run sees a clean page.
+    expect((await runPhaseLint(root, false, null)).status).toBe('ok');
   });
 
   test('a single-file target (gbrain lint --fix page.md) probes the page\'s directory for the hook', async () => {

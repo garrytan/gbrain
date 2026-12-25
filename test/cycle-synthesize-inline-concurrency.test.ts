@@ -191,6 +191,13 @@ describe('loadSynthConfig knob validation (#4194/#4216)', () => {
     expect((await loadSynthConfig(engine)).inlineConcurrency).toBe(1); // default
   });
 
+  test('exclude_patterns: nothing is left out by default, saved words still are', async () => {
+    expect((await loadSynthConfig(engine)).excludePatterns).toEqual([]);
+    await engine.setConfig('dream.synthesize.exclude_patterns', '["acme-example"]');
+    expect((await loadSynthConfig(engine)).excludePatterns).toEqual(['acme-example']);
+    await engine.unsetConfig('dream.synthesize.exclude_patterns');
+  });
+
   test("mode: unknown value warns + falls back to 'oneshot'; casing/whitespace tolerated", async () => {
     expect((await loadSynthConfig(engine)).mode).toBe('oneshot'); // D1=A default
     await engine.setConfig('dream.synthesize.mode', 'agentic');

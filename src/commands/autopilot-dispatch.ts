@@ -32,6 +32,7 @@ import { logError } from './autopilot.ts';
 import { readTickHealth } from './autopilot-health.ts';
 import { readCheckoutHead } from '../core/checkout-head.ts';
 import { SYNC_ON_COMMIT_KEY } from '../core/sync-config-keys.ts';
+import { EXTRACT_ATOMS_SWITCH, paidStepOff } from '../core/paid-step-switch.ts';
 import { autopilotPaused } from '../core/autopilot-paths.ts';
 import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fanout.ts';
 import { EPISODES_SLICE_BUDGET_MS, runScheduledEpisodesTick, type EpisodesService } from '../core/episodes/schedule.ts';
@@ -734,6 +735,7 @@ export async function submitAutoDrains(
   queue: MinionQueue,
   { timeoutMs, jsonMode, now = Date.now }: { timeoutMs: number; jsonMode: boolean; now?: () => number },
 ): Promise<void> {
+  if (await paidStepOff(engine, EXTRACT_ATOMS_SWITCH)) return;
   // ── #1685 GAP D: per-source extract_atoms auto-drain ───────────────
   // The silent-backlog incident: the atom backlog grows invisibly when
   // nothing runs extract_atoms. Auto-submit a bounded, PROTECTED drain per
@@ -890,6 +892,7 @@ export async function submitAutoDrains(
 /** The remediation plan autopilot routes on (brain score + doctor/onboard recommendations); score null when health is degraded. */
 async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonMode: boolean) {
   const { computeRecommendations, embeddingProviderConfigured, HOSTED_EMBED_KEY_CONFIG, chatApiKeyConfigured } = await import('../core/brain-score-recommendations.ts');
+  const { savedProviderKeys } = await import('../core/ai/saved-provider-keys.ts');
   const health = await readTickHealth(engine, jsonMode);
   if (!health) return { health, score: null, plan: [], estTotal: 0 };
   const score = health.brain_score;
@@ -923,7 +926,7 @@ async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonM
     embeddingModel,
     embeddingProviderConfigured: embeddingProviderConfigured(embeddingModel, (envVar) => {
       const cfgField = HOSTED_EMBED_KEY_CONFIG[envVar];
-      return !!(process.env[envVar] || (cfgField ? embedKeyCfg[cfgField] : undefined));
+      return !!(process.env[envVar] || (cfgField ? embedKeyCfg[cfgField] : undefined) || savedProviderKeys()[envVar]);
     }),
     // #3944: env + FILE plane via the shared helper — the same probe
     // doctor's loadRecommendationContext uses. Reading the DB plane

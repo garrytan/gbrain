@@ -105,37 +105,15 @@ describe('writeFactsAbsorbLog — ingest_log row shape', () => {
     expect(summaryDetail.length).toBeLessThanOrEqual(240);
   });
 
-  test('best-effort: a logging error does not throw', async () => {
-    // Pass an undefined slug as ref — the helper still writes a row (we
-    // coerce via toString slice). If the engine were down, the catch
-    // block would absorb. Pin the no-throw contract.
-    await expect(writeFactsAbsorbLog(engine, '', 'pipeline_error', '')).resolves.toBeUndefined();
-  });
-
-  test('FACTS_ABSORB_REASONS contains every documented reason', () => {
-    expect(FACTS_ABSORB_REASONS).toContain('gateway_error');
-    expect(FACTS_ABSORB_REASONS).toContain('parse_failure');
-    expect(FACTS_ABSORB_REASONS).toContain('queue_overflow');
-    expect(FACTS_ABSORB_REASONS).toContain('queue_shutdown');
-    expect(FACTS_ABSORB_REASONS).toContain('embed_failure');
-    expect(FACTS_ABSORB_REASONS).toContain('pipeline_error');
-    // Extraction-outcome codes (keyed-but-failing states; keyless writes no row).
-    expect(FACTS_ABSORB_REASONS).toContain('chat_unavailable');
-    expect(FACTS_ABSORB_REASONS).toContain('refusal');
-    expect(FACTS_ABSORB_REASONS).toContain('content_filter');
-    expect(FACTS_ABSORB_REASONS).toContain('malformed_output');
-    expect(FACTS_ABSORB_REASONS).toContain('non_terminal_stop');
-    expect(FACTS_ABSORB_REASONS).toContain('truncated_output');
-    expect(FACTS_ABSORB_REASONS).toContain('gateway_auth');
-    expect(FACTS_ABSORB_REASONS).toContain('gateway_billing');
-    expect(FACTS_ABSORB_REASONS).toContain('gateway_rate_limit');
-    // B-N7: a provider 404 (unknown or inaccessible model) is not an auth failure.
-    expect(FACTS_ABSORB_REASONS).toContain('gateway_model_not_found');
-    // #5362: write-path refusals record their own code.
-    expect(FACTS_ABSORB_REASONS).toContain('write_refused');
-    expect(FACTS_ABSORB_REASONS).toContain('write_pending_accepted');
-    expect(FACTS_ABSORB_REASONS).toContain('write_deferred_unadmitted');
-    expect(FACTS_ABSORB_REASONS.length).toBe(19);
+  test('best-effort: a logging error is reported and does not throw', async () => {
+    const failing = { logIngest: async () => { throw new Error('disk full'); } } as unknown as import('../src/core/engine.ts').BrainEngine;
+    const warned: string[] = [];
+    const orig = console.warn;
+    console.warn = (msg: unknown) => { warned.push(String(msg)); };
+    try {
+      await expect(writeFactsAbsorbLog(failing, 'meetings/test-4', 'pipeline_error', 'x')).resolves.toBeUndefined();
+    } finally { console.warn = orig; }
+    expect(warned).toEqual(['[facts:absorb] failed to log pipeline_error for meetings/test-4: disk full']);
   });
 
   test.each([

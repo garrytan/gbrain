@@ -20,6 +20,9 @@ import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
+import { computeExtractableContentHash } from '../src/core/facts/durable-coverage.ts';
+import { connectorFactsSession } from '../src/core/facts/retire.ts';
+import { digest } from '../src/core/persistence/digest.ts';
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { runPhaseConversationFactsBackfill } from '../src/core/cycle/conversation-facts-backfill.ts';
 
@@ -103,6 +106,39 @@ test('managed brain: a Slack page and a meeting page a connector publishes are q
       await runPhaseConversationFactsBackfill(engine, {});
     } finally { __setChatTransportForTests(null); }
     if (engine.kind === 'pglite') expect({ slack: await factRows(engine, 'slack-9552'), meeting: await factRows(engine, 'meet-9552') }).toEqual({ slack: 1, meeting: 1 });
+    // A job admitted before an upgrade is replayed after it: the extraction input digest its receipt stores must stay the same.
+    if (engine.kind === 'pglite') {
+      const [page] = await engine.executeRaw<{ slug: string; compiled_truth: string }>('SELECT slug, compiled_truth FROM pages WHERE source_id=$1', ['meet-9552']);
+      const [completion] = await engine.executeRaw<{ digest: string }>(
+        `SELECT COALESCE(intent->>'inputDigest', outcome->>'input_digest') AS digest FROM persistence_requests WHERE source_id=$1 AND slug='__managed_facts_complete__'`, ['meet-9552']);
+      expect(completion?.digest).toBe(digest({ text: computeExtractableContentHash(page!.compiled_truth), source: 'sync:import', sessionId: connectorFactsSession('meet-9552', page!.slug),
+        entityHints: [], visibility: 'private', validFrom: `${new Date(NOW - DAY).toISOString().slice(0, 10)}T00:00:00.000Z`, sourceSlug: null, model: null, filter: 'high-only' }));
+    }
+  }
+}), 180_000);
+
+test('managed brain: a day saved before the rate limit stops the run is queued once, though the run never ends and the next one finds it unchanged', async () => withEnv({ ...env, ...KEYS }, async () => {
+  for (const engine of engines) {
+    configureGateway({ embedding_disabled: true, env: KEYS } as never);
+    await engine.setConfig('facts.extraction_model', MODEL);
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', federated: false };
+    await managedSource(engine, 'slack-stopped', config);
+    const fake = workspace(), [message] = fake.channels[0]!.messages, serve = slackFetch(fake);
+    const day = (daysAgo: number) => ({ ...message!, ts: slackTs(NOW - daysAgo * DAY), replies: [{ ts: slackTs(NOW - daysAgo * DAY, 2), user: 'UALICE0001', text: 'Noted, thank you.' }] });
+    fake.channels[0]!.messages = [day(2), day(1)];
+    let replies = 0, limited = true;
+    const run = () => runSlackSync(engine, 'slack-stopped', parseSlackSourceConfig(config, ''), extract, { api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', sleep: async () => {}, minDelayMs: 0,
+      fetchImpl: async (url: string, init: RequestInit) => limited && url.includes('conversations.replies') && ++replies > 1 ? json({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '600' }) : serve(url, init) }) });
+    await expect(run()).rejects.toThrow();
+    await settleConnectorWrites(engine, 'slack-stopped');
+    await waitFor(async () => (await openEffects(engine, 'slack-stopped')) === 0, { timeoutMs: 30_000 });
+    expect(await queuedExtractions(engine, 'slack-stopped')).toBe(1);
+    limited = false;
+    await run();
+    await settleConnectorWrites(engine, 'slack-stopped');
+    await waitFor(async () => (await openEffects(engine, 'slack-stopped')) === 0, { timeoutMs: 30_000 });
+    expect(await queuedExtractions(engine, 'slack-stopped')).toBe(2);
+    await disposePersistenceConsumer(engine);
   }
 }), 180_000);
 

@@ -34,6 +34,8 @@ export interface FenceReasonSpec {
 // The anchor is built per reason, so no partial `write-refusals.md#...` literal reads as a broken link (write-refusals-coverage).
 const DOCS = 'docs/guides/write-refusals.md';
 const REPAIR = 'Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again.';
+/** For a reason that a table with a person's own text also carries: the repair lists nothing there. */
+const REPAIR_OR_MOVE = `${REPAIR} If the preview lists nothing, the table holds text that is not a row (a line, column or cell of someone's own): move it outside the table by hand.`;
 const BY_HAND = '`gbrain repair fences` (read-only) lists the exact edit.';
 
 type Base = Pick<FenceReasonSpec, 'stage' | 'tier' | 'manualOnly' | 'autoRetry'>;
@@ -75,12 +77,12 @@ const SPECS: Record<FenceReason, Omit<FenceReasonSpec, 'docs'>> = {
   confidence_out_of_range: entry(manual, 'Column(s) {columns} of row(s) {rows} in the {fence} fence ({section}, line {line}) are not a number from 0 to 1. Write the intended value as a decimal such as 0.8.'),
   claim_value_invalid: entry(manual, 'Column `claim_value` of row(s) {rows} in the {fence} fence ({section}, line {line}) is not a number. Write a number (1,234 separators and a k/M/B suffix are allowed) or leave it empty.'),
   takes_kind_unsupported: entry(manual, 'Column `kind` of row(s) {rows} in the {fence} fence ({section}, line {line}) is not a takes kind. Use one of {allowed}; gbrain does not choose a takes kind for you.'),
-  unparseable: entry(prepared, 'The {fence} fence in the {section} does not parse cleanly. ' + REPAIR),
+  unparseable: entry(prepared, 'The {fence} fence in the {section} does not parse cleanly. ' + REPAIR_OR_MOVE),
   row_collision: entry(prepared, 'Row number(s) {rows} are used by two {fence} rows on this page. Give one row a new number above every number used on the page.'),
   quoted_fence_rows: entry({ ...prepared, autoRetry: false, manualOnly: true }, 'A {fence} fence in the {section} sits inside markdown code, so this write would remove the rows it holds. Move the fence out of the code block, or delete it to remove its rows.'),
   stored_row_collision: entry({ ...prepared, autoRetry: false, manualOnly: true }, 'Row number(s) {rows} of the {fence} fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence.'),
   withdrawn_claim_in_malformed_fence: entry(prepared, 'The {fence} fence in the {section} does not parse and holds a withdrawn claim. Fix the fence first. ' + REPAIR),
-  target_fence_malformed: entry(prepared, 'The page this write appends to has a {fence} fence that does not parse ({section}, line {line}). ' + REPAIR),
+  target_fence_malformed: entry(prepared, 'The page this write appends to has a {fence} fence that does not parse ({section}, line {line}). ' + REPAIR_OR_MOVE),
   prepare_time: entry(prepared, 'The {fence} fence passed the screen but its rows were refused while the write was prepared. ' + REPAIR),
   normalizer_failed: entry({ ...prepared, autoRetry: false, tier: 'manual' }, 'The fence normalizer failed on the {fence} fence in the {section}; the page is held as it was. Run `gbrain doctor --json` and report it; a gbrain upgrade re-screens it.'),
   llm_unavailable: entry(run(true), 'The repair model was unavailable (timeout, rate limit or server error). The next repair run retries.'),

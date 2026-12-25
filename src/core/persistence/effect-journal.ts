@@ -27,6 +27,8 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { selectClaimableCheckoutEffect } from '../engine-sql/persistence-effect-scans.ts';
+import { holdPaidCallsOffPage } from '../page-embedding-budget.ts';
 
 const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
   'add_tag', 'remove_tag',
@@ -107,7 +109,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         for (const f of pinnedFiles) headPins[relative(ownerPath, f.path).split(sep).join('/')] = f.expectedHeadPin!;
       }
     }
-    queue('git', { version: 2, targets: opts.pageTargets, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
+    // facts_in_place (#13031): this version changes a facts table line by line. An effect without it may have left a rendered table (unimported-file.ts).
+    // A connector's page that only gained or lost a database fact has nothing to commit and may have no file at all.
+    const untouched = !prepared?.file && prepared?.databaseOnlyReason === 'connector_page';
+    queue('git', { version: 2, targets: untouched ? opts.pageTargets.filter(target => target.slug !== row.slug) : opts.pageTargets, facts_in_place: true, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
@@ -123,8 +128,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   }
   if (snapshot && !snapshot.page.deleted_at) {
-    if (!prepared?.deferEmbedding && !prepared?.embeddingCurrent) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
-    outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
+    const embeds = !prepared?.deferEmbedding && !prepared?.embeddingCurrent, unpaid = embeds && row.authority?.paidCallsOff === true;
+    if (unpaid) await holdPaidCallsOffPage(tx, opts.pageTargets?.map(target => target.page_id) ?? [Number(snapshot.page.id)]);
+    else if (embeds) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
+    outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding || unpaid ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
     const lockedPage = { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null };
     if ((outcome.facts_backstop as { queued?: boolean } | undefined)?.queued) {
       const connector = isConnectorIntentKind(row.intent?.kind);
@@ -230,7 +237,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if (queuesMentionLinks(row, prepared)) queued.push({ kind: 'links', data: { ...data, ...(prepared?.mentionRange ? { range: prepared.mentionRange } : {}) }, gated: true });
     // #5876: the Life Chronicle decision is a ledger row, not an effect; the `chronicle` cycle phase executes it.
     await recordChronicleDecision(tx, row, snapshot, outcome);
-  } else if (opts.pageTargets?.length && !prepared?.deferEmbedding) queue('embedding', { version: 2, targets: opts.pageTargets });
+  } else if (opts.pageTargets?.length && !prepared?.deferEmbedding) {
+    if (row.authority?.paidCallsOff) await holdPaidCallsOffPage(tx, opts.pageTargets.map(target => target.page_id));
+    else queue('embedding', { version: 2, targets: opts.pageTargets });
+  }
   const inserted = queued.length ? await tx.insertPublicationEffects({ requestId: row.id, revision: revision ?? null, sourceId: row.source_id,
     sourceIncarnation: row.source_incarnation, worktreeId: row.worktree_id, effects: queued }) : [];
   if (queued.some(effect => effect.kind === 'links')) {
@@ -309,10 +319,10 @@ export const effectClaimStamp = (token: string) => JSON.stringify({ token, owner
  * Claims release their database connection before waiting for a filesystem lock/provider. Nothing on a refresh-fenced worktree is claimed.
  * `deadOwners` (GBRA-133): owner keys the consumer proved dead, whose running effects are claimable before their lease lapses.
  */
-export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = []): Promise<PersistenceEffect | null> {
+export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = [], checkoutOnly = false): Promise<PersistenceEffect | null> {
   return engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
-    const candidate = await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
+    const candidate = checkoutOnly ? await selectClaimableCheckoutEffect<PersistenceEffect>(tx, hostId, deadOwners) : await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
     if (!candidate) return null;
     const token = randomUUID();
     const claimed = await tx.stampEffectClaim<PersistenceEffect>({ id: candidate.id, token, ownerJson: effectClaimStamp(token) });

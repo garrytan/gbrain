@@ -18,6 +18,8 @@ describe('#1123 — multiSourceDriftAdvice references only real surfaces', () =>
   });
 
   test('points at the re-sync path that reconciles drift', () => {
+    expect(advice).toContain('A full sync also deletes the pages of files that are gone');
+    expect(advice).not.toContain('without deleting data');
     expect(advice).toContain("gbrain sources status");
     expect(advice).toContain("gbrain sync --source <id> --full");
   });
@@ -26,32 +28,20 @@ describe('#1123 — multiSourceDriftAdvice references only real surfaces', () =>
     expect(advice).not.toContain('rehome');
   });
 
-  test('delete advice pins the source explicitly instead of implying delete targets default', () => {
-    expect(advice).toContain('GBRAIN_SOURCE=default gbrain delete <slug> --force');
-    expect(advice).not.toContain('delete --source');
+  test('names no delete command: the default page holds links, timeline and facts the re-synced one lacks', () => {
+    for (const text of [advice, multiSourceDriftAdvice(45, 'foo (intended=wiki)', true)]) {
+      expect(text).not.toMatch(/gbrain delete|--force|--purge/);
+      for (const read of ['get', 'backlinks', 'timeline']) expect(text).toContain(`gbrain ${read} <slug> --source-id <id>`);
+    }
   });
 
-  // Page writes are revisioned (v0.51): a `gbrain delete` naming neither
-  // --expected-revision nor --force is refused with revision_conflict, so the
-  // advice must carry one of them or its last step cannot run.
-  test('delete advice names a revision precondition the op accepts', () => {
-    const m = advice.match(/gbrain delete <slug>((?: --[a-z-]+)*)/);
-    expect(m).not.toBeNull();
-    expect(/--force|--expected-revision/.test(m![1])).toBe(true);
-  });
-
-  // #4490: the advice used to name only two causes, then recommend a delete.
+  // #4490: the advice used to name only two causes.
   // The third cause — the file behind the slug is not git-tracked, so the
-  // recommended re-sync imports NOTHING for it and the operator lands on the
-  // delete step against a row nothing will recreate — must be named, along
-  // with the sync flag that covers it, BEFORE the delete recommendation.
-  test('#4490: names the untracked-file cause and --include-gitignored before the delete step', () => {
+  // recommended re-sync imports NOTHING for it — must be named, along
+  // with the sync flag that covers it.
+  test('#4490: names the untracked-file cause and --include-gitignored', () => {
     expect(advice).toContain('--include-gitignored');
     expect(advice.toLowerCase()).toContain('not git-tracked');
-    const flagIdx = advice.indexOf('--include-gitignored');
-    const deleteIdx = advice.indexOf('gbrain delete <slug>');
-    expect(flagIdx).toBeGreaterThan(-1);
-    expect(deleteIdx).toBeGreaterThan(flagIdx);
   });
 
   // #5477: managed sync refuses a git pull and --include-gitignored, so the
@@ -61,7 +51,6 @@ describe('#1123 — multiSourceDriftAdvice references only real surfaces', () =>
     const managed = multiSourceDriftAdvice(45, 'foo (intended=wiki)', true);
     expect(managed).toContain("'gbrain sync --source <id> --no-pull --full'");
     expect(managed).not.toContain('--include-gitignored');
-    expect(managed).toContain("'GBRAIN_SOURCE=default gbrain delete <slug> --force'");
   });
 
   test('unmanaged advice is byte-identical to the default', () => {
@@ -70,10 +59,12 @@ describe('#1123 — multiSourceDriftAdvice references only real surfaces', () =>
       "45 page slug(s) appear at 'default' but NOT at the intended source (e.g., foo (intended=wiki)). " +
       'Three possible causes: (1) pre-v0.30.3 putPage misroutes; (2) the intended source never completed initial sync and the default page is unrelated; ' +
       '(3) the file behind the slug is not git-tracked in the source repo — the sync walker reads through git objects, so a re-sync imports nothing for it. ' +
-      "Verify with 'gbrain sources status', then re-sync with 'gbrain sync --source <id> --full' (reconciles drift without deleting data); " +
-      "for cause (3), commit the file or use 'gbrain sync --source <id> --include-gitignored' (full filesystem walk that also picks up ignored/untracked syncable files). " +
-      "Only if a misrouted default-source row remains after that, remove it with 'GBRAIN_SOURCE=default gbrain delete <slug> --force' — delete targets the active source, " +
-      "so pin it to 'default' explicitly (--force: page writes are revisioned, and a delete naming neither --force nor --expected-revision is refused with revision_conflict).",
+      "Verify with 'gbrain sources status', then re-sync with 'gbrain sync --source <id> --full' to add the missing pages. A full sync also deletes the pages of files that are gone from the source's folder, so check first that it holds every file you want to keep. " +
+      "For cause (3), commit the file or use 'gbrain sync --source <id> --include-gitignored' (full filesystem walk that also picks up ignored/untracked syncable files). " +
+      "The page at 'default' stays, and the re-synced page has only what is in the file. " +
+      "Do not delete the 'default' page because of this check: once a deleted page is purged, after 72 hours by default, its text, links, timeline, facts and history are gone for good. " +
+      'Compare the two pages, once with --source-id default and once with --source-id <id> ' +
+      '(gbrain get <slug> --source-id <id>, gbrain backlinks <slug> --source-id <id>, gbrain timeline <slug> --source-id <id>), and ask the user which one to keep.',
     );
   });
 });
