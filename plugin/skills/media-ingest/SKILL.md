@@ -37,6 +37,8 @@ writes_to:
 when_to_use: "Use when the user asks: \"watch this video\", \"process this YouTube link\", \"ingest this YouTube channel\", \"ingest this playlist\", \"ingest all videos from\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Media Ingest Skill
 
 Ingest video, audio, PDF, book, screenshot, and GitHub repo content into the brain.

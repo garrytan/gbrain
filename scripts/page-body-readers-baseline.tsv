@@ -18,6 +18,7 @@ src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the 
 src/core/engine-sql/chronicle-reads.ts	CHRONICLE_BACKFILL_BATCH_SQL	sql	STREAM	the reviewed backfill batch of src/core/chronicle/backfill.ts, moved into the typed read; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
 src/core/engine-sql/hidden-derived-pages.ts	scanHiddenDerivedPages	field	STREAM	inline body fallback after segmented bodies <= PAGE_MAX_BYTES are materialized via materializeSegmentedBody and > PAGE_MAX_BYTES fail closed (explicit_purge_held)
 src/core/engine-sql/hidden-derived-pages.ts	scanHiddenDerivedPages	sql	STREAM	hidden-derived-pages preview reads body_storage/body_bytes, materializes segmented bodies <= PAGE_MAX_BYTES, and fails closed above PAGE_MAX_BYTES
+src/core/engine-sql/links-fence-targets.ts	versionsWithLinksFence	sql	SEGW	saved versions with a links fence; a segmented version is answered as unknown and never read
 src/core/engine-sql/page-move.ts	IN_OWN_TEXT	sql	INLINE	SQL reads inline pages only and only finds a string in them; without a segmented page's text a timeline detail never counts as read from it, so the move keeps it
 src/core/engine-sql/page-move.ts	takesInText	sql	INLINE	SQL reads inline pages only; without a segmented page's text none of its takes counts as a copy, so the move keeps them all
 src/core/engine-sql/page-purge.ts	listPageVersionBodiesForPurge	sql	STREAM	pure move from the page purge reader; segmented versions return no inline body to the purge claim scan
@@ -31,6 +32,7 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/links-fence-projection.ts	lastReadableLinksFence	field	SEGW	saved versions with a links fence; stops at a segmented version before reading its body
 src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; rehashSegments hashes a segmented page again, sixteen segments at a time
 src/core/rust-engine/store-members/timeline-repair-reads.ts	page	field	INLINE	pure move of the SQL arm's inline-only timeline repair page row
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
@@ -518,7 +520,7 @@ src/core/page-body/tail-digest.ts	inlineRegions	sql	INLINE	callers branch on sto
 src/core/page-body/tail-digest.ts	inlineTailDigest	field	INLINE	get_page body:'none' of an inline page; a segmented page uses page-window/segmented.ts tailDigest
 src/core/page-embedding-budget.ts	planPageEmbedding	field	META	lane 1e file: body_bytes for segmented pages
 src/core/page-embedding-budget.ts	readPageSizeStates	sql	META	lane 1e file: body_bytes for segmented pages
-src/core/page-size-policy.ts	largePageBodyFilter	sql	META	fix lane J2: octet_length of the inline body columns, body_bytes for segmented pages (the size twin of pageBodyBytes)
+src/core/page-size-policy.ts	pageBodyBytesSql	sql	META	fix lane J2: octet_length of the inline body columns, body_bytes for segmented pages (the size twin of pageBodyBytes)
 src/core/page-snapshot-batch.ts	readPageSnapshotsBatch	field	STREAM	same as readPageSnapshot: overlay skipped for a segmented page
 src/core/page-snapshot-batch.ts	readPageSnapshotsBatch	sql	STREAM	p.* feeds rowToPage; the byte budget counts a segmented row as 0 (no body shipped); fingerprint over a NULL body is empty
 src/core/page-state/credential-reseal.ts	PENDING	sql	STREAM	regex over NULL is false: segmented pages postdate the v189 unseal and are chunked by the credential-safe segment chunker; pem regions in PR 2

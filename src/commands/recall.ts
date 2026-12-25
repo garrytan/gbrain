@@ -45,6 +45,7 @@ import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
+import { printHostNotices } from '../cli/op-notices.ts';
 import { helpFlagRequested } from '../cli/subcommands.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
 import { formatDateBracket } from '../core/search/chunk-header.ts';
@@ -83,6 +84,8 @@ export interface ParsedFlags {
   /** #4828/#7166: the entity came from --entity (never split or widened), not the bare positional. */
   entityExplicit: boolean;
   since: Date | null;
+  /** `--until`, as typed: the end of the period whose pages `--query` or `--question` puts first. */
+  until?: string;
   sessionId: string | null;
   grep: string | null;
   today: boolean;
@@ -169,6 +172,13 @@ export function parseFlags(args: string[]): ParsedFlags {
           });
       }
       out.since = since;
+      i++;
+      continue;
+    }
+    if (a === '--until') {
+      const raw = args[i + 1];
+      if (!raw || raw.startsWith('--')) throw usageError('--until requires a date or duration.', 'Pass a date such as 2026-08-31, or a duration such as 7d.');
+      out.until = raw;
       i++;
       continue;
     }
@@ -350,7 +360,7 @@ positional is an entity name, then a literal piece of fact text.
 
   gbrain recall <entity>                 facts about one entity (person, company, "user"); same as --entity <entity>
   gbrain recall --question "<q>"         facts ranked by relevance to a natural-language question
-  gbrain recall --query "<q>"            facts plus matching pages
+  gbrain recall --query "<q>"            facts plus matching pages; for a period add --since and --until
   gbrain recall --grep <text>            facts whose text contains <text>
   gbrain recall --since "8 hours ago"    facts from a time window (--today: today, rendered by kind)
   gbrain recall --session <id>           facts from one session
@@ -361,7 +371,9 @@ continues after the last one shown (local brains; a thin client warns instead).
 
 --since takes an ISO 8601 date or datetime, a duration ("8 hours ago", "30m",
 "2d") or a relative phrase ("6 weeks ago", "last month"). An unreadable
---since or a --session with no ID is refused (invalid_params, exit 2).
+--since or a --session with no ID is refused (invalid_params, exit 2). --until
+takes a date or "7d". With it, the pages dated from --since to --until
+come first, then the other results, and the facts keep their whole history.
 
 Options: --limit N, --include-expired, --json, --as-context, --source <id>,
 --budget-tokens N, --budget-policy facts_first|query_first, --supersessions,
@@ -397,7 +409,7 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
-  if (flags.query !== null || flags.budgetTokens !== null || flags.question !== null) {
+  if (isRecallVerbForm(flags)) {
     try {
       await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, routing));
     } catch (error) {
@@ -429,7 +441,7 @@ export function isOneShotRecall(flags: ParsedFlags): boolean {
 
 /** The recall forms that run the recall op (and only it) before rendering: one-shot, `--query`, `--budget-tokens`. */
 export function isRecallVerbForm(flags: ParsedFlags): boolean {
-  return isOneShotRecall(flags) || flags.query !== null || flags.budgetTokens !== null;
+  return isOneShotRecall(flags) || flags.query !== null || flags.budgetTokens !== null || flags.until !== undefined;
 }
 
 /** One-shot recall: validates the combination, resolves the source and runs the recall op. */
@@ -575,6 +587,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     ...(flags.query ? { query: flags.query } : {}),
     ...(flags.budgetTokens ? { budget_tokens: flags.budgetTokens } : {}),
     ...(verbReadSince ? { since: verbReadSince.toISOString() } : {}),
+    ...(flags.until !== undefined ? { until: flags.until } : {}),
     ...(verbReadSince && (flags.today || flags.sinceLastRun) ? { include_undated: true } : {}),
     ...(flags.grep ? { grep: flags.grep } : {}),
     include_expired: flags.includeExpired,
@@ -1146,6 +1159,7 @@ async function runWatchLoop(
           break;
         }
       }
+      printHostNotices();
 
       if (sigintReceived) break;
 
@@ -1293,9 +1307,12 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         { fix: { argv: ['gbrain', 'forget', String(id), ...(reason !== undefined ? ['--reason', reason] : []), '--request-id', requestId], consent: [], actor: 'agent',
           requires_exclusive: false, why: `The same forget of fact ${id} without --source, under the same request id.` } });
       const raw = await callRemoteTool(cfg!, 'forget', params, { timeoutMs: 30_000 });
-      const result = unpackToolResult<{ id: string; expired: boolean }>(raw);
+      const { withCommandNotices } = await import('../cli/op-notices.ts');
+      const shown = withCommandNotices('forget', unpackToolResult(raw), json);
+      const result = shown.result as { id: string; expired: boolean };
       if (json) console.log(JSON.stringify(result, null, 2));
       else process.stdout.write(result.expired ? `Forgot fact id=${id}\n` : `Fact id=${id} was already withdrawn\n`);
+      if (shown.stderr) process.stderr.write(shown.stderr);
     } catch (error) {
       if (await reportPersistenceCliError(error, json)) return;
       console.error(error instanceof Error ? error.message : String(error));

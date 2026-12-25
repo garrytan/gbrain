@@ -117,6 +117,31 @@ test('managed brain: a Slack page and a meeting page a connector publishes are q
   }
 }), 180_000);
 
+test('managed brain: a day saved before the rate limit stops the run is queued once, though the run never ends and the next one finds it unchanged', async () => withEnv({ ...env, ...KEYS }, async () => {
+  for (const engine of engines) {
+    configureGateway({ embedding_disabled: true, env: KEYS } as never);
+    await engine.setConfig('facts.extraction_model', MODEL);
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', federated: false };
+    await managedSource(engine, 'slack-stopped', config);
+    const fake = workspace(), [message] = fake.channels[0]!.messages, serve = slackFetch(fake);
+    const day = (daysAgo: number) => ({ ...message!, ts: slackTs(NOW - daysAgo * DAY), replies: [{ ts: slackTs(NOW - daysAgo * DAY, 2), user: 'UALICE0001', text: 'Noted, thank you.' }] });
+    fake.channels[0]!.messages = [day(2), day(1)];
+    let replies = 0, limited = true;
+    const run = () => runSlackSync(engine, 'slack-stopped', parseSlackSourceConfig(config, ''), extract, { api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', sleep: async () => {}, minDelayMs: 0,
+      fetchImpl: async (url: string, init: RequestInit) => limited && url.includes('conversations.replies') && ++replies > 1 ? json({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '600' }) : serve(url, init) }) });
+    await expect(run()).rejects.toThrow();
+    await settleConnectorWrites(engine, 'slack-stopped');
+    await waitFor(async () => (await openEffects(engine, 'slack-stopped')) === 0, { timeoutMs: 30_000 });
+    expect(await queuedExtractions(engine, 'slack-stopped')).toBe(1);
+    limited = false;
+    await run();
+    await settleConnectorWrites(engine, 'slack-stopped');
+    await waitFor(async () => (await openEffects(engine, 'slack-stopped')) === 0, { timeoutMs: 30_000 });
+    expect(await queuedExtractions(engine, 'slack-stopped')).toBe(2);
+    await disposePersistenceConsumer(engine);
+  }
+}), 180_000);
+
 test('managed brain: a Gmail import queues no fact extraction, as on an unmanaged brain', async () => withEnv({ ...env, ...KEYS }, async () => {
   for (const engine of engines) {
     configureGateway({ embedding_disabled: true, env: KEYS } as never);

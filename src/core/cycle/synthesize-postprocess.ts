@@ -24,6 +24,7 @@ import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import { transcriptDerivation } from './dream-taint.ts';
+import type { HeldChild } from '../engine-sql/held-synthesis.ts';
 import { PRIVATE_MARK, privateTranscripts, writtenPrivate } from './dream-visibility.ts';
 import { declareDerivation, readDerivationDeclaration } from '../trust/taint.ts';
 import { addGroundingCounts, addVerifyStats, type ChildVerification } from './synthesize-child-verify.ts';
@@ -32,7 +33,7 @@ import { emptyQuoteVerifyStats, groundSource, isDreamOwnedPage, resolveVerifyPri
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { resolveGroundingDecide, type GroundingDecide } from './grounding-decide.ts';
 import { resolveCycleDate } from './cycle-date.ts';
-import { DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
+import { carryForPostprocess, DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
   type DeferredRead, type PendingOutput, type PostprocessDeferral } from './synthesize-postprocess-deferral.ts';
 
 interface OutputRef { slug: string; source_id: string; raw_source?: string; seat?: string; first_write_at?: Date; }
@@ -335,14 +336,26 @@ export async function loadCommittedOutputsOrDefer(engine: BrainEngine, authority
   } catch (error) {
     if (!isPostprocessReadTimeout(error, ctx.signal)) throw error;
     const byPath = new Map(ctx.transcripts.map(t => [t.filePath, t]));
-    const pending = calls.flatMap(c => {
-      const transcript = byPath.get(ctx.jobRawSource.get(Number(c.job_id)) ?? '');
-      return transcript ? [{ request_id: c.requestId, slug: c.slug, input_slug: c.input_slug, revision: c.revision, job_key: c.job_key,
-        raw_source: transcript.filePath, transcript_hash: transcript.contentHash, ...(transcript.seat ? { seat: transcript.seat } : {}),
-        ...(c.started_at ? { first_write_at: c.started_at } : {}) }] : [];
-    });
+    const pending = pendingCalls(calls, jobId => byPath.get(ctx.jobRawSource.get(jobId) ?? ''));
     return { outputs: [], deferred: { read: 'committed_outputs', elapsed_ms: Date.now() - started, pending } };
   }
+}
+
+const pendingCalls = (calls: RetainedCall[], transcriptOf: (jobId: number) => { filePath: string; contentHash: string; seat?: string } | undefined): PendingOutput[] => calls.flatMap(c => {
+  const transcript = transcriptOf(Number(c.job_id));
+  return transcript ? [{ request_id: c.requestId, slug: c.slug, input_slug: c.input_slug, revision: c.revision, job_key: c.job_key,
+    raw_source: transcript.filePath, transcript_hash: transcript.contentHash, ...(transcript.seat ? { seat: transcript.seat } : {}),
+    ...(c.started_at ? { first_write_at: c.started_at } : {}) }] : [];
+});
+
+/**
+ * #13989: the pages of children a later run finished are postprocessed against the transcript they were synthesized from,
+ * whether or not that run discovers it again (it may have grown). A page its child already verified and stamped needs none.
+ */
+export async function carryFinishedChildren(engine: BrainEngine, authority: MaintenanceAuthority, children: HeldChild[]): Promise<void> {
+  const byId = new Map(children.flatMap(c => c.raw_source && c.transcript_hash ? [[c.id, { filePath: c.raw_source, contentHash: c.transcript_hash, ...(c.seat ? { seat: c.seat } : {}) }] as const] : []));
+  const calls = (await retainedPutPageCalls(engine, [...byId.keys()])).filter(c => !c.verification);
+  await carryForPostprocess(engine, authority.writer.sourceId, authority.writer.sourceIncarnation, pendingCalls(calls, id => byId.get(id)));
 }
 
 /** A transcript as postprocessing reads it: the discovered one, or a carried output's file read again (#6757). */
@@ -674,8 +687,8 @@ export function withPostprocessConflicts(conflicts: PostprocessConflict[], resul
 
 /**
  * A publish that is still pending after its wait (#5854) or whose admission
- * gave up on database contention without recording anything (#6051) is
- * deferred, never failed: the next cycle derives the same request id. So is
+ * gave up on database contention without recording anything (#6051), or that a
+ * checkout refresh refused (#13989), is deferred, never failed: the next cycle derives the same request id. So is
  * an unadmitted publish refused by a known positive outstanding-request cap
  * (`queue_capacity` with outstanding/limit counts, a principal or brain scope
  * and no write receipt): it waits for other writes to settle. A zero cap,
@@ -691,6 +704,7 @@ export function deferPublishOrThrow(error: unknown, what: string): void {
   }
   const deferral = publicationHold(error);
   if (!deferral) throw error;
+  if (deferral === 'refresh') process.stderr.write(`[dream] synthesize: ${what} deferred to the next cycle: ${(error as Error).message}\n`);
   if (deferral === 'contention') {
     process.stderr.write(`[dream] synthesize: ${what} deferred, write admission blocked by database contention; the next cycle admits it\n`);
   }
@@ -717,12 +731,12 @@ export function withPublishPending(pending: number, result: PhaseResult, deferra
 /**
  * #6757: a pass that returned before postprocessing (nothing new to synthesize) still finishes the outputs an earlier
  * pass deferred; a pass that postprocessed already did. Runs after the phase body, on a real (not dry) run that did
- * not fail or skip, only when this source has pending outputs no postprocess attempted since `startedAt`.
+ * not fail, skip or stop at a checkout refresh, only when this source has pending outputs no postprocess attempted since `startedAt`.
  */
 export async function finishDeferredPostprocess(engine: BrainEngine,
   opts: { dryRun: boolean; sourceId?: string; brainDir: string | null; deadlineAtMs?: number | null; signal?: AbortSignal; date?: string; cycleDate?: string; now?: () => Date },
   startedAt: number, result: PhaseResult, loadConfig: (engine: BrainEngine) => Promise<{ quoteVerify: boolean; meetingTranscriptsDir: string | null }>): Promise<PhaseResult> {
-  if (opts.dryRun || result.status === 'fail' || result.status === 'skipped') return result;
+  if (opts.dryRun || result.status === 'fail' || result.status === 'skipped' || result.details?.reason === 'worktree_refreshing') return result;
   const sourceId = opts.sourceId ?? 'default';
   const entry = (await readPostprocessDeferrals(engine))[sourceId];
   if (!entry?.pending?.length || Date.parse(entry.last_attempt_at) >= startedAt) return result;

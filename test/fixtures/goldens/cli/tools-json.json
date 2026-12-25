@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366939,
-    "stdoutSha256": "2bf00656a812a7e4d52920b9b2a4c1a712a27bd8da1dc47b93e99e0be0faa6fd",
+    "stdoutBytes": 370029,
+    "stdoutSha256": "cddc91fdc586fc281fd8786890cbd9be8edbf7ecbd0dc022f8b4254c847d406d",
     "toolNames": [
       "remember",
       "entity",
@@ -105,6 +105,7 @@
       "reveal_secret",
       "check_claims",
       "correct",
+      "save_scoped_correction",
       "correct_explain",
       "policy_check",
       "agent_policy",
@@ -272,7 +273,8 @@
           "source_id": "string?",
           "ttl": "string?",
           "valid_from": "string?",
-          "visibility": "string?"
+          "visibility": "string?",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -383,6 +385,10 @@
                 "private"
               ],
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [],
@@ -485,7 +491,8 @@
           "id": "string?",
           "reason": "string?",
           "request_id": "string?",
-          "semantic_review": "boolean?"
+          "semantic_review": "boolean?",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -509,6 +516,10 @@
             "semantic_review": {
               "description": "false: skip overnight rewording review.",
               "type": "boolean"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [],
@@ -1047,6 +1058,7 @@
           "source_kind": "string?",
           "source_uri": "string?",
           "type": "string?",
+          "wait_ms": "number?",
           "what": "string?",
           "where": "string?",
           "who": "string?"
@@ -1114,6 +1126,10 @@
             "type": {
               "description": "Page type (default note).",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             },
             "what": {
               "description": "Event.",
@@ -1239,6 +1255,7 @@
           "section": "object?",
           "slug": "string",
           "source_id": "string?",
+          "wait_ms": "number?",
           "within": "object?"
         },
         "required_scopes": [],
@@ -1330,6 +1347,10 @@
             "source_id": {
               "description": "Write source.",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             },
             "within": {
               "additionalProperties": false,
@@ -3099,7 +3120,8 @@
           "request_id": "string?",
           "slug": "string",
           "source": "string?",
-          "summary": "string"
+          "summary": "string",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -3135,6 +3157,10 @@
             "summary": {
               "description": "One line.",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [
@@ -5227,6 +5253,75 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "scope": "write"
+      },
+      {
+        "description": "Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts it fits show it. Relay next.user_message.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "save_scoped_correction",
+        "parameters": {
+          "content_origin": "string?",
+          "correction": "string",
+          "entity": "string?",
+          "provenance": "string?",
+          "replaces": "string?",
+          "request_id": "string?",
+          "sends": "string?",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "content_origin": {
+              "description": "user_said only; tool_output and inferred are refused.",
+              "enum": [
+                "user_said",
+                "tool_output",
+                "inferred"
+              ],
+              "type": "string"
+            },
+            "correction": {
+              "description": "The user's own words, one sentence.",
+              "type": "string"
+            },
+            "entity": {
+              "description": "Page slug, when it applies to one subject only.",
+              "type": "string"
+            },
+            "provenance": {
+              "description": "Where the user said it.",
+              "type": "string"
+            },
+            "replaces": {
+              "description": "Fact number of the saved correction this one replaces.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Reuse only to retry.",
+              "type": "string"
+            },
+            "sends": {
+              "description": "Only if the user said so: also hold matching sends. Omit to only show the words.",
+              "enum": [
+                "draft-only",
+                "ask-first",
+                "never"
+              ],
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Write source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "correction"
+          ],
           "type": "object"
         },
         "scope": "write"
@@ -8610,7 +8705,7 @@
         "scope": "write"
       },
       {
-        "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
+        "description": "Facts by entity, since or session_id; `query` also searches pages; for a period: since + until. Remote: world facts only. Card: entity; reasoning: synthesize.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8638,7 +8733,8 @@
           "since": "string?",
           "source_id": "string?",
           "source_ids": "array?",
-          "supersessions": "boolean?"
+          "supersessions": "boolean?",
+          "until": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -8722,7 +8818,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts and search pages (prose).",
+              "description": "As query, in prose.",
               "type": "string"
             },
             "return_unit": {
@@ -8745,7 +8841,7 @@
               "type": "string"
             },
             "since": {
-              "description": "ISO 8601 or \"8 hours ago\".",
+              "description": "ISO 8601 or 8 hours ago.",
               "type": "string"
             },
             "source_id": {
@@ -8762,6 +8858,10 @@
             "supersessions": {
               "description": "Supersession log only.",
               "type": "boolean"
+            },
+            "until": {
+              "description": "Period end; its pages come first.",
+              "type": "string"
             }
           },
           "required": [],
@@ -9508,7 +9608,7 @@
         "scope": "read"
       },
       {
-        "description": "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth (sub-linear match score), relationship recency (exp decay with 6-month half-life), and salience. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
+        "description": "Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise depth, relationship recency and salience. Rows with match: weak mean nobody clearly matches: say so, then offer them as possibilities. Use this for questions like 'who should I talk to about X', 'who knows about Y', 'find me someone who's worked on Z', or any expertise-routing intent. Filters at SQL to person + company pages — does NOT return notes or articles. Pair with --explain (CLI) to surface the per-result factor breakdown.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10292,7 +10392,7 @@
         "scope": "read"
       },
       {
-        "description": "The open-loop engine's killer output: who is waiting on you, what you promised, and the context needed to respond. Grouped by counterparty (default, ranked; each group shows at most 5 loops, the rest counted in loops_omitted) or flat. Loops that name no counterparty are never ranked as a person: they come back in no_counterparty (null when none). Loops come from the deterministic Gmail thread-state detector and the LLM commitment extractor. Remote callers get redacted evidence (no verbatim quotes); trusted local callers also get quotes, Gmail deep links, entity-card context, and a pre-rendered text digest. Carries google-source freshness (stale flag) and completeness: when it is \"partial\", some mail in the window is held after repeated import failures (or, with no_google_sources: null, the sources could not be read); present the answer as partial and name the held items and their retry command. The grouped view also returns withheld_noise (null when none): open reply-owed loops from senders whose mail the detector now treats as automated, with a per-sender preview_command for closing them.",
+        "description": "The open-loop engine's killer output: who is waiting on you, what you promised, and the context needed to respond. Grouped by counterparty (default, ranked; each group shows at most 5 loops, the rest counted in loops_omitted) or flat. Loops that name no counterparty are never ranked as a person: they come back in no_counterparty (null when none). Loops come from the deterministic Gmail thread-state detector and the LLM commitment extractor. Remote callers get redacted evidence (no verbatim quotes); trusted local callers also get quotes, Gmail deep links, entity-card context, and a pre-rendered text digest. Carries google-source freshness (stale flag) and completeness: when it is \"partial\", some mail in the window is held after repeated import failures (or, with no_google_sources: null, the sources could not be read), or saved mail was not read for promises (unread_mail: threads per source); present the answer as partial, name the held items and their retry command, and read the unread mail yourself. The grouped view also returns withheld_noise (null when none): open reply-owed loops from senders whose mail the detector now treats as automated, with a per-sender preview_command for closing them.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

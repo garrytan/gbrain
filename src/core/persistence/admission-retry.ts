@@ -111,14 +111,17 @@ export function _setRefreshFenceWaitForTests(ms: number | null): void { refreshF
 /** Test seam: the preview-bound repair wait (withRepairRefreshWait), or null for the default. */
 export function _setRepairRefreshWaitForTests(ms: number | null): void { repairRefreshWaitMs = ms ?? REPAIR_REFRESH_WAIT_MS; }
 
+/** #13989: how long one run of paid work waits in total for checkout refreshes to end (refresh-hold.ts). */
+export function paidWorkRefreshWaitMs(): number { return repairRefreshWaitMs; }
+
 /**
  * One wait budget shared by every admission inside it (a remember batch waits once, not once per item). Its clock starts
- * at the first fence refusal, so time spent publishing earlier items never uses it. `capMs` lowers it to a caller's
- * explicit reply deadline (`wait_ms`).
+ * at the first fence refusal, so time spent publishing earlier items never uses it. `cap` lowers it to what a caller's
+ * explicit reply deadline (`wait_ms`) leaves then.
  */
-const refreshFenceDeadline = new AsyncLocalStorage<{ capMs: number; until?: number }>();
-export function withRefreshFenceBudget<T>(fn: () => Promise<T>, capMs?: number): Promise<T> {
-  return refreshFenceDeadline.getStore() ? fn() : refreshFenceDeadline.run({ capMs: Math.min(refreshFenceWaitMs, capMs ?? Infinity) }, fn);
+const refreshFenceDeadline = new AsyncLocalStorage<{ cap: () => number; until?: number }>();
+export function withRefreshFenceBudget<T>(fn: () => Promise<T>, cap: number | (() => number) = Infinity): Promise<T> {
+  return refreshFenceDeadline.getStore() ? fn() : refreshFenceDeadline.run({ cap: () => Math.min(refreshFenceWaitMs, typeof cap === 'function' ? cap() : cap) }, fn);
 }
 
 /**
@@ -126,7 +129,7 @@ export function withRefreshFenceBudget<T>(fn: () => Promise<T>, capMs?: number):
  * not shorten it. Only an interactive admission inside it waits.
  */
 export function withRepairRefreshWait<T>(fn: () => Promise<T>): Promise<T> {
-  return refreshFenceDeadline.run({ capMs: repairRefreshWaitMs }, fn);
+  return refreshFenceDeadline.run({ cap: () => repairRefreshWaitMs }, fn);
 }
 
 export function isRefreshFenceRefusal(error: unknown): error is OperationError {
@@ -148,7 +151,7 @@ export async function waitOutRefreshFence<T>(interactive: boolean, admit: () => 
         const hinted = Number(/retry_after_ms=(\d+)/.exec(error.detail ?? '')?.[1]);
         const pause = Math.min(REFRESH_FENCE_BACKOFF_MS[Math.min(attempt, REFRESH_FENCE_BACKOFF_MS.length - 1)]!,
           Number.isFinite(hinted) && hinted > 0 ? Math.max(hinted, REFRESH_FENCE_BACKOFF_MS[0]) : Infinity);
-        budget.until ??= performance.now() + budget.capMs;
+        budget.until ??= performance.now() + budget.cap();
         if (budget.until - performance.now() < pause) {
           if (waited > 0) error.message = `${error.message} This call waited ${Math.round(waited)} ms for the refresh to finish.`;
           throw error;

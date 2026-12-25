@@ -86,6 +86,9 @@ test/claude-cli-recipe.test.ts	claude-cli LanguageModel — output cap (#6424)	2
 test/claude-cli-recipe.test.ts	claude-cli LanguageModel — text-only round trip	4	readFileSync
 test/claude-cli-recipe.test.ts	claude-cli LanguageModel — tool use	17	readFileSync
 test/claude-cli-recipe.test.ts	claude-cli recipe registration	2	readFileSync
+test/cli-dry-run-policy.test.ts	the preview table	9	readFileSync
+test/cli-dry-run-policy.test.ts	the reported commands change nothing	7	readFileSync
+test/cli-dry-run-policy.test.ts	zsh hands the comment of a pasted line over as arguments	8	readFileSync
 test/cli-flag-equals.test.ts	#7619 refusals that keep consent, scope and targets right	28	readFileSync,source-surface-helper
 test/cli-flag-equals.test.ts	#7619 split rules	22	readFileSync,source-surface-helper
 test/cli-force-exit-teardown-arming.test.ts	cli.ts — disconnect hard-deadline armed at teardown entry, not before the op body	1	readFileSync,source-surface-helper
@@ -94,7 +97,7 @@ test/cli.test.ts	CLI structure	2	source-surface-helper
 test/cli.test.ts	CLI version	2	readFileSync
 test/code-intel-remote-suspension-message.test.ts	remote code reads stay suspended with a useful refusal	5	readFileSync
 test/codex-plugin-manifest.test.ts	codex mcp.json	3	readFileSync
-test/codex-plugin-manifest.test.ts	curated tree membership + scanner guard	6	readFileSync
+test/codex-plugin-manifest.test.ts	curated tree membership + scanner guard	8	readFileSync
 test/codex-plugin-manifest.test.ts	generator negative fixtures (a guard that cannot fail is not coverage)	9	readFileSync
 test/codex-plugin-manifest.test.ts	variant ${def.plugin_name} (persona ${personaName})	5	readFileSync
 test/company-brainify-export-purge.test.ts	company-brainify copies	1	readFileSync
@@ -317,7 +320,7 @@ test/pglite-engine.test.ts	PGLiteEngine: v0.13.1 error-wrap on connect() (#223)	
 test/pglite-fresh-schema-parity.test.ts	(file-level)	6	readFileSync
 test/pglite-live-serve-setup-gbra585.test.ts	PGLite with a running serve (GBRA-585 item 10)	2	readFileSync
 test/pglite-repair-command.serial.test.ts	gbrain pglite-repair — interactive confirm wiring (#4318 residual)	1	readFileSync
-test/pglite-wal-repair.serial.test.ts	WAL auto-repair — real-brain regression (#223/#1670/#2575)	6	source-surface-helper
+test/pglite-wal-repair.serial.test.ts	WAL auto-repair — real-brain regression (#223/#1670/#2575)	7	source-surface-helper
 test/physical-root-birth-tolerance-6501.test.ts	physical root birth drift (${kind})	5	readFileSync
 test/physical-root-birth-tolerance-6501.test.ts	samePhysicalBirth (#6501)	5	readFileSync
 test/postgres-driver-vendor.test.ts	vendored Postgres driver packaging	7	readFileSync

@@ -47,7 +47,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 // mid-sync no longer aborts the whole file import. Same core→commands edge
 // precedent as embed-stale.ts.
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
-import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { keptEmbedVectors } from './ai/embed-batch-plan.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
@@ -334,7 +334,8 @@ export async function importFromContent(
     writeGate?: WriteGateInput;
     /** #7880: external content (ingest_capture, connector and company-brain files) asking for `visibility: private` in a spelling page privacy does not read refuses `visibility_noncanonical` (`screenImportContent`); nothing is stored. */
     holdNoncanonicalPrivate?: boolean;
-    beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>;
+    /** Runs in the transaction that stores the page; `unchanged`: its content was already stored. */
+    beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>;
     /** GST-2112: the revision (null: no page) a caller's check read; a different base refuses `revision_conflict`, and the write transaction re-proves the base. */
     expectedBaseRevision?: string | null;
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
@@ -542,7 +543,7 @@ export async function importFromContent(
         }
         await refreshSourcePath(tx, slug, sourceId, opts.sourcePath, existing, originUri);
         if (opts.beforeCommit) await verifyPageReadable(tx, slug, refreshBody ? hash : existing?.content_hash ?? hash, sourceId, 'importFromContent');
-        await opts.beforeCommit?.(tx, slug);
+        await opts.beforeCommit?.(tx, slug, true);
         return true;
       });
     };
@@ -691,9 +692,9 @@ export async function importFromContent(
       if (noEmbed || pending.length === 0) return;
       const prefix = modeRequiresWrapper(effectiveCRMode) && !modeRequiresSynopsis(effectiveCRMode) ? buildContextualPrefix(parsed.title, null) : null;
       const wrappedTexts = pending.map(i => prefix ? wrapChunkForEmbedding(chunks[i].chunk_text, prefix, chunks[i].chunk_source) : chunks[i].chunk_text);
-      const { vectors: embeddings, refused, partial } = await embedBatchKeepingUsable(wrappedTexts);
+      const { vectors: embeddings, refused, partial, failure = partial?.error } = await embedBatchKeepingUsable(wrappedTexts);
       if (refused) embeddingPartialNotice = `${refused.message} ${refused.suggestionFor(slug, sourceId)}`;
-      else if (partial) embeddingPartialNotice = `${partial.error.message}; kept ${partial.completed}/${chunks.length} paid chunk embedding(s), remaining queued for \`gbrain embed --stale\`.`;
+      else if (failure !== undefined) embeddingPartialNotice = `${failure instanceof Error ? failure.message : String(failure)}; kept ${embeddings.filter(Boolean).length}/${chunks.length} paid chunk embedding(s), remaining queued for \`gbrain embed --stale\`.`;
       pending.forEach((i, j) => {
         if (!embeddings[j]) return;
         chunks[i].embedding = embeddings[j]!;
@@ -1035,6 +1036,8 @@ export async function importFromFile(
     bodyPolicy?: PageBodyPolicy;
     /** GST-4056: the channel of this write, stored as the page's content author (importFromContent `content_author`). */
     content_author?: string | null; /** The file's text, when the caller has already acted on it: the file is not read again. */ text?: string;
+    /** importFromContent `beforeCommit`; a file that is not Markdown ignores it. */
+    beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>;
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
@@ -1364,8 +1367,8 @@ export async function importCodeFile(
       }
     } catch (e: unknown) {
       codeEmbeddingFailed = true;
-      // #4616: keep the usable vectors of a partially refused batch.
-      if (isEmbeddingZeroNormError(e)) needsEmbedIndexes.forEach((i, j) => { if (e.vectors[j]) chunks[i]!.embedding = e.vectors[j]!; });
+      // Keep what the call already paid for: the usable vectors of a partially refused (#4616) or failed (#12110) batch.
+      needsEmbedIndexes.forEach((i, j, all) => { chunks[i]!.embedding = keptEmbedVectors(e, all.length)?.[j] ?? undefined; });
       console.warn(`[gbrain] embedding failed for code file ${slug}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

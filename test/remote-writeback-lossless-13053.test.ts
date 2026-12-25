@@ -154,7 +154,7 @@ const OTHER_MUTATIONS = {
     'pause_job', 'resume_job', 'replay_job', 'send_job_message', 'submit_agent', 'watch_job', 'watch_write_request', 'watch_cron', 'accept_wakeshift_terms', 'unwatch', 'sources_add',
     'sources_remove', 'request_tools', 'ontology_propose', 'extract_entities', 'set_memory_writeback', 'memory_conversation_mode', 'schema_apply_mutations', 'run_onboard', 'run_skillopt',
     'loops_close', 'loops_mute', 'loops_unmute', 'questions_pin', 'questions_refresh', 'questions_unpin', 'mute_notice', 'learned_keep', 'learned_undo', 'onboarding_off',
-    'propose_decide', 'action_propose'],
+    'propose_decide', 'action_propose', 'save_scoped_correction'],
 };
 
 for (const backend of testBackends()) {

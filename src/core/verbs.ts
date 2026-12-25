@@ -28,7 +28,7 @@
 import { recordFunnelEvent, recordRememberOutcome } from './funnel.ts';
 import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import type { Operation } from './operations.ts';
-import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, PAGE_MUTATION_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
+import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM, PAGE_MUTATION_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
 import { ENTITY_INCLUDE_META_PARAM, includeFullMeta, leanEntityCard } from './lean-meta.ts';
@@ -123,6 +123,7 @@ const remember: Operation = {
     claim_period: { type: 'string', description: 'Typed claim period, e.g. monthly.', fullSurfaceOnly: true },
     facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.', fullSurfaceOnly: true },
     promote_from_library: { type: 'boolean', description: 'Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance).', fullSurfaceOnly: true },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
     // Listed last: before `fact` and `provenance`, a small model made up names for the fields after it.
     content_origin: { ...CONTENT_ORIGIN_PARAM, fullSurfaceOnly: false },
   },
@@ -131,10 +132,13 @@ const remember: Operation = {
   verb: true,
   annotations: { title: 'remember (memory write)', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
-    const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
+    const [{ verbError }, { parseTtlParam }, { memoryWaitLeft }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts'), import('./persistence/verb-errors.ts')]);
+    const { wait_ms: wireWait, ...call } = p;
+    const waitLeft = memoryWaitLeft(wireWait);
+    p = call;
     if (p.items !== undefined) {
       const { runRememberBatch } = await import('./remember-batch.ts');
-      return runRememberBatch(ctx, p, remember.handler, (code, message, suggestion) => verbError(code as never, message, suggestion));
+      return runRememberBatch(ctx, p, remember.handler, (code, message, suggestion) => verbError(code as never, message, suggestion), waitLeft);
     }
     p = await (await import('./profile/remember.ts')).profileRemember(ctx, p);
     const { checkLibraryFactPromotion, withoutQuoteMarker } = await import('./libraries/taint.ts');
@@ -263,7 +267,7 @@ const remember: Operation = {
     const { submitRememberMutation } = await import('./persistence/memory-mutations.ts');
     const { runMemoryWrite } = await import('./persistence/verb-errors.ts');
     const result = await runMemoryWrite(() => submitRememberMutation(ctx, { ...p, fact, provenance, kind, visibility, ...claim, ...(replaces !== undefined ? { replaces } : {}) },
-      undefined, { visibilityDefaulted: typeof p.visibility !== 'string' }));
+      waitLeft, { visibilityDefaulted: typeof p.visibility !== 'string' }));
     // F8: the explanation the CLI formatter prints, as a model-visible notice.
     if ((result as { degraded_dedup?: boolean } | null)?.degraded_dedup) {
       const { degradedDedupNotice } = await import('./interop-notices.ts');
@@ -533,13 +537,17 @@ const forget: Operation = {
     id: { type: 'string', description: 'fact_id alias.' },
     reason: { type: 'string', description: 'Audit note.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   mutating: true,
   scope: 'write',
   verb: true,
   annotations: { title: 'forget (expire a fact)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
-    const { verbError } = await import('./ops/contract.ts');
+    const [{ verbError }, { memoryWaitLeft }] = await Promise.all([import('./ops/contract.ts'), import('./persistence/verb-errors.ts')]);
+    const { wait_ms: wireWait, ...call } = p;
+    const waitLeft = memoryWaitLeft(wireWait);
+    p = call;
     const toId = (key: 'fact_id' | 'id', v: unknown) => {
       if (v === undefined || v === null) return '';
       if (typeof v === 'string') return v.trim();
@@ -580,7 +588,7 @@ const forget: Operation = {
     const { fact_id: _factId, ...rest } = p;
     const { submitForgetMutation } = await import('./persistence/memory-mutations.ts');
     const { runMemoryWrite } = await import('./persistence/verb-errors.ts');
-    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: rawId, ...(reason ? { reason } : {}) }));
+    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: rawId, ...(reason ? { reason } : {}) }, waitLeft));
     recordFunnelEvent('withdrawal');
     return out;
   },

@@ -75,7 +75,7 @@ import {
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs } from '../loops/loops-store.ts';
 import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
-import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
+import { LOOPS_UNREAD, recordGraceVerdict, recordSweepVerdicts, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
 export { runGoogleAttachmentBackfill } from './attachment-backfill.ts';
@@ -113,6 +113,7 @@ async function deriveThreadLoops(
     const elig = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
     summary.extractEligibility[elig.reason] = (summary.extractEligibility[elig.reason] ?? 0) + 1;
     if (elig.eligible) deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
+    (deps.loopVerdicts ??= new Map()).set(slug, { rev: newestMs, outcome: elig.eligible ? LOOPS_UNREAD : `skipped:ineligible_${elig.reason}` });
   }
 }
 
@@ -172,6 +173,7 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
     const target = stageState as GoogleSourceState;
     const propagate: GoogleSourceState[] = [...(deps.loopState && deps.loopState !== target ? [deps.loopState] : []), ...(laterStates as GoogleSourceState[])];
     await flushPendingLoopDerivations(deps, target, propagate);
+    await saveLoopVerdicts(deps);
     if (tailDone && deps.extractCandidates.length > 0 && !deps.opts.signal?.aborted) {
       await enqueueLoopsExtraction(deps);
       deps.extractCandidates.length = 0;
@@ -180,10 +182,23 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
   return () => { deps.extractCandidates.length = 0; tailDone = true; };
 }
 
+/** #13281: Gmail names a thread again only when it changes, so what the sweep saw is recorded before its cursor moves past it. It only feeds a count, so a failure never stops the sync. */
+async function saveLoopVerdicts(deps: GoogleSyncDeps): Promise<void> {
+  if (!deps.loopVerdicts?.size) return;
+  try {
+    await recordSweepVerdicts(deps.engine, deps.sourceId, deps.loopVerdicts);
+    deps.loopVerdicts.clear();
+  } catch (e) {
+    deps.log(`[google] could not record which mail is unread (tried again at the next save): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
+  await saveLoopVerdicts(deps);
   if (deps.managed) {
     await deps.managed.saveState(state, fresh, newestContentAt);
     await flushPendingLoopDerivations(deps, state);
+    await saveLoopVerdicts(deps);
   } else {
     writeGoogleState(deps.cfg.dir, state);
   }
@@ -1397,7 +1412,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       if (summary.status !== 'partial' && gmailSweepOk) await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
       // A partial run keeps the cursor its mid-run checkpoints committed and publishes changed holds plus the loop recovery state (#5867/#5868).
       else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, async () => { await flushPendingLoopDerivations(deps, state); return loopRecoveryState(state); });
-    } else writeGoogleState(cfg.dir, state);
+    } else await saveGoogleState(deps, state);
     await holds.complete();
     // An aborted run (wall-clock budget, serve-delegation timeout) skips the
     // extract/embed/extraction tails — the deferred backfill machinery picks
@@ -1405,6 +1420,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     let loopsEnqueue: LoopsEnqueueReport | undefined;
     if (!opts.signal?.aborted) {
       await runExtractAndEmbed(deps, summary);
+      await saveLoopVerdicts(deps);
       const enqueued = await enqueueLoopsExtraction(deps);
       markExtractionTailDone();
       loopsEnqueue = catchup ? { enqueued: enqueued.enqueued + catchup.enqueued, deferred: enqueued.deferred + catchup.deferred,

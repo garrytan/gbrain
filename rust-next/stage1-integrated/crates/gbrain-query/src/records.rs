@@ -25,6 +25,12 @@ impl Records {
         &self.0.store
     }
 
+    /// Whose the indexes beside it are.
+    pub fn of(&self) -> gbrain_search::Of {
+        let (brain, made) = (self.store().id(), self.store().made());
+        gbrain_search::Of { brain, made }
+    }
+
     /// The save is on disk when this returns.
     pub fn save(&self, change: &Change) -> Result<Value> {
         self.0.commit(change, None)

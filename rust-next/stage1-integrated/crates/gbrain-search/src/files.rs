@@ -133,9 +133,14 @@ impl Dir {
         let file = self.file(&tmp)?;
         file.write_at(data, 0)?;
         file.sync()?;
-        self.step(&tmp, &Step::Rename { to: &self.path.join(name) })?;
-        std::fs::rename(self.path.join(&tmp), self.path.join(name))?;
+        self.rename(&tmp, name)?;
         self.sync()
+    }
+
+    /// `to` goes away if it's there. Not on disk until the next `sync`.
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.step(from, &Step::Rename { to: &self.path.join(to) })?;
+        std::fs::rename(self.path.join(from), self.path.join(to))
     }
 }
 

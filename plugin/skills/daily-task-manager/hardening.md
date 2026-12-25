@@ -54,7 +54,7 @@ write source differs.)
 
 - **MCP surface note:** on starter-surface MCP hosts, `put_page` does **not**
   accept `content_origin` (`param_not_on_surface`). Omit `content_origin` on
-  starter surfaces; even on full surfaces (after `request_tools({ surface: "full" })`),
+  starter surfaces; even on full surfaces (after `request_tools({ surface: "full", tools: ["put_page"] })`),
   **never** hard-code `content_origin: "user_said"` on a whole-page rewrite
   that carries migrated lines, older tasks, or tasks extracted from email/meetings.
 - **Multi-source timeline note:** neither MCP `add_timeline_entry` nor CLI

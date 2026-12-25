@@ -781,5 +781,14 @@
     "headMode": null,
     "masterCommit": "a8a20373082f596119a0fd909444bd90261d94ba",
     "reason": "v0.60.886.0 is stable, so the note about the temporary #14438 goes away with it."
+  },
+  {
+    "path": "rust-next/stage1-integrated/crates/gbrain-records/src/backup.rs",
+    "masterBlob": "c9dabc693e5bc384d68bc51d3b379dfced972a38",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "e171d1665a6f3c48fd2d0158591573f037b36f63",
+    "reason": "#14499 lets the Rust record store follow Git, so it needs no backup file of its own and the opt-in crate's backup.rs goes away on purpose."
   }
 ]

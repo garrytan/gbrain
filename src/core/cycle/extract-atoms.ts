@@ -77,6 +77,7 @@ import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
+import { checkoutRefreshWait } from '../persistence/refresh-hold.ts';
 import { connectorAtomExclusionSql } from './connector-atoms.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
@@ -1073,6 +1074,7 @@ export async function runPhaseExtractAtoms(
     }
   }
 
+  const refresh = managed && !opts.dryRun ? checkoutRefreshWait(engine, sourceId, 'atom extraction', { signal: opts.signal, onWait: maybeYield }) : null;
   let stoppedEarly = false;
   await withBudgetTracker(budgetTracker, async () => {
   for (let item of work) {
@@ -1083,6 +1085,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
+    const refreshing = await refresh?.(); if (refreshing) { failures.push({ source: item.kind === 'transcript' ? item.filePath : item.slug, error: `stopping phase: ${refreshing.message} [transient — retried next run]` }); break; } // #13967: asked before the page is read
     if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;

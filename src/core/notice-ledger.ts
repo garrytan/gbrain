@@ -34,7 +34,7 @@ export const COACHING_BUDGET_PER_SESSION = 2;
 /** The one muteable `ask`: an unanswered first-run bundle must stay dismissible. Every other ask always shows. */
 export const MUTEABLE_ASK_CODES: ReadonlySet<string> = new Set(['first_run_decisions']);
 /** Notices that describe THIS call's result (never deduped unless the notice carries a `dedupe_key`): the diagnosis must ride every affected call. */
-export const PER_CALL_NOTICE_CODES: ReadonlySet<string> = new Set(['source_closed', 'degraded_recall', 'hidden_tool_content', 'empty_retrieval', 'unknown_param', 'listing_truncated', 'former_relationships_hidden', 'source_binding_narrowed', 'local_transcripts', 'held_files', 'relational_chain', 'graph_walk_truncated', 'mention_index', 'delta_incomplete', 'identity_siblings_capped', 'references_unavailable', 'record_types_undeclared', 'alias_fanout', 'facts_unembedded', 'loops_no_google_in_scope', 'privacy_label_ignored', 'loops_source_read_failed', 'room_above_level', 'room_hints_unavailable', 'room_conflict', 'line_anchor_past_eof', 'query_operators_normalized']);
+export const PER_CALL_NOTICE_CODES: ReadonlySet<string> = new Set(['source_closed', 'degraded_recall', 'hidden_tool_content', 'empty_retrieval', 'unknown_param', 'listing_truncated', 'former_relationships_hidden', 'source_binding_narrowed', 'local_transcripts', 'held_files', 'relational_chain', 'graph_walk_truncated', 'mention_index', 'delta_incomplete', 'identity_siblings_capped', 'references_unavailable', 'record_types_undeclared', 'alias_fanout', 'facts_unembedded', 'loops_no_google_in_scope', 'privacy_label_ignored', 'loops_source_read_failed', 'room_above_level', 'room_hints_unavailable', 'room_conflict', 'line_anchor_past_eof', 'query_operators_normalized', 'expert_matches']);
 
 /** How long a shown coverage state (a notice's `escalation`) stays shown. */
 export const COVERAGE_NOTICE_WINDOW_MS = 30 * 60 * 1000;
@@ -54,8 +54,8 @@ function escalate(prev: EscalationMark | undefined, level: number, now: number):
   return { show: true, mark: { floor: level, at: now } };
 }
 
-/** Notices whose producer already deduped them with `claim` on its own key; admit applies mute only. */
-export const SELF_DEDUPED_NOTICE_CODES: ReadonlySet<string> = new Set(['grant_blocked_operations']);
+/** Notices whose producer already deduped them on its own key (`claim`, or per tool and session for `tool_not_listed`); admit applies mute only. */
+export const SELF_DEDUPED_NOTICE_CODES: ReadonlySet<string> = new Set(['grant_blocked_operations', 'tool_not_listed']);
 
 export interface NoticeAudience {
   transport: Transport;
@@ -63,6 +63,11 @@ export interface NoticeAudience {
   principal?: string;
   /** Transport-resolved session id. */
   sessionId?: string;
+}
+
+/** Whether a mute list silences this notice: coaching, info and the one muteable ask; never a safety or degraded one. */
+export function noticeMuted(n: Pick<Notice, 'code' | 'kind'>, muted: ReadonlySet<string>): boolean {
+  return (n.kind === 'coaching' || n.kind === 'info' || MUTEABLE_ASK_CODES.has(n.code)) && muted.has(n.code);
 }
 
 export class NoticeLedger {
@@ -120,7 +125,7 @@ export class NoticeLedger {
     const out: Notice[] = [];
     const session = this.session(audience);
     for (const n of notices) {
-      if ((n.kind === 'coaching' || n.kind === 'info' || MUTEABLE_ASK_CODES.has(n.code)) && muted.has(n.code)) continue;
+      if (noticeMuted(n, muted)) continue;
       if (n.escalation && (audience.transport !== 'http' || audience.sessionId)) {
         const key = `${session}|${n.code}|${n.escalation.key}`;
         const { show, mark } = escalate(this.escalations.get(key), n.escalation.level, this.now());

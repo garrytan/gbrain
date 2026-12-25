@@ -18,7 +18,7 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
 | `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 37 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 204 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `full` | 205 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
@@ -39,6 +39,7 @@ Append an entry to the canonical Markdown timeline and structured timeline store
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `expected_revision` | string | full only | Revision read; omit to merge onto the current page. |
 | `force` | boolean | full only | Ignore the revision. |
 | `slug` (required) | string | starter | Slug of the page whose timeline to append to. |
@@ -92,6 +93,7 @@ Capture a quick note into the brain — the "just remember this" write. Auto-der
 | `local_file` | string | full only | Trusted local CLI only (--file): the absolute path of the captured file. Recorded as the page origin only when it lies inside the source and names the slug; the path itself is never stored. Remote callers are refused. |
 | `slug` | string | starter | Target slug. Default: `inbox/YYYY-MM-DD-<sha8-of-content>` (stable per content — recapturing identical text hits the same slug); type diary/event routes under life/. Fenced clients: the default lands under your first bound prefix. |
 | `type` | string | starter | Page type for the stamped frontmatter. Omitted: the content's frontmatter `type:` when present, else 'note'. An explicit type (this param or a frontmatter `type:`) must be declared by the active schema pack; undeclared types are rejected before writing, naming the declared vocabulary. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `context_pack`
 
@@ -172,6 +174,7 @@ Change part of an existing page without resending it: prefer this over put_page 
 | `within` | object { byte_start, byte_end } | starter (callable) | Match only in this stored-body range: edit_target's byte_start/byte_end from a get_page window read. |
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
 | `refuse_lowering` | boolean | starter (callable) | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 
@@ -241,6 +244,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | `id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | starter | Optional reason, written to the fact's audit trail. Default: "forgotten". |
 | `semantic_review` | boolean | full only | false: skip overnight rewording review. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `get_agent_job`
 
@@ -512,6 +516,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `source_id` | string | starter | Optional concrete source id for both facts and page results. Narrows the caller’s authorized scope, including an explicit default; a denied, missing, or archived source fails rather than widening. Omit to preserve the existing context/grant scope. |
 | `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
 | `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
+| `until` | string | starter | Period end; its pages come first. |
 | `include_undated` | boolean | full only | With since: also facts with no event date saved inside the window. |
 | `session_id` | string | starter | Source session id (e.g. topic-A). Returns facts captured in that session. |
 | `include_expired` | boolean | full only | When true, include expired_at IS NOT NULL rows. Default false. With `question`, expired, superseded and lapsed facts are ranked alongside active ones (each row keeps its `expired_at` and `valid_until`). |
@@ -557,6 +562,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `claim_period` | string | full only | Typed claim period, e.g. monthly. |
 | `facet` | string | starter (callable) | Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile. |
 | `promote_from_library` | boolean | starter (callable) | Explicit opt-in to save a quoted reference-library excerpt into personal memory (requires provenance). |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `content_origin` | string (`user_said`, `tool_output`, `inferred`) | starter | Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). It never raises the trust tier: `tool_output` lowers it, and the other two stay written by an agent. |
 
 ## `request_tools`
