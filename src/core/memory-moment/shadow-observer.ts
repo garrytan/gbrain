@@ -186,7 +186,7 @@ export function whenShown(c: { claim: string; entity_slug: string | null; projec
   const byStem = new Map<string, string>();
   for (const word of c.claim.toLowerCase().replace(/['\u2019]/g, '').split(/[^a-z0-9]+/)) for (const stem of extractSalientStems(word)) if (!byStem.has(stem)) byStem.set(stem, word);
   const words = [...byStem.values()];
-  if (words.length === 1) words.push(...new Set(c.claim.toLowerCase().match(CADENCE_RE) ?? []));
+  if (words.length > 0) words.push(...new Set(c.claim.toLowerCase().match(CADENCE_RE) ?? []));
   return words.length < 2 ? { kind: 'every' } : { kind: 'words', words };
 }
 
@@ -347,8 +347,8 @@ export function matchRuleRelevanceForShadow(prompt: string, item: ActiveScopedRu
     if (claimStems.has(st)) shared += 1;
   }
   if (shared >= 2) return true;
-  if (shared === 1 && claimStems.size === 1) {
-    // "The weekly update" leaves one salient word; the cadence it names is the second.
+  if (shared === 1) {
+    // How often something happens counts as the second word: "the weekly update" is that update, not any update.
     const cadence = (text: string) => new Set(text.toLowerCase().match(CADENCE_RE) ?? []);
     const claimed = cadence(item.claim);
     if ([...cadence(promptClean)].some((w) => claimed.has(w))) return true;

@@ -14,7 +14,9 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { scanBeliefDrift, unmarkedPublications } from '../src/core/belief/coverage-report.ts';
 import { assembleTurnContext } from '../src/core/context/turn-context.ts';
+import { firstTextWrite } from '../src/core/facts/file-body-guard.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -33,6 +35,7 @@ import { handleToolCall } from '../src/mcp/server.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const SECRET = 'heliotrope';
 const CLAIM = `Keep the offsite budget in the ${SECRET} folder.`;
@@ -184,6 +187,7 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
   test('gbrain says which prompts show a correction, and those do', async () => {
     const cases: Array<[string, string | undefined, string, string, string]> = [
       ['Keep the walnut order below ten boxes.', undefined, 'prompts that use two of these words: keep, walnut, order, below, ten, boxes', 'How big is the walnut order?', 'What is a walnut?'],
+      ['In the weekly update, put the problems before the wins.', undefined, 'prompts that use two of these words: update, put, problems, wins, weekly', 'Write the weekly update for the team', 'Update the team page'],
       ['Never send notes on Monday.', undefined, 'every prompt', 'Send the notes on Monday', ''],
       ['\u6bcf\u6b21\u90fd\u7528\u4e2d\u6587\u56de\u7b54\u3002', undefined, 'every prompt', '\u4eca\u5929\u6709\u4ec0\u4e48\u4f1a\u8bae\uff1f', ''],
       ['Never call her the CTO.', 'people/dana-example', 'prompts that name people/dana-example', 'Write a bio for Dana', 'Write a bio for Erin'],
@@ -265,6 +269,14 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
     for (const m of many) await quiet(() => retireRule(engine, m.rule_id, { sourceId: 'side-notes' }));
     await quiet(() => retireRule(engine, strict.rule_id));
   }, 120_000);
+
+  test('a correction about a page is no text of someone\'s own in that page', async () => {
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.putPage('people/kim-example', { type: 'person', title: 'Kim', compiled_truth: 'Kim from the calendar.', timeline: '' }, { sourceId: 'default' }), TEST_WRITE_ATTRIBUTION));
+    const saved = await quiet(() => runCorrect(localRulesCtx(engine), { rule: 'Kim runs the pecan desk.', entity: 'people/kim-example' }, { probe: OWNER_TTY, scoped: {} })) as any;
+    expect(await firstTextWrite(engine, 'default', 'people/kim-example')).toBeNull();
+    await quiet(() => retireRule(engine, saved.rule_id));
+    expect(await firstTextWrite(engine, 'default', 'people/kim-example')).toBeNull();
+  }, 60_000);
 
   test('approving a page without its treatment ends the correction it saved', async () => {
     const saved = await save('Prepare the pinenut report as a draft only.', { sends: 'draft-only' });

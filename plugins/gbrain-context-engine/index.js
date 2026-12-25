@@ -12510,7 +12510,8 @@ var init_actor_model = __esm(() => {
     "household_mark",
     "log_action",
     "policy_reserve",
-    "correct"
+    "correct",
+    "save_scoped_correction"
   ]);
 });
 

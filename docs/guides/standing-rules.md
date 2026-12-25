@@ -240,8 +240,8 @@ gbrain correct --scoped "Prepare the weekly update as a draft only, never send i
 - **You confirm it.** Run it in your own terminal, outside an agent session. gbrain shows your words, whether
   they hold a send, which prompts will show them, and the saved correction they replace, then asks for a short code. Type
   anything else to cancel.
-- **Which prompts show it.** Prompts that use two of its distinctive words. With `--entity <slug>`, prompts that name that
-  person, company or project. A correction with fewer than two distinctive words, or in another script than Latin, shows with
+- **Which prompts show it.** Prompts that use two of its distinctive words; daily, weekly and the like count as one. With
+  `--entity <slug>`, prompts that name that person, company or project. A correction with fewer than two distinctive words, or in another script than Latin, shows with
   every prompt. A prompt shows at most 12, those with `--sends` first, and says how many it left out. For something that
   always applies, such as the language to answer in, save a standing rule with plain `gbrain correct`.
 - **Where it applies.** Without `--source` it shows in your sessions in every source. Saved with `--source <id>`, only
