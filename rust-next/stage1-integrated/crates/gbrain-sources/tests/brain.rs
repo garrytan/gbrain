@@ -3,6 +3,7 @@
 use common::*;
 use gbrain_git::{Base, Bytes, Save};
 use gbrain_records::beside::Held;
+use gbrain_records::rows::Chunk;
 use gbrain_records::rows::{Change, Member};
 use gbrain_records::store::Error;
 use gbrain_sources::{Brain, Place, Push, State};
@@ -765,7 +766,10 @@ fn a_save_that_a_person_committed_with_a_line_of_his_own_is_there_once() {
                 assert_eq!(t.in_git("a.md").unwrap(), his);
                 if at == "two\n" {
                     let state = t.state("s1");
-                    assert!(matches!(state, State::InGit { .. }), "{made_again} {state:?}");
+                    assert!(
+                        matches!(state, State::InGit { .. }),
+                        "{made_again} {state:?}"
+                    );
                     assert!(t.engine().waiting("s").is_empty());
                 } else {
                     // Right beside the save's line, his can change what that one means, so somebody looks at both.
@@ -826,4 +830,80 @@ fn a_persons_commit_that_a_power_cut_damaged_can_be_taken_back() {
     t.commits();
     assert_eq!(t.state("s3"), State::Held(Held::Conflict));
     assert_eq!(t.text("a").unwrap(), "one\n");
+}
+
+/// It says so, instead of looking for the branch for ever.
+#[test]
+fn a_source_whose_branch_has_another_name_now_says_so() {
+    let t = Test::new("branch-gone");
+    t.commits();
+    git(&t.repo(), &["branch", "-m", "main", "trunk"]);
+    let s = t.newer("s1", "a.md", Some("saved\n"));
+    let t = Arc::new(t);
+    let (tell, done) = std::sync::mpsc::channel();
+    let other = t.clone();
+    std::thread::spawn(move || tell.send(refused(other.round("s"))));
+    let why = done
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap();
+    assert!(why.starts_with("branch_missing"), "{why}");
+    assert_eq!(t.now("s").unwrap().trouble.unwrap(), why);
+    // What was confirmed is read, and goes there once the branch is back.
+    t.go(s).unwrap();
+    assert_eq!(t.text("a").unwrap(), "saved\n");
+    git(&t.repo(), &["branch", "-m", "trunk", "main"]);
+    t.commits();
+    assert!(matches!(t.state("s1"), State::InGit { .. }));
+}
+
+/// Only Git waits for him.
+#[test]
+fn a_save_is_read_at_once_while_somebody_writes_the_message_of_a_commit() {
+    let mut t = Test::new("writes-a-message");
+    t.b = None;
+    t.options.engine.pages = Some(Arc::new(gbrain_pages::Files));
+    t.made_again();
+    t.commits();
+    let (begun, go) = (t.dir.at("begun"), t.dir.at("go"));
+    let (b, g) = (begun.display(), go.display());
+    let editor = format!(
+        "touch {b}; n=0; while [ $n -lt 1000 ] && [ ! -e {g} ]; do n=$((n+1)); sleep 0.02; done; echo his words > \"$1\"\n"
+    );
+    std::fs::write(t.dir.at("editor"), editor).unwrap();
+    edit(&t.repo().join("b.md"), "by hand\n");
+    git(&t.repo(), &["add", "b.md"]);
+    // So that the commit before is older, also where files have the time only to some milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let editor = format!("core.editor=sh {}", t.dir.at("editor").display());
+    let mut his = std::process::Command::new("git")
+        .current_dir(t.repo())
+        .args(["-c", "user.name=person", "-c", "user.email=p@example.com"])
+        .args(["-c", &editor, "commit", "-q"])
+        .spawn()
+        .unwrap();
+    while !begun.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let head = git(&t.repo(), &["rev-parse", "HEAD"]);
+    t.put("s1", "a.md", Some("saved meanwhile\n"));
+    for _ in 0..2 {
+        assert_eq!(t.text("a").unwrap(), "saved meanwhile");
+        assert!(t.sees("bob", "a"));
+        t.commits();
+    }
+    let v = t.engine().store.snapshot().unwrap();
+    let page = v.unchecked().page_at("s", "a").unwrap().unwrap();
+    let parts = v.unchecked().children::<Chunk>(page).unwrap();
+    assert!(
+        parts
+            .iter()
+            .any(|(_, c)| c.text.contains("saved meanwhile"))
+    );
+    assert_eq!(git(&t.repo(), &["rev-parse", "HEAD"]), head);
+    assert!(t.now("s").unwrap().waits["s1"].contains("writing the message"));
+    std::fs::write(&go, "").unwrap();
+    assert!(his.wait().unwrap().success());
+    t.commits();
+    assert!(matches!(t.state("s1"), State::InGit { .. }));
+    assert_eq!(t.text("b").unwrap(), "by hand");
 }

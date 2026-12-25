@@ -430,12 +430,7 @@ impl<T: Tables> Reader<T> {
     }
     /// The live page that was meant by this name: the one that has it, or else one that had it or was given it. A deleted page that is newer had it after that one, so then
     /// it was that. With `also_deleted`, a deleted one is given too.
-    pub(crate) fn page_meant(
-        &self,
-        source: &str,
-        slug: &str,
-        also_deleted: bool,
-    ) -> Result<Option<u64>> {
+    pub fn page_meant(&self, source: &str, slug: &str, also_deleted: bool) -> Result<Option<u64>> {
         let all = self.called(source, slug)?;
         if let Some(now) = all.iter().find(|c| c.1 == Called::Now) {
             return Ok(Some(now.0));
@@ -455,6 +450,22 @@ impl<T: Tables> Reader<T> {
     pub fn was_private(&self, source: &str, slug: &str) -> Result<bool> {
         let known = self.found(&self.private_name(source, slug))?.is_some();
         Ok(known && self.page_at(source, slug)?.is_none())
+    }
+    /// Whether the page with this name is private, or the last one that had it was.
+    pub fn is_private_name(&self, source: &str, slug: &str) -> Result<bool> {
+        let page = self.page_at(source, slug)?;
+        match page.map_or(Ok(None), |p| self.get::<Page>(p, 0))? {
+            Some(p) => Ok(p.is_private()),
+            None => self.was_private(source, slug),
+        }
+    }
+    /// Whether Git will never have the newest save of this page, because it's private.
+    pub(crate) fn stays_out(&self, p: &Page) -> Result<bool> {
+        if p.waits == 0 || !p.is_private() {
+            return Ok(false);
+        }
+        let source = self.get::<Source>(STORE, self.id_of(&["source", &p.source]))?;
+        Ok(source.is_none_or(|s| s.private_to.is_empty()))
     }
     pub(crate) fn private_name(&self, source: &str, slug: &str) -> Vec<u8> {
         key(
@@ -1212,7 +1223,7 @@ fn load(r: &Reader<ReadTables>) -> Result<Newest> {
     Ok(newest)
 }
 
-pub use crate::reads::{Part, Way};
+pub use crate::reads::{Part, Replaced, Way};
 
 #[cfg(test)]
 mod tests {

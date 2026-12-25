@@ -51,7 +51,8 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 //
 // `opened` is the number of the save that opened it, until Git has that. Git's file still says that it's private.
 //
-// The `open` of a text is its truth and timeline without the lines that are only for whoever owns the page, if it has any.
+// The `open` of a text is its truth and timeline without the lines that are only for whoever owns the page, if it has any. A fact that the store
+// keeps private is one of them, whatever the file calls it.
 //
 // `path` is the file the page is from, in a brain that follows Git.
 //
@@ -300,6 +301,12 @@ impl Page {
     }
 }
 /// It can be private by itself, also if the page is open today.
+impl Body {
+    /// Whether its owner reads the same.
+    pub(crate) fn says(&self, other: &Self) -> bool {
+        (&self.truth, &self.timeline) == (&other.truth, &other.timeline)
+    }
+}
 impl Version {
     pub fn is_private(&self) -> bool {
         self.frontmatter["visibility"] == "private"

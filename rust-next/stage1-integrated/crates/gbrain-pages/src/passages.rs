@@ -78,6 +78,9 @@ fn words(text: &str) -> usize {
     Count::of(text).words()
 }
 
+pub fn of_both(truth: &str, timeline: &str) -> Vec<Chunk> {
+    [of(truth, "compiled_truth"), of(timeline, "timeline")].concat()
+}
 pub fn of(text: &str, half: &str) -> Vec<Chunk> {
     let text = trim(text);
     let mut whole = Vec::new();

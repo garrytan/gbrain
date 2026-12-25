@@ -2,7 +2,7 @@
 
 use crate::beside::{self, AllWaiting, Beside, Held, has_left, took};
 use crate::disk::Io;
-use crate::files::{self, Head, OnDisk, Pages};
+use crate::files::{self, Head, OnDisk, Pages, Went};
 use crate::follow::{Commit, File, Followed};
 use crate::log::{self, Log};
 use crate::rows::{Change, Saving};
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 const MOST_IN_A_GROUP: usize = 256;
 /// Where a purged text can be after no read gives it any more: in Git's history if it was committed, in copies of the store made before, and in space of the
 /// store's file and its log that isn't used again yet.
-const STILL_IN: [&str; 3] = ["git_history", "older_backups", "free_space"];
+pub const STILL_IN: [&str; 3] = ["git_history", "older_backups", "free_space"];
 
 #[derive(Clone)]
 pub struct Options {
@@ -564,6 +564,33 @@ impl Inner {
         })?;
         Ok(())
     }
+    /// See `Writer::will_be_called`. Before `read_files`.
+    pub fn will_be_called(&self, source: &str, all: &[(String, String)]) -> Result<()> {
+        self.with_git(|s| {
+            s.with_git(|w, _| {
+                let closed = self.look(|all| beside::opens(all, source));
+                let closed = closed.iter().filter_map(|p| w.pages.as_ref()?.slug(p));
+                let closed = closed.collect();
+                w.will_be_called(source, all, &closed)?;
+                Ok(Some(Vec::new()))
+            })
+        })?;
+        Ok(())
+    }
+    /// See `Writer::text_went`. Before the commit with that.
+    pub fn text_went(&self, source: &str, all: &[Went]) -> Result<()> {
+        self.with_git(|s| {
+            s.with_git(|w, lsn| w.text_went(source, all, lsn).map(|()| Some(Vec::new())))
+        })?;
+        Ok(())
+    }
+    /// Pages that had other names before the store knew them: what they are called, and what they were.
+    pub fn were_called(&self, source: &str, all: &[(String, String)]) -> Result<()> {
+        self.with_git(|s| {
+            s.with_git(|w, lsn| w.were_called(source, all, lsn).map(|()| Some(Vec::new())))
+        })?;
+        Ok(())
+    }
     /// Somebody changed the same lines in Git. The save is kept until a new one settles it, and all its files are as Git has them: `now`.
     pub fn hold(&self, source: &str, id: &str, now: &[OnDisk], at: &str) -> Result<()> {
         let Some(pages) = self.store.pages.clone() else {
@@ -572,19 +599,30 @@ impl Inner {
         self.with_git(|s| {
             s.with_git(|w, lsn| {
                 let mut waiting = self.waiting.lock().unwrap();
-                let Some(it) = waiting.values_mut().find(|w| w.saving.save.id == id) else {
+                let Some((&n, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
                     return Ok(None);
                 };
                 has_all_of(&it.saving, now)?;
                 it.held = Some(Held::Conflict);
                 w.holds(id, Held::Conflict)?;
+                w.not_waited_for(&it.saving, n)?;
                 // Another save of the same file may still go to Git.
                 let here = Head {
                     source: source.into(),
                     ..Head::default()
                 };
                 let newer = saves_of(&waiting, &here);
+                // Git's text is private again, unless a later save opens it as well.
+                let mut closed = waiting[&n].saving.opens.clone();
+                closed.retain(|_| waiting[&n].saving.after.is_empty());
+                let mut later = waiting.clone();
+                later.retain(|_, w| w.held.is_none());
+                let later = beside::opens(&later, source);
+                closed.retain(|p| !later.contains(p));
                 drop(waiting);
+                for slug in closed.iter().filter_map(|p| pages.slug(p)) {
+                    w.closes(source, &slug, lsn)?;
+                }
                 let mut now = now.to_vec();
                 now.retain(|f| !newer.contains_key(&f.path));
                 let read = files::read(&*pages, source, &now);

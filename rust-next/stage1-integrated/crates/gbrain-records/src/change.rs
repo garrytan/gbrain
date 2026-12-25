@@ -92,6 +92,16 @@ impl<T: Tables> Reader<T> {
         }
         Ok(out)
     }
+    /// What a purge would note of the text that the live page of this name has, unless it's `except`. Of a page made from another one, the other can have
+    /// that one's first name and text.
+    pub fn said_now(&self, source: &str, slug: &str, except: u64) -> Result<Vec<Vec<u8>>> {
+        let Some(id) = self.page_at(source, slug)?.filter(|p| *p != except) else {
+            return Ok(Vec::new());
+        };
+        let page = self.get::<Page>(id, 0)?.unwrap_or_default();
+        let body = self.get::<Body>(id, 0)?.unwrap_or_default();
+        Ok(purged_text(&self.names, &page, &body.truth, &body.timeline))
+    }
     /// Whether `load_withdrawn` or a withdrawal here has noted these words for this subject. `*` is everybody.
     pub fn is_noted_withdrawn(&self, source: &str, subject: &str, print: &str) -> Result<bool> {
         let at = withdrawn(&self.names, source, subject, print);
@@ -358,15 +368,14 @@ impl Writer<'_> {
             ..new.clone()
         };
         let mut text = old.is_none();
-        // Saved again after it was deleted, or under a name it had, it's a new page, but no more open than that one.
-        let was_private = match &old {
-            Some(o) => o.is_private(),
-            None => self.r.was_private(&new.source, &new.slug)?,
-        };
-        if was_private {
+        // Saved again after it was deleted, or under a name it had, it's a new page, but no more open than that one. So is one that gets the name.
+        let is_named = (old.as_ref()).is_some_and(|o| o.slug == new.slug && o.deleted_at.is_none());
+        if old.as_ref().is_some_and(Page::is_private)
+            || !is_named && self.r.was_private(&new.source, &new.slug)?
+        {
             stay_private(&mut new);
         }
-        if old.is_none() {
+        if !is_named {
             self.take_names(&mut new)?;
         }
         if let Some(o) = &old {
@@ -378,7 +387,8 @@ impl Writer<'_> {
                 new.opened = o.opened;
             }
             let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
-            if was != *body {
+            text = was != *body;
+            if !was.says(body) {
                 let v = Version {
                     revision: o.revision.clone(),
                     title: o.title.clone(),
@@ -393,23 +403,12 @@ impl Writer<'_> {
                 };
                 let n = self.next("row")?;
                 self.put(page, n, &v)?;
-                text = true;
             }
         }
         if text {
             self.put(page, 0, body)?;
         }
-        let had_chunks = self.r.children::<Chunk>(page)?;
-        for (i, c) in (0..).zip(chunks) {
-            if had_chunks.iter().all(|(n, h)| *n != i || h != c) {
-                self.put(page, i, c)?;
-                text = true;
-            }
-        }
-        for (n, _) in had_chunks.iter().skip(chunks.len()) {
-            self.drop_row::<Chunk>(page, *n)?;
-            text = true;
-        }
+        text |= self.put_chunks(page, chunks)?;
         text |= old.as_ref().is_some_and(|o| o.title != new.title);
         new.text_lsn = match &old {
             Some(o) if !text => o.text_lsn,
@@ -419,6 +418,21 @@ impl Writer<'_> {
         Ok((page, new))
     }
 
+    /// Whether they are others than before.
+    pub(crate) fn put_chunks(&mut self, page: u64, chunks: &[Chunk]) -> Result<bool> {
+        let (had, mut other) = (self.r.children::<Chunk>(page)?, false);
+        for (i, c) in (0..).zip(chunks) {
+            if had.iter().all(|(n, h)| *n != i || h != c) {
+                self.put(page, i, c)?;
+                other = true;
+            }
+        }
+        for (n, _) in had.iter().skip(chunks.len()) {
+            self.drop_row::<Chunk>(page, *n)?;
+            other = true;
+        }
+        Ok(other)
+    }
     pub(crate) fn put_links(
         &mut self,
         page: u64,
@@ -587,7 +601,17 @@ impl Writer<'_> {
         }
         self.put(id, 0, &row)?;
         if new.is_private() {
-            for slug in names_of(new) {
+            // For a new page, `names_are_back` looks at the others once all pages are there.
+            let all = if old.is_some() { usize::MAX } else { 1 };
+            for slug in names_of(new).take(all) {
+                // Another page has it by now, and that one is as open as it is.
+                let has = self.r.page_at(&new.source, slug)?.filter(|p| *p != id);
+                if has
+                    .map_or(Ok(None), |p| self.r.get::<Page>(p, 0))?
+                    .is_some_and(|p| !p.is_private())
+                {
+                    continue;
+                }
                 let at = self.r.private_name(&new.source, slug);
                 self.note_once(&at, new.updated_lsn.max(1))?;
             }
@@ -616,8 +640,11 @@ impl Writer<'_> {
     }
     /// This page isn't the reason any more that its name is private. An older one of that name can be.
     fn not_private(&mut self, source: &str, slug: &str, page: u64) -> Result<()> {
-        for (p, _) in self.r.called(source, slug)? {
-            if p != page && self.r.saved(p)?.is_some_and(|s| s.private) {
+        let all = self.r.called(source, slug)?;
+        let is_its_own = all.contains(&(page, Called::Now));
+        for (p, how) in all {
+            let counts = p != page && !(is_its_own && how == Called::Also);
+            if counts && self.r.saved(p)?.is_some_and(|s| s.private) {
                 return Ok(());
             }
         }
@@ -648,6 +675,10 @@ impl Writer<'_> {
                 ..page.clone()
             };
             texts.extend(purged_text(&self.r.names, &was, &v.truth, &v.timeline));
+        }
+        for slug in names_of(page) {
+            let said = self.r.said_now(&page.source, slug, id)?;
+            texts.retain(|k| !said.contains(k));
         }
         texts.iter().try_for_each(|k| self.note(k, lsn))
     }
@@ -832,7 +863,8 @@ impl Writer<'_> {
     }
     /// Everything is in the brain that `Store::rebuild` began. From now on it opens.
     pub fn whole(&mut self) -> Result<()> {
-        self.names_are_back()?;
+        let lsn = self.applied()?.max(1);
+        self.names_are_back(lsn)?;
         self.drop_row::<Loading>(STORE, 0).map(|_| ())
     }
     /// A name to write a fact on, with the number of the page that is meant, or 0.

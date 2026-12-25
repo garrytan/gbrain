@@ -17,6 +17,7 @@ import { readTickHealth } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { databaseUrlFingerprint, writeAutopilotHeartbeat, type AutopilotHeartbeatEngine } from '../core/autopilot-heartbeat.ts';
 import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
+import { startAutopilotWatch, type AutopilotWatch } from './autopilot-watch.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -103,6 +104,21 @@ async function resolveHeartbeatTarget(
     brain_id: brainId,
     db_url_sha256: databaseUrlFingerprint(activeUrl, process.env),
   };
+}
+
+function canonicalRepoPath(repoPath: string): string {
+  try { return canonicalFilesystemPath(repoPath); } catch { return repoPath; }
+}
+
+/**
+ * The daemon is in a cycle and it moves: at the top of each tick, and while a cycle in this process finishes items, so one
+ * that outlasts the 6 x interval `--status` allows does not read stale.
+ */
+function beatCycle(lockPath: string, repoPath: string, baseInterval: number, target: Awaited<ReturnType<typeof resolveHeartbeatTarget>>): void {
+  // Refresh the lock mtime so another cron-fired autopilot doesn't
+  // declare the instance stale after 10 minutes (Codex C).
+  try { utimesSync(lockPath, new Date(), new Date()); } catch { /* best-effort */ }
+  writeAutopilotHeartbeat({ phase: 'cycle', interval_s: null, base_interval_s: baseInterval, next_tick_at: null, repo_path: canonicalRepoPath(repoPath), ...target });
 }
 
 export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): Promise<void> {
@@ -276,14 +292,12 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   );
   let heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
 
+  const beat = () => beatCycle(lockPath, repoPath, baseInterval, heartbeatTarget);
+  const watch = startAutopilotWatch({ onMoved: beat });
+
   while (!state.stopping) {
     const cycleStart = Date.now();
-
-    // Refresh the lock mtime so another cron-fired autopilot doesn't
-    // declare the instance stale after 10 minutes (Codex C).
-    try { utimesSync(lockPath, new Date(), new Date()); } catch { /* best-effort */ }
-    const canonicalRepoPath = (() => { try { return canonicalFilesystemPath(repoPath); } catch { return repoPath; } })();
-    writeAutopilotHeartbeat({ phase: 'cycle', interval_s: null, base_interval_s: baseInterval, next_tick_at: null, repo_path: canonicalRepoPath, ...heartbeatTarget });
+    beat();
 
     if (processingState && !processingState.snapshot.processing_ready) {
       await new Promise(r => setTimeout(r, 250));
@@ -373,7 +387,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
 
     const tick = useMinionsDispatch
       ? await dispatchAutopilotTick(engine, state, { repoPath, baseInterval, jsonMode })
-      : { cycleOk: await runInlineCycle(engine, state, repoPath, shutdownAbort, jsonMode) };
+      : { cycleOk: await runInlineCycle(engine, state, repoPath, shutdownAbort, jsonMode, watch) };
 
     if (configurationBlocked()) continue;
     // 4. Adaptive interval; a dispatch tick hands over the health it routed on (#7236), the inline path reads it now.
@@ -398,10 +412,11 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     // Refresh target identity after reconnect/cycle so DB recreations or transient boot reads converge.
     heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
     // Wait for next cycle; #7003: --status grades staleness from this daemon's own next tick.
-    writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString(), repo_path: canonicalRepoPath, ...heartbeatTarget });
+    writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString(), repo_path: canonicalRepoPath(repoPath), ...heartbeatTarget });
     if (useMinionsDispatch) await sleepWatchingHeads(engine, state, { sleepMs: interval * 1000, baseInterval, jsonMode }, { notifierActive: () => notifier !== null });
     else await new Promise(r => setTimeout(r, interval * 1000));
   }
+  watch.dispose();
 }
 
 /** Take the single-instance lock file (#14): exit when a live holder owns it, take over a stale one. Best-effort. */
@@ -659,8 +674,10 @@ async function runInlineCycle(
   repoPath: string,
   shutdownAbort: AbortController,
   jsonMode: boolean,
+  watch: AutopilotWatch,
 ): Promise<boolean> {
   let cycleOk = true;
+  watch.cycleStarted();
     // Inline fallback — delegate to runCycle so lint + backlinks +
     // orphan sweep run too (previously this path only did sync +
     // extract + embed, which didn't match the Minions-dispatch
@@ -697,7 +714,7 @@ async function runInlineCycle(
         const t = report.totals;
         console.log(`[cycle-inline ${report.status}] lint=${t.lint_fixes} backlinks=${t.backlinks_added} synced=${t.pages_synced} extracted=${t.pages_extracted} embedded=${t.pages_embedded} orphans=${t.orphans_found}`);
       }
-    } catch (e) { logError('cycle-inline', e); cycleOk = false; }
+    } catch (e) { logError('cycle-inline', e); cycleOk = false; } finally { watch.cycleDone(); }
   return cycleOk;
 }
 

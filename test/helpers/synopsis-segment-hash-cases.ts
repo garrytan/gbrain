@@ -24,17 +24,20 @@ import { reembedPageWithContextualRetrieval } from '../../src/core/contextual-re
 import { DEFAULT_SYNOPSIS_MODEL, SYNOPSIS_DOC_MAX_CHARS, segmentSynopsisWindows, type GeneratePerChunkSynopsisArgs, type GeneratePerChunkSynopsisResult } from '../../src/core/page-summary.ts';
 import { embeddingInputHash } from '../../src/core/embedding-input-hash.ts';
 import { embeddingInputContext, embeddingWriteTarget } from '../../src/core/page-state/projections.ts';
+import { recordDerivationPurge } from '../../src/core/page-body/segment-derive.ts';
 import { segmentSynopsisInputHashes, segmentSynopsisLead } from '../../src/core/page-body/segment-synopsis.ts';
 import { PAGE_EMBED_CAP_KEY } from '../../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../src/core/page-spend.ts';
 import { reservationCostUsd } from '../../src/core/budget/reservation-cost.ts';
 import { chunkGenerationFilter } from '../../src/core/search/safe-chunks.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, type ChatOpts, type ChatResult } from '../../src/core/ai/gateway.ts';
+import { withAIInvocationGuard } from '../../src/core/ai/invocation-guard.ts';
 import { embedStalePages } from '../../src/core/embed-stale.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseId, pageEmbeddingLeaseProbe } from '../../src/core/page-embedding-lease.ts';
-import { installSegmentedVectors, readSegmentedEmbedPage } from '../../src/core/page-body/segmented-embedding.ts';
+import { installSegmentedVectors, readSealedSegmentedEmbedPage, readSegmentedEmbedPage } from '../../src/core/page-body/segmented-embedding.ts';
 import type { AppendBrain } from './append-brain.ts';
 import { needlePage, needlePageBody, sealAtOldChunker } from './rechunk-segmented-cases.ts';
+import { planSynopsisSweep } from '../../src/core/synopsis-sweep.ts';
 import { runSegmentedRechunk } from '../../src/core/page-body/rechunk.ts';
 import { extractionInputTruncatedEntry } from '../../src/commands/doctor/checks/extraction-input.ts';
 import type { DoctorContext } from '../../src/commands/doctor/context.ts';
@@ -63,11 +66,15 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
   const calls: GeneratePerChunkSynopsisArgs[] = [];
   let segmentReads = 0;
   let refuse: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
+  let malformed: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
+  let limited: ((args: GeneratePerChunkSynopsisArgs) => boolean) | null = null;
   let onSynopsis: ((args: GeneratePerChunkSynopsisArgs) => Promise<void>) | null = null;
   const generateSynopsis = async (args: GeneratePerChunkSynopsisArgs): Promise<GeneratePerChunkSynopsisResult> => {
     calls.push(args);
     await onSynopsis?.(args);
     if (refuse?.(args)) return { kind: 'refusal', detail: 'fixture refusal' };
+    if (malformed?.(args)) return { kind: 'malformed', detail: 'fixture malformed' };
+    if (limited?.(args)) return { kind: 'rate_limit', detail: 'fixture rate limit' };
     return { kind: 'success', synopsis: `Synopsis of chunk ${args.chunkIndex}.` };
   };
   const counting = (engine: BrainEngine): BrainEngine => new Proxy(engine, {
@@ -226,6 +233,158 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     reset();
     expect(await run(slug)).toMatchObject({ kind: 'success', chunks_embedded: 0 });
     expect(calls.length).toBe(0);
+  }, 300_000);
+
+  test('#13113: a page an earlier version settled `malformed` under spend pressure is swept once more and pays only for that window', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-pressured';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const all = await chunks(slug);
+    const failed = all[Math.floor(all.length / 2)]!;
+    malformed = args => args.chunkIndex === failed.chunk_index;
+    try {
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'malformed' });
+    } finally {
+      malformed = null;
+    }
+    const { id } = await pageRow(slug);
+    const titled: number[] = [];
+    for (const c of await chunks(slug)) if (c.embedding_input_hash === await titleHash(c)) titled.push(c.chunk_index);
+    expect(titled).toContain(failed.chunk_index);
+    const mode = await brain.engine.getConfig('search.mode');
+    await brain.engine.setConfig('search.mode', 'tokenmax');
+    try {
+      const swept = async () => (await planSynopsisSweep(brain.engine, { synopsisModel: DEFAULT_SYNOPSIS_MODEL })).pages.some(p => p.id === id);
+      expect(await swept()).toBe(false);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      expect(await swept()).toBe(true);
+      // Version 1 kept only a segment's first fallback, so a refusal can hide a later window that spend pressure stopped.
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET receipt = '{"fallback_kind":"refusal"}'::jsonb
+        WHERE page_id = $1 AND pipeline = 'synopsis' AND receipt->>'fallback_kind' = 'malformed'`, [id]);
+      expect(await swept()).toBe(true);
+      // A page cap that stops the repair part-way leaves the page for the next sweep.
+      await brain.engine.setConfig(PAGE_DERIVATION_CAP_KEY, '1');
+      await brain.engine.executeRaw(`UPDATE page_derivation_spend SET spent_usd = 1 WHERE page_id = $1 AND family = 'synopsis'`, [id]);
+      expect(await run(slug)).toEqual({ kind: 'skipped', reason: 'budget_limited' });
+      expect(await swept()).toBe(true);
+      await roomyCap();
+      reset();
+      expect(await run(slug)).toMatchObject({ kind: 'success', chunks_embedded: titled.length });
+      expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(titled);
+      expect(await swept()).toBe(false);
+    } finally {
+      if (mode == null) await brain.engine.unsetConfig('search.mode'); else await brain.engine.setConfig('search.mode', mode);
+    }
+  }, 300_000);
+
+  test('#13113: a repair a page budget stops part-way keeps the window the model refused, so the next run pays only for the windows it never reached', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-resumed';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const lead = await segmentSynopsisLead(brain.engine, { id, slug, source_id: 'default' });
+    const [first, second] = segmentSynopsisWindows(all.filter(c => c.occurrence_id === all[0]!.occurrence_id), lead).map(w => w.chunks.map(c => c.chunk_index));
+    const spent = (usd: number) => brain.engine.executeRaw(`UPDATE page_derivation_spend SET spent_usd = $2 WHERE page_id = $1 AND family = 'synopsis'`, [id, usd]);
+    refuse = args => args.chunkIndex === first![0];
+    malformed = args => args.chunkIndex === second![0];
+    try {
+      await run(slug);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      malformed = null;
+      onSynopsis = async args => { if (args.chunkIndex === first![0]) await spent(5000); };
+      expect(await run(slug)).toEqual({ kind: 'skipped', reason: 'budget_limited' });
+      onSynopsis = null;
+      await spent(0);
+      reset();
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: second!.length });
+      expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(second!);
+    } finally {
+      refuse = malformed = onSynopsis = null;
+    }
+  }, 300_000);
+
+  test('#13113: a repair a temporary provider failure stops part-way keeps the window the model refused, so the retry pays only for the windows it never settled', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-retried';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const lead = await segmentSynopsisLead(brain.engine, { id, slug, source_id: 'default' });
+    const [first, second] = segmentSynopsisWindows(all.filter(c => c.occurrence_id === all[0]!.occurrence_id), lead).map(w => w.chunks.map(c => c.chunk_index));
+    refuse = args => args.chunkIndex === first![0];
+    malformed = args => args.chunkIndex === second![0];
+    try {
+      await run(slug);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      malformed = null;
+      limited = args => args.chunkIndex === second![0];
+      expect(await run(slug)).toMatchObject({ kind: 'transient_error', cause: 'rate_limit' });
+      limited = null;
+      reset();
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: second!.length });
+      expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(second!);
+    } finally {
+      refuse = malformed = limited = null;
+    }
+  }, 300_000);
+
+  test('#13113: a window the model refuses again keeps the title vectors it has, and the refusal is kept though the run has no budget left', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-refused-twice';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const refused = nonCode(all)[0]!.chunk_index;
+    refuse = args => args.chunkIndex === refused;
+    try {
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal' });
+      const settled = await chunks(slug);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      reset();
+      const embeds: string[] = [];
+      const again = await withAIInvocationGuard(async call => {
+        if (call.kind === 'embedding') { embeds.push(call.operation); throw new Error('fixture run cap'); }
+        return { settle: async () => {} };
+      }, () => run(slug)).catch((err: Error) => err.message);
+      expect({ again, embeds }).toMatchObject({ again: { kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: 0 }, embeds: [] });
+      expect(calls.map(c => c.chunkIndex)).toContain(refused);
+      expect(await chunks(slug)).toEqual(settled);
+      reset();
+      await run(slug);
+      expect({ calls: calls.length, embedded: brain.embedded.length }).toEqual({ calls: 0, embedded: 0 });
+    } finally {
+      refuse = null;
+    }
+  }, 300_000);
+
+  test('#13113: a second job that waits for the page while the first settles it pays for nothing the first one paid for', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-overlap';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const all = await chunks(slug);
+    const first = nonCode(all)[0]!.chunk_index;
+    refuse = args => args.chunkIndex === first;
+    let contended!: () => void;
+    const waited = new Promise<void>(resolve => { contended = resolve; });
+    pageEmbeddingLeaseProbe.contended = () => contended();
+    let second: Promise<unknown> | null = null;
+    onSynopsis = async () => { if (!second) { second = run(slug); await Promise.race([second, waited]); } };
+    reset();
+    try {
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: all.length });
+      await second;
+      const sent = calls.map(c => c.chunkIndex);
+      expect({ paidTwice: sent.filter((c, i) => sent.indexOf(c) !== i), embedded: brain.embedded.length }).toEqual({ paidTwice: [], embedded: all.length });
+    } finally {
+      refuse = onSynopsis = null;
+      pageEmbeddingLeaseProbe.contended = undefined;
+    }
   }, 300_000);
 
   const unitVectors = async (n: number) => {
@@ -390,6 +549,32 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(calls.every(call => call.documentText.startsWith(editedLead))).toBe(true);
   }, 300_000);
 
+  test('a segmented page that takes over the slug after the first read is not sent as the page the job was for', async () => {
+    const { engine } = opts.getBrain(), slug = 'notes/takeover-log', other = 'notes/takeover-other';
+    await roomyCap();
+    for (const s of [slug, other]) await opts.getBrain().seed(s, page(days(2_300_000).body));
+    const pageId = (await pageRow(slug)).id;
+    reset();
+    let taken = false;
+    const swapping = new Proxy(engine, { get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== 'getPage') return typeof value === 'function' ? value.bind(target) : value;
+      return async (...args: Parameters<BrainEngine['getPage']>) => {
+        const found = await target.getPage(...args);
+        if (!taken) {
+          taken = true;
+          await target.executeRaw(`UPDATE pages SET slug = 'notes/takeover-moved' WHERE slug = $1`, [slug]);
+          await target.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [slug, other]);
+          expect(await readSealedSegmentedEmbedPage(target, { slug, source_id: 'default', body_storage: 'segmented' }, true)).not.toBeNull();
+        }
+        return found;
+      };
+    } });
+    expect(await reembedPageWithContextualRetrieval({ engine: swapping, pageSlug: slug, sourceId: 'default', pageId, globalMode: 'per_chunk_synopsis', generateSynopsis, chunkConcurrency: 4 }))
+      .toEqual({ kind: 'skipped', reason: 'page_missing' });
+    expect({ taken, calls: calls.length, embedded: opts.getBrain().embedded.length }).toEqual({ taken: true, calls: 0, embedded: 0 });
+  }, 120_000);
+
   test('re-chunk: segments settled at the old chunker go unsettled after reindex --segmented --apply; the pass synopsizes every re-chunked row once', async () => {
     const brain = opts.getBrain();
     await roomyCap();
@@ -533,6 +718,83 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(spend!.reserved).toBeCloseTo(0, 12);
     expect(spend!.spent).toBeCloseTo(answeredUsd(answered), 12);
     expect(await ledger(id, 'page_embedding_budget')).toBeNull();
+  }, 300_000);
+
+  test('#13113: text taken off a page during its run is not sent any more; an edit elsewhere on the page stops nothing', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-held-call';
+    const { body, count } = days(1_300_000);
+    const withdrawn = paragraph(count, 2);
+    const earlier = paragraph(Math.floor(count / 2), 2);
+    const seedText = (text: string) => brain.seed(slug, page(text));
+    /** One pass that makes `change` right after its first call is answered. */
+    const changed = async (change: () => Promise<unknown>) => {
+      const answered: ChatResult[] = [];
+      const asked: string[] = [];
+      let first: Promise<unknown> | null = null;
+      reset();
+      const result = await withAIInvocationGuard(async () => ({ settle: async () => { await (first ??= change()); } }), () => runPaid(slug, o => { asked.push(JSON.stringify(o.messages) + JSON.stringify(o.system ?? '')); return paidAnswer(o); }, answered));
+      return { result, asked, embedded: [...brain.embedded] };
+    };
+    await seedText(body);
+    const { id } = await pageRow(slug);
+    const taken = await changed(() => seedText(body.replace(withdrawn, 'Nothing here.')));
+    expect(taken.result).toMatchObject({ kind: 'transient_error', cause: 'db' });
+    expect([taken.asked.length, taken.embedded]).toEqual([1, []]);
+    expect((await ledger(id, 'page_derivation_spend'))!.reserved).toBeCloseTo(0, 12);
+
+    const elsewhere = await changed(() => seedText(body.replace(withdrawn, 'Nothing here.').replace(earlier, 'Nothing there.')));
+    expect(elsewhere.result).toMatchObject({ kind: 'success', mode_applied: 'per_chunk_synopsis' });
+    expect(elsewhere.asked.length).toBeGreaterThan(1);
+    expect(elsewhere.asked.slice(1).filter(text => text.includes(withdrawn) || text.includes(earlier))).toEqual([]);
+
+    const approval = await changed(() => brain.engine.holdPageEmbedding(id, 'archive_backfill'));
+    expect([approval.result, approval.asked.length, approval.embedded]).toEqual([expect.objectContaining({ kind: 'skipped', reason: 'budget_limited' }), 1, []]);
+    await brain.engine.executeRaw('DELETE FROM page_embedding_budget WHERE page_id = $1', [id]);
+    const purged = await changed(() => recordDerivationPurge(brain.engine, randomUUID(), 'default', [id], ['purge example never stated']));
+    expect([purged.result, purged.asked.length, purged.embedded]).toEqual([expect.objectContaining({ kind: 'skipped', reason: 'purge_sweep_pending' }), 1, []]);
+    await brain.engine.executeRaw('DELETE FROM page_segment_derivation_purges');
+    const deleted = await changed(() => brain.engine.softDeletePage(slug, { sourceId: 'default' }));
+    expect([deleted.result, deleted.asked.length, deleted.embedded]).toEqual([expect.objectContaining({ kind: 'skipped', reason: 'soft_deleted' }), 1, []]);
+  }, 300_000);
+
+  for (const stop of ['its own cap', 'an approval hold'] as const) test(`#13113: a run ${stop} stops part-way through a segment keeps the window the model refused, so the next run does not pay for it again`, async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = `notes/synopsis-stopped-by-${stop.replaceAll(' ', '-')}`;
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const newest = all.filter(c => c.occurrence_id === all.at(-1)!.occurrence_id);
+    const [first, second] = segmentSynopsisWindows(newest, await segmentSynopsisLead(brain.engine, { id, slug, source_id: 'default' }));
+    expect(second).toBeDefined();
+    const refused = first!.chunks[0]!.chunk_text;
+    let stopped = true;
+    const pass = async () => {
+      const asked: string[] = [];
+      const result = await withAIInvocationGuard(async call => {
+        if (stopped && call.kind === 'chat' && brain.embedded.length > 0) {
+          if (stop === 'its own cap') throw new Error('fixture run cap');
+          await brain.engine.holdPageEmbedding(id, 'archive_backfill');
+        }
+        return { settle: async () => {} };
+      }, () => runPaid(slug, o => {
+        const text = JSON.stringify(o);
+        asked.push(text);
+        return text.includes(JSON.stringify(refused).slice(1, -1)) ? { ...paidAnswer(o), text: '', stopReason: 'refusal' } : paidAnswer(o);
+      }, [])).catch((err: Error) => err.message);
+      return { result, asked };
+    };
+    reset();
+    expect((await pass()).result).toEqual(stop === 'its own cap' ? 'fixture run cap' : { kind: 'skipped', reason: 'budget_limited' });
+    expect(brain.embedded.length).toBe(first!.chunks.length);
+    stopped = false;
+    if (stop === 'an approval hold') await brain.engine.openPageEmbeddingHold(id);
+    const next = await pass();
+    expect(next.result).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal' });
+    expect(next.asked.length).toBeGreaterThan(0);
+    expect(next.asked.filter(text => text.includes(JSON.stringify(refused).slice(1, -1)))).toEqual([]);
   }, 300_000);
 
   test('an inline page keeps the synopsisBodyHash input', async () => {

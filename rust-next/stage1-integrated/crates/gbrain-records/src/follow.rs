@@ -6,7 +6,7 @@
 use crate::change::stay_private;
 use crate::facts::exactly;
 use crate::rows::{
-    Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry,
+    Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry, Version,
 };
 use crate::store::{Called, Error, Reader, Result, STORE, Tables, Writer, refuse};
 use crate::trust::lower;
@@ -89,6 +89,23 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
+    fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
+        let mut private = BTreeSet::new();
+        for fact in self.facts_of(id)? {
+            let f = self.get::<Fact>(fact, 0)?;
+            private.extend(
+                f.filter(|f| f.page == id && f.is_private())
+                    .map(|f| exactly(&f.text)),
+            );
+        }
+        Ok(private)
+    }
+    /// Whether the page has a private fact here that this text of it calls open.
+    pub fn keeps_private(&self, id: u64, text: &Content) -> Result<bool> {
+        let private = self.private_on(id)?;
+        let mut open = text.facts.iter().filter(|(f, _)| !f.is_private());
+        Ok(open.any(|(f, _)| private.contains(&exactly(&f.text))))
+    }
     /// The newest commit of this source that is in the store.
     pub fn followed(&self, source: &str) -> Result<Option<String>> {
         let at = self.get::<FollowedTo>(STORE, self.id_of(&["followed", source]))?;
@@ -112,7 +129,11 @@ impl<T: Tables> Reader<T> {
         if let Some(from) = &f.from
             && let Some(p) = self.page_at(source, from)?
         {
-            return Ok(Some(p));
+            let row = self.get::<Page>(p, 0)?.unwrap_or_default();
+            // What was saved about it stays where it is. The file is another page then.
+            if !in_git || !self.stays_out(&row)? {
+                return Ok(Some(p));
+            }
         }
         let mut all = self.called(source, &f.slug)?;
         all.retain(|(p, _)| !moved.contains(p));
@@ -223,8 +244,11 @@ impl Writer<'_> {
             if !names.insert(&f.slug) || f.now.as_ref().is_some_and(|n| is_other(&n.page)) {
                 return refuse(format!("not_one_page_for_each_file: {}", f.slug));
             }
-            if let Some(from) = &f.from {
-                moved.extend(self.r.page_at(source, from)?);
+            if let Some(from) = &f.from
+                && let Some(p) = self.r.page_at(source, from)?
+                && !(in_git && self.r.stays_out(&self.loaded(p)?)?)
+            {
+                moved.insert(p);
             }
         }
         // Every page is found by the names there were before. The names can be swapped.
@@ -232,11 +256,8 @@ impl Writer<'_> {
         for f in files {
             found.push(self.r.page_of(source, f, &moved, in_git)?);
         }
-        if in_git {
-            self.moved_unmarked(files, &mut found)?;
-            if files.iter().any(|f| f.from.is_some()) {
-                self.only_here()?;
-            }
+        if in_git && files.iter().any(|f| f.from.is_some()) {
+            self.only_here()?;
         }
         for (i, f) in files.iter().enumerate() {
             if let Some(page) = found[i]
@@ -279,29 +300,6 @@ impl Writer<'_> {
         Ok(done)
     }
 
-    /// A private page's file is gone, and a new one says the same without the mark: somebody moved it, and that opens nothing.
-    fn moved_unmarked(&mut self, files: &[File], found: &mut [Option<u64>]) -> Result<()> {
-        for i in 0..files.len() {
-            let Some(page) = found[i].filter(|_| files[i].now.is_none()) else {
-                continue;
-            };
-            let row = self.loaded(page)?;
-            if !row.is_private() || row.deleted_at.is_some() {
-                continue;
-            }
-            let body = self.r.get::<Body>(page, 0)?.unwrap_or_default();
-            let to = (0..files.len()).find(|n| {
-                let now = files[*n].now.as_ref().filter(|_| found[*n].is_none());
-                now.is_some_and(|c| !c.page.is_private() && c.body == body)
-            });
-            if let Some(to) = to {
-                (found[i], found[to]) = (None, Some(page));
-                self.only_here()?;
-            }
-        }
-        Ok(())
-    }
-
     fn file_gone(
         &mut self,
         id: u64,
@@ -316,7 +314,7 @@ impl Writer<'_> {
             return is(Outcome::HasNewerSave);
         }
         // It's private, and that's why Git has no file of it.
-        if in_git && old.deleted_at.is_none() && old.is_private() && old.waits != 0 {
+        if in_git && old.deleted_at.is_none() && self.r.stays_out(&old)? {
             return is(Outcome::Nothing);
         }
         let mut new = Page {
@@ -328,6 +326,10 @@ impl Writer<'_> {
                 self.save_page(id, Some(&old), &new)?;
             }
             return is(Outcome::Nothing);
+        }
+        if in_git && old.is_private() {
+            // Its name still says so when the store is made again.
+            self.only_here()?;
         }
         new.deleted_at = Some(at.into());
         new.updated_lsn = lsn;
@@ -361,11 +363,18 @@ impl Writer<'_> {
         if in_git && !self.r.purged_as(&now.page, &now.body)?.is_empty() {
             // What the page says already was saved again on purpose.
             let body = found.map_or(Ok(None), |id| self.r.get::<Body>(id, 0))?;
-            let same = there.is_some_and(|o| o.title == now.page.title)
-                && body.is_some_and(|b| {
-                    (&b.truth, &b.timeline) == (&now.body.truth, &now.body.timeline)
-                });
+            let same = there.is_some_and(|o| (&o.title, &o.slug) == (&now.page.title, &f.slug))
+                && body.is_some_and(|b| b.says(&now.body));
             if !same {
+                // What it said until now, no file says any more.
+                if let Some(id) = found.filter(|_| there.is_some()) {
+                    self.file_gone(id, f.save, at, in_git, lsn)?;
+                }
+                if now.page.is_private() {
+                    // The mark counts for whatever the file says next.
+                    self.stays_private(&now.page.source, &f.slug)?;
+                    self.only_here()?;
+                }
                 return Ok(Followed {
                     page: 0,
                     outcome: Outcome::WasPurged,
@@ -418,6 +427,7 @@ impl Writer<'_> {
         }
         let private = now.facts.iter().filter(|(f, _)| f.is_private());
         let private: BTreeSet<String> = private.map(|(f, _)| exactly(&f.text)).collect();
+        let mut hides = false;
         for fact in self.r.facts_of(id)? {
             if let Some(f) = self.r.get::<Fact>(fact, 0)?
                 && f.page == id
@@ -430,6 +440,59 @@ impl Writer<'_> {
                     ..f
                 };
                 self.put(fact, 0, &new)?;
+                hides = true;
+            }
+        }
+        if hides {
+            self.hide_kept(id, lsn)?;
+        }
+        Ok(())
+    }
+    /// A fact that is private here can be open in the page's file. Then its line is in nothing that others get of the page.
+    pub(crate) fn hide_kept(&mut self, id: u64, lsn: u64) -> Result<()> {
+        let row = self.loaded(id)?;
+        let private = self.r.private_on(id)?;
+        // Its owner finds all of it.
+        if row.is_private() || private.is_empty() {
+            return Ok(());
+        }
+        self.hide_in_versions(id, &row, &private)?;
+        let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
+        let is_private = |claim: &str| private.contains(&exactly(claim));
+        let pages = self.pages.clone();
+        let shown = pages.map(|p| p.without(&row, &body, &is_private));
+        if let Some(shown) = &shown {
+            self.put_entries(id, &row, &shown.entries)?;
+        }
+        let shown = shown.unwrap_or_default();
+        let body = Body {
+            open: Some(shown.open),
+            ..body
+        };
+        self.put(id, 0, &body)?;
+        self.put_chunks(id, &shown.chunks)?;
+        let new = Page {
+            updated_lsn: lsn,
+            text_lsn: lsn,
+            ..row.clone()
+        };
+        self.save_page(id, Some(&row), &new)?;
+        self.put_links(id, &new, &shown.links)
+    }
+    /// What the page said before can have the claim as an open one.
+    fn hide_in_versions(&mut self, id: u64, row: &Page, private: &BTreeSet<String>) -> Result<()> {
+        let is_private = |claim: &str| private.contains(&exactly(claim));
+        for (n, v) in self.r.children::<Version>(id)? {
+            let body = Body {
+                truth: v.truth.clone(),
+                timeline: v.timeline.clone(),
+                open: None,
+            };
+            let pages = self.pages.clone();
+            let shown = pages.map(|p| p.without(row, &body, &is_private));
+            let open = Some(shown.unwrap_or_default().open);
+            if open != v.open {
+                self.put(id, n, &Version { open, ..v })?;
             }
         }
         Ok(())
@@ -458,7 +521,8 @@ impl Writer<'_> {
                 had.insert(id, f);
             }
         }
-        let (mut rows, mut replaced) = (BTreeMap::new(), Vec::new());
+        let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
+        let mut closed = false;
         for (fact, about) in facts {
             let by = fact.superseded_by;
             let fact = Fact {
@@ -476,6 +540,7 @@ impl Writer<'_> {
                     self.note_once(&k, lsn.max(1))?;
                 }
                 self.only_here()?;
+                hides = true;
             }
             let mut same = None;
             for (id, f) in &had {
@@ -485,6 +550,7 @@ impl Writer<'_> {
                 }
             }
             let found = same.and_then(|id| had.remove_entry(&id));
+            closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
                 Some((id, _)) => *id,
                 None => match self.save_fact(&new, on, about.as_deref(), &[], lsn) {
@@ -537,6 +603,12 @@ impl Writer<'_> {
                 };
                 self.put(id, 0, &new)?;
             }
+        }
+        if hides {
+            self.hide_kept(page, lsn)?;
+        } else if closed {
+            let private = self.r.private_on(page)?;
+            self.hide_in_versions(page, row, &private)?;
         }
         Ok(())
     }

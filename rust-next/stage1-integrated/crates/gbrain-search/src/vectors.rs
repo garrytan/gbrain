@@ -26,11 +26,13 @@ use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: &[u8; 8] = b"GBVEC003";
 const HEAD: &str = "head";
-const HEAD_NEW: &str = "head.tmp";
 const SLOTS_FILE: &str = "slots";
 const VECTORS_FILE: &str = "vectors";
 const OLD_SLOTS: &str = "old-slots";
 const OLD_VECTORS: &str = "old-vectors";
+/// What `slots` holds before the first entry. It's on disk before any vector is, so `vectors` beside an empty `slots` is always a loss, never a
+/// first put that didn't finish.
+const STARTED: &[u8] = &[0];
 const SECTOR: usize = 512;
 /// How many vectors go on from the first step to the second, and from the second to the third. More of either finds more of the true nearest
 /// vectors and takes longer.
@@ -179,28 +181,16 @@ impl Entry {
     }
 }
 
-/// Whether the directory `name` holds a column's index and nothing else, or one that was never finished.
-pub fn is_index(dir: &Dir, name: &str) -> io::Result<bool> {
-    if !dir.is_dir(name)? {
-        return Ok(false);
-    }
-    let dir = dir.inside(name)?;
-    let names = dir.names()?;
-    if !names.iter().all(|n| [HEAD, HEAD_NEW, SLOTS_FILE, VECTORS_FILE, OLD_SLOTS, OLD_VECTORS].contains(&n.as_str())) {
-        return Ok(false);
-    }
-    let mut magic = [0; MAGIC.len()];
-    let known = names.iter().any(|n| n == HEAD) && dir.file(HEAD)?.read_at(&mut magic, 0).is_ok() && magic[..5] == MAGIC[..5];
-    let empty = |n: &str| Ok::<_, io::Error>(!names.iter().any(|m| m == n) || dir.file(n)?.size()? == 0);
-    Ok(known || [HEAD, SLOTS_FILE, VECTORS_FILE, OLD_SLOTS, OLD_VECTORS].into_iter().try_fold(true, |all, n| Ok::<_, io::Error>(all && empty(n)?))?)
+/// Whose the vectors are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Of {
+    /// The brain's number, which it keeps.
+    pub brain: u128,
+    /// The store's. One that is made again gets a new one, and page numbers mean something else in it.
+    pub made: u128,
 }
 
-/// Removes a column that `is_index` knows. The file it knows it by goes last.
-pub fn remove(dir: &Dir, name: &str) -> io::Result<()> {
-    dir.remove_dir(name, HEAD)
-}
-
-/// Puts the files of another store aside. Cut short by a crash, it goes on where it was.
+/// Puts the files of the store before aside. Cut short by a crash, it goes on where it was.
 fn set_aside(dir: &Dir) -> io::Result<()> {
     let names = dir.names()?;
     let has = |name: &str| names.iter().any(|n| n == name);
@@ -215,39 +205,62 @@ fn set_aside(dir: &Dir) -> io::Result<()> {
 }
 
 impl Vectors {
-    /// Opens the index, or starts an empty one if the files are missing, unreadable, or for another embedding size. If they belong to another
-    /// `store`, the index starts empty too, and `take` still finds their vectors until `checked`.
-    pub fn open(dir: &Dir, store: u128, dims: usize) -> io::Result<Self> {
+    /// Opens the index, or starts an empty one. These can be the only copies, so if there are vectors for another brain or embedding size, or
+    /// a damaged `head` leaves that open, or `slots` no longer says whose they are, it refuses and changes nothing. If this brain's store was
+    /// made again, the index starts empty, and `take` still finds their vectors until `checked`.
+    pub fn open(dir: &Dir, of: Of, dims: usize) -> io::Result<Self> {
         let rotation = Rotation::new(dims);
         let mut head = MAGIC.to_vec();
         head.extend_from_slice(&(dims as u32).to_le_bytes());
-        head.extend_from_slice(&store.to_le_bytes());
+        head.extend_from_slice(&of.brain.to_le_bytes());
+        head.extend_from_slice(&of.made.to_le_bytes());
         let head = seal(head);
-        let mut found = vec![0; head.len()];
-        let read = dir.file(HEAD)?.read_at(&mut found, 0).is_ok() && unseal(&found).is_some();
-        let known = read && found == head;
-        let used = dir.file(HEAD)?.size()? > 0 || dir.names()?.iter().any(|n| n == SLOTS_FILE || n == VECTORS_FILE);
-        let same_size = read && found[..12] == head[..12];
-        if !known {
-            if same_size {
+        let mut found = vec![0; dir.size(HEAD)?.min(64) as usize];
+        if !found.is_empty() && let Err(e) = dir.file(HEAD)?.read_at(&mut found, 0) {
+            if !unreadable(&e) {
+                return Err(e);
+            }
+            found.clear();
+        }
+        let was = unseal(&found).filter(|b| b.len() == 44);
+        let is_ours = was.is_some_and(|b| b[..28] == head[..28]);
+        let (vectors, slots) = (dir.size(VECTORS_FILE)?, dir.size(SLOTS_FILE)?);
+        let old = dir.size(OLD_VECTORS)?.max(dir.size(OLD_SLOTS)?);
+        // What `set_aside` was at when it was cut short is no loss.
+        let is_cut = is_ours && found != head && dir.size(OLD_SLOTS)? > 0;
+        if vectors > 0 && slots == 0 && !is_cut || !is_ours && vectors.max(slots).max(old) > STARTED.len() as u64 {
+            let why = match was {
+                Some(b) if b[..8] != MAGIC[..] => "made by another version".to_owned(),
+                Some(b) if b[12..28] != of.brain.to_le_bytes() => "made for another brain".to_owned(),
+                Some(_) if is_ours => "damaged: its file `slots` is missing or empty".to_owned(),
+                Some(b) => format!("made with {} dimensions, not {dims}", u32_at(b, 8)),
+                None if unseal(&found).is_some() => "made by another version".to_owned(),
+                None => "damaged: its file `head` can't be read".to_owned(),
+            };
+            let what = format!("{} holds embeddings and is {why}. None were changed. To start without them, move it elsewhere", dir.path().display());
+            return Err(io::Error::new(ErrorKind::InvalidInput, what));
+        }
+        if found != head {
+            if is_ours {
                 set_aside(dir)?;
-            } else {
-                [SLOTS_FILE, VECTORS_FILE, OLD_SLOTS, OLD_VECTORS].iter().try_for_each(|n| dir.remove(n))?;
-                dir.sync()?;
             }
             dir.replace(HEAD, &head)?;
+        }
+        let file = dir.file(SLOTS_FILE)?;
+        if file.size()? == 0 {
+            file.write_at(STARTED, 0)?;
         }
         let index = Self {
             dir: dir.clone(),
             old: Mutex::default(),
             vectors: dir.file(VECTORS_FILE)?,
-            slots: dir.file(SLOTS_FILE)?,
+            slots: file,
             known: RwLock::default(),
             blocks: RwLock::default(),
             writer: Mutex::default(),
             upkeep: Mutex::default(),
             unsure: AtomicBool::new(false),
-            damage: AtomicBool::new(used && !read),
+            damage: AtomicBool::new(false),
             rotation,
         };
         dir.sync()?;
@@ -284,6 +297,11 @@ impl Vectors {
         }
         left.iter().try_for_each(|n| self.dir.remove(n))?;
         self.dir.sync()
+    }
+
+    /// Whether `take` still has to be asked for every page, because the vectors of the store before may be in nothing else yet.
+    pub fn has_old(&self) -> bool {
+        self.old.lock().unwrap().is_some()
     }
 
     /// The caller has gone through all its pages, so nothing of the store before is needed any more.
@@ -330,7 +348,7 @@ impl Vectors {
 
     /// Every entry of a file of slots, and how many there are. A cut one is empty.
     fn each_slot(&self, file: &Handle, mut see: impl FnMut(u32, &[u8])) -> io::Result<u32> {
-        let len = file.size()?;
+        let len = Some(file.size()?).filter(|n| *n != STARTED.len() as u64).unwrap_or(0);
         let mut buf = Vec::new();
         let mut slot = 0_u32;
         while self.entry_at(slot) < len {
@@ -631,7 +649,7 @@ impl Vectors {
 
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
         let mut compare = |page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, &mut bytes, &mut v) {
-            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) })),
+            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)), share: 1.0 })),
             Err(e) if !unreadable(&e) => Err(e),
             _ => {
                 self.damage.store(true, SeqCst);

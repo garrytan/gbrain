@@ -2,8 +2,9 @@
 //! goes to the model.
 
 use common::*;
+use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Chunk, Fact, Page};
-use gbrain_search::{Indexes, Origin};
+use gbrain_search::{Indexes, Of, Origin};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -117,7 +118,10 @@ fn follow(t: &Test, index: &Indexes, model: &Model) {
 fn open(t: &Test) -> Indexes {
     Indexes::open(
         &t.dir.at("brain/search"),
-        t.engine().store.made(),
+        Of {
+            brain: t.engine().store.id(),
+            made: t.engine().store.made(),
+        },
         &[("chunks", DIMS), ("facts", DIMS)],
     )
     .unwrap()
@@ -286,4 +290,65 @@ fn a_real_model_is_paid_once() {
     println!("{first} paid calls for 20 pages, {second} after the store was made again");
     assert_eq!(second, 0);
     assert_eq!(was, found(&t, &index, &question));
+}
+
+/// A new machine has the repositories, a copy of the small file and one of the index's folder, and nothing else.
+#[test]
+fn a_brain_comes_back_from_its_repositories_the_small_file_and_the_index() {
+    let private = "---\nvisibility: private\ntitle: Pay\n---\nWhat she earns\n";
+    let mut t = Test::new("comes-back");
+    t.b = None;
+    t.options.engine.pages = Some(Arc::new(gbrain_pages::Files));
+    t.made_again();
+    let model = Model::default();
+    let town = |fact| page(&["Market", "Bridge"], &[fact]);
+    t.by_hand("town.md", Some(&town("Lies in the north")));
+    // Git has one with its mark, and one that only the store still knows as private.
+    t.by_hand("diary.md", Some(private));
+    t.by_hand("plan.md", Some(private));
+    t.commits();
+    t.by_hand("plan.md", Some("---\ntitle: Pay\n---\nWhat she earns\n"));
+    t.put("s1", "pay.md", Some(private));
+    t.put("s2", "ferry.md", Some("The ferry goes at nine\n"));
+    t.commits();
+    t.put("s3", "crane.md", Some("The crane is new\n"));
+    let index = open(&t);
+    follow(&t, &index, &model);
+    assert!(model.calls.replace(0) > 5);
+    let seen = |t: &Test| {
+        let slugs = ["town", "diary", "plan", "pay", "ferry", "crane"];
+        slugs.map(|s| (t.text(s).unwrap(), t.sees("bob", s), t.sees("owner", s)))
+    };
+    let was = seen(&t);
+    assert_eq!(
+        was.clone().map(|p| p.1),
+        [true, false, false, false, true, true]
+    );
+    assert!(was.iter().all(|p| p.2));
+    let question = Model::of("Market is a part");
+    let finds = found(&t, &index, &question);
+
+    let (copy, kept) = (t.dir.at("copy"), t.dir.at("kept"));
+    t.engine().copy_beside(&copy).unwrap();
+    drop(index);
+    t.b = None;
+    std::fs::rename(t.dir.at("brain/search"), &kept).unwrap();
+    std::fs::remove_dir_all(t.dir.at("brain")).unwrap();
+    let (repo, clone) = (t.repo(), t.dir.at("clone"));
+    git(&t.dir.0, &["clone", "-q", "repo", "clone"]);
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::fs::rename(&clone, &repo).unwrap();
+    Rebuild::from_copy(&copy, &t.dir.at("brain"), &t.options.engine).unwrap();
+    std::fs::rename(&kept, t.dir.at("brain/search")).unwrap();
+    t.open();
+
+    assert_eq!(seen(&t), was);
+    let index = open(&t);
+    follow(&t, &index, &model);
+    assert_eq!(model.calls.get(), 0);
+    assert_eq!(found(&t, &index, &question), finds);
+    t.commits();
+    assert!(t.in_git("crane.md").is_some());
+    assert!(t.in_git("pay.md").is_none() && !t.history().contains("pay.md"));
+    assert_eq!(seen(&t), was);
 }

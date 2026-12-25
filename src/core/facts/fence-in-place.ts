@@ -67,11 +67,29 @@ export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact)
 
 /** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */
 function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: FactsFenceParseOpts): string {
+  const rendered = renderFactsTable(rows.map(row => ({ active: true, ...row })))
+    .slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').filter(line => line.trim());
+  return appendLines(body, rendered, opts);
+}
+
+/**
+ * `body` with `rows` added to its facts table, each cell as given and every row the table has as it is. A body without a
+ * table gets one. Throws `FenceRewriteRefusal` when a row cannot go in.
+ */
+export function appendFactCells(body: string, rows: ReadonlyArray<ReadonlyMap<string, string>>, opts?: FactsFenceParseOpts): string {
+  const { warnings } = parseFactsFenceFor(body, opts);
+  if (warnings.length || hasRepeatedFactsFenceMarker(body)) throw new FenceRewriteRefusal('facts', warnings);
+  const columns = (isHoldingSlug(opts?.slug) ? HOLDING_FACTS_COLUMNS : FACTS_FENCE_COLUMNS).filter((column, i) => i < 10 || rows.some(row => row.get(column)));
+  const lines = [columns, columns.map(() => '---'), ...rows.map(row => columns.map(column => escapeFenceCell(row.get(column) ?? '')))].map(cells => `| ${cells.join(' | ')} |`);
+  if (locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END).beginIdx === -1) return replaceOrInsertFactsFence(body, [FACTS_FENCE_BEGIN, ...lines, FACTS_FENCE_END].join('\n'));
+  return appendLines(body, lines, opts);
+}
+
+/** Adds the rows of the table `rendered` (its header, separator and rows) after the last line of the one facts table `body` has. */
+function appendLines(body: string, rendered: readonly string[], opts?: FactsFenceParseOpts): string {
   const parsed = parseFactsFenceFor(body, opts);
   const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
   const start = beginIdx + FACTS_FENCE_BEGIN.length;
-  const rendered = renderFactsTable(rows.map(row => ({ active: true, ...row })))
-    .slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').filter(line => line.trim());
   const lines = body.slice(start, endIdx).split('\n');
   const isTableLine = (line: string) => parseRowCells(line) !== null;
   const headerAt = lines.findIndex(isTableLine);
@@ -107,7 +125,7 @@ function appendBesideText(body: string, rows: readonly NumberedRow[], opts?: Fac
   }
   const next = body.slice(0, start) + lines.join('\n') + body.slice(endIdx);
   const after = parseFactsFenceFor(next, opts);
-  if (!sameRows(parsed.facts, after, new Set())) throw new FenceRewriteRefusal('facts', after.warnings);
+  if (after.warnings.length || !sameRows(parsed.facts, after, new Set())) throw new FenceRewriteRefusal('facts', after.warnings);
   return next;
 }
 
@@ -142,7 +160,7 @@ export function factRowEditor<T extends { compiled_truth: string; timeline: stri
         const parsed = parseFactsFenceFor(current[key], opts);
         if (!parsed.facts.some(fact => fact.rowNum === rowNum)) continue;
         const next = hasRepeatedFactsFenceMarker(current[key]) ? null : endFactRow(current[key], rowNum,
-          fact => ({ ...fact, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) }), opts);
+          fact => ({ ...fact, active: false, ...(by === null ? { context: 'superseded' } : { supersededBy: by, context: `superseded by #${by}` }), ...(validUntil ? { validUntil } : {}) }), opts);
         if (next === null) throw new FenceRewriteRefusal('facts', parsed.warnings);
         current = { ...current, [key]: next };
         return;

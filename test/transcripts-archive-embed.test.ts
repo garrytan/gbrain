@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import {
@@ -8,6 +11,7 @@ import {
   runTranscriptArchive,
   setArchiveEnabled,
 } from '../src/core/transcripts/archive.ts';
+import { planPageEmbedding } from '../src/core/page-embedding-budget.ts';
 import { conversation, staticReader } from './helpers/transcript-archive.ts';
 
 let engine: PGLiteEngine;
@@ -116,6 +120,106 @@ describe('GST-5928: live-session archive embedding option & quiet_minutes=0', ()
     expect(second.embedded!.chunks).toBeGreaterThanOrEqual(1);
     expect((await holdStates()).filter((h) => h.state === 'held')).toEqual([]);
     expect(await embeddedChunkCount()).toBeGreaterThanOrEqual(1);
+  }, 60_000);
+
+  test('embed: true leaves a backfilled day held for approval and unembedded', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-held', [
+      ['user', '2026-12-08T10:00:00.000Z', 'Backfilled acme-example notes.'],
+    ])])];
+    await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers, now: new Date('2026-12-10T10:00:00.000Z') });
+    const live = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-10T10:05:00.000Z'), embed: true, embedFn: fakeEmbed });
+    expect(live.unchanged).toBe(1);
+    expect(await holdStates()).toMatchObject([{ slug: 'conversations/days/2026-12-08', state: 'held', reason: 'archive_backfill' }, { state: 'held', reason: 'archive_backfill' }]);
+    expect(await embeddedChunkCount()).toBe(0);
+  }, 60_000);
+
+  test('the page that lists a backfilled day is not embedded without approval, also when it is published before its hold is recorded', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-index', [['user', '2026-12-08T10:00:00.000Z', 'Backfilled acme-example notes.']])])];
+    await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers, now: new Date('2026-12-10T10:00:00.000Z') });
+    await engine.executeRaw('DELETE FROM page_embedding_budget');
+    const page = (await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' }))!;
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
+  }, 60_000);
+
+  test('a catch-up rewrite of a day already open for embedding stays held when the run stops right after publishing it', async () => {
+    const late = 'a turn the pass missed';
+    const reader = (more: boolean) => [staticReader('codex', [conversation('codex', 'late', [['user', '2026-12-08T10:00:00.000Z', 'first question'], ...(more ? [['user', '2026-12-08T18:00:00.000Z', late] as ['user', string, string]] : [])], undefined, { origin: 'synthetic' })])];
+    const day = async () => (await holdStates()).filter(h => h.slug.startsWith('conversations/codex/'));
+    await runTranscriptArchive(engine, { mode: 'run', readers: reader(false), now: new Date('2026-12-08T10:05:00.000Z') });
+    await runTranscriptArchive(engine, { mode: 'run', readers: reader(false), now: new Date('2026-12-09T09:00:00.000Z') });
+    expect(await day()).toMatchObject([{ state: 'open' }]);
+    const putRaw = spyOn(engine, 'putRawData').mockRejectedValue(new Error('synthetic stop'));
+    try {
+      await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers: reader(true), now: new Date('2026-12-20T00:00:00.000Z') }).catch(() => {});
+    } finally { putRaw.mockRestore(); }
+    expect((await engine.getPage((await day())[0]!.slug, { sourceId: 'conversations' }))!.compiled_truth).toContain(late);
+    expect(await day()).toMatchObject([{ state: 'held', reason: 'archive_backfill' }]);
+    // The same in a brain repository: the hold is there before the sync publishes the committed file.
+    await engine.executeRaw("UPDATE page_embedding_budget SET state = 'open', reason = NULL");
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-archive-hold-'));
+    try {
+      mkdirSync(join(root, '.git'));
+      await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'conversations'", [root]);
+      let atSync: Awaited<ReturnType<typeof day>> = [];
+      await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', now: new Date('2026-12-20T00:00:00.000Z'), commitPaths: async () => {}, syncSource: async () => { atSync = await day(); },
+        readers: [staticReader('codex', [conversation('codex', 'late', [['user', '2026-12-08T10:00:00.000Z', 'first question'], ['user', '2026-12-08T18:00:00.000Z', late], ['user', '2026-12-08T19:00:00.000Z', 'and one more']])])] });
+      expect(atSync).toMatchObject([{ state: 'held', reason: 'archive_backfill' }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+
+  test('the list page of a backfilled day still waits for approval when a later ordinary run writes it', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-index-later', [['user', '2026-12-08T10:00:00.000Z', 'Backfilled acme-example notes.']])])];
+    const setConfig = engine.setConfig.bind(engine);
+    const stop = spyOn(engine, 'setConfig').mockImplementation(async (key, value) => {
+      await setConfig(key, value);
+      if (key.startsWith('transcripts.archive.index_pending.')) throw new Error('synthetic stop');
+    });
+    try { await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers, now: new Date('2026-12-14T10:00:00.000Z') }).catch(() => {}); } finally { stop.mockRestore(); }
+    expect(await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' })).toBeNull();
+    await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-15T10:00:00.000Z') });
+    const page = (await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' }))!;
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
+    await engine.executeRaw('DELETE FROM page_embedding_budget');
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
+  }, 60_000);
+
+  test('the list page of an older day an earlier release left unwritten waits for approval when an ordinary run writes it', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-index-old', [['user', '2026-12-08T10:00:00.000Z', 'Backfilled acme-example notes.']])])];
+    await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers, now: new Date('2026-12-14T10:00:00.000Z') });
+    await engine.executeRaw("DELETE FROM pages WHERE slug = 'conversations/days/2026-12-08'");
+    await engine.setConfig('transcripts.archive.index_pending.conversations', JSON.stringify(['2026-12-08']));
+    await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-15T10:00:00.000Z') });
+    const page = (await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' }))!;
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
+  }, 60_000);
+
+  for (const [mode, held] of [['backfill', true], ['run', false]] as const) test(`a list page a stopped ${mode} left unwritten ${held ? 'waits for approval' : 'needs no approval'} when the next run, whose window still has that day, writes it`, async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-index-window', [['user', '2026-12-08T10:00:00.000Z', 'Acme-example notes.']])])];
+    const setConfig = engine.setConfig.bind(engine);
+    const stop = spyOn(engine, 'setConfig').mockImplementation(async (key, value) => {
+      if (!key.startsWith('transcripts.archive.index_pending.')) return setConfig(key, value);
+      await setConfig(key, held ? JSON.stringify(['2026-12-08']) : value); // an earlier release stored the day alone
+      throw new Error('synthetic stop');
+    });
+    try { await runTranscriptArchive(engine, { mode, ...(held ? { from: '2026-12-08' } : {}), readers, now: new Date('2026-12-09T10:00:00.000Z') }).catch(() => {}); } finally { stop.mockRestore(); }
+    expect(await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' })).toBeNull();
+    await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-09T12:00:00.000Z') });
+    const page = (await engine.getPage('conversations/days/2026-12-08', { sourceId: 'conversations' }))!;
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toMatchObject(held ? { kind: 'held', reason: 'archive_backfill' } : { kind: 'unmetered' });
+  }, 60_000);
+
+  test('a deleted day already open for embedding stays held when a backfill brings it back', async () => {
+    const reader = (more: boolean) => [staticReader('codex', [conversation('codex', 'back', [['user', '2026-12-08T10:00:00.000Z', 'first question'], ...(more ? [['user', '2026-12-08T18:00:00.000Z', 'a turn the pass missed'] as ['user', string, string]] : [])], undefined, { origin: 'synthetic' })])];
+    for (const at of ['2026-12-08T10:05:00.000Z', '2026-12-09T09:00:00.000Z']) await runTranscriptArchive(engine, { mode: 'run', readers: reader(false), now: new Date(at) });
+    const day = async () => (await holdStates()).filter(h => h.slug.startsWith('conversations/codex/'));
+    expect(await day()).toMatchObject([{ state: 'open' }]);
+    const { slug } = (await day())[0]!;
+    await engine.softDeletePage(slug, { sourceId: 'conversations' });
+    const stop = spyOn(engine, 'putRawData').mockRejectedValue(new Error('synthetic stop'));
+    try { await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', readers: reader(true), now: new Date('2026-12-20T00:00:00.000Z') }).catch(() => {}); } finally { stop.mockRestore(); }
+    const page = (await engine.getPage(slug, { sourceId: 'conversations' }))!;
+    expect(page.compiled_truth).toContain('a turn the pass missed');
+    expect(await planPageEmbedding(engine, page, [{ chunk_index: 0, chunk_text: 'x' }])).toEqual({ kind: 'held', reason: 'archive_backfill' });
   }, 60_000);
 
   test('embed: true respects embedding_disabled without failing the archive run', async () => {

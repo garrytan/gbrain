@@ -1,5 +1,6 @@
 import type { BrainHealth } from '../../core/types.ts';
 import type { Check } from '../doctor.ts';
+import { timelineScopeLabel } from '../../core/timeline-grading.ts';
 import { brainScorePlanFix } from './check-fix.ts';
 
 export const KEYLESS_BRAIN_SCORE_MAX_RAW = 65;
@@ -17,6 +18,7 @@ type BrainScoreInput = Partial<Pick<
   | 'embed_coverage_score'
   | 'link_density_score'
   | 'timeline_coverage_score'
+  | 'timeline_graded_scope'
   | 'no_orphans_score'
   | 'no_dead_links_score'
 >>;
@@ -74,7 +76,7 @@ export function formatDoctorBrainScoreCheck(
   const parts = [
     keyless ? 'embed off by choice' : `embed ${health.embed_coverage_score}/35`,
     `links ${health.link_density_score}/25`,
-    `timeline density (entity and event pages) ${health.timeline_coverage_score}/15`,
+    `timeline density (${timelineScopeLabel(health.timeline_graded_scope)}) ${health.timeline_coverage_score}/15`,
     `orphans ${health.no_orphans_score}/15`,
     `dead-links ${health.no_dead_links_score}/10`,
   ];

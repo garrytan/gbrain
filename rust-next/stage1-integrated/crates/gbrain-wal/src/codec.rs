@@ -779,9 +779,7 @@ pub fn decode_ops(bytes: &[u8], op_count: usize) -> Result<Vec<WalOp>, ContractE
         out.push(op);
     }
     if c.pos != bytes.len() {
-        return Err(ContractError::CorruptHeader(
-            "trailing bytes in WAL batch payload",
-        ));
+        return Err(ContractError::CorruptHeader("trailing bytes in WAL batch payload"));
     }
     Ok(out)
 }

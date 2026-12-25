@@ -201,6 +201,10 @@
       "guest_sources.guest_sources_trust_ceiling_check": "c CHECK ((trust_ceiling = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text])))",
       "ingest_applied_captures.ingest_applied_captures_pkey": "p PRIMARY KEY (idempotency_key)",
       "ingest_log.ingest_log_pkey": "p PRIMARY KEY (id)",
+      "kept_page_rows.kept_page_rows_kept_id_fkey": "f FOREIGN KEY (kept_id) REFERENCES kept_pages(id) ON DELETE CASCADE",
+      "kept_page_rows.kept_page_rows_pkey": "p PRIMARY KEY (id)",
+      "kept_pages.kept_pages_pkey": "p PRIMARY KEY (id)",
+      "kept_pages.kept_pages_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "learning_items.learning_items_kind_check": "c CHECK ((kind = ANY (ARRAY['fact_added'::text, 'you_wrote'::text, 'promise_found'::text, 'page_filled'::text, 'conflict_found'::text, 'duplicate_to_confirm'::text])))",
       "learning_items.learning_items_pkey": "p PRIMARY KEY (id)",
       "learning_items.learning_items_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
@@ -700,6 +704,7 @@
       "enforce_minion_queue_protocol()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=be82640d1979fc81dc812efb78bb3596ef536f656d20750e5e4aa19016bf4784",
       "gbrain_access_derive_page_readers()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=55923fb552adcdc8e5e3c820a0b4ba11f74748b4478f52de2e1b7506e969ac4d",
       "gbrain_access_folder_rules(p_source text, p_slug text)": "RETURNS text[] kind=f lang=sql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=a476d94909ef46bf697ec14b0e5034eaf504004553264298107d3962fa3059cd",
+      "gbrain_access_keep_closing_marks()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=f7c7f4f4c026547f0559298c9e2ae5f28a1ce2da754c872340658ff3b26f78a4",
       "gbrain_access_lineage_rules(p_source text, p_rules text[])": "RETURNS text[] kind=f lang=sql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=d2373deb5c27c3ba3794e223754c116a6ded14a54cb296882fff69464d74f0e5",
       "gbrain_access_mark_restricted()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e45dc26421664fa3d409fba6c612af88905d2df35923f9592bcb759fc1ea618f",
       "gbrain_access_norm_readers(vals text[])": "RETURNS text[] kind=f lang=sql volatility=i secdef=false config=[search_path=pg_catalog, pg_temp] body_sha256=b536c2604461abac62c90c090d127b71bdda8ed23d43ae25790606a8ee64f769",
@@ -1008,6 +1013,12 @@
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "ingest_log": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "kept_page_rows": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "kept_pages": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "learning_items": [
@@ -1642,6 +1653,9 @@
       "idx_files_page_id": "CREATE INDEX idx_files_page_id ON public.files USING btree (page_id)",
       "idx_files_source_id": "CREATE INDEX idx_files_source_id ON public.files USING btree (source_id)",
       "idx_ingest_log_source_type_created": "CREATE INDEX idx_ingest_log_source_type_created ON public.ingest_log USING btree (source_id, source_type, created_at DESC)",
+      "idx_kept_page_rows_kept": "CREATE INDEX idx_kept_page_rows_kept ON public.kept_page_rows USING btree (kept_id, tbl)",
+      "idx_kept_pages_page": "CREATE INDEX idx_kept_pages_page ON public.kept_pages USING btree (page_id)",
+      "idx_kept_pages_slug": "CREATE INDEX idx_kept_pages_slug ON public.kept_pages USING btree (source_id, slug)",
       "idx_libraries_status": "CREATE INDEX idx_libraries_status ON public.libraries USING btree (status)",
       "idx_library_grants_principal_active": "CREATE INDEX idx_library_grants_principal_active ON public.library_grants USING btree (principal, library_id) WHERE (revoked_at IS NULL)",
       "idx_library_session_taint_slug": "CREATE INDEX idx_library_session_taint_slug ON public.library_session_taint USING btree (library_slug, tainted_from_ts)",
@@ -1727,6 +1741,8 @@
       "ingest_log_marked_idx": "CREATE INDEX ingest_log_marked_idx ON public.ingest_log USING btree (created_at) WHERE (writer_segment_reader IS TRUE)",
       "ingest_log_pkey": "CREATE UNIQUE INDEX ingest_log_pkey ON public.ingest_log USING btree (id)",
       "ingest_log_unmarked_idx": "CREATE INDEX ingest_log_unmarked_idx ON public.ingest_log USING btree (created_at) WHERE (writer_segment_reader IS NOT TRUE)",
+      "kept_page_rows_pkey": "CREATE UNIQUE INDEX kept_page_rows_pkey ON public.kept_page_rows USING btree (id)",
+      "kept_pages_pkey": "CREATE UNIQUE INDEX kept_pages_pkey ON public.kept_pages USING btree (id)",
       "learning_items_pkey": "CREATE UNIQUE INDEX learning_items_pkey ON public.learning_items USING btree (id)",
       "learning_items_source_state_created_idx": "CREATE INDEX learning_items_source_state_created_idx ON public.learning_items USING btree (source_id, state, created_at)",
       "learning_items_target_uniq": "CREATE UNIQUE INDEX learning_items_target_uniq ON public.learning_items USING btree (kind, target_table, target_id)",
@@ -2066,6 +2082,8 @@
       "graph_generation_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=-",
       "guest_promotions_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=guest_promotions.id",
       "ingest_log_id_seq": "integer start=1 min=1 max=2147483647 increment=1 cycle=false cache=1 owned_by=ingest_log.id",
+      "kept_page_rows_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=kept_page_rows.id",
+      "kept_pages_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=kept_pages.id",
       "learning_items_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=learning_items.id",
       "link_edge_proposals_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=link_edge_proposals.id",
       "link_transitions_id_seq": "bigint start=1 min=1 max=9223372036854775807 increment=1 cycle=false cache=1 owned_by=link_transitions.id",
@@ -3348,6 +3366,29 @@
           "10 writer_segment_reader boolean/bool NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
+      },
+      "kept_page_rows": {
+        "columns": [
+          "1 id bigint/int8 NOT NULL DEFAULT nextval('kept_page_rows_id_seq'::regclass)",
+          "2 kept_id bigint/int8 NOT NULL",
+          "3 tbl text/text NOT NULL",
+          "4 data jsonb/jsonb NOT NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "kept_pages": {
+        "columns": [
+          "1 id bigint/int8 NOT NULL DEFAULT nextval('kept_pages_id_seq'::regclass)",
+          "2 source_id text/text NOT NULL",
+          "3 slug text/text NOT NULL",
+          "4 page_id bigint/int8 NOT NULL",
+          "5 deleted_at timestamp with time zone/timestamptz NOT NULL",
+          "6 kept_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 closed boolean/bool NOT NULL DEFAULT true",
+          "8 limited boolean/bool NOT NULL DEFAULT true",
+          "9 restored_at timestamp with time zone/timestamptz NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
       },
       "learning_items": {
         "columns": [
@@ -5578,6 +5619,7 @@
     "triggers": {
       "access_members.access_members_mark_restricted": "CREATE TRIGGER access_members_mark_restricted AFTER INSERT ON public.access_members FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted()",
       "access_members.access_members_refresh_serves": "CREATE TRIGGER access_members_refresh_serves AFTER INSERT OR DELETE OR UPDATE OF disabled_at, tombstoned_at ON public.access_members FOR EACH STATEMENT EXECUTE FUNCTION gbrain_access_refresh_serves_trigger()",
+      "access_pending_coverage.access_pending_coverage_keep_closing_marks": "CREATE TRIGGER access_pending_coverage_keep_closing_marks BEFORE INSERT OR DELETE OR UPDATE ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_keep_closing_marks()",
       "access_pending_coverage.access_pending_coverage_mark_restricted": "CREATE TRIGGER access_pending_coverage_mark_restricted AFTER INSERT ON public.access_pending_coverage FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted()",
       "access_rules.access_rules_mark_restricted": "CREATE TRIGGER access_rules_mark_restricted AFTER INSERT ON public.access_rules FOR EACH ROW EXECUTE FUNCTION gbrain_access_mark_restricted()",
       "access_tokens.trust_generation_update": "CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON public.access_tokens DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.min_trust IS DISTINCT FROM new.min_trust)) EXECUTE FUNCTION gbrain_bump_trust_generation()",

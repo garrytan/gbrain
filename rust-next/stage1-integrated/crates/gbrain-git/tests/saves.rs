@@ -1,12 +1,13 @@
 //! What a save does to a repository, and what it leaves alone.
 
 use common::*;
-use gbrain_git::{Bytes, Pushed, Repo, Save};
+use gbrain_git::{Bytes, File, Pushed, Repo, Save, Step};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
 
 mod common;
 
@@ -448,7 +449,11 @@ fn what_git_has_since_a_commit_and_after_its_history_was_cut() {
     assert_eq!(c.files, [(from, None), (to, Some(long.into_bytes()))]);
     git(&repo, &["reset", "-q", "--hard", &first]);
     let c = q.repo.changed(Some(&head), &first).unwrap();
-    assert_eq!((c.anew, c.saves.len()), (true, 0));
+    assert_eq!((c.anew, c.saves.len()), (false, 0));
+    let was = [(ALICE, A), (BOB, B)].map(|(p, t)| (p.to_string(), Some(t.as_bytes().to_vec())));
+    assert!(was.iter().all(|f| c.files.contains(f)));
+    let gone = "0123456789".repeat(4);
+    assert!(q.repo.changed(Some(&gone), &first).unwrap().anew);
     assert_eq!(all(&q.repo, &first).len(), 2);
 }
 
@@ -895,13 +900,19 @@ fn somebody_who_writes_a_commit_message_can_finish_it() {
         let (d, repo) = brain(&format!("message-{}", &commits[..4]));
         put(&repo.join(BOB), "by hand\n");
         git(&repo, &["add", BOB]);
+        // A file system can give two files the same time for some milliseconds, and nobody writes a message that soon after a commit.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let (begun, go) = (d.0.join("begun"), d.0.join("go"));
         let editor = d.0.join("editor");
-        let text = if commits == "done" { "his words" } else { "" };
+        let ends = if commits == "done" {
+            "echo his words > \"$1\""
+        } else {
+            "exit 1"
+        };
         put(
             &editor,
             &format!(
-                "touch {}; while [ ! -e {} ]; do sleep 0.02; done; echo {text} > \"$1\"\n",
+                "touch {}; while [ ! -e {} ]; do sleep 0.02; done; {ends}\n",
                 begun.display(),
                 go.display()
             ),
@@ -942,4 +953,65 @@ fn somebody_who_writes_a_commit_message_can_finish_it() {
 }
 fn text_of(repo: &std::path::Path, path: &str) -> String {
     git(repo, &["show", &format!("main:{path}")])
+}
+
+/// Its message is there, and the branch never moves.
+#[test]
+fn a_commit_that_has_nothing_to_commit_holds_up_nobody() {
+    let (d, repo) = brain("empty");
+    let mut q = Queue::open(&d.0, no_step());
+    let mut was = A.to_string();
+    for n in 0..3 {
+        let empty = try_git(&repo, &["commit", "-qm", "by a job\n\n- a\n- b\n- c"]);
+        assert!(empty.is_err());
+        let next = format!("{n}\n");
+        q.save(&change(&format!("s{n}"), ALICE, &was, &next));
+        assert_eq!(q.pass(), []);
+        assert_eq!(text_of(&repo, ALICE), next);
+        was = next;
+    }
+}
+
+/// Killed after the files were there and before they were in a commit, and the saves are gone when it's back. `head`: whether the branch had a commit.
+fn very_many_are_taken_back(head: bool) {
+    let d = Dir::new(if head { "back-many" } else { "back-first" });
+    let repo = d.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main", "."]);
+    if head {
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    }
+    let long = "a-title-that-is-as-long-as-many-titles-of-notes-are-".repeat(4);
+    let mut s = new("s1", "x.md", "x\n");
+    let one = s.files.remove(0);
+    s.files = (0..11_000)
+        .map(|n| File {
+            path: format!("notes/{long}{n}.md"),
+            ..one.clone()
+        })
+        .collect();
+    let at = |step: Step| Repo::open(&repo, "main", step).unwrap();
+    let pass = |r: &Repo, all: &[Save]| {
+        let head = r.head().unwrap();
+        r.pass(all, head.as_deref(), |_| false, |_, _| true, Duration::ZERO)
+            .unwrap()
+            .unwrap()
+    };
+    let dies = at(std::sync::Arc::new(|s| {
+        assert_ne!(s, "the branch is locked")
+    }));
+    assert!(catch_unwind(AssertUnwindSafe(|| pass(&dies, &[s]))).is_err());
+    drop(dies);
+    assert_eq!(fs::read_dir(repo.join("notes")).unwrap().count(), 11_000);
+    pass(&at(no_step()), &[]);
+    let left = fs::read_dir(repo.join("notes")).map_or(0, Iterator::count);
+    assert_eq!(
+        (left, git(&repo, &["status", "--porcelain"])),
+        (0, String::new())
+    );
+}
+#[test]
+fn very_many_files_of_a_pass_that_was_cut_short_are_taken_back() {
+    very_many_are_taken_back(true);
+    very_many_are_taken_back(false);
 }

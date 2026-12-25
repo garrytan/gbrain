@@ -31,7 +31,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use vectors::Vectors;
-pub use vectors::Origin;
+pub use vectors::{Of, Origin};
 
 /// Page numbers. Facts have numbers from the same sequence, so no page and fact share one.
 pub type Pages = roaring::RoaringBitmap;
@@ -43,6 +43,8 @@ pub struct Hit {
     /// The chunk or take within the page.
     pub number: u32,
     pub score: f64,
+    /// How much of the question's words the chunk has, a rare word counting for more: 1 if it has them all. A vector hit always has 1.
+    pub share: f64,
 }
 
 pub(crate) fn best_first(a: &Hit, b: &Hit) -> Ordering {
@@ -69,35 +71,32 @@ pub struct Indexes {
 }
 
 impl Indexes {
-    /// Opens the indexes in `dir`, or starts empty ones. `store` is a number that each store gets when it is made or rebuilt: page numbers mean
-    /// something else in every one, so an index for another store starts empty. `columns` names each embedding column and its number of dimensions: one for every
-    /// column of chunks, and one each for facts and takes. Columns found on disk but not named are removed. Only one process can have them
-    /// open. If this fails because of a name, a lock or something that isn't part of an index, nothing was removed.
-    pub fn open(dir: &Path, store: u128, columns: &[(&str, usize)]) -> io::Result<Self> {
-        Self::open_watched(dir, store, columns, None)
+    /// Opens the indexes in `dir`, or starts empty ones. `columns` names each embedding column and its number of dimensions: one for every
+    /// column of chunks, and one each for facts and takes. Only one process can have them open.
+    ///
+    /// No embedding is ever removed here. A column on disk that isn't named, or that was made for another brain or number of dimensions, is an
+    /// error: it can't stay unnoticed either, because no purge would reach it. To drop a column, delete its directory while nothing has it open.
+    pub fn open(dir: &Path, of: Of, columns: &[(&str, usize)]) -> io::Result<Self> {
+        Self::open_watched(dir, of, columns, None)
     }
 
-    pub fn open_watched(dir: &Path, store: u128, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
+    pub fn open_watched(dir: &Path, of: Of, columns: &[(&str, usize)], watch: Option<Watch>) -> io::Result<Self> {
         let mut named = HashSet::new();
         for (column, _) in columns {
-            if !is_column(column) || !named.insert(format!("vectors-{column}")) {
+            if column.is_empty() || !column.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !named.insert(format!("vectors-{column}")) {
                 return Err(io::Error::new(ErrorKind::InvalidInput, format!("bad column name {column:?}, or named twice")));
             }
         }
         let dir = Dir::open(dir, watch)?;
         let lock = dir.lock()?;
-        let dropped: Vec<String> = dir.names()?.into_iter().filter(|n| n.starts_with("vectors-") && !named.contains(n)).collect();
-        for name in &dropped {
-            if !is_column(&name["vectors-".len()..]) || !vectors::is_index(&dir, name)? {
-                return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't part of these indexes; move it elsewhere")));
-            }
+        if let Some(name) = dir.names()?.iter().find(|n| n.starts_with("vectors-") && !named.contains(*n)) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, format!("{name} isn't one of the columns named. Name it, or move it elsewhere")));
         }
-        dropped.iter().try_for_each(|name| vectors::remove(&dir, name))?;
         let mut opened = BTreeMap::new();
         for (column, dims) in columns {
-            opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, store, *dims)?);
+            opened.insert((*column).to_owned(), Vectors::open(&dir.inside(&format!("vectors-{column}"))?, of, *dims)?);
         }
-        Ok(Self { text: Keywords::open(&dir.inside("text")?, store)?, columns: opened, dir, checked: AtomicBool::new(false), _lock: lock })
+        Ok(Self { text: Keywords::open(&dir.inside("text")?, of.made)?, columns: opened, dir, checked: AtomicBool::new(false), _lock: lock })
     }
 
     pub fn text(&self) -> &Keywords {
@@ -166,11 +165,6 @@ impl Indexes {
     pub fn written(&self) -> u64 {
         self.dir.written()
     }
-}
-
-/// Whether an embedding column can have this name. `open` takes nothing else for one of its own.
-fn is_column(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Refuses a put that would leave something no purge can find: one without a version, or with two items under one number.

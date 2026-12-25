@@ -212,15 +212,20 @@ impl Repo {
             return Ok(());
         }
         self.files.put(&now, &known)?;
-        let mut c = self.git();
         let full = now.keys().map(|p| format!("{}{p}", self.files.prefix));
         let Some(head) = head else {
-            return output(c.args(["reset", "-q", "--"]).args(full), b"").map(|_| ());
+            let mut c = self.git();
+            c.args([
+                "reset",
+                "-q",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]);
+            let full: String = full.map(|p| p + "\0").collect();
+            return output(&mut c, full.as_bytes()).map(|_| ());
         };
         // Not with `git reset`: killed in it, Git would leave a lock that nobody can tell from a person's.
-        c.args(["ls-tree", "-z", "--full-tree", head, "--"])
-            .args(full);
-        let mut index = output(&mut c, b"")?;
+        let mut index = self.entries(head, full)?;
         for path in now.iter().filter(|(_, b)| b.is_none()).map(|(p, _)| p) {
             let none = "0".repeat(head.len());
             index.extend(format!("0 {none}\t{}{path}\0", self.files.prefix).bytes());

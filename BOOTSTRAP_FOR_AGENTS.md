@@ -1,4 +1,4 @@
-<!-- gbrain-runbook-stamp: 0.60.885.0 -->
+<!-- gbrain-runbook-stamp: 0.60.887.0 -->
 <!-- This stamp must equal the VERSION file at every release; CI enforces it
      (scripts/check-bootstrap-tag.sh). `gbrain bootstrap status` compares it to
      the installed binary and warns on skew. -->
@@ -170,10 +170,10 @@ registration only with `--mcp-even-if-plugin`.
      at session start. Off-ramps: the entry's `"enabled": false`, or
      `gbrain bootstrap uninstall`.
 7. **Private repo.** `gbrain bootstrap repo` — creates a PRIVATE GitHub repo from
-   the workspace, verifies the privacy bit through the API, pushes. If the human
+   the workspace and pushes. If the human
    started from a repo they created themselves (create-repo-first: an EMPTY private
    repo under their own account, cloned and opened here), this ADOPTS that repo
-   instead of creating one — verifies it is private and pushes the workspace. A
+   instead of creating one and pushes the workspace, with one warning if it is public. A
    non-empty repo, or one owned by an org, is refused with a clear message (make an
    empty personal repo, or run `gbrain bootstrap attach` for an existing agent
    clone). Asks the background-persistence consent (a git post-commit auto-push

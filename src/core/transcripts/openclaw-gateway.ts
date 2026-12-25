@@ -14,7 +14,9 @@
  *     page oldest first. It still reads an archived session by key. A reset in place keeps the sessionId and drops
  *     the earlier messages from this read. A page holds at most limit messages (up to 1000) within maxBytes (default
  *     512 KiB; since 2026.11 up to a 6 MiB ceiling, before that never above 512 KiB); a Gateway from before 2026.10
- *     refuses maxBytes as an unexpected property.
+ *     refuses maxBytes as an unexpected property. Every text is cut at 8,000 characters unless the call names maxChars
+ *     (500,000 at most), and a message over 128 KiB is only named; both carry __openclaw.truncated (#13413).
+ *   - chat.message.get {sessionKey, messageId, maxChars}: one message whole, up to 8,000,000 characters a text.
  *
  * Every call is one openclaw process, and a process start costs far more than the Gateway's answer, so the reader
  * asks for the largest page the Gateway gives and reads up to HISTORY_CONCURRENCY sessions side by side. Pages of one
@@ -36,7 +38,9 @@ import { execFileBounded } from '../bounded-child-exec.ts';
 import { opError } from '../ops/contract.ts';
 import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
-import { mergeMessageVoiceMetadata, utcTimestamp, type TranscriptMessage } from './types.ts';
+import { archiveMessageId } from './archive-message-id.ts';
+import { mergeMessageVoiceMetadata, setFilteredMessages, utcTimestamp, type TranscriptMessage } from './types.ts';
+import { CUT_MARK } from './saved-turns.ts';
 import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
@@ -81,12 +85,14 @@ export interface GatewayConversation {
   scopeKey: string;
   via: 'gateway';
   channel: ArchiveChannel;
-  session: { meta: { harness: 'openclaw'; sessionId: string; startedAt?: string; raw: Record<string, unknown> }; messages: TranscriptMessage[] };
+  session: { meta: { harness: 'openclaw'; sessionId: string; startedAt?: string; raw: Record<string, unknown> }; messages: TranscriptMessage[]; filteredMessageIds?: string[] };
 }
 
 const LIST_PAGE = 100;
 const HISTORY_PAGE = 1000;
 const HISTORY_MAX_BYTES = 4 * 1024 * 1024;
+const HISTORY_MAX_CHARS = 500_000;
+const MESSAGE_MAX_CHARS = 8_000_000;
 const HISTORY_CONCURRENCY = 4;
 const MAX_PAGES = 10_000;
 
@@ -295,23 +301,55 @@ function messageTimestamp(value: unknown): string {
 
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
 
-/** Whether this Gateway takes the maxBytes page budget; a Gateway from before 2026.10 refuses it as an unexpected property. */
-interface HistoryBudget { maxBytes: boolean }
+/** What this Gateway takes: one from before 2026.10 refuses maxBytes as an unexpected property. */
+interface HistoryBudget { maxBytes?: number; maxChars?: number }
 
 async function historyPage(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string, offset: number): Promise<Record<string, unknown>> {
-  const params = { sessionKey, limit: HISTORY_PAGE, ...(offset ? { offset } : {}) };
-  if (!budget.maxBytes) return asRecord(await transport.call('chat.history', params));
-  try {
-    return asRecord(await transport.call('chat.history', { ...params, maxBytes: HISTORY_MAX_BYTES }));
-  } catch (err) {
-    const e = err as { code?: string; message?: string };
-    if (e.code !== 'archive_gateway_failed' || !/unexpected property '?maxBytes/.test(String(e.message))) throw err;
-    budget.maxBytes = false;
-    return asRecord(await transport.call('chat.history', params));
+  for (;;) {
+    const asked = { ...budget };
+    try {
+      return asRecord(await transport.call('chat.history', { sessionKey, limit: HISTORY_PAGE, ...(offset ? { offset } : {}), ...asked }));
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      const properties = [...String(e.message).matchAll(/unexpected property '?(\w+)/g)].map(m => m[1]);
+      const refused = (['maxBytes', 'maxChars'] as const).filter(name => asked[name] !== undefined && properties.includes(name));
+      if (e.code !== 'archive_gateway_failed' || !refused.length) throw err;
+      for (const name of refused) delete budget[name];
+    }
   }
 }
 
-async function readHistory(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string): Promise<{ sessionId?: string; messages: TranscriptMessage[] }> {
+const CUT_CHARS = 8_000;
+const OMITTED = '[chat.history omitted: message too large]';
+
+/** The row with its whole text, or as it is (`left` true) when chat.history shortened it and this Gateway cannot return the message whole. */
+async function wholeRow(transport: GatewayTransport, sessionKey: string, row: Record<string, unknown>): Promise<{ m: Record<string, unknown>; left?: true }> {
+  const { id, truncated, truncatedField } = asRecord(row.__openclaw);
+  // A tool payload shortened beside the text names its field.
+  if (truncated !== true || truncatedField !== undefined) return { m: row };
+  if (typeof id !== 'string') return { m: row, left: true };
+  try {
+    const answer = asRecord(await transport.call('chat.message.get', { sessionKey, messageId: id, maxChars: MESSAGE_MAX_CHARS }));
+    const { content, __openclaw } = asRecord(answer.message);
+    if (answer.ok !== true || !(typeof content === 'string' || Array.isArray(content))) return { m: row, left: true };
+    const stillCut = asRecord(__openclaw).truncated === true && messageText(content).includes(CUT_MARK);
+    return { m: { ...row, content }, ...(stillCut ? { left: true } : {}) };
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'archive_gateway_failed') throw err;
+    return { m: row, left: true };
+  }
+}
+
+/** The texts an earlier release archived of this message, which the whole text replaces on the day's page. */
+function cutTexts(content: unknown, omitted: boolean): string[] {
+  const cut = (text: string) => (text.length <= CUT_CHARS ? text : text.slice(0, /[\uD800-\uDBFF]/.test(text[CUT_CHARS - 1]!) ? CUT_CHARS - 1 : CUT_CHARS) + CUT_MARK);
+  const whole = messageText(content);
+  const shown = messageText(typeof content === 'string' ? cut(content)
+    : Array.isArray(content) && content.map(b => { const { text } = asRecord(b); return typeof text === 'string' ? { ...asRecord(b), text: cut(text) } : b; }));
+  return [...(shown === whole ? [] : [shown]), ...(omitted ? [OMITTED] : [])];
+}
+
+async function readHistory(transport: GatewayTransport, budget: HistoryBudget, sessionKey: string): Promise<{ sessionId?: string; messages: TranscriptMessage[]; cut: TranscriptMessage[]; left: boolean }> {
   const pages: Array<Record<string, unknown>> = [];
   let offset = 0;
   for (let i = 0; i < MAX_PAGES; i++) {
@@ -322,11 +360,14 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
   }
   const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
+  const cut: TranscriptMessage[] = [];
+  let someLeft = false;
   const library = new LibraryMarkTracker();
   for (const page of pages.reverse()) {
     for (const raw of Array.isArray(page.messages) ? page.messages : []) {
-      library.observe(raw);
-      const m = asRecord(raw);
+      const row = asRecord(raw);
+      const { m, left } = row.role === 'user' || row.role === 'assistant' ? await wholeRow(transport, sessionKey, row) : { m: row };
+      library.observe(m);
       const id = asRecord(m.__openclaw).id;
       if (m.role !== 'user' && m.role !== 'assistant') {
         if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
@@ -334,6 +375,8 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
       }
       const text = messageText(m.content);
       const timestamp = messageTimestamp(m.timestamp);
+      if (left) someLeft = true;
+      if (timestamp && (!left || m !== row)) for (const shown of cutTexts(m.content, m !== row)) cut.push({ role: m.role, timestamp, text: shown });
       if (!text || !timestamp) {
         if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
         continue;
@@ -362,7 +405,7 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
     }
   }
   const sessionId = pages.map(p => p.sessionId).find((v): v is string => typeof v === 'string');
-  return { ...(sessionId ? { sessionId } : {}), messages };
+  return { ...(sessionId ? { sessionId } : {}), messages, cut, left: someLeft };
 }
 
 export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {}) {
@@ -370,7 +413,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
   return {
     harness: 'openclaw' as const,
     name: 'openclaw-gateway',
-    async list(listOpts: { sinceMs?: number } = {}): Promise<GatewayConversation[]> {
+    async list(listOpts: { sinceMs?: number; onUnread?: (kind: 'cut') => void } = {}): Promise<GatewayConversation[]> {
       const rows: Array<Record<string, unknown>> = [];
       let offset = 0;
       for (let i = 0; i < MAX_PAGES; i++) {
@@ -384,7 +427,7 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         const updated = typeof row.updatedAt === 'number' ? row.updatedAt : null;
         return listOpts.sinceMs === undefined || updated === null || updated >= listOpts.sinceMs;
       });
-      const budget: HistoryBudget = { maxBytes: true };
+      const budget: HistoryBudget = { maxBytes: HISTORY_MAX_BYTES, maxChars: HISTORY_MAX_CHARS };
       const histories: Array<Awaited<ReturnType<typeof readHistory>>> = new Array(wanted.length);
       let next = 0;
       let failure: { error: unknown } | null = null;
@@ -405,8 +448,9 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
         const key = String(row.key);
         const history = histories[i]!;
         if (history.messages.length === 0) continue;
+        if (history.left) listOpts.onUnread?.('cut');
         const sessionId = typeof row.sessionId === 'string' ? row.sessionId : history.sessionId ?? key;
-        out.push({
+        const conv: GatewayConversation = {
           harness: 'openclaw',
           conversationKey: sessionId,
           scopeKey: key,
@@ -420,8 +464,11 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
               raw: { session_id: sessionId, conversation: conversationHash8('openclaw', key), agent_id: typeof row.agentId === 'string' ? row.agentId : null, chat_type: typeof row.chatType === 'string' ? row.chatType : null },
             },
             messages: history.messages,
+            ...(history.cut.length ? { filteredMessageIds: history.cut.map(archiveMessageId) } : {}),
           },
-        });
+        };
+        setFilteredMessages(conv.session, history.cut);
+        out.push(conv);
       }
       return out;
     },

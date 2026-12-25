@@ -54,8 +54,12 @@ pub fn paths(s: &Saving) -> impl Iterator<Item = &String> {
         .flat_map(|f| std::iter::once(&f.path).chain(&f.from))
 }
 /// Those of this source that stay out of Git because of a private page: they have its text, or are about a file that one of those is about as well.
+/// One that is held goes nowhere, and keeps nothing else back.
 pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
-    let ours = || all.iter().filter(|(_, w)| w.saving.source == source);
+    let ours = || {
+        let all = all.iter().filter(|(_, w)| w.held.is_none());
+        all.filter(|(_, w)| w.saving.source == source)
+    };
     let mut files: BTreeSet<&String> = ours().flat_map(|(_, w)| &w.saving.private).collect();
     let mut out = BTreeSet::new();
     loop {
@@ -71,6 +75,14 @@ pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
             return out;
         }
     }
+}
+
+/// The files that saves have opened which Git doesn't have: what Git says there is still private.
+pub fn opens(all: &AllWaiting, source: &str) -> BTreeSet<String> {
+    let ours = all.values().filter(|w| w.saving.source == source);
+    // Otherwise the page is in another source, and its name stays as it was.
+    let ours = ours.filter(|w| w.saving.after.is_empty());
+    ours.flat_map(|w| &w.saving.opens).cloned().collect()
 }
 
 /// Whether a commit that names this save is the one it's in, if it waits: in its own source, and with what it asks for. Another machine can use the same
@@ -105,9 +117,15 @@ pub(crate) fn has_left(all: &AllWaiting, h: &Head, f: &OnDisk) -> bool {
 /// What one more save does to those before it.
 pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
     all.retain(|_, w| !s.save.settles.contains(&w.saving.save.id));
-    let goes = |p: &String| s.purges.contains(p) || s.opens.contains(p);
     let was_in = all.len();
     for w in all.values_mut().filter(|w| w.saving.source == s.source) {
+        // One that is held waits for somebody to settle it, and this one doesn't have what it says.
+        let is_held = w.held.is_some();
+        let goes = |p: &String| s.purges.contains(p) || !is_held && s.opens.contains(p);
+        let is_done = |p: &String| s.purges.contains(p) || s.opens.contains(p);
+        if is_held && w.saving.opens.iter().any(is_done) {
+            Arc::make_mut(&mut w.saving).opens.retain(|p| !is_done(p));
+        }
         if paths(&w.saving).any(goes) {
             let w = Arc::make_mut(&mut w.saving);
             // Without these files it still answers to what was asked.

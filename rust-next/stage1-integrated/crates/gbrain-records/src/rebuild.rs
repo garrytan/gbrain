@@ -3,7 +3,7 @@
 //! Its repositories give the pages, `beside` and the log all the rest. Until all of it is there, the store opens in no other way. Cut short, it starts
 //! again from nothing, because `beside` and the log stay as they were until the end.
 
-use crate::beside::{AllWaiting, Beside, NAME, can_land, took};
+use crate::beside::{AllWaiting, Beside, NAME, can_land, opens, took};
 use crate::engine::{Logged, Options, apply_again};
 use crate::files::{self, Head, OnDisk, Pages};
 use crate::log::{self, Log};
@@ -135,16 +135,27 @@ impl Rebuild {
             for (source, from, to) in &moves {
                 w.has_names_of(source, to, from)?;
             }
+            for (_, _, c) in &later {
+                let Change::Save(s) = c else { continue };
+                for slug in s.private.iter().filter_map(|p| pages.slug(p)) {
+                    w.stays_private(&s.source, &slug)?;
+                }
+                // What was opened or purged since isn't kept private any more. A page that went to another source leaves its name as it was.
+                let opens = s.opens.iter().filter(|_| s.after.is_empty());
+                for slug in opens.chain(&s.purges).filter_map(|p| pages.slug(p)) {
+                    w.may_open(&s.source, &slug)?;
+                }
+            }
+            // Git's text is private until it has the save that opens it.
+            for source in waiting.values().map(|w| &w.saving.source) {
+                for slug in opens(&waiting, source).iter().filter_map(|p| pages.slug(p)) {
+                    w.stays_private(source, &slug)?;
+                }
+            }
             // Words that were purged and then saved again on purpose may be in Git by now.
             let mut purged = BTreeSet::new();
             for (_, _, c) in later.iter().rev() {
                 let Change::Save(s) = c else { continue };
-                // What was opened or purged since isn't kept private any more.
-                for path in s.opens.iter().chain(&s.purges) {
-                    if let Some(slug) = pages.slug(path) {
-                        w.may_open(&s.source, &slug)?;
-                    }
-                }
                 // Nobody said those again.
                 let said = if s.undone {
                     Vec::new()
@@ -236,6 +247,18 @@ impl Rebuild {
         Ok(())
     }
 
+    /// See `Reader::withdrawn_from_nobody`.
+    pub fn withdrawn_from_nobody(&self, source: &str) -> Result<BTreeSet<String>> {
+        let v = self.store.snapshot()?;
+        v.unchecked().withdrawn_from_nobody(source)
+    }
+    /// Pages that had other names before: what they are called, and what they were.
+    pub fn were_called(&self, source: &str, all: &[(String, String)]) -> Result<()> {
+        self.store.write(Durability::None, |w| {
+            let mut all = all.iter();
+            all.try_for_each(|(now, was)| w.has_names_of(source, now, was))
+        })
+    }
     /// All that Git doesn't have. The brain is whole afterwards.
     pub fn finish(mut self) -> Result<()> {
         for (request, at, change) in std::mem::take(&mut self.later) {
@@ -253,6 +276,8 @@ impl Rebuild {
             let id = w.saving.save.id.clone();
             if self.store.snapshot()?.unchecked().was_answered(&id)? {
                 // Git has it.
+                let again = |x: &mut Writer| x.opens_again(&w.saving, &*self.pages);
+                self.store.write(Durability::None, again)?;
                 continue;
             }
             if let Some(why) = w.held {

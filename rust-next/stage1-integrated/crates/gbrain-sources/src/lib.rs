@@ -133,7 +133,7 @@ pub struct Known {
 /// How a source is doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Now {
-    /// Saves that wait for a person to commit or finish something, and for what.
+    /// Saves that wait for a person to commit or finish something, and for what. And private ones whose page Git has with another text.
     pub waits: BTreeMap<String, String>,
     /// What went wrong the last time, with Git or the store.
     pub trouble: Option<String>,
@@ -145,6 +145,9 @@ pub struct Now {
     pub skipped_hooks: Vec<String>,
 }
 
+/// The commit, and the numbers of the saves that waited.
+type SeenAt = (String, Vec<u64>);
+
 pub(crate) struct Source {
     place: Place,
     repo: Repo,
@@ -153,6 +156,8 @@ pub(crate) struct Source {
     now: Mutex<Now>,
     /// One round at a time.
     one: Mutex<()>,
+    /// What `hides` found last, for which commit and saves.
+    hides: Mutex<(SeenAt, BTreeMap<String, String>)>,
 }
 #[derive(Default)]
 pub(crate) struct News {
@@ -265,6 +270,7 @@ impl Brain {
                 repo,
                 now: now.into(),
                 one: Mutex::default(),
+                hides: Mutex::default(),
             };
             source.now.lock().unwrap().push = source.find_remote().err();
             if sources.insert(p.source.clone(), source).is_some() {
@@ -282,6 +288,9 @@ impl Brain {
                     })?;
                     h.odd = odd.into_iter().map(|p| (p, true)).collect();
                     r.follow(&mut h)?;
+                    let nobody = r.withdrawn_from_nobody(&s.place.source)?;
+                    let names = work::names_since(s, &*pages, &nobody, &head)?;
+                    r.were_called(&s.place.source, &names)?;
                 }
             }
             r.finish()?;
@@ -626,13 +635,25 @@ impl Inner {
             let page =
                 (was_slug.as_ref()).map(|slug| v.unchecked().page_from(&it.source, slug, was));
             let page = page.transpose()?.flatten();
-            let was_private =
-                (was_slug.as_ref()).map(|slug| v.unchecked().was_private(&it.source, slug));
-            let was_private = was_private.transpose()?.unwrap_or(false);
+            let mut was_private = false;
+            let new_slug = self.pages.slug(&f.path).filter(|_| f.from.is_some());
+            for slug in was_slug.iter().filter(|_| page.is_none()).chain(&new_slug) {
+                was_private |= v.unchecked().was_private(&it.source, slug)?;
+            }
             // The store knows nothing of a file that is no page.
             let other = was_slug.is_none() && waits == Some(true);
             let is_there = page.is_some() || other;
-            let is_private = page.is_some_and(|p| p.1.is_private()) || other;
+            let mut is_private = page.as_ref().is_some_and(|p| p.1.is_private()) || other;
+            if page.is_none() && says.is_none() && f.bytes.is_some() {
+                // A file that is no page here can say it all the same, for example one that can't be read.
+                let old = self.read(s, &f.base, was)?;
+                let old = old.map(|b| self.pages.read(&it.source, was, &b));
+                is_private |= match old {
+                    Some(Ok(t)) => t.is_some_and(|t| t.content.page.is_private()),
+                    Some(Err(_)) => was_slug.is_some(),
+                    None => false,
+                };
+            }
             if says == Some(true) || is_private && says.is_none() {
                 // A store that is made again knows it only from the file.
                 if says.is_none() && f.bytes.is_some() {
@@ -644,7 +665,7 @@ impl Inner {
                 it.private.push(f.path.clone());
                 continue;
             }
-            if !is_there && f.bytes.is_some() && (hidden || was_private) {
+            if f.bytes.is_some() && (was_private || hidden && !is_there) {
                 // It's still there for whoever owned it, and Git doesn't have it.
                 return refuse(format!(
                     "name_taken: a private page was {}, and it's deleted",
@@ -723,9 +744,10 @@ impl Inner {
         let r = v.unchecked();
         let is_here = |p: &Page| it.save.files.iter().any(|f| f.path == p.path);
         let about = r
-            .page_at(&it.source, &w.subject)?
+            .page_meant(&it.source, &w.subject, true)?
             .map_or(Ok(None), |p| r.get::<Page>(p, 0))?;
-        let mut secret = about.is_some_and(|p| p.is_private() && !is_here(&p));
+        let mut secret = about.is_some_and(|p| p.is_private() && !is_here(&p))
+            || r.was_private(&it.source, &w.subject)?;
         let mut is_known = w.visibility != "private";
         for (_, f) in r.facts_withdrawn_by(w)? {
             let Some(page) = r.get::<Page>(f.page, 0)? else {
@@ -754,6 +776,9 @@ impl Inner {
                 && let Ok(Some(t)) = self.pages.read(source, path, &b)
             {
                 all.extend(t.content.facts.into_iter().map(|f| f.0.text));
+                // A row that can't be read is there as it is.
+                let cells = t.private.iter().flat_map(|l| l.split('|'));
+                all.extend(cells.map(|c| c.trim().to_owned()));
                 all.extend(t.private);
             }
         }
@@ -847,13 +872,14 @@ impl Inner {
         self.ask(check)?;
         let s = self.source(source)?;
         // Every older text of it too, so that none of them comes back. That takes a while in a long history.
-        let mut purged = BTreeSet::new();
-        for f in &save.files {
-            purged.extend(self.prints_of(s, &f.path)?);
-        }
+        let before = self.followed(source)?;
+        let mut purged = self.prints_of(s, &save)?;
         // Otherwise a save of this file could be on its way to Git, or be there and not in the store.
         let _one = s.one.lock().unwrap();
         let at = self.catch_up(s)?;
+        if at != before {
+            purged.extend(self.prints_of(s, &save)?);
+        }
         let _locks = self.lock(files_of(source, &save));
         if let Some(known) = self.asked_before(source, &save)? {
             return Ok(known);
@@ -902,23 +928,43 @@ impl Inner {
         )
     }
 
-    /// What a purge notes of all that Git ever had of this file, by the name it has now and the one it had then.
-    fn prints_of(&self, s: &Source, path: &str) -> Result<BTreeSet<Vec<u8>>> {
+    /// What a purge notes of all that Git ever had of these files, by every name that they had.
+    fn prints_of(&self, s: &Source, save: &Save) -> Result<BTreeSet<Vec<u8>>> {
         let source = &s.place.source;
-        let names = self.engine.look(|all| names(all, source, path));
         let mut out = BTreeSet::new();
         let Some(at) = self.followed(source)? else {
             return Ok(out);
         };
         let v = self.engine.store.snapshot()?;
-        for now in names.iter().filter(|n| self.pages.slug(n).is_some()) {
-            let all = s.repo.versions(&at, now)?;
-            let mut called: BTreeSet<&String> = all.iter().map(|v| &v.0).collect();
-            called.extend([now, &names[0]]);
-            for (_, bytes) in &all {
-                for name in &called {
-                    if let Ok(Some(t)) = self.pages.read(source, name, bytes) {
-                        out.extend(v.unchecked().prints(&t.content));
+        let r = v.unchecked();
+        for f in &save.files {
+            let Some(slug) = self.pages.slug(&f.path) else {
+                continue;
+            };
+            let id = r.page_meant(source, &slug, true)?.unwrap_or(0);
+            let page = r.get::<Page>(id, 0)?;
+            let earlier: BTreeSet<String> = page
+                .into_iter()
+                .flat_map(|p| p.other_names)
+                .map(|n| n.slug)
+                .collect();
+            let was = |p: &str| self.pages.slug(p).is_some_and(|s| earlier.contains(&s));
+            let names = self.engine.look(|all| names(all, source, &f.path));
+            for now in names.iter().filter(|n| self.pages.slug(n).is_some()) {
+                let all = s.repo.versions(&at, now, was)?;
+                let mut called: BTreeSet<String> = all.iter().map(|v| v.0.clone()).collect();
+                called.extend(names.iter().cloned());
+                called.extend(earlier.iter().map(|s| format!("{s}.md")));
+                for (_, bytes) in &all {
+                    for name in &called {
+                        if let Ok(Some(t)) = self.pages.read(source, name, bytes) {
+                            out.extend(r.prints(&t.content));
+                        }
+                    }
+                }
+                for slug in called.iter().filter_map(|n| self.pages.slug(n)) {
+                    for k in r.said_now(source, &slug, id)? {
+                        out.remove(&k);
                     }
                 }
             }

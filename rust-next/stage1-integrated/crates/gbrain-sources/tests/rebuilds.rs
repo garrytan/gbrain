@@ -2,7 +2,7 @@
 
 use common::*;
 use gbrain_records::access::Caller;
-use gbrain_records::rows::{Change, Fact, Withdrawal};
+use gbrain_records::rows::{Change, Fact, Link, Withdrawal};
 use gbrain_sources::State;
 use serde_json::Value;
 use std::sync::Arc;
@@ -72,6 +72,82 @@ fn what_a_commit_leaves_private_is_private_in_a_new_store() {
     t.by_hand("p.md", Some(OPEN));
     t.commits();
     assert!(t.sees("owner", "p") && !t.sees("bob", "p"));
+}
+
+/// The fact is on a page that others read. They get neither its line nor what it links to, wherever they look.
+#[test]
+fn a_fact_that_stays_private_is_in_nothing_that_others_get_of_its_page() {
+    const SECRET: &str = "Looks for a job at [[companies/acme-example]]";
+    let page = |visibility: &str, more: &str| {
+        let table = table(visibility).replace(CLAIM, SECRET);
+        format!(
+            "---\ntitle: Alice\n---\n{table}\n{more}\n\n## Timeline\n\n- 2024-05-01: met [[bob-example]]\n"
+        )
+    };
+    let hidden = |t: &Test, when: &str| {
+        let v = t.engine().store.snapshot().unwrap();
+        let p = v.unchecked().page_at("s", "alice").unwrap().unwrap();
+        let all = |who: &str| {
+            let c = Caller::member(who);
+            let body = v.read_body(&c, p).unwrap().unwrap();
+            let links = v.unchecked().children::<Link>(p).unwrap();
+            let links: Vec<_> = links.into_iter().map(|l| l.1.to_slug).collect();
+            let chunks = v.read_chunks(&c, p).unwrap();
+            (body, format!("{chunks:?} {links:?}"))
+        };
+        let (body, found) = all("bob");
+        for text in [&body.truth, &body.timeline, &found] {
+            assert!(!text.contains("acme-example"), "{when}: {text}");
+        }
+        assert!(body.truth.contains("A page.") && body.truth.contains("gbrain:facts:end"));
+        assert!(body.timeline.contains("met [[bob-example]]"), "{when}");
+        assert!(
+            found.contains("A page.") && found.contains("bob-example"),
+            "{when}"
+        );
+        assert!(all("owner").0.truth.contains(SECRET), "{when}");
+        assert_eq!(facts(t, "alice"), [(SECRET.into(), "private".into())]);
+        assert!(
+            v.read_facts(&Caller::member("bob"), p, 9)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    };
+
+    let mut t = real("hidden-fact");
+    t.by_hand("alice.md", Some(&page("private", "")));
+    t.commits();
+    hidden(&t, "as the file says");
+    t.by_hand("alice.md", Some(&page("world", "")));
+    t.commits();
+    hidden(&t, "opened by hand");
+    t.by_hand("alice.md", Some(&page("world", "and more")));
+    t.commits();
+    hidden(&t, "with more text");
+    t.put("s1", "alice.md", Some(&page("world", "and still more")));
+    hidden(&t, "saved");
+    t.commits();
+    t.made_again();
+    hidden(&t, "in a new store");
+    let v = t.engine().store.snapshot().unwrap();
+    let p = v.unchecked().page_at("s", "alice").unwrap().unwrap();
+    let old = v.read_versions(&Caller::member("bob"), p).unwrap();
+    assert!(old.iter().all(|o| !o.1.truth.contains("acme-example")));
+    drop(v);
+
+    // Marked by hand while a save waits.
+    let mut t = real("hidden-waits");
+    t.by_hand("alice.md", Some(&page("world", "")));
+    t.commits();
+    t.put("s1", "alice.md", Some(&page("world", "and more")));
+    t.by_hand("alice.md", Some(&page("private", "")));
+    git(&t.repo(), &["switch", "-q", "-c", "elsewhere"]);
+    t.commits();
+    assert!(matches!(t.state("s1"), State::Waiting(_)));
+    hidden(&t, "marked by hand");
+    t.made_again();
+    hidden(&t, "marked by hand, in a new store");
 }
 
 /// Git takes a short file without the line for another one.

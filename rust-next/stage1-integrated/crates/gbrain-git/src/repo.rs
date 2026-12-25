@@ -18,8 +18,9 @@ pub(crate) const SAVE: &str = "Gbrain-Save";
 const OURS: &str = "gbrain <gbrain@localhost>";
 /// Holds a pass's commits until the branch has them. What is in `refs/worktree` belongs to one checkout only.
 const NEXT: &str = "refs/worktree/gbrain/next";
-/// So long a commit's message is waited for.
+/// So long an editor with a commit's message is waited for, and so long a commit that needs none.
 const MESSAGE: Duration = Duration::from_secs(600);
+const MOMENT: Duration = Duration::from_secs(2);
 /// Git holds a lock on a branch for milliseconds. One this old is from a Git that was killed.
 const OLD_LOCK: Duration = Duration::from_secs(60);
 /// After this, a system has written a file to the disk by itself, with a lot to spare.
@@ -119,7 +120,7 @@ pub struct InGit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
     Gbrain,
-    /// It takes back another one, and says so.
+    /// It takes back another one, and says so. Or saves are in the branch's history no more, as after `git reset`.
     Revert,
     Others,
 }
@@ -134,8 +135,8 @@ pub struct Changed {
     /// Files that are most of an older one under another name: from there, to here.
     pub moved: Vec<(String, String)>,
     pub saves: Vec<InGit>,
-    /// The commit it was asked for is no part of the branch's history any more, there was none, or too much has changed to have it in memory at once.
-    /// `files` is empty then, and `each_file` gives all there are.
+    /// The commit it was asked for is gone, there was none, or too much has changed to have it in memory at once. `files` is empty then, and `each_file`
+    /// gives all there are.
     pub anew: bool,
     /// Files that are left out because their names aren't UTF-8, and whether they are there now.
     pub odd: BTreeMap<String, bool>,
@@ -347,7 +348,7 @@ impl Repo {
             ("CHERRY_PICK_HEAD", "a cherry-pick isn't finished"),
             ("REVERT_HEAD", "a revert isn't finished"),
         ];
-        if self.writes_a_message() {
+        if self.writes_a_message() == Some(true) {
             return Ok(Some("somebody is writing the message of a commit"));
         }
         Ok(all
@@ -356,18 +357,27 @@ impl Repo {
             .map(|(_, why)| *why))
     }
     /// `git commit` leaves the index free while somebody writes the message, and gives up if the branch has moved when he's done. It writes the
-    /// message's file before that, and the branch afterwards. Whoever gives up leaves it that way, so it counts only for a while.
-    fn writes_a_message(&self) -> bool {
-        let at = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+    /// message's file before that, and the branch afterwards. `Some(false)`: the message was given with the command, so that takes a moment. Whoever
+    /// gives up leaves it that way, so an open editor counts only for a while.
+    fn writes_a_message(&self) -> Option<bool> {
+        let at = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         let moved = [
             self.own.join("logs/HEAD"),
             self.shared.join(&self.branch),
             self.shared.join("packed-refs"),
         ];
-        let moved = moved.into_iter().filter_map(at).max();
-        at(self.own.join("COMMIT_EDITMSG")).is_some_and(|m| {
-            moved.is_none_or(|moved| m > moved) && m.elapsed().is_ok_and(|t| t < MESSAGE)
-        })
+        let moved = moved.iter().filter_map(|p| at(p)).max();
+        let message = self.own.join("COMMIT_EDITMSG");
+        let begun = at(&message).filter(|m| moved.is_none_or(|moved| *m > moved))?;
+        let since = begun.elapsed().ok().filter(|t| *t < MESSAGE)?;
+        // Git explains itself to an editor, in lines that all begin with the same sign.
+        let text = fs::read(&message).ok()?;
+        let signs: Vec<u8> = (text.split(|b| *b == b'\n'))
+            .map(|l| l.first().copied().unwrap_or_default())
+            .collect();
+        let explained = |s: &[u8]| b"#;@!$%^&|:".contains(&s[0]) && s.iter().all(|b| *b == s[0]);
+        let is_open = signs.windows(3).any(explained);
+        (is_open || since < MOMENT).then_some(is_open)
     }
 
     /// Both changes in one text, or `None` if they touch the same lines.
@@ -440,14 +450,23 @@ impl Repo {
     }
     /// Which of these files can be run as programs.
     fn programs(&self, at: &str, paths: impl Iterator<Item = String>) -> Result<BTreeSet<String>> {
-        let mut c = self.git();
-        c.args(["ls-tree", "-z", "--full-tree", at, "--"])
-            .args(paths);
-        let all = text(&output(&mut c, b"")?);
+        let all = text(&self.entries(at, paths)?);
         let all = all.split('\0').filter(|l| l.starts_with("100755 "));
         Ok(all
             .filter_map(|l| Some(l.split_once('\t')?.1.into()))
             .collect())
+    }
+    /// How this commit has these files, for `update-index`.
+    pub(crate) fn entries(&self, at: &str, paths: impl Iterator<Item = String>) -> Result<Vec<u8>> {
+        let (paths, mut all): (Vec<_>, _) = (paths.collect(), Vec::new());
+        // A command takes only so many at once.
+        for some in paths.chunks(500) {
+            let mut c = self.git();
+            c.args(["ls-tree", "-z", "--full-tree", at, "--"])
+                .args(some);
+            all.extend(output(&mut c, b"")?);
+        }
+        Ok(all)
     }
 
     /// Whether the file in the checkout and the one that is staged are `known` ones. If not, a person is at work there.
@@ -716,8 +735,11 @@ impl Repo {
             if as_it_is() != before {
                 continue;
             }
-            if self.writes_a_message() {
-                continue;
+            match self.writes_a_message() {
+                Some(true) => continue,
+                // Whoever has nothing to commit again and again would hold up everybody.
+                Some(false) if n < POLITE => continue,
+                _ => {}
             }
             if self.in_the_middle()?.is_some() {
                 return Err(Error::Moved("the checkout".into()));
@@ -759,13 +781,16 @@ impl Repo {
     pub(crate) fn wait_for_others(&self) -> Result<()> {
         let is_locked = || self.own.join("index.lock").exists();
         for _ in 0..100 {
-            if !is_locked() && !self.writes_a_message() {
+            if !is_locked() && self.writes_a_message().is_none() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         if !is_locked() {
-            return Err(Error::Moved("the checkout".into()));
+            return match self.writes_a_message() {
+                Some(true) => Err(Error::Moved("the checkout".into())),
+                _ => Ok(()),
+            };
         }
         Err(Error::Git(
             "another program keeps Git's index locked".into(),
@@ -860,7 +885,8 @@ impl Repo {
         const MOST: usize = 20_000;
         let mut anew = match since {
             None => true,
-            Some(s) => !self.is_part_of(s, to),
+            // After a rebase it's in no branch and still there.
+            Some(s) => !self.has(s)?,
         };
         let since = since.filter(|_| !anew);
         let (mut files, mut moved, mut had) = (Vec::new(), Vec::new(), BTreeMap::new());
@@ -869,9 +895,9 @@ impl Repo {
             let mut c = self.git();
             c.args(["diff-tree", "-r", "-z", "--raw", "-M90%", "--no-abbrev"])
                 .args([since, to, "--", self.here()]);
-            let out = output(&mut c, b"")?;
-            anew = out.iter().filter(|b| **b == 0).count() > 2 * MOST;
-            let out = if anew { &[][..] } else { &out[..] };
+            // The commit can be there without all that was in it.
+            let (is_whole, out, _) = run(&mut c, b"")?;
+            anew = !is_whole || out.iter().filter(|b| **b == 0).count() > 2 * MOST;
             let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
             let mut objects = self.objects()?;
             let mut short = |p: String, is_there: bool| {
@@ -900,7 +926,8 @@ impl Repo {
                 }
                 if let Some(path) = path {
                     // Links and other repositories are no files of this one.
-                    let bytes = is_there.then(|| objects.blob(id)).transpose()?;
+                    let bytes = (is_there && !anew).then(|| objects.blob(id));
+                    let bytes = bytes.transpose()?;
                     if was.bytes().any(|b| b != b'0') {
                         had.insert(path.clone(), was.into());
                     }
@@ -908,11 +935,28 @@ impl Repo {
                 }
             }
         }
+        // A history that was written anew can have a save that both have in another commit than before.
+        let after = since.filter(|s| self.is_part_of(s, to));
+        let range = after.map_or(to.into(), |s| format!("{s}..{to}"));
+        let saves = self.saves_in(&range)?;
+        if anew {
+            files.clear();
+        }
+        Ok(Changed {
+            files,
+            was: had,
+            moved,
+            saves,
+            anew,
+            odd,
+        })
+    }
+    /// The saves that these commits name, the oldest first.
+    fn saves_in(&self, range: &str) -> Result<Vec<InGit>> {
         let format = format!("--format=%x00%H%n%(trailers:key={SAVE},valueonly,unfold)");
-        let range = since.map_or(to.into(), |s| format!("{s}..{to}"));
         let mut c = self.git();
         let log = output(
-            c.args(["log", "--reverse", "--topo-order", &format, &range]),
+            c.args(["log", "--reverse", "--topo-order", &format, range]),
             b"",
         )?;
         let mut saves = Vec::new();
@@ -927,17 +971,21 @@ impl Repo {
                 })
             }));
         }
-        Ok(Changed {
-            files,
-            was: had,
-            moved,
-            saves,
-            anew,
-            odd,
-        })
+        Ok(saves)
     }
     /// Who made what came after `since`, and up to which commit, in order. One entry for as many commits in a row as somebody made.
     pub fn runs(&self, since: &str, to: &str) -> Result<Vec<(String, By)>> {
+        if !self.is_part_of(since, to) {
+            // A `git reset` leaves saves out. If all of them are still named, as after a rebase, what they said should be there too.
+            let (left, now) = (
+                self.saves_in(&format!("{to}..{since}")),
+                self.saves_in(&format!("{since}..{to}")),
+            );
+            let is_there = |s: &InGit| now.iter().flatten().any(|n| n.id == s.id);
+            let all = left.iter().flatten().all(is_there);
+            let by = if all { By::Others } else { By::Revert };
+            return Ok(vec![(to.into(), by)]);
+        }
         let format = format!("--format=%x00%H%n%(trailers:key={SAVE},valueonly,unfold)%x01%B");
         let mut c = self.git();
         c.args([
@@ -972,6 +1020,44 @@ impl Repo {
             None => all.push((to.into(), By::Others)),
         }
         Ok(all)
+    }
+    /// If a Git command took commits out of the branch that it had never seen: what the branch has of `at` now. `git rebase --abort`, `git stash` and
+    /// `git reset` look where the branch is first, and put it back there later, whatever was committed in between.
+    pub fn left_unseen(&self, at: &str, to: &str) -> Result<Option<String>> {
+        if self.is_part_of(at, to) {
+            return Ok(None);
+        }
+        let mut c = self.git();
+        c.args(["reflog", "show", "-n", "1000", "--format=%H%x09%gs"])
+            .args([&self.branch, "--"]);
+        let log = text(&run(&mut c, b"")?.1);
+        let all: Vec<_> = log.lines().filter_map(|l| l.split_once('\t')).collect();
+        let Some(end) = all.iter().position(|e| e.0 == at) else {
+            return Ok(None);
+        };
+        let is_unseen = |e: &[(&str, &str)]| {
+            let why = e[0].1;
+            (why.starts_with("rebase (abort)") || why == "reset: moving to HEAD")
+                && !self.is_part_of(e[1].0, e[0].0)
+        };
+        if !all[..=end].windows(2).any(is_unseen) {
+            return Ok(None);
+        }
+        let (is_there, base, _) = run(self.git().args(["merge-base", at, to]), b"")?;
+        Ok(is_there.then(|| text(&base).trim().into()))
+    }
+    /// Every new name that a commit gave to a file, up to this one: from there, to here. The oldest first.
+    pub fn renames(&self, to: &str) -> Result<Vec<(String, String)>> {
+        let mut c = self.git();
+        c.args(["log", "--reverse", "--topo-order", "--raw", "-z", "-M"])
+            .args(["--no-abbrev", "--diff-filter=R", "--format=%H", to, "--"])
+            .arg(self.here());
+        let all = differences(&output(&mut c, b"")?);
+        let short = |p: &str| p.strip_prefix(&self.files.prefix).map(String::from);
+        let all = all
+            .iter()
+            .filter_map(|d| Some((short(&d.from)?, short(&d.to)?)));
+        Ok(all.collect())
     }
     /// Whether the history of `to` has this commit.
     pub fn is_part_of(&self, commit: &str, to: &str) -> bool {
@@ -1101,7 +1187,13 @@ impl Repo {
         paths.iter().map(one).collect()
     }
     /// All that a file ever said up to this commit, also under the names it had before, with the name it had then. A copy of it is another file.
-    pub fn versions(&self, commit: &str, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    /// `was`: whether it had this name once. Git doesn't notice a new name if the text is new too.
+    pub fn versions(
+        &self,
+        commit: &str,
+        path: &str,
+        was: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
         let mut all = BTreeSet::new();
         let mut asked = BTreeSet::new();
         let mut names = vec![(commit.to_string(), format!("{}{path}", self.files.prefix))];
@@ -1129,9 +1221,10 @@ impl Repo {
             // It may have had another name before.
             let mut c = self.git();
             c.args(["diff-tree", "--stdin", "-m", "-r", "-M", "--raw", "-z"])
-                .args(["--no-abbrev", "--diff-filter=R"]);
+                .args(["--no-abbrev", "--diff-filter=RD"]);
             for d in differences(&output(&mut c, made.as_bytes())?) {
-                if d.to == name {
+                let is_it = || (d.from.strip_prefix(&self.files.prefix)).is_some_and(&was);
+                if if d.how == "D" { is_it() } else { d.to == name } {
                     names.push((d.commit, d.from));
                 }
             }

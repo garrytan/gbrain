@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use gbrain_search::{Origin, Pages};
+use gbrain_search::{Of, Origin, Pages};
 use gbrain_search::files::{Step, Watch};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,15 @@ impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A brain whose store was never made again.
+pub fn of(brain: u128) -> Of {
+    Of { brain, made: brain }
+}
+/// The first brain's store, made again.
+pub fn again(made: u128) -> Of {
+    Of { brain: 1, made }
 }
 
 /// Every page that these tests use.

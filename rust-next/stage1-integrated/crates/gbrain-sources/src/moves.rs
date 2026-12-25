@@ -5,7 +5,7 @@ use crate::{Inner, Known, names, refuse};
 use gbrain_git::{Base, Bytes, File, Save, hash};
 use gbrain_records::access::{Access, Caller};
 use gbrain_records::files::Text;
-use gbrain_records::rows::Saving;
+use gbrain_records::rows::{Body, Saving};
 use gbrain_records::store::{Error, Result};
 use serde_json::Value;
 
@@ -67,6 +67,16 @@ impl Inner {
         let (true, Some(mut bytes)) = (may_read, self.newest(from, &m.path)?.bytes) else {
             return refuse(format!("no_such_page: {} isn't in {}", m.path, m.from));
         };
+        // Whoever owns the new source would read all of the text.
+        let id = page.as_ref().map_or(0, |p| p.0);
+        let whole = v.unchecked().get::<Body>(id, 0)?.unwrap_or_default();
+        let his = v.read_body(&m.by, id)?.unwrap_or_default();
+        if (&his.truth, &his.timeline) != (&whole.truth, &whole.timeline) {
+            return refuse(format!(
+                "private_fact: some lines of {} are only for whoever owns it, so only they can move it",
+                m.path
+            ));
+        }
         if self.newest(to, &m.new_path)?.bytes.is_some() {
             return refuse(format!("name_taken: {} is in {}", m.new_path, m.to));
         }
@@ -110,6 +120,17 @@ impl Inner {
             if !is_marked {
                 return refuse(format!("mark_missing: {}", m.path));
             }
+        }
+
+        // The new source would have it from the file alone, and that calls it open.
+        if !is_marked
+            && !of_one.contains(&m.to)
+            && v.unchecked().keeps_private(id, &text.content)?
+        {
+            return refuse(format!(
+                "private_fact: {} has a private fact that its file calls open. Take the fact out, or make the page private first",
+                m.path
+            ));
         }
 
         let new = |path: &str, bytes: Option<Vec<u8>>, base: Base| File {

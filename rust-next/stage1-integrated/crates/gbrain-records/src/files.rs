@@ -3,10 +3,12 @@
 //! A file with a name of its own is a page. Of two files with one name, the one that was there first has it, and the other is noted as `Unread` until
 //! it can have it. So is a file whose text can't be read. Its page, if there was one, stays as it was.
 
-use crate::beside::Held;
-use crate::change::{date_and_time, purged_text};
+use crate::beside::{self, Held};
+use crate::change::{date_and_time, purged_text, stay_private};
 use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
-use crate::rows::{Before, Older, Page, Saving, Unread, Withdrawal};
+use crate::rows::{
+    Before, Body, Chunk, Link, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
+};
 use crate::store::{
     Called, Error, IDEMPOTENCY_CONFLICT, Reader, Result, STORE, Tables, WAITS, Writer, hex, key,
     refuse,
@@ -35,6 +37,11 @@ pub trait Pages: Send + Sync {
     fn says_private(&self, _bytes: &[u8]) -> std::result::Result<Option<bool>, String> {
         Ok(None)
     }
+    /// What others get of a page whose store keeps some claims private that its file calls open: the text without them, and the passages, links and
+    /// timeline entries of that. Nobody else can tell where they are in it, so without this there is nothing.
+    fn without(&self, _page: &Page, _body: &Body, _is_private: &dyn Fn(&str) -> bool) -> Shown {
+        Shown::default()
+    }
     /// What is withdrawn in this file. `None` if it's something else.
     fn withdrawal(
         &self,
@@ -54,6 +61,24 @@ pub struct Text {
     pub private: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    /// The two halves, as in `Body`.
+    pub open: (String, String),
+    pub chunks: Vec<Chunk>,
+    pub links: Vec<(String, Link)>,
+    pub entries: Vec<TimelineEntry>,
+}
+
+/// A page's text that commits have put into the file of another page.
+#[derive(Clone, Debug)]
+pub struct Went {
+    pub from: String,
+    pub to: String,
+    /// The claims that its file called private.
+    pub private: Vec<String>,
+}
+
 /// A file as Git has it, or will have it.
 #[derive(Clone, Debug, Default)]
 pub struct OnDisk {
@@ -64,6 +89,8 @@ pub struct OnDisk {
     pub from: Option<String>,
     /// The id of what it said in Git before this commit.
     pub was: Option<String>,
+    /// The file it was moved from said in Git that it's private.
+    pub was_private: bool,
 }
 /// How many older texts of a file are kept in mind, and for how many days.
 const OLDER: (usize, u64) = (10, 7);
@@ -89,6 +116,7 @@ pub(crate) struct Read {
     pub path: String,
     slug: String,
     from: Option<String>,
+    was_private: bool,
     pub now: Option<std::result::Result<Text, String>>,
     /// It isn't a page then. `Ok(None)`: it's gone.
     withdrawal: Option<std::result::Result<Option<Withdrawal>, String>>,
@@ -105,6 +133,7 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
                 path: f.path.clone(),
                 slug: String::new(),
                 from: None,
+                was_private: false,
                 now: None,
                 withdrawal,
             });
@@ -115,6 +144,7 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
             now: (f.bytes.as_ref()).and_then(|b| pages.read(source, &f.path, b).transpose()),
             path: f.path.clone(),
             from: f.from.clone(),
+            was_private: f.was_private,
         })
     };
     files.iter().filter_map(one).collect()
@@ -127,7 +157,7 @@ pub(crate) fn on_disk(s: &Saving) -> Vec<OnDisk> {
         path: f.path.clone(),
         bytes: f.bytes.as_ref().map(|b| b.0.clone()),
         from: f.from.clone(),
-        was: None,
+        ..OnDisk::default()
     };
     let left = s.save.files.iter().filter_map(|f| f.from.clone());
     let left = left.map(|path| OnDisk {
@@ -282,6 +312,7 @@ impl Writer<'_> {
                     ..row.clone()
                 };
                 self.save_page(d.page, Some(&row), &new)?;
+                self.hide_kept(d.page, lsn)?;
                 is_private = false;
             }
             // Its text would go to Git.
@@ -338,7 +369,45 @@ impl Writer<'_> {
     }
     /// It waits for somebody to settle it.
     pub(crate) fn holds(&mut self, id: &str, why: Held) -> Result<()> {
+        self.only_here()?;
         self.note(&self.r.waits_key(id), Held::number(Some(why)))
+    }
+    /// The pages that have this save are as Git says from now on.
+    pub(crate) fn not_waited_for(&mut self, s: &Saving, number: u64) -> Result<()> {
+        let Some(pages) = self.pages.clone() else {
+            return Ok(());
+        };
+        for slug in beside::paths(s).filter_map(|p| pages.slug(p)) {
+            for (id, _) in self.r.called(&s.source, &slug)? {
+                let old = self.loaded(id)?;
+                if old.waits == number {
+                    let new = Page {
+                        waits: 0,
+                        ..old.clone()
+                    };
+                    self.save_page(id, Some(&old), &new)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// A commit gave so many files another name that nobody looks at each: from there, to here. Their pages are made anew, and know that.
+    /// `closed`: those that are private in Git.
+    pub(crate) fn will_be_called(
+        &mut self,
+        source: &str,
+        all: &[(String, String)],
+        closed: &BTreeSet<String>,
+    ) -> Result<()> {
+        for (from, to) in all {
+            if self.r.page_at(source, to)?.is_none() {
+                if closed.contains(from) || self.r.is_private_name(source, from)? {
+                    self.stays_private(source, to)?;
+                }
+                self.has_names_of(source, to, from)?;
+            }
+        }
+        self.only_here()
     }
 
     /// Which page each file is. `save` is the number of the save it is from. What the files withdraw is gone after this.
@@ -393,10 +462,40 @@ impl Writer<'_> {
         let mut out = Vec::new();
         let mut moved = BTreeSet::new();
         for r in read.iter().filter(|r| r.now.is_some()) {
-            if let Some(from) = &r.from
-                && has[&r.slug] == r.path
+            let Some((from, slug)) = r.from.as_ref().and_then(|f| slug_of.get_key_value(f)) else {
+                continue;
+            };
+            // Without its mark, or from a page that the store has in another way, it's as private as it was.
+            if !strict
+                && r.slug != *slug
+                && (r.was_private || self.r.is_private_name(source, slug)?)
+                && self.r.page_at(source, &r.slug)?.is_none()
+            {
+                self.stays_private(source, &r.slug)?;
+                self.only_here()?;
+            }
+            if !strict && let Some(Ok(t)) = &r.now {
+                let was = Page {
+                    slug: slug.clone(),
+                    ..t.content.page.clone()
+                };
+                if !self.r.purged_as(&was, &t.content.body)?.is_empty() {
+                    for k in self.r.prints(&t.content) {
+                        self.note_once(&k, 1)?;
+                    }
+                    if self.r.page_at(source, &r.slug)?.is_none() {
+                        self.stays_private(source, &r.slug)?;
+                    }
+                    self.only_here()?;
+                }
+            }
+            // A page with a newer save has that name, and this one's file is only gone.
+            let there = self.r.page_at(source, &r.slug)?;
+            let there = there.map_or(Ok(None), |p| self.r.get::<Page>(p, 0))?;
+            let has_newer = there.is_some_and(|p| p.path != *from && p.waits > save(&r.path));
+            if has[&r.slug] == r.path
                 && matches!(r.now, Some(Ok(_)))
-                && let Some(slug) = slug_of.get(from)
+                && (save(&r.path) == 0 || !has_newer)
                 && self.r.page_from(source, slug, from)?.is_some()
             {
                 moved.insert(from.clone());
@@ -474,6 +573,7 @@ impl Writer<'_> {
         let olds: Vec<_> = saved
             .filter_map(|f| Some((f.path.clone(), f.was.clone()?)))
             .collect();
+        self.takes_the_place(&h.source, &read, &save, lsn)?;
         let files = self.as_pages(&h.source, read, save, false)?;
         let names = file_names(&files);
         let commit = Commit {
@@ -555,6 +655,62 @@ impl Writer<'_> {
         self.not_taken_over(source, &file_names(&files), &done)?;
         Ok(done)
     }
+    /// Somebody put the file of a private page over the one of an open page, and Git has the private page in another way than the store, or the store
+    /// doesn't have it. So the open page isn't open any more.
+    fn takes_the_place(
+        &mut self,
+        source: &str,
+        read: &[Read],
+        save: impl Fn(&str) -> u64,
+        lsn: u64,
+    ) -> Result<()> {
+        for r in read.iter().filter(|r| r.now.is_some()) {
+            let Some(path) = &r.from else {
+                continue;
+            };
+            let Some(from) = self.pages.as_ref().and_then(|p| p.slug(path)) else {
+                continue;
+            };
+            let Some(over) = self.r.page_at(source, &r.slug)?.filter(|_| from != r.slug) else {
+                continue;
+            };
+            let page = self.r.page_at(source, &from)?;
+            let page = page.map_or(Ok(None), |p| self.r.get::<Page>(p, 0))?;
+            let old = self.loaded(over)?;
+            // A save has moved its page there, and said whether it's private.
+            let was_it = old.other_names.iter().any(|n| n.slug == from);
+            if save(&r.path) > 1 && page.is_none() && was_it {
+                continue;
+            }
+            // The save that opened it waits, so what Git has isn't open.
+            let is_opened = page.as_ref().is_some_and(|p| p.waits > save(path)) && r.was_private;
+            // As in `as_pages`. A newer save that waits keeps its page there, and Git's text comes to that one once the save is held.
+            let goes_along = matches!(r.now, Some(Ok(_)))
+                && !is_opened
+                && old.waits <= save(&r.path)
+                && page.map_or(Ok(false), |p| self.r.stays_out(&p).map(|out| !out))?;
+            let is_private = r.was_private || self.r.is_private_name(source, &from)?;
+            if !goes_along && is_private && !old.is_private() {
+                self.closes(source, &r.slug, lsn)?;
+            }
+        }
+        Ok(())
+    }
+    /// The page of this name is private from now on, or whichever gets that name.
+    pub(crate) fn closes(&mut self, source: &str, slug: &str, lsn: u64) -> Result<()> {
+        if let Some(id) = self.r.page_at(source, slug)? {
+            let old = self.loaded(id)?;
+            let mut new = Page {
+                updated_lsn: lsn,
+                ..old.clone()
+            };
+            stay_private(&mut new);
+            self.save_page(id, Some(&old), &new)?;
+        } else {
+            self.stays_private(source, slug)?;
+        }
+        self.only_here()
+    }
     /// Notes the files that Git has in another way than the store wants them, so that somebody hears of it.
     fn not_taken_over(
         &mut self,
@@ -565,10 +721,7 @@ impl Writer<'_> {
         for ((path, slug), d) in files.iter().zip(done) {
             let (partly, why) = match d.outcome {
                 Outcome::WasPurged => (false, "its text was purged here"),
-                Outcome::StaysPrivate => (
-                    true,
-                    "it says no more that it's private, and the page stays private",
-                ),
+                Outcome::StaysPrivate => (true, STAYS_PRIVATE),
                 _ => continue,
             };
             let at = self.r.id_of(&["unread", source, path]);
@@ -595,12 +748,29 @@ impl Writer<'_> {
         };
         self.put(STORE, self.r.id_of(&["unread", source, path]), &row)
     }
+    /// The page of this file is open by now. Gives whether only the store had said that it's private.
+    pub(crate) fn stays_no_more(&mut self, source: &str, path: &str) -> Result<bool> {
+        let at = self.r.id_of(&["unread", source, path]);
+        let Some(u) = self.r.get::<Unread>(STORE, at)? else {
+            return Ok(false);
+        };
+        let why: Vec<&str> = u.why.split('\n').filter(|w| *w != STAYS_PRIVATE).collect();
+        if why.is_empty() {
+            self.read_again(source, path)?;
+            return Ok(true);
+        }
+        let why = why.join("\n");
+        let did = why != u.why;
+        self.put(STORE, at, &Unread { why, ..u })?;
+        Ok(did)
+    }
     fn read_again(&mut self, source: &str, path: &str) -> Result<()> {
         let at = self.r.id_of(&["unread", source, path]);
         self.drop_row::<Unread>(STORE, at).map(|_| ())
     }
 }
 
+const STAYS_PRIVATE: &str = "it says no more that it's private, and the page stays private";
 /// Path and name of each that is there.
 fn file_names(files: &[File]) -> Vec<(String, String)> {
     let path = |f: &File| f.now.as_ref().map(|n| n.page.path.clone());

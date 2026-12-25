@@ -11,8 +11,8 @@ pub mod tables;
 pub mod text;
 mod trust;
 
-use gbrain_records::files::{Pages, Text};
-use gbrain_records::rows::{Fact, Page, Take, TimelineEntry, Withdrawal};
+use gbrain_records::files::{Pages, Shown, Text};
+use gbrain_records::rows::{Body, Fact, Page, Take, TimelineEntry, Withdrawal};
 use gbrain_records::trust::{USER, lower};
 use gbrain_records::withdrawals;
 use serde_json::{Map, Value, json};
@@ -47,6 +47,9 @@ impl Pages for Files {
             Err(why) if text::lines(text).any(|(_, l)| head::is_mark(l)) => Err(why),
             Err(_) => Ok(None),
         }
+    }
+    fn without(&self, page: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
+        without_claims(page, body, is_private)
     }
     fn withdrawal(
         &self,
@@ -159,50 +162,13 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         .collect::<String>();
 
     let mut out = Text::default();
-    let seen = text::without_code(body, true);
     let day = day_of(&fields, &slug);
-    // What is on the page and not for everybody is in no passage and no link.
-    let mut hidden: Vec<Range<usize>> = Vec::new();
-    // The part of it that whoever doesn't own the page isn't given at all.
-    let mut private: Vec<Range<usize>> = Vec::new();
-    let mut table = |kind: &tables::Kind| {
-        let is_facts = kind.columns == FACTS.columns;
-        let mut unreadable = |line: &str| {
-            let says = |c: &str| trim(c).eq_ignore_ascii_case("private");
-            if is_facts && line.split('|').any(says) {
-                out.private.push(trim(line).into());
-            }
-        };
-        let all = tables::read(body, &seen, kind).unwrap_or_else(|why| {
-            let it = around(body, kind);
-            body[it.clone().unwrap_or_default()]
-                .lines()
-                .for_each(&mut unreadable);
-            private.extend(it.clone().filter(|_| is_facts));
-            hidden.extend(it);
-            out.skipped.push(why);
-            Vec::new()
-        });
-        let mut rows = Vec::new();
-        for t in all {
-            if is_facts {
-                t.skipped
-                    .iter()
-                    .for_each(|s| unreadable(&body[s.0.clone()]));
-                let closed = t.rows.iter().filter(|r| !is_open(r));
-                let closed = closed
-                    .map(|r| &r.line)
-                    .chain(t.skipped.iter().map(|s| &s.0));
-                private.extend(closed.cloned());
-            } else {
-                hidden.push(t.all);
-            }
-            out.skipped.extend(t.skipped.into_iter().map(|s| s.1));
-            rows.extend(t.rows);
-        }
-        rows
-    };
-    let (fact_rows, take_rows) = (table(&FACTS), table(&TAKES));
+    let Rows {
+        facts: fact_rows,
+        takes: take_rows,
+        hidden,
+        private,
+    } = rows(body, &|_| false, &mut out);
     let is_private = |r: &&Row| !r.get("visibility").eq_ignore_ascii_case("world");
     let closed = fact_rows.iter().filter(is_private);
     out.private.extend(closed.map(|r| r.claim().0.to_string()));
@@ -217,7 +183,6 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         &mut out.skipped,
     );
     let takes = takes(&take_rows, &mut out.skipped);
-    hidden.extend(private.iter().cloned());
     if !private.is_empty() {
         out.content.body.open = Some(text::halves(&without(body, private)));
     }
@@ -233,11 +198,7 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
     );
     if !fields.contains_key("quarantine") {
         let (truth, timeline) = text::halves(&open);
-        let of = |text: &str, half| passages::of(text, half);
-        out.content.chunks = of(&truth, "compiled_truth")
-            .into_iter()
-            .chain(of(&timeline, "timeline"))
-            .collect();
+        out.content.chunks = passages::of_both(&truth, &timeline);
     }
     let (truth, timeline) = text::halves(&open);
     out.content.entries = entries(&format!("{truth}\n{timeline}"));
@@ -254,6 +215,94 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
         ..Page::default()
     };
     Ok(Some(out))
+}
+
+/// What is in a page's tables of facts and takes, and where it says what isn't for everybody.
+#[derive(Default)]
+struct Rows {
+    facts: Vec<Row>,
+    takes: Vec<Row>,
+    /// What is in no passage and no link.
+    hidden: Vec<Range<usize>>,
+    /// The part of it that whoever doesn't own the page isn't given at all.
+    private: Vec<Range<usize>>,
+}
+/// `closed`: claims that are private though the table calls them open.
+fn rows(body: &str, closed: &dyn Fn(&str) -> bool, out: &mut Text) -> Rows {
+    let seen = text::without_code(body, true);
+    let mut found = Rows::default();
+    let mut table = |kind: &tables::Kind| {
+        let is_facts = kind.columns == FACTS.columns;
+        let mut unreadable = |line: &str| {
+            let says = |c: &str| trim(c).eq_ignore_ascii_case("private");
+            if is_facts && line.split('|').any(says) {
+                out.private.push(trim(line).into());
+            }
+        };
+        let all = tables::read(body, &seen, kind).unwrap_or_else(|why| {
+            let it = around(body, kind);
+            body[it.clone().unwrap_or_default()]
+                .lines()
+                .for_each(&mut unreadable);
+            found.private.extend(it.clone().filter(|_| is_facts));
+            found.hidden.extend(it);
+            out.skipped.push(why);
+            Vec::new()
+        });
+        let mut rows = Vec::new();
+        for t in all {
+            if is_facts {
+                t.skipped
+                    .iter()
+                    .for_each(|s| unreadable(&body[s.0.clone()]));
+                let is_closed = |r: &&Row| !is_open(r) || closed(r.claim().0);
+                let lines = t.rows.iter().filter(is_closed).map(|r| &r.line);
+                let lines = lines.chain(t.skipped.iter().map(|s| &s.0));
+                found.private.extend(lines.cloned());
+            } else {
+                found.hidden.push(t.all);
+            }
+            out.skipped.extend(t.skipped.into_iter().map(|s| s.1));
+            rows.extend(t.rows);
+        }
+        rows
+    };
+    (found.facts, found.takes) = (table(&FACTS), table(&TAKES));
+    found.hidden.extend(found.private.iter().cloned());
+    found
+}
+/// The same page again. Its text is there in two halves by now.
+fn without_claims(page: &Page, body: &Body, closed: &dyn Fn(&str) -> bool) -> Shown {
+    let (truth, whole) = (
+        body.truth.len(),
+        format!("{}\n\n{}", body.truth, body.timeline),
+    );
+    let found = rows(&whole, closed, &mut Text::default());
+    let half = |hidden: &[Range<usize>], from: usize, to: usize| {
+        let inside = hidden
+            .iter()
+            .map(|r| r.start.clamp(from, to)..r.end.clamp(from, to));
+        let inside = inside.map(|r| r.start - from..r.end - from).collect();
+        trim(&without(&whole[from..to], inside)).to_string()
+    };
+    let halves =
+        |hidden: &[Range<usize>]| (half(hidden, 0, truth), half(hidden, truth, whole.len()));
+    let (truth, timeline) = halves(&found.hidden);
+    let none = Map::new();
+    let fields = page.frontmatter.as_object().unwrap_or(&none);
+    let open = format!("{truth}\n\n{timeline}");
+    let open = without(&open, around(&open, &LINKS).into_iter().collect());
+    let (slug, kind) = (&page.slug, &page.kind);
+    Shown {
+        open: halves(&found.private),
+        chunks: if fields.contains_key("quarantine") {
+            Vec::new()
+        } else {
+            passages::of_both(&truth, &timeline)
+        },
+        links: links::all(slug, kind, fields, &whole, &open, &mut Vec::new()),
+        entries: entries(&format!("{truth}\n{timeline}")),
+    }
 }
 
 fn tags(v: &Value) -> Vec<String> {

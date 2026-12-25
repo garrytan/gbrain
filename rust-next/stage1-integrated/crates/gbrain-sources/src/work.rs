@@ -1,12 +1,13 @@
 //! What goes on by itself: saves go to Git, the store follows Git, and Git is pushed.
 
-use crate::{Inner, Push, Source, gone, itself};
-use gbrain_git::{Base, By, Bytes, File, InGit, Pushed, Remote, Save, hash};
-use gbrain_records::beside;
+use crate::{Inner, Push, Source, gone, itself, made_from, names};
+use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, hash};
+use gbrain_records::beside::{self, AllWaiting};
 use gbrain_records::date_and_time;
-use gbrain_records::files::{Head, OnDisk};
+use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
 use gbrain_records::rows::{Change, Saving};
 use gbrain_records::store::{Error, Result};
+use gbrain_records::withdrawals::FOLDER;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -28,6 +29,57 @@ fn lines_apart(a: &[u8], b: &[u8]) -> usize {
         }
     }
     all.into_values().map(isize::unsigned_abs).sum()
+}
+/// The files of those saves that a commit has, and what the last of them says there.
+fn files_in(all: &AllWaiting, saves: &[InGit]) -> BTreeMap<String, Option<Bytes>> {
+    let mut out = BTreeMap::new();
+    let landed = all.values();
+    for w in landed.filter(|w| saves.iter().any(|s| s.id == w.saving.save.id)) {
+        for f in &w.saving.save.files {
+            out.extend(f.from.clone().map(|from| (from, None)));
+            out.insert(f.path.clone(), f.bytes.clone());
+        }
+    }
+    out
+}
+/// What the store has to know of files that commits have moved.
+#[derive(Default)]
+struct Moved {
+    /// The new names of those that said that they are private.
+    private: BTreeSet<String>,
+    /// Those with facts.
+    facts: Vec<Went>,
+}
+/// What it says, line by line, without what only marks it.
+fn lines(text: &[u8]) -> BTreeSet<&[u8]> {
+    let all = text.split(|c| *c == b'\n').map(<[u8]>::trim_ascii);
+    all.filter(|l| !l.is_empty() && *l != b"---" && !l.starts_with(b"visibility:"))
+        .collect()
+}
+/// What the pages with these names are called by now, if commits have moved them: that, and the name.
+pub fn names_since(
+    s: &Source,
+    pages: &dyn Pages,
+    names: &BTreeSet<String>,
+    to: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    if names.is_empty() {
+        return Ok(out);
+    }
+    let all = s.repo.renames(to)?;
+    let slugs = |(from, to): &(String, String)| Some((pages.slug(from)?, pages.slug(to)?));
+    let all: Vec<_> = all.iter().filter_map(slugs).collect();
+    for was in names {
+        let mut now = was;
+        for (from, to) in &all {
+            now = if from == now { to } else { now };
+        }
+        if now != was {
+            out.push((now.clone(), was.clone()));
+        }
+    }
+    Ok(out)
 }
 /// Notes their names in `all` too.
 pub fn on_disk(some: Vec<(String, Vec<u8>)>, all: &mut Vec<String>) -> Vec<OnDisk> {
@@ -127,10 +179,17 @@ impl Inner {
     pub(crate) fn catch_up(&self, s: &Source) -> Result<Option<String>> {
         let at = self.followed(&s.place.source)?;
         let head = s.repo.head()?;
+        if at.is_some() && head.is_none() {
+            return Err(Error::Refused(format!(
+                "branch_missing: {} has no branch {} any more. Give it that name again, or open the brain with the new one",
+                s.place.root.display(),
+                s.place.branch
+            )));
+        }
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
             self.follow(s, at.as_deref(), head)?;
         }
-        Ok(head.or(at))
+        Ok(head)
     }
     fn try_round(&self, s: &Source) -> Result<bool> {
         loop {
@@ -164,7 +223,7 @@ impl Inner {
             if let Some(to) = pass.to.as_ref().filter(|to| Some(*to) != at.as_ref()) {
                 self.follow(s, at.as_deref(), to)?;
             }
-            let mut waits = BTreeMap::new();
+            let mut waits = self.hides(s, pass.to.as_deref().or(at.as_deref()))?;
             for h in pass.held {
                 if h.for_now {
                     waits.insert(h.id, format!("{}: {}", h.path, h.why));
@@ -175,6 +234,54 @@ impl Inner {
             s.now.lock().unwrap().waits = waits;
             return Ok(!pass.done.is_empty());
         }
+    }
+
+    /// Saves that stay out of Git, and it has one of their pages with a text that they weren't made from. Nobody reads that one here, so somebody has to
+    /// hear of it.
+    fn hides(&self, s: &Source, at: Option<&str>) -> Result<BTreeMap<String, String>> {
+        let source = &s.place.source;
+        let Some(at) = at.filter(|_| !self.for_private().contains(source)) else {
+            return Ok(BTreeMap::new());
+        };
+        let (numbers, all) = self.engine.look(|all| {
+            let private = beside::private(all, source);
+            let ours = all.iter().filter(|(n, _)| private.contains(n));
+            let numbers: Vec<u64> = ours.clone().map(|w| *w.0).collect();
+            let what = (at.to_string(), numbers);
+            if s.hides.lock().unwrap().0 == what {
+                return (what, Vec::new());
+            }
+            let of = |w: &beside::Waiting, path: &String| {
+                let names = names(all, source, path);
+                let base = made_from(all, source, &names);
+                (w.saving.save.id.clone(), names, base)
+            };
+            let all =
+                ours.flat_map(|(_, w)| w.saving.save.files.iter().map(move |f| of(w, &f.path)));
+            (what, all.collect())
+        });
+        let mut seen = s.hides.lock().unwrap();
+        if seen.0 != numbers {
+            let mut hides = BTreeMap::new();
+            for (id, names, base) in all {
+                for (path, there) in names.iter().zip(s.repo.read_all(at, &names)?) {
+                    let made_from = match &base {
+                        // One that is gone can't be compared.
+                        Some(Base::Commit(c)) if !s.repo.is_part_of(c, at) => continue,
+                        Some(b) => self.read(s, b, path)?,
+                        None => None,
+                    };
+                    if there.is_some() && there != made_from {
+                        let why = format!(
+                            "{path}: Git has another text of that name, and what this save says is what is read here"
+                        );
+                        hides.insert(id.clone(), why);
+                    }
+                }
+            }
+            *seen = (numbers, hides);
+        }
+        Ok(seen.1.clone())
     }
 
     /// Files that become pages now, because the one that had their name is gone.
@@ -242,6 +349,10 @@ impl Inner {
             return self.follow_one(s, None, to, By::Others);
         };
         let mut at = at.to_string();
+        if let Some(base) = s.repo.left_unseen(&at, to)? {
+            self.keep_unseen(s, &at, to, &base)?;
+            return self.follow_one(s, Some(&at), to, By::Revert);
+        }
         for (to, by) in s.repo.runs(&at, to)? {
             self.follow_one(s, Some(&at), &to, by)?;
             at = to;
@@ -290,8 +401,9 @@ impl Inner {
             };
             let save = Save {
                 id: format!(
-                    "undone-{}-{}",
+                    "undone-{}-{}-{}",
                     &to[..16.min(to.len())],
+                    &at[..16.min(at.len())],
                     &hash(f.path.as_bytes())[..16]
                 ),
                 files: vec![file],
@@ -315,14 +427,90 @@ impl Inner {
         Ok(())
     }
 
+    /// Nobody meant to take these saves out of the branch. Git's version counts, and what they said is kept for somebody to look at. A purge is done again.
+    fn keep_unseen(&self, s: &Source, at: &str, to: &str, base: &str) -> Result<()> {
+        let source = &s.place.source;
+        let paths = s.repo.changed(Some(base), at)?.files.into_iter();
+        let paths: Vec<String> = paths.map(|f| f.0).collect();
+        let [was, saved, now] = [base, at, to].map(|c| s.repo.read_all(c, &paths));
+        let (mut files, mut purges) = (Vec::new(), Vec::new());
+        for (((path, was), saved), now) in paths.into_iter().zip(was?).zip(saved?).zip(now?) {
+            if now == saved || was == saved {
+                continue;
+            }
+            let purged = |t: &Option<Vec<u8>>| match t {
+                Some(t) => self.was_purged(source, &path, t),
+                None => Ok(false),
+            };
+            if purged(&saved)? {
+                continue;
+            }
+            let is_purge = saved.is_none() && purged(&now)?;
+            let file = File {
+                bytes: saved.map(Bytes),
+                base: was.map_or(Base::Nothing, |b| Base::Bytes(Bytes(b))),
+                from: None,
+                path: path.clone(),
+            };
+            if is_purge {
+                purges.push(File {
+                    base: Base::Commit(to.into()),
+                    ..file
+                });
+            } else {
+                files.push(file);
+            }
+        }
+        let short = &to[..16.min(to.len())];
+        for (files, what) in [(purges, "purge"), (files, "undone")] {
+            if files.is_empty() {
+                continue;
+            }
+            let is_purge = what == "purge";
+            let save = Save {
+                id: format!("{what}-{short}-{}", &at[..16.min(at.len())]),
+                who: itself(),
+                with: String::new(),
+                why: if is_purge {
+                    format!("{at} was taken out of the branch by a Git command that hadn't seen it")
+                } else {
+                    format!(
+                        "a Git command that hadn't seen {at} took it out of the branch. This is what it said"
+                    )
+                },
+                at: seconds(),
+                settles: Vec::new(),
+                asked: String::new(),
+                files,
+            };
+            let id = save.id.clone();
+            let all = save.files.iter().map(|f| f.path.clone()).collect();
+            let it = Saving {
+                undone: !is_purge,
+                purges: if is_purge { all } else { Vec::new() },
+                ..Saving::new(source, save)
+            };
+            self.engine.commit(&Change::Save(it), Some(&id))?;
+        }
+        Ok(())
+    }
+
     fn follow_one(&self, s: &Source, at: Option<&str>, to: &str, by: By) -> Result<()> {
         let mut changed = s.repo.changed(at, to)?;
         let since = at.filter(|_| !changed.anew);
         let mut h = s.head(since, to, std::mem::take(&mut changed.saves));
         self.engine
             .look(|all| h.saves.retain(|i| beside::can_land(all, &h.source, i)));
-        h.odd = changed.odd;
+        h.odd = std::mem::take(&mut changed.odd);
+        let source = &s.place.source;
         if changed.anew {
+            let slugs = |(from, to): &(String, String)| {
+                Some((self.pages.slug(from)?, self.pages.slug(to)?)).filter(|(a, b)| a != b)
+            };
+            let moved: Vec<_> = changed.moved.iter().filter_map(slugs).collect();
+            if !moved.is_empty() {
+                self.engine.will_be_called(source, &moved)?;
+            }
             let odd = s.repo.each_file(to, |some| {
                 h.files = on_disk(some, &mut h.all);
                 self.engine.read_files(&h)
@@ -330,6 +518,16 @@ impl Inner {
             h.odd = odd.into_iter().map(|p| (p, true)).collect();
             h.files.clear();
             return self.engine.follow_head(&h).map(|_| ());
+        }
+        let saved = self.engine.look(|all| files_in(all, &h.saves));
+        let opened = self.engine.look(|all| {
+            let mut left = all.clone();
+            left.retain(|_, w| h.saves.iter().all(|i| i.id != w.saving.save.id));
+            beside::opens(&left, source)
+        });
+        let Moved { private, facts } = self.look_for_moved(s, &mut changed, &saved, &opened)?;
+        if !facts.is_empty() {
+            self.engine.text_went(source, &facts)?;
         }
         let from: BTreeMap<String, String> = changed
             .moved
@@ -340,6 +538,7 @@ impl Inner {
             h.files.push(OnDisk {
                 from: from.get(&path).cloned(),
                 was: changed.was.remove(&path),
+                was_private: private.contains(&path),
                 path,
                 bytes,
             });
@@ -348,15 +547,7 @@ impl Inner {
         if let Some(at) = since.filter(|_| by == By::Others) {
             self.keep_undone(s, at, to, &h.files)?;
         }
-        let mut more: BTreeSet<String> = self.engine.look(|all| {
-            let landed = all
-                .values()
-                .filter(|w| h.saves.iter().any(|s| s.id == w.saving.save.id));
-            landed
-                .flat_map(|w| beside::paths(&w.saving))
-                .cloned()
-                .collect()
-        });
+        let mut more: BTreeSet<String> = saved.into_keys().collect();
         // Another file can have the name of one that is gone.
         let gone: BTreeSet<String> = h
             .files
@@ -386,7 +577,140 @@ impl Inner {
                 ..OnDisk::default()
             });
         }
-        self.engine.follow_head(&h).map(|_| ())
+        self.engine.follow_head(&h)?;
+        // One from another copy can say a name from before this brain was made.
+        if h.files.iter().any(|f| f.path.starts_with(FOLDER)) {
+            let v = self.engine.store.snapshot()?;
+            let nobody = v.unchecked().withdrawn_from_nobody(source)?;
+            let names = names_since(s, &*self.pages, &nobody, to)?;
+            if !names.is_empty() {
+                self.engine.were_called(source, &names)?;
+            }
+        }
+        Ok(())
+    }
+    /// A file is gone whose page is private or was purged, and a new one has at least half of its lines: somebody moved it and changed it, and that opens
+    /// nothing. The same if it took the place of another file, or another one took its place, as long as most of that file is from it. And the same for
+    /// a page with facts, because only the store may know that one is private or withdrawn. `saved`: the files of saves. As long as nobody has changed them since,
+    /// they say what they are. `opened`: those that a save has opened, and Git has them as they were.
+    fn look_for_moved(
+        &self,
+        s: &Source,
+        changed: &mut Changed,
+        saved: &BTreeMap<String, Option<Bytes>>,
+        opened: &BTreeSet<String>,
+    ) -> Result<Moved> {
+        let source = &s.place.source;
+        let from: BTreeMap<&String, &String> = changed.moved.iter().map(|(a, b)| (a, b)).collect();
+        let to: BTreeSet<&String> = from.values().copied().collect();
+        let v = self.engine.store.snapshot()?;
+        let is_private = |p: &String| match self.pages.slug(p) {
+            _ if opened.contains(p) => Ok(true),
+            Some(slug) => v.unchecked().is_private_name(source, &slug),
+            None => Ok(false),
+        };
+        let is_saved = |p: &String, b: &Option<Vec<u8>>| {
+            let as_saved = saved.get(p).map(|s| s.as_ref().map(|s| &s.0));
+            as_saved.is_some_and(|s| s == b.as_ref())
+        };
+        let slugs = changed.files.iter().filter(|(p, b)| !is_saved(p, b));
+        let slugs = slugs.filter_map(|(p, _)| self.pages.slug(p)).collect();
+        let with_facts = v.unchecked().have_facts(source, &slugs)?;
+        let has_others = (changed.files.iter()).any(|(p, b)| b.is_some() && !to.contains(p));
+        // What it says by now, if it's still there.
+        let mut left = Vec::new();
+        for (p, b) in &changed.files {
+            let id = changed.was.get(from.get(p).copied().unwrap_or(p));
+            let (Some(slug), Some(id)) = (self.pages.slug(p), id) else {
+                continue;
+            };
+            let is_gone = b.is_none() && (from.contains_key(p) || has_others);
+            let is_other = b.is_some() && !to.contains(p) && !is_saved(p, b);
+            if is_gone || is_other && (with_facts.contains(&slug) || is_private(p)?) {
+                left.push((p, slug, id.clone(), b));
+            }
+        }
+        if left.is_empty() {
+            return Ok(Moved::default());
+        }
+        let ids: Vec<String> = left.iter().map(|g| g.2.clone()).collect();
+        let (mut out, mut looks) = (Moved::default(), Vec::new());
+        for ((path, slug, _, now), was) in left.iter().zip(s.repo.blobs(&ids)?) {
+            let was = was.unwrap_or_default();
+            let text = self.pages.read(source, path, &was);
+            // Nobody can tell what one says that can't be read.
+            let is_marked =
+                |t: &Option<Text>| (t.as_ref()).is_some_and(|t| t.content.page.is_private());
+            let says = opened.contains(*path) || text.as_ref().map_or(true, is_marked);
+            let text = text.ok().flatten().unwrap_or_default();
+            let has_facts = !text.content.facts.is_empty()
+                || !text.private.is_empty()
+                || with_facts.contains(slug);
+            let went = has_facts.then(|| Went {
+                from: slug.clone(),
+                to: String::new(),
+                private: text.private,
+            });
+            if let Some(to) = from.get(path) {
+                out.private.extend(says.then(|| (*to).clone()));
+                out.facts.extend(went.and_then(|w| self.went_to(w, to)));
+                continue;
+            }
+            let goes = says
+                || v.unchecked().is_private_name(source, slug)?
+                || self.was_purged(source, path, &was)?;
+            if !goes && went.is_none() {
+                continue;
+            }
+            let stayed = now.as_ref().map_or(BTreeSet::new(), |b| lines(b));
+            let all = lines(&was);
+            if all.intersection(&stayed).count() * 2 < all.len().max(1) {
+                looks.push((*path, now.is_none(), says, goes, was, went));
+            }
+        }
+        if looks.is_empty() {
+            return Ok(out);
+        }
+        let (mut others, mut ids) = (Vec::new(), Vec::new());
+        for (p, b) in changed.files.iter().filter(|(p, _)| !to.contains(p)) {
+            let (Some(now), was) = (b, changed.was.get(p)) else {
+                continue;
+            };
+            if was.is_none() || !is_saved(p, b) && !is_private(p)? {
+                others.push((p, lines(now), was.map(|_| ids.len())));
+                ids.extend(was.cloned());
+            }
+        }
+        let before = s.repo.blobs(&ids)?;
+        let before: Vec<_> = before.into_iter().map(Option::unwrap_or_default).collect();
+        let before: Vec<_> = before.iter().map(|b| lines(b)).collect();
+        let mut moved = Vec::new();
+        for (path, is_gone, says, goes, was, went) in looks {
+            let was = lines(&was);
+            let same = others.iter().filter_map(|(p, now, old)| {
+                let old = old.map(|n| &before[n]);
+                let more = |l: &&&[u8]| old.is_none_or(|o| !o.contains(**l));
+                let needs = was.iter().filter(more).count();
+                let has = was.iter().filter(|l| now.contains(*l)).filter(more).count();
+                let is_it = has > 0 && has * 2 >= needs;
+                let is_most =
+                    is_gone && old.is_none() || was.intersection(now).count() * 2 >= now.len();
+                (is_it && is_most).then_some((has, *p, old.is_none()))
+            });
+            if let Some((_, to, is_new)) = same.max() {
+                let goes = goes || is_gone && is_new;
+                moved.extend(goes.then(|| (path.clone(), to.clone())));
+                out.facts.extend(went.and_then(|w| self.went_to(w, to)));
+                out.private.extend(says.then(|| to.clone()));
+            }
+        }
+        changed.moved.extend(moved);
+        Ok(out)
+    }
+
+    fn went_to(&self, w: Went, to: &str) -> Option<Went> {
+        let to = self.pages.slug(to)?;
+        Some(Went { to, ..w })
     }
 
     /// Git's version of its files counts, until somebody has merged the two.

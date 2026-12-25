@@ -590,9 +590,10 @@ async function readAttributes(gitRoot: string, paths: string[]): Promise<Map<str
  * it had when its bytes were hashed, or `absent`. A user can restore `mtime` but
  * not `ctime`, so a same-size, same-inode edit still changes the key. Plain JSON;
  * entries are self-contained, so two caches of one root merge by spreading
- * their entries.
+ * their entries. `unvouched` lists the paths the read saw but wrote no entry
+ * for: they read as changed even once they are gone (#8527).
  */
-export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string> }
+export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string>; unvouched: string[] }
 
 const WORKING_RACY_WINDOW_NS = 2_000_000_000n;
 
@@ -643,12 +644,12 @@ function rootStill(root: string): boolean {
  * hold (new, racy when hashed, past the bound), a stat that fails or has no
  * `ctime`, and every path when there is no cache or its root moved. Uncertainty is
  * never "no change". Returns the changed paths, sorted, and the cache without
- * them.
+ * their entries.
  */
 export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<string>): { changed: string[]; cache: WorkingStatCache | null } {
   const all = new Set(paths);
   if (!cache || !rootStill(cache.root)) return { changed: [...all].sort(), cache: null };
-  for (const path of Object.keys(cache.entries)) all.add(path);
+  for (const path of [...Object.keys(cache.entries), ...cache.unvouched]) all.add(path);
   const changed: string[] = [];
   const entries: Record<string, string> = {};
   for (const path of [...all].sort()) {
@@ -656,7 +657,7 @@ export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<s
     if (entry !== undefined && statAt(cache.root, path) === entry) entries[path] = entry;
     else changed.push(path);
   }
-  return { changed, cache: { v: 1, root: cache.root, entries } };
+  return { changed, cache: { v: 1, root: cache.root, entries, unvouched: changed } };
 }
 
 /**
@@ -699,17 +700,19 @@ export async function hashWorkingLevel(root: string, gitRoot: string, paths: str
   }
   if (realGitRoot === null) return { probes, cache: null };
   const kept = [...entries.keys()].sort().slice(0, Math.max(0, opts.maxEntries ?? WORKING_STAT_CACHE_MAX_ENTRIES));
-  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])) } };
+  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])),
+    unvouched: [...probes.keys()].filter(path => !entries.has(path)) } };
 }
 
 /** A serialized cache (a pass row's copy), or null for anything that is not one; null reads as "everything changed". */
 export function parseWorkingStatCache(value: unknown): WorkingStatCache | null {
   if (!value || typeof value !== 'object') return null;
-  const { v, root, entries } = value as Record<string, unknown>;
-  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
+  const { v, root, entries, unvouched } = value as Record<string, unknown>;
+  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)
+    || !Array.isArray(unvouched) || !unvouched.every(path => typeof path === 'string')) return null;
   const list = Object.entries(entries as Record<string, unknown>);
   if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, key]) => typeof key === 'string' && (key === ABSENT || STAT_KEY.test(key)))) return null;
-  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string> };
+  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string>, unvouched };
 }
 
 const rememberedCaches = new Map<string, WorkingStatCache>();

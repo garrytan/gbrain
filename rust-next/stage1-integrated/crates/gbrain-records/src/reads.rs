@@ -42,6 +42,16 @@ impl<T> Part<T> {
     }
 }
 
+/// A fact that no longer holds, and the one that stands in its place by now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    pub id: u64,
+    pub old: Fact,
+    pub now: Fact,
+    /// Since when `now` holds: its own `valid_from`, or else the moment it was saved in place of the one before.
+    pub since: String,
+}
+
 /// One caller looking at one snapshot.
 struct Look<'a> {
     then: &'a Reader<ReadTables>,
@@ -316,6 +326,48 @@ impl Snapshot<'_> {
             for id in self.reader.facts_of(about)? {
                 if let Some(f) = look.fact(id)?.filter(|f| f.about == about)
                     && !out.add((id, f), max)
+                {
+                    break;
+                }
+            }
+            Ok(out)
+        })
+    }
+    /// Facts written on a page or about it that another one replaced, the newest first, each with the one that stands in its place by now. None that
+    /// the caller may not read, and none whose replacement it may not read: to it, that one was only ended.
+    pub fn read_replaced(&self, caller: &Caller, page: u64, max: usize) -> Result<Part<Replaced>> {
+        self.looking(caller, |look| {
+            let mut out = Part::default();
+            if !look.on(page)? {
+                return Ok(out);
+            }
+            for id in self.reader.facts_of(page)?.into_iter().rev() {
+                let Some(old) = look.fact(id)?.filter(|f| f.superseded_by != 0) else {
+                    continue;
+                };
+                let (mut seen, mut last, mut saved) = (vec![id], old.clone(), String::new());
+                while last.superseded_by != 0 && !seen.contains(&last.superseded_by) {
+                    let next = last.superseded_by;
+                    let Some(f) = look.fact(next)? else { break };
+                    seen.push(next);
+                    saved = std::mem::replace(&mut last, f).expired_at;
+                }
+                let since = if last.valid_from.is_empty() {
+                    saved
+                } else {
+                    last.valid_from.clone()
+                };
+                let now = last;
+                if seen.len() > 1
+                    && !out.add(
+                        Replaced {
+                            id,
+                            old,
+                            now,
+                            since,
+                        },
+                        max,
+                    )
                 {
                     break;
                 }

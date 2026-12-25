@@ -213,15 +213,9 @@ impl fmt::Display for ContractError {
                 "unsupported_format_version: found v{found}, expected v{expected} (run `gbrain-next downgrade --to-v1` for v1 readers)"
             ),
             Self::LsnDiscontinuity { expected, found } => {
-                write!(
-                    f,
-                    "LSN discontinuity: expected {}, found {}",
-                    expected.0, found.0
-                )
+                write!(f, "LSN discontinuity: expected {}, found {}", expected.0, found.0)
             }
-            Self::StoreUuidMismatch => {
-                write!(f, "WAL segment store_uuid does not match store metadata")
-            }
+            Self::StoreUuidMismatch => write!(f, "WAL segment store_uuid does not match store metadata"),
             Self::InvalidInvariant(m) => write!(f, "contract invariant violation: {m}"),
             Self::InvalidArgument(m) => write!(f, "invalid argument: {m}"),
             Self::WalSegmentReclaimed {
@@ -233,10 +227,7 @@ impl fmt::Display for ContractError {
                 consumer_acked_lsn.0, wal_floor_lsn.0
             ),
             Self::KernelPoisoned { correlation_id } => {
-                write!(
-                    f,
-                    "rust_next_kernel_poisoned (correlation_id={correlation_id})"
-                )
+                write!(f, "rust_next_kernel_poisoned (correlation_id={correlation_id})")
             }
         }
     }
@@ -290,10 +281,7 @@ impl StoreFormatV2Meta {
                 expected: STORE_FORMAT_VERSION,
             });
         }
-        if bytes.len() >= 24
-            && &bytes[0..19] == b"GBRAIN-NEXT-STORE-V"
-            && &bytes[0..20] != STORE_FORMAT_MAGIC_V2
-        {
+        if bytes.len() >= 24 && &bytes[0..19] == b"GBRAIN-NEXT-STORE-V" && &bytes[0..20] != STORE_FORMAT_MAGIC_V2 {
             let v = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
             return Err(ContractError::UnsupportedVersion {
                 found: v,
@@ -301,9 +289,7 @@ impl StoreFormatV2Meta {
             });
         }
         if bytes.len() != Self::ENCODED_BYTES || &bytes[0..20] != STORE_FORMAT_MAGIC_V2 {
-            return Err(ContractError::CorruptHeader(
-                "META_SCHEMA v2 format magic/length mismatch",
-            ));
+            return Err(ContractError::CorruptHeader("META_SCHEMA v2 format magic/length mismatch"));
         }
         let expected_crc = u32::from_le_bytes([bytes[64], bytes[65], bytes[66], bytes[67]]);
         if expected_crc != crc32c(&bytes[0..64]) {
@@ -320,9 +306,7 @@ impl StoreFormatV2Meta {
         store_uuid.copy_from_slice(&bytes[28..44]);
         Ok(Self {
             format_version,
-            segment_manifest_version: u32::from_le_bytes([
-                bytes[24], bytes[25], bytes[26], bytes[27],
-            ]),
+            segment_manifest_version: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
             store_uuid,
             created_at_us: i64::from_le_bytes(bytes[44..52].try_into().unwrap_or([0; 8])),
             upgraded_from_v1_at_us: i64::from_le_bytes(bytes[52..60].try_into().unwrap_or([0; 8])),
@@ -368,10 +352,7 @@ impl StoreFormatV1Meta {
 
     /// Decodes `StoreFormatV1Meta`, failing closed on v2/future format magic or CRC mismatch.
     pub fn decode(bytes: &[u8]) -> Result<Self, ContractError> {
-        if bytes.len() >= 24
-            && &bytes[0..19] == b"GBRAIN-NEXT-STORE-V"
-            && &bytes[0..20] != STORE_FORMAT_MAGIC_V1
-        {
+        if bytes.len() >= 24 && &bytes[0..19] == b"GBRAIN-NEXT-STORE-V" && &bytes[0..20] != STORE_FORMAT_MAGIC_V1 {
             let v = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
             return Err(ContractError::UnsupportedVersion {
                 found: v,
@@ -395,9 +376,7 @@ impl StoreFormatV1Meta {
             });
         }
         if bytes.len() != Self::ENCODED_BYTES || &bytes[0..20] != STORE_FORMAT_MAGIC_V1 {
-            return Err(ContractError::CorruptHeader(
-                "META_SCHEMA v1 format magic/length mismatch",
-            ));
+            return Err(ContractError::CorruptHeader("META_SCHEMA v1 format magic/length mismatch"));
         }
         let expected_crc = u32::from_le_bytes([bytes[64], bytes[65], bytes[66], bytes[67]]);
         if expected_crc != crc32c(&bytes[0..64]) {
@@ -414,9 +393,7 @@ impl StoreFormatV1Meta {
         store_uuid.copy_from_slice(&bytes[28..44]);
         Ok(Self {
             format_version,
-            segment_manifest_version: u32::from_le_bytes([
-                bytes[24], bytes[25], bytes[26], bytes[27],
-            ]),
+            segment_manifest_version: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
             store_uuid,
             downgraded_at_us: i64::from_le_bytes(bytes[44..52].try_into().unwrap_or([0; 8])),
             drained_through_lsn: u64::from_le_bytes(bytes[52..60].try_into().unwrap_or([0; 8])),
@@ -484,9 +461,7 @@ impl WalSegmentHeader {
         }
         let expected_crc = u32::from_le_bytes([buf[60], buf[61], buf[62], buf[63]]);
         if expected_crc != crc32c(&buf[0..60]) {
-            return Err(ContractError::CrcMismatch(
-                "WAL segment header CRC32C mismatch",
-            ));
+            return Err(ContractError::CrcMismatch("WAL segment header CRC32C mismatch"));
         }
         let version = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
         if version != WAL_VERSION {
@@ -548,9 +523,7 @@ impl WalBatchHeader {
     /// Validates internal LSN invariants before encoding or after decoding.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.op_count == 0 {
-            return Err(ContractError::InvalidInvariant(
-                "batch op_count must be >= 1",
-            ));
+            return Err(ContractError::InvalidInvariant("batch op_count must be >= 1"));
         }
         let expected_first = self
             .prev_lsn
@@ -602,15 +575,11 @@ impl WalBatchHeader {
         }
         let magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
         if magic != WAL_BATCH_FRAME_MAGIC {
-            return Err(ContractError::CorruptHeader(
-                "WAL batch frame magic mismatch",
-            ));
+            return Err(ContractError::CorruptHeader("WAL batch frame magic mismatch"));
         }
         let expected_crc = u32::from_le_bytes([buf[68], buf[69], buf[70], buf[71]]);
         if expected_crc != crc32c(&buf[0..68]) {
-            return Err(ContractError::CrcMismatch(
-                "WAL batch header CRC32C mismatch",
-            ));
+            return Err(ContractError::CrcMismatch("WAL batch header CRC32C mismatch"));
         }
         let hdr = Self {
             op_count: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
@@ -830,18 +799,7 @@ impl PackedEdgeDelta {
     pub const fn encode(self) -> [u8; Self::ENCODED_BYTES] {
         let s = self.src_slot.to_le_bytes();
         let d = self.dst_slot.to_le_bytes();
-        [
-            s[0],
-            s[1],
-            s[2],
-            s[3],
-            d[0],
-            d[1],
-            d[2],
-            d[3],
-            self.kind as u8,
-            self.op as u8,
-        ]
+        [s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], self.kind as u8, self.op as u8]
     }
 }
 
@@ -1208,11 +1166,7 @@ impl WalTailMask {
             .get(&(principal_id.to_string(), acl_ref))
             .copied()
             .into_iter()
-            .chain(
-                self.regranted_rule_grants
-                    .get(&(alias.clone(), acl_ref))
-                    .copied(),
-            )
+            .chain(self.regranted_rule_grants.get(&(alias.clone(), acl_ref)).copied())
             .max();
         let max_blanket_revoke = self
             .revoked_principals
@@ -1257,11 +1211,7 @@ impl WalTailMask {
                 } else {
                     s.is_public_world && a.is_public_world
                 };
-                Some((
-                    effective_acl_ref,
-                    effective_public,
-                    Some(a.policy_json.as_str()),
-                ))
+                Some((effective_acl_ref, effective_public, Some(a.policy_json.as_str())))
             }
             (Some(s), None) => Some((s.acl_ref, s.is_public_world, None)),
             (None, Some(a)) => Some((
@@ -1416,8 +1366,9 @@ pub fn enforce_wal_retention_cap(
 
         if !pinned_by_active {
             reclaimable_segments.push(seg.segment_id);
-            max_reclaimed_last_lsn =
-                Some(max_reclaimed_last_lsn.map_or(seg.last_lsn, |cur| cur.max(seg.last_lsn)));
+            max_reclaimed_last_lsn = Some(
+                max_reclaimed_last_lsn.map_or(seg.last_lsn, |cur| cur.max(seg.last_lsn)),
+            );
             total_bytes = total_bytes.saturating_sub(seg.bytes_on_disk);
         } else if total_bytes > max_wal_retain_bytes {
             // Over retention cap: evict every active non-checkpoint consumer pinning this segment
@@ -1436,8 +1387,9 @@ pub fn enforce_wal_retention_cap(
                 }
             }
             reclaimable_segments.push(seg.segment_id);
-            max_reclaimed_last_lsn =
-                Some(max_reclaimed_last_lsn.map_or(seg.last_lsn, |cur| cur.max(seg.last_lsn)));
+            max_reclaimed_last_lsn = Some(
+                max_reclaimed_last_lsn.map_or(seg.last_lsn, |cur| cur.max(seg.last_lsn)),
+            );
             total_bytes = total_bytes.saturating_sub(seg.bytes_on_disk);
         } else {
             // Segment is pinned and total WAL size is within cap; stop so reclamation stays a strict prefix.
@@ -1613,14 +1565,12 @@ pub trait DurableFs: Send + Sync {
 
     /// Atomically writes a `0600` marker file (`temp + chmod 0600 + full_sync_file + rename + sync_dir`).
     fn write_atomic_0600(&self, rel_path: &Path, data: &[u8]) -> io::Result<()> {
-        static NEXT_ATOMIC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        static NEXT_ATOMIC_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
         let seq = NEXT_ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_name = format!(
             ".{}.tmp.{}.{seq}",
-            rel_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("tmp"),
+            rel_path.file_name().and_then(|s| s.to_str()).unwrap_or("tmp"),
             std::process::id()
         );
         let tmp_rel = rel_path.with_file_name(tmp_name);
@@ -1872,7 +1822,9 @@ impl LinkDeleteSelector {
     }
 
     /// Selector matching untyped (`""`) links from a specific provenance.
-    pub fn untyped_with_provenance(provenance: impl Into<String>) -> Result<Self, ContractError> {
+    pub fn untyped_with_provenance(
+        provenance: impl Into<String>,
+    ) -> Result<Self, ContractError> {
         Ok(Self {
             link_type: LinkTypeFilter::UntypedOnly,
             provenance: LinkSourceFilter::Exact(NonEmptyString::new(provenance)?),
@@ -1891,7 +1843,8 @@ impl LinkDeleteSelector {
     /// Conjunctive 2D predicate evaluated on a stored link's `(link_type, provenance)`.
     #[inline]
     pub fn matches(&self, candidate_link_type: &str, candidate_provenance: &str) -> bool {
-        self.link_type.matches(candidate_link_type) && self.provenance.matches(candidate_provenance)
+        self.link_type.matches(candidate_link_type)
+            && self.provenance.matches(candidate_provenance)
     }
 }
 
@@ -2380,8 +2333,13 @@ mod tests {
                 },
             },
         ];
-        let reclaimed =
-            enforce_wal_retention_cap(128 * 1024 * 1024, Lsn(200), 2000, &segs, &mut consumers);
+        let reclaimed = enforce_wal_retention_cap(
+            128 * 1024 * 1024,
+            Lsn(200),
+            2000,
+            &segs,
+            &mut consumers,
+        );
         assert_eq!(reclaimed, vec![1, 2]);
         assert!(matches!(
             consumers[1].state,
@@ -2478,8 +2436,7 @@ mod tests {
         assert!(!untyped_any.matches("mentions", "auto"));
 
         // Combined 2D constraints: (Exact, Exact) and (UntypedOnly, Exact).
-        let mentions_auto =
-            LinkDeleteSelector::from_raw(Some("mentions"), Some("auto"), false).unwrap();
+        let mentions_auto = LinkDeleteSelector::from_raw(Some("mentions"), Some("auto"), false).unwrap();
         assert!(mentions_auto.matches("mentions", "auto"));
         assert!(!mentions_auto.matches("mentions", "manual"));
         assert!(!mentions_auto.matches("relates_to", "auto"));

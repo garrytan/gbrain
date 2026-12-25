@@ -156,8 +156,6 @@ pub struct Objects {
     /// Folders by commit and path. Git would read a big one again for each file in it.
     folders: HashMap<String, Folder>,
 }
-/// The kind and id of what is in it.
-type Folder = HashMap<Vec<u8>, (Vec<u8>, String)>;
 impl Objects {
     pub fn open(dir: &Path) -> Result<Self> {
         let mut child = git(dir)
@@ -178,29 +176,30 @@ impl Objects {
     /// A file as it is in this commit. A folder, a link or another repository of that name is an error.
     pub fn file(&mut self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        match self.folder(commit, folder)?.get(name.as_bytes()).cloned() {
-            None => Ok(None),
-            Some((mode, id)) if mode.starts_with(b"100") => self.blob(&id).map(Some),
-            Some(_) => Err(Error::NotAFile(path.into())),
-        }
+        let id = match self.folder(commit, folder)?.get(name) {
+            None => return Ok(None),
+            Some((mode, id)) if mode.starts_with(b"100") => id,
+            Some(_) => return Err(Error::NotAFile(path.into())),
+        };
+        self.blob(&id).map(Some)
     }
     /// Empty if there is none. That one can't be read is an error, or a file would look as if it were gone.
     fn folder(&mut self, commit: &str, folder: &str) -> Result<&Folder> {
         let at = format!("{commit}:{folder}");
         if !self.folders.contains_key(&at) {
             let entries = match self.ask(&at)? {
-                Some((id, kind, bytes)) if kind == "tree" => entries(&bytes, id.len() / 2),
-                Some(_) => Folder::new(),
+                Some((id, kind, bytes)) if kind == "tree" => Folder::new(bytes, id.len() / 2),
+                Some(_) => Folder::default(),
                 None => {
                     let (above, name) = folder.rsplit_once('/').unwrap_or(("", folder));
                     let is_there = folder.is_empty() || {
-                        let above = self.folder(commit, above)?.get(name.as_bytes());
+                        let above = self.folder(commit, above)?.get(name);
                         above.is_some_and(|(mode, _)| mode.starts_with(b"4"))
                     };
                     if is_there {
                         return Err(Error::Git(format!("{at} can't be read")));
                     }
-                    Folder::new()
+                    Folder::default()
                 }
             };
             self.folders.insert(at.clone(), entries);
@@ -244,28 +243,102 @@ impl Objects {
         Ok(Some((id.into(), kind.into(), bytes)))
     }
 }
-/// As Git keeps a folder: `mode name`, a zero and the bytes of the id, for each.
-fn entries(mut all: &[u8], id: usize) -> Folder {
-    let mut out = Folder::new();
-    while let Some(end) = all.iter().position(|b| *b == 0) {
-        let (head, rest) = all.split_at(end);
-        let Some((hash, next)) = rest[1..].split_at_checked(id) else {
-            break;
+/// As Git keeps it: `mode name`, a zero and the bytes of the id, for each thing in it. One with a hundred thousand files is read for one of them, so
+/// nothing is taken apart that nobody asks for.
+#[derive(Default)]
+struct Folder {
+    all: Vec<u8>,
+    /// Where each one begins.
+    starts: Vec<usize>,
+    /// How long an id is.
+    id: usize,
+}
+impl Folder {
+    fn new(all: Vec<u8>, id: usize) -> Self {
+        let (mut starts, mut at) = (Vec::new(), 0);
+        while let Some(end) = all[at..].iter().position(|b| *b == 0) {
+            let next = at + end + 1 + id;
+            if next > all.len() {
+                break;
+            }
+            starts.push(at);
+            at = next;
+        }
+        Self { all, starts, id }
+    }
+    /// Mode, name and id.
+    fn one(&self, start: usize) -> (&[u8], &[u8], &[u8]) {
+        let one = &self.all[start..];
+        let space = one.iter().position(|b| *b == b' ').unwrap_or(0);
+        let end = one.iter().position(|b| *b == 0).unwrap_or(space + 1);
+        (
+            &one[..space],
+            &one[space + 1..end],
+            &one[end + 1..][..self.id],
+        )
+    }
+    /// The mode and id of what has this name.
+    fn get(&self, name: &str) -> Option<(&[u8], String)> {
+        // A folder's name is sorted as if it ended with a slash.
+        let sorted = |start: &usize, as_folder: bool| {
+            let (mode, there, _) = self.one(*start);
+            let end = |is: bool| is.then_some(&b'/');
+            let there = there.iter().chain(end(mode.starts_with(b"4")));
+            there.cmp(name.as_bytes().iter().chain(end(as_folder)))
         };
-        let space = head.iter().position(|b| *b == b' ').unwrap_or(0);
-        let (mode, name) = head.split_at(space);
-        let hash = hash.iter().fold(String::new(), |mut s, b| {
+        let find = |as_folder| {
+            let at = self.starts.binary_search_by(|s| sorted(s, as_folder));
+            at.ok().map(|n| self.starts[n])
+        };
+        // In case somebody's tool hasn't sorted them.
+        let by_hand = || {
+            let mut all = self.starts.iter().copied();
+            all.find(|s| self.one(*s).1 == name.as_bytes())
+        };
+        let start = find(false).or_else(|| find(true)).or_else(by_hand)?;
+        let (mode, _, id) = self.one(start);
+        let id = id.iter().fold(String::new(), |mut s, b| {
             let _ = write!(s, "{b:02x}");
             s
         });
-        out.insert(name[1..].to_vec(), (mode.to_vec(), hash));
-        all = next;
+        Some((mode, id))
     }
-    out
 }
 impl Drop for Objects {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_in_a_folder_is_found_whatever_its_order() {
+        let sorted = ["a-b", "a.md", "a", "a0", "ab", "b", "\u{e9}.md"];
+        let mut other = sorted;
+        other.reverse();
+        for names in [sorted, other] {
+            let mut all = Vec::new();
+            for (n, name) in names.iter().enumerate() {
+                let mode = if ["a", "b"].contains(name) {
+                    "40000"
+                } else {
+                    "100644"
+                };
+                all.extend(format!("{mode} {name}\0").bytes());
+                all.extend([n as u8; 20]);
+            }
+            let folder = Folder::new(all, 20);
+            for (n, name) in names.iter().enumerate() {
+                assert_eq!(folder.get(name).unwrap().1, format!("{n:02x}").repeat(20));
+            }
+            for name in ["", "a-", "a.", "c"] {
+                assert!(folder.get(name).is_none(), "{name}");
+            }
+        }
+        assert!(Folder::new(Vec::new(), 20).get("a").is_none());
     }
 }

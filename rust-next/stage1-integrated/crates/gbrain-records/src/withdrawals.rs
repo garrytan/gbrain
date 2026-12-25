@@ -1,9 +1,9 @@
 //! Withdrawals as files in a source's repository, one for each, so that a claim nobody should see again stays away in every copy of the notes and after
 //! a rebuild. `src/core` writes and reads the same files. They hold a hash of the words and never the words.
 
-use crate::facts::{fingerprint, first_fingerprint};
+use crate::facts::{fingerprint, first_fingerprint, names_of_subject};
 use crate::follow::Content;
-use crate::rows::{Fact, Withdrawal};
+use crate::rows::{Fact, Page, Withdrawal};
 use crate::store::{Reader, Result, STORE, Tables, WITHDRAWN_IN_FILE, hex, key};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -81,6 +81,38 @@ impl<T: Tables> Reader<T> {
         all.sort_by_cached_key(Withdrawal::path);
         all.dedup_by_key(|w| w.id());
         Ok(all)
+    }
+    /// The pages of a source that facts are on or were, by all of their names.
+    pub fn have_facts(&self, source: &str, among: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        if among.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let withdrawn: BTreeSet<String> = (self.withdrawals(source)?.iter())
+            .flat_map(|w| names_of_subject(&w.subject))
+            .collect();
+        let mut out = BTreeSet::new();
+        for slug in among {
+            let page = self.page_meant(source, slug, true)?;
+            let row = page.map_or(Ok(None), |p| self.get::<Page>(p, 0))?;
+            let mut names = row.iter().flat_map(|r| &r.other_names).map(|n| &n.slug);
+            if page.map_or(Ok(false), |p| self.facts_of(p).map(|f| !f.is_empty()))?
+                || withdrawn.contains(slug)
+                || names.any(|n| withdrawn.contains(n))
+            {
+                out.insert(slug.clone());
+            }
+        }
+        Ok(out)
+    }
+    /// The names that withdrawals say and no page has or had, as far as the store knows. Somebody may have moved it before.
+    pub fn withdrawn_from_nobody(&self, source: &str) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        for w in self.withdrawals(source)? {
+            if w.subject != "*" && self.page_meant(source, &w.subject, true)?.is_none() {
+                out.insert(w.subject);
+            }
+        }
+        Ok(out)
     }
     /// Those that have to go with a page into another source: about it, and of what it says.
     pub fn withdrawals_with(
