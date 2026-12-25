@@ -41,6 +41,7 @@ import { timePublicationStep } from './publication-timing.ts';
 import type { AppendedRange, GitCommitNote, GitHeadPin } from './effect-model.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import { withNoRepoWriteThroughWarning } from '../write-through.ts';
+import { keepRepublishedFile } from './detached-pages.ts';
 import { assertUnboundPublication, classifyUnboundPage, unboundWriteWarning } from './unbound-source.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, recoveryStagingFile, restoreBeforeStage, upgradeRecoveryStaging, type RecoveryStagingFile } from './staging.ts';
 import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
@@ -803,6 +804,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         });
         await hooks.boundary?.('after_publication', row);
       }
+      if (!skill) await keepRepublishedFile(tx, row, snapshot, !!prepared.file?.content && !prepared.noop);
       prepared.postimage = undefined;
       // W1 finalization contract (docs/designs/BELIEF_LEDGER.md 5.1): the ledger append is the last canonical write before the receipt.
       const apply = () => timePublicationStep('apply', row.slug, async () => {

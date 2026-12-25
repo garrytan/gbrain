@@ -118,7 +118,7 @@ import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type Pr
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
-import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
+import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, keepsPageTier, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
 import { compareTrust, maxTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { suppliedTrustMarkerView } from '../trust/channel.ts';
@@ -979,7 +979,7 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       const rebuildOwed = await segmentedRebuildOwed(tx, pageId);
       await tx.createVersion(row.slug, source);
-      await tx.restorePage(row.slug, source);
+      await withTrustKeep(tx, ['pages'], () => tx.restorePage(row.slug, source));
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
       await sealAppliedPage(tx, pageId, { complete, rebuildOwed });
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
@@ -1004,7 +1004,7 @@ async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snaps
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
-      await tx.restorePage(row.slug, source);
+      await withTrustKeep(tx, ['pages'], () => tx.restorePage(row.slug, source));
       await sealPageTextProjection(tx, row.slug, row.source_id);
       return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false };
     } };
@@ -1397,8 +1397,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         && (snapshot.page.compiled_truth ?? '') === (ready.parsedPage.compiled_truth ?? '')
         && (snapshot.page.timeline ?? '') === (ready.parsedPage.timeline ?? '');
       priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
-      // ENG-1: a managed fence edit keeps the page's tier; CEO-12: an agent rewrite that lowers a page files a queue item.
-      const applied = await (isFenceEditWrite(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
+      // ENG-1: a managed fence edit keeps the page's tier, and so does a restore; CEO-12: an agent rewrite that lowers a page files a queue item.
+      const applied = await (keepsPageTier(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
       projectionPending = applied?.segmented?.complete === false || applied?.projectionPending === true;
       segmentedWrite = applied?.segmented !== undefined;
       lowered = prior ? await recordAgentPageLowering(tx, row, { tier: heldLabels && labelGuard?.tier ? maxTrust(prior, labelGuard.tier) : prior, revision: snapshot!.revision, pageTier: prior }, undefined, heldLabels) : null;

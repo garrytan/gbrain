@@ -31,6 +31,13 @@ const one = async (engine: BrainEngine, id: number): Promise<KeptPage> => {
   return kept;
 };
 
+const LEFT: Record<string, string> = { facts: "fact(s) that aren't in its text", links: 'link(s)', older_versions: 'older version(s)', hidden_entries: 'takes or timeline entries that others could not see or whose event is gone', other_names: 'other name(s) of the page' };
+/** Says what didn't come back with the page, and where it still is. */
+const leftText = (result: Record<string, unknown>) => {
+  const left = Object.entries(result.left_in_copy ?? {}).map(([kind, n]) => `${String(n)} ${LEFT[kind] ?? kind}`);
+  return left.length ? `\nThese didn't come back by themselves: ${left.join(', ')}. They're still in the copy: gbrain pages kept show ${String(result.kept_id)} --json` : '';
+};
+
 export async function runPagesKept(engine: BrainEngine, args: string[]): Promise<void> {
   const refusal = strictArgsRefusal('pages', ['kept', ...args]);
   if (refusal) throw refusal;
@@ -49,8 +56,7 @@ export async function runPagesKept(engine: BrainEngine, args: string[]): Promise
     const ctx: OperationContext = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
       logger: { info: console.error, warn: console.warn, error: console.error } };
     const result = await restoreKeptPage(ctx, keptId(rest[0]), flag(args, '--to'));
-    return say(result, `Restored ${String(result.source_id)}/${String(result.slug)}.${result.visibility ? ' It is private.' : ''}
-Links, older versions, facts that aren't in its text and entries that were hidden from others don't come back by themselves. They're still in the copy: gbrain pages kept show ${String(result.kept_id)} --json`);
+    return say(result, `Restored ${String(result.source_id)}/${String(result.slug)}.${result.visibility ? ' It is private.' : ''}${leftText(result)}`);
   }
   if (first === 'erase') {
     const kept = await Promise.all(rest.map(raw => one(engine, keptId(raw))));
