@@ -154,6 +154,8 @@ export interface BuildBrainToolsOpts {
    * writes only; the standing embed machinery backfills). Server-side flag.
    */
   deferEmbeds?: boolean;
+  /** #13989: a dream synthesis child's writes are refused, not deferred, while a refresh holds the checkout (OperationContext). */
+  refuseDuringRefresh?: boolean;
   /** Optional filter: only include names in this set. */
   allowedNames?: ReadonlySet<string>;
   /**
@@ -215,6 +217,7 @@ interface OpContextDeps {
   allowedSlugPrefixes?: readonly string[];
   sourceId?: string;
   deferEmbeds?: boolean;
+  refuseDuringRefresh?: boolean;
   delegatedAuth?: BuildBrainToolsOpts['delegatedAuth'];
 }
 
@@ -247,6 +250,7 @@ function buildOpContext(deps: OpContextDeps): OperationContext {
     // #4216: server-side-only — the oneshot runner defers chunk embeddings on
     // its programmatic writes; never hydrated from any wire payload.
     ...(deps.deferEmbeds ? { deferEmbeds: true } : {}),
+    ...(deps.refuseDuringRefresh ? { refuseDuringRefresh: true } : {}),
   };
 }
 
@@ -335,6 +339,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
         allowedSlugPrefixes: opts.allowedSlugPrefixes,
         sourceId: opts.sourceId,
         deferEmbeds: opts.deferEmbeds,
+        refuseDuringRefresh: opts.refuseDuringRefresh,
         delegatedAuth: opts.delegatedAuth,
       });
       const raw = (input && typeof input === 'object') ? input as Record<string, unknown> : {};

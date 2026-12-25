@@ -110,8 +110,8 @@ async function deferBeforeExtraction(engine: BrainEngine, job: MinionJobContext,
 /** GST-6991: waits while a refresh holds the checkout; its answer would be refused at admission, after it was paid for. */
 async function deferWhileCheckoutRefreshes(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string): Promise<void> {
   if (job.signal?.aborted) return;
-  const { factsWriteRefreshRefusal } = await import('../../persistence/facts-maintenance.ts');
-  const refusal = await factsWriteRefreshRefusal(engine, sourceId);
+  const { checkoutRefreshRefusal } = await import('../../persistence/refresh-hold.ts');
+  const refusal = await checkoutRefreshRefusal(engine, sourceId, 'extraction');
   if (refusal) await deferBeforeExtraction(engine, job, slug, sourceId, refusal);
 }
 
