@@ -33,7 +33,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, Link, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
-import { checkoutRefreshWait, isCheckoutRefreshRefusal, saveAfterRefresh, type RefreshWait } from '../core/persistence/refresh-hold.ts';
+import { checkoutRefreshWait, saveAfterRefresh, type RefreshWait } from '../core/persistence/refresh-hold.ts';
 import { provesNotAdmitted } from '../core/ops/contract.ts';
 import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, readPurgeEpoch, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
 import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
@@ -637,7 +637,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     // An accepted write still publishes: the record stays until the page has changed.
     if (acceptedPendingReceipt(error)) throw error;
     // Only a typed refusal is a known result; after any other database error the call stays recorded, so it is not paid for again.
-    if (isCheckoutRefreshRefusal(error) || (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error))) {
+    if (error instanceof OperationError && !isLostAnswer(error) && !provesNotAdmitted(error)) {
       await end();
       throw error;
     }
